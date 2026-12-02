@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmGpio.o
+open_XmGpio-y := xm_gpio_main.o
+ccflags-y += -I$(src)/../include -Werror
