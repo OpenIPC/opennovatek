@@ -250,13 +250,21 @@ int XmGpioI2cApi_cancelRequest(u32 handle)
 }
 EXPORT_SYMBOL_GPL(XmGpioI2cApi_cancelRequest);
 
+/*
+ * Every message is sent, as the vendor does; -EIO if any byte was not
+ * acknowledged (a missing or busy chip), so callers can tell.
+ */
 static int xm_gpioi2c_xfer(struct xm_i2c_rw *rw, bool read)
 {
 	struct xm_gpioi2c_node *node;
+	int ret = 0;
 	u32 i;
 
 	if (!rw || (rw->count && !rw->msgs))
 		return -EINVAL;
+	for (i = 0; i < rw->count; i++)
+		if (rw->msgs[i].len && !rw->msgs[i].data)
+			return -EINVAL;
 	node = xm_gpioi2c_get(rw->handle);
 	if (!node)
 		return -ENOENT;
@@ -266,19 +274,19 @@ static int xm_gpioi2c_xfer(struct xm_i2c_rw *rw, bool read)
 		const struct xm_i2c_msg *msg = &rw->msgs[i];
 		int nacks;
 
-		if (msg->len && !msg->data)
-			continue;
 		nacks = read ? xm_i2c_bus_read_msg(&node->bus, msg) :
 			       xm_i2c_bus_write_msg(&node->bus, msg);
-		if (nacks)
+		if (nacks) {
 			pr_warn_ratelimited("xm_gpioi2c: %s 0x%02x reg 0x%x: %d byte(s) not acknowledged\n",
 					    read ? "read" : "write",
 					    msg->dev_addr & 0xff, msg->reg_addr,
 					    nacks);
+			ret = -EIO;
+		}
 	}
 	mutex_unlock(&node->bus_lock);
 	xm_gpioi2c_put(node);
-	return 0;
+	return ret;
 }
 
 int XmGpioI2cApi_write(struct xm_i2c_rw *rw)
@@ -292,6 +300,24 @@ int XmGpioI2cApi_read(struct xm_i2c_rw *rw)
 	return xm_gpioi2c_xfer(rw, true);
 }
 EXPORT_SYMBOL_GPL(XmGpioI2cApi_read);
+
+/*
+ * /dev/xm_gpioi2c keeps the vendor's answer to a NACK: success, with
+ * whatever was clocked in (user space probes chips that way).
+ */
+static int xm_gpioi2c_ioctl_write(struct xm_i2c_rw *rw)
+{
+	int ret = XmGpioI2cApi_write(rw);
+
+	return ret == -EIO ? 0 : ret;
+}
+
+static int xm_gpioi2c_ioctl_read(struct xm_i2c_rw *rw)
+{
+	int ret = XmGpioI2cApi_read(rw);
+
+	return ret == -EIO ? 0 : ret;
+}
 
 int XmGpioI2cApi_pollACK(u32 handle, u8 dev_addr, u32 timeout_ms)
 {
@@ -353,10 +379,10 @@ static long xm_gpioi2c_ioctl(struct file *file, unsigned int cmd,
 		return XmGpioI2cApi_cancelRequest(handle);
 
 	case XM_GPIOI2C_READ:
-		return XmComm_I2C_processReadWrite(uarg, XmGpioI2cApi_read, 1);
+		return XmComm_I2C_processReadWrite(uarg, xm_gpioi2c_ioctl_read, 1);
 
 	case XM_GPIOI2C_WRITE:
-		return XmComm_I2C_processReadWrite(uarg, XmGpioI2cApi_write, 0);
+		return XmComm_I2C_processReadWrite(uarg, xm_gpioi2c_ioctl_write, 0);
 	}
 	return -ENOTTY;
 }

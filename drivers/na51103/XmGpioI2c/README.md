@@ -22,7 +22,9 @@ receiver); user space can use `/dev/xm_gpioi2c`.
   - read: START, addr, [reg >> 8], reg & 0xff, repeated START, addr | 1,
     data (ACK, last NACK), STOP
   - then `delay_us` if 1..19999 (write) / 1..9999 (read).
-- NACKs are logged (rate-limited), not returned, as in the vendor module.
+- NACKs are logged (rate-limited). All messages are still sent, as in the
+  vendor module; the kernel API then returns -EIO, while the read/write
+  ioctls return 0 as the vendor's do.
 - `XmGpioI2cApi_pollACK()`: START + addr until ACK or the timeout
   (whole milliseconds, `now > start + timeout`), then STOP.
 
@@ -32,8 +34,8 @@ receiver); user space can use `/dev/xm_gpioi2c`.
 |---|---|---|---|
 | 0xc0484901 | `XM_GPIOI2C_REQUEST` | `struct xm_gpioi2c_request` (in/out) | `XmGpioI2cApi_request(req, 0)`, struct written back with handles |
 | 0x40044902 | `XM_GPIOI2C_CANCEL_REQUEST` | `u32 handle` | release bus and pins; -ENOENT |
-| 0xc00c4903 | `XM_GPIOI2C_READ` | `struct xm_i2c_rw` (user pointers) | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_read, 1)` |
-| 0x400c4904 | `XM_GPIOI2C_WRITE` | `struct xm_i2c_rw` | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_write, 0)` |
+| 0xc00c4903 | `XM_GPIOI2C_READ` | `struct xm_i2c_rw` (user pointers) | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_read, 1)`, a NACK is not an error |
+| 0x400c4904 | `XM_GPIOI2C_WRITE` | `struct xm_i2c_rw` | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_write, 0)`, a NACK is not an error |
 
 Other numbers: -ENOTTY.
 
@@ -56,8 +58,8 @@ reg, len 1, data}` messages.
 |---|---|
 | `XmGpioI2cApi_request(struct xm_gpioi2c_request *req, int fixed)` | 0 (existing bus with the same pins: its handle) / XmGpioApi_request() error / -ENOMEM |
 | `XmGpioI2cApi_cancelRequest(u32 handle)` | 0 / -ENOENT / first GPIO cancel error |
-| `XmGpioI2cApi_write(struct xm_i2c_rw *rw)` | 0 / -ENOENT / -EINVAL (kernel pointers, caller's buffers) |
-| `XmGpioI2cApi_read(struct xm_i2c_rw *rw)` | 0 / -ENOENT / -EINVAL |
+| `XmGpioI2cApi_write(struct xm_i2c_rw *rw)` | 0 / -EIO (a byte not acknowledged) / -ENOENT / -EINVAL (also a message with `len` and no `data`; kernel pointers, caller's buffers) |
+| `XmGpioI2cApi_read(struct xm_i2c_rw *rw)` | 0 / -EIO / -ENOENT / -EINVAL |
 | `XmGpioI2cApi_pollACK(u32 handle, u8 dev_addr, u32 timeout_ms)` | 0 / -ETIMEDOUT / -ENOENT |
 | `XmGpioI2cApi_init(void)`, `XmGpioI2cApi_destroy(void)` | compatibility: init no-op, destroy releases all buses |
 
