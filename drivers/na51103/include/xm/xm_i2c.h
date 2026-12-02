@@ -3,7 +3,7 @@
  * Xiongmai register-oriented I2C transfer description, shared by
  * XmComm_I2C_processReadWrite() (open_XmCommon), the GPIO-I2C bus driver
  * (open_XmGpioI2c) and its users (XmE2prom, XmPse, XmLT8612C), and by the
- * user-space ioctls of /dev/xm_gpioi2c and /dev/xm_e2prom.
+ * user-space ioctls of /dev/xm_gpioi2c and /dev/at24c16 (XmE2prom).
  *
  * The layout is ABI: it is what the vendor modules and libXmDvr use on
  * AArch32 (4-byte pointers).
