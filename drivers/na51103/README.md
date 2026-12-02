@@ -52,9 +52,9 @@ export to each other resolve. Notes from building that tree:
 - The SDK's Makefiles write symlinks into the source tree even with `O=`:
   build in a copy.
 
-The modules were built against two configs, `na51103_evb_defconfig_release`
-and the one OpenIPC's NA51103 kernel uses (`FORCE_MAX_ZONEORDER=10`, as
-nvtmem needs for the boards' 2 MiB-aligned memory split), with no warnings.
+The modules build without warnings against the config OpenIPC's NA51103
+kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
+2 MiB-aligned memory split; the SDK's `na51103_evb_defconfig_release` has 11).
 
 ## Testing
 
