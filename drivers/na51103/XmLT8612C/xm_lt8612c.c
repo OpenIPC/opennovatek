@@ -341,16 +341,19 @@ static void lt_check_input(void)
 		memset(&lt.in.t, 0, sizeof(lt.in.t));
 }
 
-static void lt_start_encoder(void)
+static int lt_start_encoder(void)
 {
 	struct lt_step seq[NVP6201_SEQ_MAX];
 	unsigned int n;
+	int ret;
 
-	if (lt_pin("nvp61xx_rstb", g_aNvpReset, 1))
-		return;
+	ret = lt_pin("nvp61xx_rstb", g_aNvpReset, 1);
+	if (ret)
+		return ret;
 	msleep(100);
 	n = nvp6201_init_seq(0, seq);
 	lt_run_dev(nvp_I2CADR & 0xff, seq, n);
+	return 0;
 }
 
 /* --- /dev/xmlt8612c ------------------------------------------------------------- */
@@ -358,14 +361,16 @@ static void lt_start_encoder(void)
 static long xm_lt8612c_ioctl(struct file *file, unsigned int cmd,
 			     unsigned long arg)
 {
+	int ret;
+
 	if (cmd != XM_LT8612C_INIT)
 		return -ENOTTY;
 
 	mutex_lock(&lt.lock);
 	lt_check_input();
-	lt_start_encoder();
+	ret = lt_start_encoder();
 	mutex_unlock(&lt.lock);
-	return 0;
+	return ret;
 }
 
 static const struct file_operations xm_lt8612c_fops = {
