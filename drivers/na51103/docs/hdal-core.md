@@ -154,3 +154,49 @@ would set WPRI3[15:14] and RPRI3[15:14] to 1.
 So `w pri 55 1` raises the display (LCD_0). That the static priority
 channel numbers follow this table is inferred, not proven. The AXI channel
 numbering of `dy_pri` (0..7) is not known.
+
+## HWCOPY engine: `hwcp@f0330000`, `"nvt,nvt_hwcopy"`
+
+`reg = <0xf0330000 0x100>`, `interrupts = <GIC_SPI 70 IRQ_TYPE_LEVEL_HIGH>`,
+clock `f0330000.hwcp` (mux PLL2 / other, gate in the CG block; the vendor
+re-parents it to `pll2`, 400 MHz on the AHB board). Optional `device-id`
+property: 0 for this chip, 1 for the engine of a PCIe endpoint chip
+(`kdrv_hwcopy_ep0` in `/proc`); the boards have only 0. ddr_arb DMA
+channel 23 (`HWCP`). Worked out from the vendor `kdrv_hwcopy.ko` 2.00.007
+and its user `nvt_dmasys.ko`.
+
+| Offset | Name | Bits |
+|---|---|---|
+| 0x00 | START | write 1: run the programmed operation |
+| 0x04 | CTRL | [1:0] mode: 0 linear set, 1 block set, 2 linear copy, 3 block copy. [6] cleared by the vendor at first open, meaning unknown; other bits kept |
+| 0x08 | INTEN | [0] done interrupt enable |
+| 0x0C | INTSTS | [0] done; write 1 to clear |
+| 0x14 | SRC_LOFF | [16:0] source line offset in bytes, multiple of 4 (block copy) |
+| 0x18 | LINES | [13:0] block height in lines |
+| 0x1C | WIDTH | [13:0] block width in bytes |
+| 0x24 | DST_LOFF | [16:0] destination line offset, multiple of 4 (block set and copy) |
+| 0x28 | LENGTH | [25:0] linear length in bytes (< 64 MiB) |
+| 0x2C | PATTERN | 32-bit fill word (set modes) |
+| 0x40 | SRC_ADDR_L | source physical address [31:0] |
+| 0x44 | SRC_ADDR_H | [3:0] source address [35:32] |
+| 0x48 | DST_ADDR_L | destination physical address [31:0] |
+| 0x4C | DST_ADDR_H | [3:0] destination address [35:32] |
+
+Addresses are physical; the engine does no cache maintenance (the vendor's
+flush hooks are empty, callers sync). The block modes take width and
+lines from the source buffer (block copy) or the destination (block set).
+
+### Sequences
+
+First open: INTSTS = 1, INTEN = 1, CTRL &= ~bit 6, clock on. Last close:
+clock off.
+
+One operation (vendor order): SRC_ADDR_L/H (and SRC_LOFF for block copy),
+DST_ADDR_L/H (and DST_LOFF for the block modes), then by mode: LENGTH and
+PATTERN (linear set), LINES, WIDTH, PATTERN (block set), LENGTH (linear
+copy), LINES and WIDTH (block copy); CTRL = (CTRL & ~3) | mode; START = 1.
+The done interrupt: read INTSTS, write it back with bit 0 set, start the
+next queued operation.
+
+`nvt_dmasys` cuts `nvtmem_dma_memcpy`/`memset` into linear operations of
+at most 32 MiB (0x2000000), one after the other.
