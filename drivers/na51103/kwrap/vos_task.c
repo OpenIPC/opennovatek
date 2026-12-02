@@ -14,13 +14,16 @@
 #include <linux/delay.h>
 #include <linux/kthread.h>
 #include <linux/interrupt.h>
+#include <linux/capability.h>
 #include <linux/module.h>
 #include <linux/pid.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
+#include <linux/sched/signal.h>
 #include <linux/sched/task.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
+#include <linux/user_namespace.h>
 #include <linux/vmalloc.h>
 #include <uapi/linux/sched/types.h>
 #include <kwrap/task.h>
@@ -34,6 +37,7 @@ struct vos_task_cell {
 	bool user;			/* registered from user space */
 	struct task_struct *task;	/* kernel task, referenced */
 	pid_t pid;			/* user task, after REG_N_RUN */
+	pid_t owner;			/* user task: tgid that registered it */
 	unsigned long pthread_id;
 	int prio;
 	char name[VOS_TASK_NAME_SIZE];
@@ -316,6 +320,32 @@ static struct vos_task_cell *utask_cell(int id)
 	return &task_tbl[id];
 }
 
+/* may renice any task; asked before taking vtask_lock */
+static bool utask_priv(void)
+{
+	return ns_capable_noaudit(&init_user_ns, CAP_SYS_NICE);
+}
+
+/*
+ * A registration may be changed only by the process that made it, unless
+ * the caller is utask_priv(). Caller holds vtask_lock.
+ */
+static struct vos_task_cell *utask_cell_owned(int id, bool priv)
+{
+	struct vos_task_cell *c = utask_cell(id);
+
+	if (c && !priv && c->owner != task_tgid_nr(current))
+		return NULL;
+	return c;
+}
+
+/* pthread_t values are per process: match only the caller's registrations */
+static bool utask_mine(int id, unsigned long pthread_id)
+{
+	return utask_cell(id) && task_tbl[id].pthread_id == pthread_id &&
+	       task_tbl[id].owner == task_tgid_nr(current);
+}
+
 /* nice for a user task: VOS 1 -> -20 ... VOS 30 -> 9 */
 static void utask_apply_prio(pid_t pid, int prio)
 {
@@ -333,6 +363,24 @@ static void utask_apply_prio(pid_t pid, int prio)
 	}
 }
 
+/* a thread the caller may bind to a registration: its own, or any if priv */
+static int utask_check_thread(pid_t pid, bool priv)
+{
+	struct task_struct *t;
+	struct pid *p;
+	int ret = 0;
+
+	p = find_get_pid(pid);
+	t = p ? get_pid_task(p, PIDTYPE_PID) : NULL;
+	put_pid(p);
+	if (!t)
+		return -EINVAL;
+	if (!priv && !same_thread_group(t, current))
+		ret = -EPERM;
+	put_task_struct(t);
+	return ret;
+}
+
 int vos_utask_set_uinfo(VOS_TASK_IOARG_UINFO *arg)
 {
 	struct vos_task_cell *c;
@@ -344,6 +392,7 @@ int vos_utask_set_uinfo(VOS_TASK_IOARG_UINFO *arg)
 	if (id) {
 		c = &task_tbl[id];
 		c->prio = arg->vos_prio;
+		c->owner = task_tgid_nr(current);
 		strscpy(c->name, arg->name, sizeof(c->name));
 		c->user_fp = arg->user_fp;
 		c->user_parm = arg->user_parm;
@@ -381,20 +430,21 @@ int vos_utask_get_uinfo(VOS_TASK_IOARG_UINFO *arg)
 int vos_utask_reg_n_run(VOS_TASK_IOARG_REG_N_RUN *arg)
 {
 	struct vos_task_cell *c;
+	bool priv = utask_priv();
 	unsigned long fl;
 	int prio = 0, ret = -EINVAL;
 	pid_t pid = arg->tid;
-	struct pid *p;
 
-	p = find_get_pid(pid);
-	if (!p) {
-		vos_err(rtos_task_debug_level, "no thread %d\n", pid);
-		return -EINVAL;
+	ret = utask_check_thread(pid, priv);
+	if (ret) {
+		vos_err(rtos_task_debug_level, "thread %d: %s\n", pid,
+			ret == -EPERM ? "not the caller's" : "not found");
+		return ret;
 	}
-	put_pid(p);
+	ret = -EINVAL;
 
 	spin_lock_irqsave(&vtask_lock, fl);
-	c = utask_cell(arg->drv_task_id);
+	c = utask_cell_owned(arg->drv_task_id, priv);
 	if (c) {
 		c->pid = pid;
 		c->pthread_id = arg->pthread_id;
@@ -414,11 +464,12 @@ int vos_utask_reg_n_run(VOS_TASK_IOARG_REG_N_RUN *arg)
 int vos_utask_destroy(VOS_TASK_IOARG *arg)
 {
 	struct vos_task_cell *c;
+	bool priv = utask_priv();
 	unsigned long fl;
 	int ret = -EINVAL;
 
 	spin_lock_irqsave(&vtask_lock, fl);
-	c = utask_cell(arg->drv_task_id);
+	c = utask_cell_owned(arg->drv_task_id, priv);
 	if (c) {
 		arg->pthread_id = c->pthread_id;
 		c->used = false;
@@ -437,7 +488,7 @@ int vos_utask_return(VOS_TASK_IOARG *arg)
 		return -EINVAL;
 	spin_lock_irqsave(&vtask_lock, fl);
 	for (id = 1; task_tbl && id < task_max; id++) {
-		if (utask_cell(id) && task_tbl[id].pthread_id == arg->pthread_id) {
+		if (utask_mine(id, arg->pthread_id)) {
 			task_tbl[id].used = false;
 			ret = 0;
 			break;
@@ -450,11 +501,12 @@ int vos_utask_return(VOS_TASK_IOARG *arg)
 int vos_utask_resume(VOS_TASK_IOARG *arg)
 {
 	struct vos_task_cell *c;
+	bool priv = utask_priv();
 	unsigned long fl;
 	int ret = -EINVAL;
 
 	spin_lock_irqsave(&vtask_lock, fl);
-	c = utask_cell(arg->drv_task_id);
+	c = utask_cell_owned(arg->drv_task_id, priv);
 	if (c) {
 		c->pthread_id = arg->pthread_id;
 		ret = 0;
@@ -479,7 +531,7 @@ int vos_utask_convert_hdl(VOS_TASK_IOARG *arg)
 		}
 	} else {
 		for (id = 1; task_tbl && id < task_max; id++) {
-			if (utask_cell(id) && task_tbl[id].pthread_id == arg->pthread_id) {
+			if (utask_mine(id, arg->pthread_id)) {
 				arg->drv_task_id = id;
 				ret = 0;
 				break;
@@ -493,12 +545,13 @@ int vos_utask_convert_hdl(VOS_TASK_IOARG *arg)
 int vos_utask_set_priority(VOS_TASK_IOARG_PRIORITY *arg)
 {
 	struct vos_task_cell *c;
+	bool priv = utask_priv();
 	unsigned long fl;
 	pid_t pid = 0;
 	int ret = -EINVAL;
 
 	spin_lock_irqsave(&vtask_lock, fl);
-	c = utask_cell(arg->drv_task_id);
+	c = utask_cell_owned(arg->drv_task_id, priv);
 	if (c) {
 		c->prio = arg->vos_prio;
 		pid = c->pid;

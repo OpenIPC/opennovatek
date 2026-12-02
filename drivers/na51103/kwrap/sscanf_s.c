@@ -184,6 +184,9 @@ int vsscanf_s(const char *buf, const char *fmt, va_list args)
 			int invert = 0, i, n = 0;
 			char *dst = suppress ? NULL : va_arg(args, char *);
 
+			/* no size argument: only a width bounds what is stored */
+			if (dst && !width)
+				return stored;
 			if (*fmt == '^') {
 				invert = 1;
 				fmt++;

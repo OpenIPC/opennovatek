@@ -69,7 +69,8 @@ All 90 exports of the vendor module, same names and argument conventions:
 - **Perf.** Ticks are microseconds of SoC timer 0 (`nvt_get_time()`); the
   list holds 32 marks.
 - **sscanf_s.** `%s` and `%c` take a buffer and its size, `%[` only the
-  buffer; see `include/kwrap/stdio.h`.
+  buffer and so needs a field width (without one the scan stops); see
+  `include/kwrap/stdio.h`.
 - **debug_kmsg** calls the registered hook as `hook("%s", text)`.
 - **vos_debug_halt** calls `kernel_halt()`.
 
@@ -91,7 +92,7 @@ magic `'V'`.
 | 11 | `VOS_SEM_IOCMD_WAIT` | 0x4030560B | | `semid`, `timeout_tick` (ms, -1), `interruptible` |
 | 12 | `VOS_SEM_IOCMD_SIG` | 0x4030560C | | `semid` |
 | 13 | `VOS_SEM_IOCMD_DESTROY` | 0x4030560D | | `semid` |
-| 20 | `VOS_TASK_IOCMD_REG_N_RUN` | 0x40285614 | `VOS_TASK_IOARG_REG_N_RUN` (40) | binds `drv_task_id` to thread `tid`, sets its nice |
+| 20 | `VOS_TASK_IOCMD_REG_N_RUN` | 0x40285614 | `VOS_TASK_IOARG_REG_N_RUN` (40) | binds `drv_task_id` to thread `tid`, sets its nice; -EPERM for another process's thread |
 | 21 | `VOS_TASK_IOCMD_DESTROY` | 0x40085615 | `VOS_TASK_IOARG` (8) | frees the cell; out: `pthread_id` |
 | 22 | `VOS_TASK_IOCMD_RETURN` | 0x40085616 | | frees the cell of `pthread_id` |
 | 23 | `VOS_TASK_IOCMD_RESUME` | 0x40085617 | | stores `pthread_id` |
@@ -107,6 +108,11 @@ magic `'V'`.
 | 41 | `VOS_CPU_IOCMD_GET_PHY_ADDR` | 0x40085629 | `VOS_CPU_IOARG_VA_PA` (8) | out: `paddr` |
 | 42 | `VOS_CPU_IOCMD_SYNC_CPU` | 0x4010562A | `VOS_CPU_IOARG_SYNC_CPU` (16) | |
 | 50 | `VOS_DEBUG_IOCMD_HALT` | 0x40045632 | `VOS_DEBUG_IOARG` (4) | halts; needs CAP_SYS_BOOT here |
+
+Task cells belong to the process that created them (SET_UINFO): REG_N_RUN,
+DESTROY, RESUME and SET_PRIORITY on another process's cell, or REG_N_RUN on
+another process's thread, need CAP_SYS_NICE; RETURN and CONVERT_HDL look up
+`pthread_id` among the caller's own cells only.
 
 Return values: 0; `-EFAULT`; the VOS error (`E_ID` -35, `E_PAR` -33)
 as a negative errno; `E_TMOUT` (errno 85) when a timed wait expires;

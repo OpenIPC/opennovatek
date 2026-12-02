@@ -61,15 +61,26 @@ static void test_sscanf_bounds(void)
 	CHECK(!strcmp(s, "abc"));
 	CHECK_EQ(sscanf_s("ab", "%3c", s, 2u), -1);
 
-	/* %[ takes the buffer only */
-	CHECK_EQ(sscanf_s("hello123", "%[a-z]%d", set, &a), 2);
+	/* %[ takes the buffer only, and is bounded by its width */
+	CHECK_EQ(sscanf_s("hello123", "%15[a-z]%d", set, &a), 2);
 	CHECK(!strcmp(set, "hello"));
 	CHECK_EQ(a, 123);
-	CHECK_EQ(sscanf_s("a b,c", "%[^,],%s", set, s, (unsigned int)sizeof(s)), 2);
+	CHECK_EQ(sscanf_s("a b,c", "%15[^,],%s", set, s, (unsigned int)sizeof(s)), 2);
 	CHECK(!strcmp(set, "a b"));
 	CHECK(!strcmp(s, "c"));
-	CHECK_EQ(sscanf_s("]x", "%[]x]", set), 1);
+	CHECK_EQ(sscanf_s("]x", "%15[]x]", set), 1);
 	CHECK(!strcmp(set, "]x"));
+	CHECK_EQ(sscanf_s("abcdef", "%3[a-z]", s), 1);
+	CHECK(!strcmp(s, "abc"));
+	/* no width: nothing stored, the scan stops */
+	memset(set, 'z', sizeof(set));
+	a = 7;
+	CHECK_EQ(sscanf_s("1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "%d %[a]", &a, set), 1);
+	CHECK_EQ(a, 1);
+	CHECK_EQ(set[0], 'z');
+	/* suppressed: no buffer, no width needed */
+	CHECK_EQ(sscanf_s("abc 5", "%*[a-z] %d", &a), 1);
+	CHECK_EQ(a, 5);
 
 	/* matching and input end */
 	CHECK_EQ(sscanf_s("", "%d", &a), -1);

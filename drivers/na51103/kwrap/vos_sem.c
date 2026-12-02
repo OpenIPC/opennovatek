@@ -163,12 +163,14 @@ void vos_sem_sig(ID semid)
 
 	if (!c)
 		goto bad_id;
+	/* up() under sem_lock: the slot cannot be freed and re-created meanwhile */
 	spin_lock_irqsave(&sem_lock, fl);
 	ok = c->used || c->sleepers;
+	if (ok)
+		up(&c->sem);
 	spin_unlock_irqrestore(&sem_lock, fl);
 	if (!ok)
 		goto bad_id;
-	up(&c->sem);
 	return;
 
 bad_id:
