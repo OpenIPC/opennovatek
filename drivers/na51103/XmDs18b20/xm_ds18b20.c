@@ -27,7 +27,7 @@
 #include <linux/mutex.h>
 #include <linux/uaccess.h>
 
-#include <xm/gpio_group.h>
+#include <xm/xm_pins.h>
 #include <xm/xm_ds18b20.h>
 
 #include "ds18b20_calc.h"
@@ -239,7 +239,7 @@ static int __init xm_ds18b20_init(void)
 		pr_err("g_aDQ needs group,num\n");
 		return -EINVAL;
 	}
-	ow.gpio = xm_gpio_group_pin(g_aDQ[0], g_aDQ[1]);
+	ow.gpio = xm_gpio_to_linux(g_aDQ[0], g_aDQ[1]);
 	if (ow.gpio < 0) {
 		pr_err("g_aDQ=%d,%d is not a GPIO\n", g_aDQ[0], g_aDQ[1]);
 		return -EINVAL;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Host tests for XmDs18b20's scratchpad handling (XmDs18b20/ds18b20_calc.c). */
 #include "host.h"
-#include <xm/gpio_group.h>
+#include <xm/xm_pins.h>
 #include "../XmDs18b20/ds18b20_calc.c"
 
 /* Fill in the CRC byte of a scratchpad. */
@@ -85,9 +85,9 @@ static void test_timing(void)
 
 static void test_default_pin(void)
 {
-	CHECK_EQ(xm_gpio_group_pin(3, 13), 0x6d);	/* vendor's fixed GPIO */
-	CHECK_EQ(xm_gpio_group_pin(3, 16), -1);
-	CHECK_EQ(xm_gpio_group_pin(6, 0), -1);
+	CHECK_EQ(xm_gpio_to_linux(3, 13), 0x6d);	/* vendor's fixed GPIO */
+	CHECK_EQ(xm_gpio_to_linux(3, 16), -1);
+	CHECK_EQ(xm_gpio_to_linux(6, 0), -1);
 }
 
 int main(void)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Host tests for XmEs8310's start-up sequence (XmEs8310/es8310_seq.c). */
 #include "host.h"
-#include <xm/gpio_group.h>
+#include <xm/xm_pins.h>
 #include "../XmEs8310/es8310_seq.c"
 
 struct op {
@@ -113,12 +113,12 @@ static void test_variants(void)
 
 static void test_pins(void)
 {
-	CHECK_EQ(xm_gpio_group_pin(2, 8), 72);		/* default SCL, P_GPIO8 */
-	CHECK_EQ(xm_gpio_group_pin(2, 9), 73);		/* default SDA, P_GPIO9 */
-	CHECK_EQ(xm_gpio_group_pin(0, 7), 7);
-	CHECK_EQ(xm_gpio_group_pin(0, 8), -1);
-	CHECK_EQ(xm_gpio_group_pin(5, 35), 0xa0 + 35);
-	CHECK_EQ(xm_gpio_group_pin(-1, 0), -1);
+	CHECK_EQ(xm_gpio_to_linux(2, 8), 72);		/* default SCL, P_GPIO8 */
+	CHECK_EQ(xm_gpio_to_linux(2, 9), 73);		/* default SDA, P_GPIO9 */
+	CHECK_EQ(xm_gpio_to_linux(0, 7), 7);
+	CHECK_EQ(xm_gpio_to_linux(0, 8), -1);
+	CHECK_EQ(xm_gpio_to_linux(5, 35), 0xa0 + 35);
+	CHECK_EQ(xm_gpio_to_linux(-1, 0), -1);
 }
 
 int main(void)

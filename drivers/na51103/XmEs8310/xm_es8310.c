@@ -27,7 +27,7 @@
 #include <linux/mutex.h>
 #include <linux/uaccess.h>
 
-#include <xm/gpio_group.h>
+#include <xm/xm_pins.h>
 #include <xm/xm_es8310.h>
 
 #include "es8310_seq.h"
@@ -218,7 +218,7 @@ static int __init es_pin(const char *name, const int *pin, int n)
 		pr_err("%s needs group,num\n", name);
 		return -EINVAL;
 	}
-	gpio = xm_gpio_group_pin(pin[0], pin[1]);
+	gpio = xm_gpio_to_linux(pin[0], pin[1]);
 	if (gpio < 0)
 		pr_err("%s=%d,%d is not a GPIO\n", name, pin[0], pin[1]);
 	return gpio < 0 ? -EINVAL : gpio;
