@@ -54,4 +54,7 @@ int log_flow_describe(u32 flag, char *buf, int size);
 /* the boot-time "H/M/S" triple of a wall clock second count */
 void log_hms(long long sec, unsigned long *h, unsigned long *m, unsigned long *s);
 
+/* pa within the bank [start, start + size), without overflowing at the top */
+int log_pa_in_bank(unsigned long start, unsigned long size, unsigned int pa);
+
 #endif /* LOG_LOGIC_H */

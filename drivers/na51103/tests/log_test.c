@@ -119,6 +119,16 @@ static void test_hms(void)
 	CHECK_EQ(h + m + s, 0);
 }
 
+static void test_pa_in_bank(void)
+{
+	CHECK(log_pa_in_bank(0x10000000, 0x100000, 0x10000000));
+	CHECK(log_pa_in_bank(0x10000000, 0x100000, 0x100fffff));	/* last byte */
+	CHECK(!log_pa_in_bank(0x10000000, 0x100000, 0x10100000));
+	CHECK(!log_pa_in_bank(0x10000000, 0x100000, 0x0fffffff));
+	CHECK(log_pa_in_bank(0xf0000000, 0x10000000, 0xffffffff));	/* top of 4 GiB */
+	CHECK(!log_pa_in_bank(0x10000000, 0, 0x10000000));
+}
+
 static void test_vg_info(void)
 {
 	VOS_LIST_HEAD(head);
@@ -173,6 +183,7 @@ int main(void)
 	test_shm_ring();
 	test_flow();
 	test_hms();
+	test_pa_in_bank();
 	test_vg_info();
 	TEST_DONE();
 }

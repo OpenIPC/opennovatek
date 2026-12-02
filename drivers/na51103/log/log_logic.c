@@ -190,3 +190,8 @@ void log_hms(long long sec, unsigned long *h, unsigned long *m, unsigned long *s
 	*m = (t / 60) % 60;
 	*s = t % 60;
 }
+
+int log_pa_in_bank(unsigned long start, unsigned long size, unsigned int pa)
+{
+	return pa >= start && pa - start < size;
+}

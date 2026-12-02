@@ -61,7 +61,9 @@ struct log_global {
 	struct timespec64 boot;
 
 	/* notifiers */
-	struct mutex cb_lock;
+	struct mutex cb_lock;		/* the notifier tables */
+	struct mutex cb_run_lock;	/* held while notifiers run */
+	struct task_struct *cb_runner;	/* the thread running them */
 	log_cb_t panic_cb[LOG_NOTIFIER_MAX];
 	log_cb_t printout_cb[LOG_NOTIFIER_MAX];
 	log_cb_t master_print_cb, hdal_proc_cb, hdal_flow_cb, gmlib_flow_cb;

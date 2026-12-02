@@ -19,6 +19,7 @@
 #include <comm/util/vg_memcpy.h>
 #include <comm/util/vg_semaphore.h>
 #include <comm/util/vg_timer.h>
+#include "log_logic.h"
 
 #define VG_TIMER_MAGIC		0x17117717
 #define VG_TIMER_MAX_DELAY_MS	10000
@@ -469,7 +470,7 @@ int pa2ddrid(unsigned int pa)
 	for (i = 0; i < info.nr_banks && i < MAX_DDR_NR; i++) {
 		const struct membank_s *b = &info.bank[i];
 
-		if (b->chip == 0 && pa >= b->start && pa < b->start + b->size - 1)
+		if (b->chip == 0 && log_pa_in_bank(b->start, b->size, pa))
 			return b->ddrid;
 	}
 	pr_err("[pa2ddrid] can not get ddrid from physical address !!!\n");

@@ -44,6 +44,7 @@ struct log_global lg = {
 	.rt_threshold = 20,
 	.dump_dir = "/mnt/nfs",
 	.cb_lock = __MUTEX_INITIALIZER(lg.cb_lock),
+	.cb_run_lock = __MUTEX_INITIALIZER(lg.cb_run_lock),
 	.write_wq = __WAIT_QUEUE_HEAD_INITIALIZER(lg.write_wq),
 	.notify_wq = __WAIT_QUEUE_HEAD_INITIALIZER(lg.notify_wq),
 	.done_wq = __WAIT_QUEUE_HEAD_INITIALIZER(lg.done_wq),
@@ -179,6 +180,14 @@ static int log_cb_del(log_cb_t *tab, log_cb_t func)
 		}
 	}
 	mutex_unlock(&lg.cb_lock);
+	/*
+	 * Wait out a notifier pass that may still call func, unless func
+	 * itself (or another notifier) is unregistering from inside that pass.
+	 */
+	if (READ_ONCE(lg.cb_runner) != current) {
+		mutex_lock(&lg.cb_run_lock);
+		mutex_unlock(&lg.cb_run_lock);
+	}
 	return 1;
 }
 
@@ -542,19 +551,29 @@ static int log_write_thread(void *arg)
 
 /* notifier thread */
 
+/*
+ * Notifiers run without cb_lock, so that they may (un)register notifiers;
+ * cb_run_lock lets an unregister from another thread wait for the pass.
+ */
 static void log_run_cbs(log_cb_t *tab, const char *what)
 {
+	log_cb_t func;
 	int i;
 
-	mutex_lock(&lg.cb_lock);
+	mutex_lock(&lg.cb_run_lock);
+	WRITE_ONCE(lg.cb_runner, current);
 	for (i = 0; i < LOG_NOTIFIER_MAX; i++) {
-		if (!tab[i])
+		mutex_lock(&lg.cb_lock);
+		func = tab[i];
+		mutex_unlock(&lg.cb_lock);
+		if (!func)
 			continue;
-		pr_info("[LOG] %s calling (%pS)", what, tab[i]);
+		pr_info("[LOG] %s calling (%pS)", what, func);
 		pr_cont("  at 0x%x\n", (u32)get_nvt_jiffies());
-		tab[i](0);
+		func(0);
 	}
-	mutex_unlock(&lg.cb_lock);
+	WRITE_ONCE(lg.cb_runner, NULL);
+	mutex_unlock(&lg.cb_run_lock);
 }
 
 static void log_run_crash_notify(void)
