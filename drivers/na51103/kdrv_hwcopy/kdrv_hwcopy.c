@@ -219,8 +219,9 @@ INT32 kdrv_hwcopy_close(UINT32 id)
 EXPORT_SYMBOL(kdrv_hwcopy_close);
 
 /*
- * Drop a sync request that timed out. False if it is no longer queued:
- * the IRQ thread has taken it and is about to complete it.
+ * Drop a sync request that timed out. False if it is no longer queued, or
+ * is the head and its done interrupt is already pending: either way the IRQ
+ * thread is about to complete it.
  */
 static bool hwcp_abandon(struct hwcp_engine *e, struct completion *done)
 {
@@ -235,6 +236,9 @@ static bool hwcp_abandon(struct hwcp_engine *e, struct completion *done)
 		if (s->done != done)
 			continue;
 		if (i == 0) {
+			/* finished, the thread has not run yet: let it complete this one */
+			if (e->done_pending)
+				break;
 			/* stuck in the engine: give up on it and go on */
 			hwcp_wr(e, HWCP_INTSTS, HWCP_INT_DONE);
 			hwcp_pop_head(e);
