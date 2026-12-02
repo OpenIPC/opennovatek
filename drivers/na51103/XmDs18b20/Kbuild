@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmDs18b20.o
+open_XmDs18b20-y := xm_ds18b20.o ds18b20_calc.o
+ccflags-y += -Werror -I$(src)/../include
