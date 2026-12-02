@@ -412,6 +412,7 @@ static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 	void __user *uarg = (void __user *)arg;
 	struct xm_gpio_request req;
 	struct xm_gpio_value val;
+	bool created;
 	u32 handle;
 	int ret;
 
@@ -419,10 +420,16 @@ static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 	case XM_GPIO_REQUEST:
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
-		ret = XmGpioApi_request(&req, 0);
+		ret = xm_gpio_do_request(&req, 0, &created);
 		if (ret)
 			return ret;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &req, sizeof(req))) {
+			/* the caller never saw the handle: do not strand the pin */
+			if (created)
+				XmGpioApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
 
 	case XM_GPIO_CANCEL_REQUEST:
 		if (copy_from_user(&handle, uarg, sizeof(handle)))
