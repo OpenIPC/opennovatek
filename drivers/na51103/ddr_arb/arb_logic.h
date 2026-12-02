@@ -127,7 +127,8 @@ static inline int arb_parse(char *line, struct arb_cmd *c)
 		while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r')
 			p++;
 	}
-	if (n < 4 || strcmp(tok[0], "w"))
+	/* every command is "w <kind>" and two or three numbers */
+	if (n < 4 || n > 2 + (int)(sizeof(num) / sizeof(num[0])) || strcmp(tok[0], "w"))
 		return -1;
 	for (i = 2; i < n; i++)
 		if (arb_parse_uint(tok[i], &num[i - 2]))

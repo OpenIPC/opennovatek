@@ -48,6 +48,10 @@ static void test_parse(void)
 	CHECK_EQ(parse("w pri x 1", &c), -1);
 	CHECK_EQ(parse("w pri -1 1", &c), -1);
 	CHECK_EQ(parse("", &c), -1);
+	/* six or more words: rejected before any number is stored */
+	CHECK_EQ(parse("w pri 1 2 0 x", &c), -1);
+	CHECK_EQ(parse("w pri 1 2 0 3", &c), -1);
+	CHECK_EQ(parse("w grant 0 3 9 1 2 3", &c), -1);
 }
 
 static void test_fields(void)
