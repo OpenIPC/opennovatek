@@ -569,21 +569,24 @@ void usr_build_au_render(struct video_user_work_t *w, unsigned int fd, const usr
 int usr_build_au_grab(struct video_user_work_t *w, unsigned int fd, const usr_buffer_info_t *out,
 		      const usr_au_grab_param_t *p)
 {
-	unsigned int per_ch = p->frame_samples * (p->bit_width >> 3);
+	unsigned long long per_ch = (unsigned long long)p->frame_samples * (p->bit_width >> 3);
 	unsigned int ch, offset = 0;
 	struct usr_props b;
 
+	if (out->size < 0 || per_ch > (unsigned int)out->size)
+		return -1;
 	usr_props_init(&b, w);
 	for (ch = 0; ch < USR_AU_GRAB_MAX_CH_COUNT; ch++) {
 		if (!(p->channel_bmp & (1u << ch)))
 			continue;
+		/* offset <= out->size: no wrap below */
+		if (per_ch > (unsigned int)out->size - offset)
+			return -1;
 		usr_props_add_ch(&b, "au_enc_type", ch, ch << 16 | 1);
 		usr_props_add_ch(&b, "bitrate", ch, AU_GRAB_BITRATE);
 		usr_props_add_ch(&b, "au_buf_offset", ch, offset);
-		usr_props_add_ch(&b, "au_buf_length", ch, per_ch);
+		usr_props_add_ch(&b, "au_buf_length", ch, (unsigned int)per_ch);
 		offset += per_ch;
-		if (offset > (unsigned int)out->size)
-			return -1;
 	}
 	usr_props_add(&b, "au_sample_rate", p->sample_rate);
 	usr_props_add(&b, "au_sample_bits", p->bit_width);

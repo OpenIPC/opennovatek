@@ -353,6 +353,30 @@ static void test_audio(void)
 	g.channel_bmp = 0x3f;
 	CHECK_EQ(usr_build_au_grab(&work, 0x81000000, &buf, &g), 0);
 
+	/* 2 x 0x80000000 bytes wraps a 32-bit sum to 0 */
+	reset();
+	g.channel_bmp = 0x03;
+	g.bit_width = 32;
+	g.frame_samples = 0x20000000;
+	CHECK_EQ(usr_build_au_grab(&work, 0x81000000, &buf, &g), -1);
+	/* a product that does not fit 32 bits */
+	reset();
+	g.frame_samples = 0x40000001;
+	CHECK_EQ(usr_build_au_grab(&work, 0x81000000, &buf, &g), -1);
+	/* a negative buffer size is no size */
+	reset();
+	g.bit_width = 16;
+	g.frame_samples = 320;
+	buf.size = -1;
+	CHECK_EQ(usr_build_au_grab(&work, 0x81000000, &buf, &g), -1);
+	/* exactly full */
+	reset();
+	g.channel_bmp = 0x0b;
+	buf.size = 3 * 640;
+	CHECK_EQ(usr_build_au_grab(&work, 0x81000000, &buf, &g), 0);
+	buf.size = 0x100000;
+	g.channel_bmp = 0x3f;
+
 	reset();
 	usr_build_au_render(&work, 0x80000000, &buf, &r);
 	CHECK_EQ(work.type, 0x80);
