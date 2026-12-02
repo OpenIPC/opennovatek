@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_kwrap.o
+open_kwrap-y := kwrap_main.o vos_flag.o vos_sem.o vos_spin.o vos_task.o \
+	vos_cpu.o vos_file.o vos_dev.o vos_debug.o vos_perf.o perf_list.o \
+	vos_ioctl.o vos_proc.o sscanf_s.o
+ccflags-y += -I$(src)/../include -Werror
