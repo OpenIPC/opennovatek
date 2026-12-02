@@ -25,7 +25,11 @@ APIs. No decompiled vendor code is copied. Structure layouts and ioctl
 numbers come from the vendor's user space and from the GPL headers of the
 Novatek HDAL SDK, since they are the ABI that has to be kept.
 
-Register maps are in [docs/](docs/), one file per area.
+Register maps and chip sequences are in [docs/](docs/): [pinmux and GPIO](docs/pinmux-gpio.md)
+(TOP pin-select registers, pad table, XM GPIO naming), [board peripherals](docs/board-peripherals.md)
+(BM8563/RSM4337 RTC, ES8310, DS18B20, AT24C08 and XM's licence block,
+LT8619C + NVP6201, IP808AR/TME7628R PSE), [HDAL core](docs/hdal-core.md) (timer
+block, DDR arbiter priorities, hwcopy engine).
 
 ## Building
 
@@ -33,9 +37,48 @@ Register maps are in [docs/](docs/), one file per area.
     make test     # host unit tests
     make tools    # static exercisers for the character devices
 
-`KERNELDIR` is a built 5.10 tree for NA51103 AArch32
-(`na51103_evb_defconfig_release`). Every module is built in one pass (see
-`Kbuild`), so the symbols they export to each other resolve.
+`KERNELDIR` is a built 5.10 tree for NA51103 AArch32: the NS02501 SDK's
+`BSP/linux-kernel` (5.10.168) until OpenIPC/linux has a `novatek-na51103`
+branch. Every module is built in one pass (see `Kbuild`), so the symbols they
+export to each other resolve. Notes from building that tree:
+
+- GCC 13 (OpenIPC's `arm-openipc-linux-musleabihf` toolchain) builds it;
+  GCC 15 does not (5.10's enums grow past `long`).
+- The SDK's `nvtversion.h` rule uses `echo -e`, which `/bin/sh` (dash)
+  writes literally; generate it with `printf`. Its AHCI driver trips a
+  `BUILD_BUG_ON` with GCC 13 and was left out of the test builds.
+- With GCC plugin support detected, `GCC_PLUGINS` has to be turned off or
+  the plugin build fails.
+- The SDK's Makefiles write symlinks into the source tree even with `O=`:
+  build in a copy.
+
+The modules were built against two configs, `na51103_evb_defconfig_release`
+and the one OpenIPC's NA51103 kernel uses (`FORCE_MAX_ZONEORDER=10`, as
+nvtmem needs for the boards' 2 MiB-aligned memory split), with no warnings.
+
+## Testing
+
+- `make test`: host unit tests of the hardware-independent parts (string
+  and pin parsing, GPIO-I2C bit sequences, BM8563/RSM4337 date encoding,
+  DS18B20 CRC and conversion, ES8310/LT8619C sequences, AT24 paging, PSE
+  `/proc/pseinfo` format against `libXmDvr`'s own `sscanf` format,
+  `sscanf_s`, flag waits, perf lists, `dram_info` commands, the printm
+  ring, hwcopy register programming against a fake register file, usr_proc's
+  em job layout).
+- `tests/qemu-smoke.sh` on the target: in qemu-bench's `nt98331` machine
+  (`-M nt98331,aarch32=on -m 1G -kernel zImage -dtb <board tree> -initrd
+  <cpio of the stock AHB80N04R-MH-V3 rootfs plus the modules>`), all 18
+  modules load in the vendor scripts' order and unload without a warning;
+  `/dev/nvt_vos` (semaphores, flags, perf), `/dev/log_vg`, `/proc/videograph`,
+  `/proc/hdal`, `/proc/nvt_drv_sys/dram_info` (`w dy_pri 5 1 0` from
+  `Load_NT98331`) and `/dev/dma_util` (memset and memcpy through the hwcopy
+  model) work, and the stock firmware's own `XmGpio` and `XmDemux` tools
+  run against `open_XmGpio` and `open_XmDemux`.
+- Not testable in QEMU yet: the chips on the GPIO-I2C buses (EEPROM, PSE,
+  LT8619C, ES8310) and any GPIO output read-back. qemu-bench's GPIO model
+  uses NA51089's register spacing (DIR at 0x20, SET 0x40, CLR 0x60), while
+  NA51103 has 12 banks (DIR 0x30, SET 0x60, CLR 0x90), so a pin driven high
+  reads back low there, through sysfs as through these drivers.
 
 ## Conventions
 
@@ -55,5 +98,33 @@ Register maps are in [docs/](docs/), one file per area.
 
 ## Modules
 
-| Vendor module | Open module | Status |
-|---|---|---|
+Each directory's README has the device nodes, ioctls (numbers and
+structures), `/proc` files, parameters, exports and the deliberate differences
+from the vendor module.
+
+| Vendor module | Open module | What | Boards |
+|---|---|---|---|
+| `XmCommon.ko` | [`open_XmCommon.ko`](XmCommon/) | string, time and I2C-ioctl helpers for the XM drivers | both |
+| `XmDemux.ko` | [`open_XmDemux.ko`](XmDemux/) | `/dev/xm_demux`: pin function, pull and drive requests | both |
+| `XmGpio.ko` | [`open_XmGpio.ko`](XmGpio/) | `/dev/xm_gpio`: handle-based GPIO with owners | both |
+| `XmGpioI2c.ko` | [`open_XmGpioI2c.ko`](XmGpioI2c/) | `/dev/xm_gpioi2c`: bit-banged I2C on XM GPIOs | both |
+| `XmE2prom.ko` | [`open_XmE2prom.ko`](XmE2prom/) | `/dev/at24c16`: AT24C08 on GPIO-I2C (`libXMcrypto`'s licence block) | both |
+| `XmRtc.ko` | [`open_XmRtc.ko`](XmRtc/) | BM8563 / RSM4337 RTC on a hardware I2C bus | (not loaded by stock scripts) |
+| `XmDs18b20.ko` | [`open_XmDs18b20.ko`](XmDs18b20/) | `/dev/XmDs18b20`: 1-Wire temperature sensor | (not loaded by stock scripts) |
+| `XmPse.ko` | [`open_XmPse.ko`](XmPse/) | `/dev/xm_pse`, `/proc/pseinfo`: IP808AR / TME7628R PoE PSE | AHB |
+| `XmEs8310.ko` | [`open_XmEs8310.ko`](XmEs8310/) | `/dev/xm_es8310`: ES8310 codec start-up | NBD |
+| `XmLT8612C.ko` | [`open_XmLT8612C.ko`](XmLT8612C/) | `/dev/xmlt8612c`: LT8619C HDMI receiver + NVP6201 | both |
+| `mtprealloc.ko` | [`open_mtprealloc.ko`](mtprealloc/) | `RTMPQMemAddr`: buffers for the MT7601U Wi-Fi driver | both |
+| `vos/kwrap/kwrap.ko` | [`open_kwrap.ko`](kwrap/) | VOS kernel wrapper (90 exports), `/dev/nvt_vos` | both |
+| `hdal/comm/drv_sys/nvt_drv_sys.ko` | [`open_nvt_drv_sys.ko`](nvt_drv_sys/) | hardware timers, hwclock, nvt jiffies | both |
+| `hdal/comm/ddr_arb/ddr_arb.ko` | [`open_ddr_arb.ko`](ddr_arb/) | `/proc/nvt_drv_sys/dram_info`: DDR arbiter priorities | both |
+| `hdal/comm/hwcopy/kdrv_hwcopy.ko` | [`open_kdrv_hwcopy.ko`](kdrv_hwcopy/) | hwcopy DMA engine | both |
+| `hdal/comm/nvt_dmasys/nvt_dmasys.ko` | [`open_nvt_dmasys.ko`](nvt_dmasys/) | `nvtmem_dma_memcpy/memset`, `/dev/dma_util` | both |
+| `hdal/comm/util/log.ko` | [`open_log.ko`](log/) | `printm`/`damnit`, `/dev/log_vg`, `/proc/videograph`, `/proc/hdal` | both |
+| `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
+
+`open_usr_proc` calls `em.ko` and `ms.ko`, which are not replaced yet: it
+looks them up when it needs them, so it loads without them and its triggers
+fail until em is there.
+
+`XmVideo.ko` (AHB) is not covered yet.
