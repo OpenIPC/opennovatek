@@ -1,0 +1,80 @@
+# open_XmGpioI2c (replaces XmGpioI2c.ko)
+
+A bit-banged I2C master on two GPIOs requested through open_XmGpio. Kernel
+users: XmE2prom (board EEPROM), XmPse (PoE controller), XmLT8612C (HDMI
+receiver); user space can use `/dev/xm_gpioi2c`.
+
+- Device: `/dev/xm_gpioi2c` (misc, dynamic minor).
+- Module parameters: none. `/proc`: none.
+- Depends on: open_XmGpio, open_XmCommon.
+
+## Bus behaviour
+
+- Open drain emulation: a line is released by switching the pin to input
+  (external pull-up), driven low as output 0. No clock stretching, no
+  arbitration.
+- Timing (busy-waits, from the vendor): standard `speed == 0` 5 us before /
+  4 us after each SCL rising edge (~100 kHz); any other speed 2 us / 1 us.
+  Each byte (8 bits + ACK slot) runs with local interrupts off.
+- Message sequences (`struct xm_i2c_msg`, `include/xm/xm_i2c.h`):
+  - write: START, addr, [reg >> 8 if `reg_addr_bytes == 2`], reg & 0xff,
+    data..., STOP
+  - read: START, addr, [reg >> 8], reg & 0xff, repeated START, addr | 1,
+    data (ACK, last NACK), STOP
+  - then `delay_us` if 1..19999 (write) / 1..9999 (read).
+- NACKs are logged (rate-limited), not returned, as in the vendor module.
+- `XmGpioI2cApi_pollACK()`: START + addr until ACK or the timeout
+  (whole milliseconds, `now > start + timeout`), then STOP.
+
+## ioctls (magic 'I')
+
+| Number | Name | Argument | Semantics |
+|---|---|---|---|
+| 0xc0484901 | `XM_GPIOI2C_REQUEST` | `struct xm_gpioi2c_request` (in/out) | `XmGpioI2cApi_request(req, 0)`, struct written back with handles |
+| 0x40044902 | `XM_GPIOI2C_CANCEL_REQUEST` | `u32 handle` | release bus and pins; -ENOENT |
+| 0xc00c4903 | `XM_GPIOI2C_READ` | `struct xm_i2c_rw` (user pointers) | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_read, 1)` |
+| 0x400c4904 | `XM_GPIOI2C_WRITE` | `struct xm_i2c_rw` | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_write, 0)` |
+
+Other numbers: -ENOTTY.
+
+    struct xm_gpioi2c_request {      /* 0x48 */
+        u32 handle;                   0x00  out
+        u32 speed;                    0x04  0 standard, else fast
+        struct xm_gpio_request scl;   0x08  group/num/owner/demux_ctrl in, handle out
+        struct xm_gpio_request sda;   0x28
+    };
+    struct xm_i2c_rw  { u32 handle; u32 count; struct xm_i2c_msg *msgs; };   /* 0x0c */
+    struct xm_i2c_msg { see include/xm/xm_i2c.h };                           /* 0x18 */
+
+XmPse, for example, requests with owners `Ip808ar_GI2C_SCL/SDA`, demux mask
+0x1a000, `fixed = 1`, and sends `{addr_bytes 1, dev_addr, reg_addr_bytes 1,
+reg, len 1, data}` messages.
+
+## Exported API (`include/xm/xm_gpioi2c.h`)
+
+| Symbol | Returns |
+|---|---|
+| `XmGpioI2cApi_request(struct xm_gpioi2c_request *req, int fixed)` | 0 (existing bus with the same pins: its handle) / XmGpioApi_request() error / -ENOMEM |
+| `XmGpioI2cApi_cancelRequest(u32 handle)` | 0 / -ENOENT / first GPIO cancel error |
+| `XmGpioI2cApi_write(struct xm_i2c_rw *rw)` | 0 / -ENOENT / -EINVAL (kernel pointers, caller's buffers) |
+| `XmGpioI2cApi_read(struct xm_i2c_rw *rw)` | 0 / -ENOENT / -EINVAL |
+| `XmGpioI2cApi_pollACK(u32 handle, u8 dev_addr, u32 timeout_ms)` | 0 / -ETIMEDOUT / -ENOENT |
+| `XmGpioI2cApi_init(void)`, `XmGpioI2cApi_destroy(void)` | compatibility: init no-op, destroy releases all buses |
+
+All of them sleep (mutexes); transfers on one bus are serialised, cancel
+waits for a running transfer.
+
+## Differences from the vendor module
+
+- Handles are IDR integers (vendor: kernel addresses).
+- Errors are negative errno (vendor: -1).
+- `len == 0` messages send address + register and STOP (the vendor's loop
+  ran off the buffer).
+- If the SDA request fails the SCL request is released again (vendor
+  leaked it).
+- pollACK reports -ETIMEDOUT.
+
+Tests: `tests/xm_gpioi2c_test.c` runs the sequencing against a simulated
+open-drain bus with an EEPROM-like slave (8- and 16-bit register
+addresses, standard and fast timing, NACK, delays, ACK polling).
+Exerciser: `tools/xm_gpioi2c_test.c`.
