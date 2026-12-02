@@ -49,6 +49,7 @@ struct tmr_chan {
 	enum tmr_state state;
 	bool auto_close;
 	TIMER_CB cb;
+	u32 gen;			/* bumped by every open */
 };
 
 static struct {
@@ -104,6 +105,16 @@ static ER check_open(TIMER_ID id)
 	return E_OK;
 }
 
+/*
+ * check_open() again under tm.lock: the timer may have been closed (and
+ * handed to somebody else) since the unlocked check.
+ */
+static bool still_open(TIMER_ID id)
+{
+	lockdep_assert_held(&tm.lock);
+	return tm.used & BIT(id);
+}
+
 /* the enable bit follows a write after a few timer clocks */
 static void wait_en(TIMER_ID id, bool on)
 {
@@ -133,6 +144,7 @@ static ER do_open(PTIMER_ID p_id, TIMER_CB cb, bool auto_close)
 		tm.ch[id].state = TS_PAUSED;
 		tm.ch[id].cb = cb;
 		tm.ch[id].auto_close = auto_close;
+		tm.ch[id].gen++;
 		tm.expired &= ~BIT(id);
 		tm.thread_pending &= ~BIT(id);
 	}
@@ -157,14 +169,9 @@ ER timer_open_auto_close(PTIMER_ID p_id, TIMER_CB callback)
 }
 EXPORT_SYMBOL(timer_open_auto_close);
 
-ER timer_close(TIMER_ID id)
+/* tm.lock held, timer open */
+static void close_locked(TIMER_ID id)
 {
-	unsigned long fl;
-	ER ret = check_open(id);
-
-	if (ret)
-		return ret;
-	spin_lock_irqsave(&tm.lock, fl);
 	tm_wr(tm_rd(TMR_CTRL(id)) & ~TMR_CTRL_EN, TMR_CTRL(id));
 	tm_wr(tm_rd(TMR_INTEN) & ~BIT(id), TMR_INTEN);
 	tm.ch[id].state = TS_CLOSED;
@@ -173,19 +180,30 @@ ER timer_close(TIMER_ID id)
 	tm.used &= ~BIT(id);
 	tm.expired &= ~BIT(id);
 	tm.thread_pending &= ~BIT(id);
+}
+
+ER timer_close(TIMER_ID id)
+{
+	unsigned long fl;
+	ER ret = check_open(id);
+
+	if (ret)
+		return ret;
+	spin_lock_irqsave(&tm.lock, fl);
+	if (still_open(id))
+		close_locked(id);
+	else
+		ret = E_SYS;
 	spin_unlock_irqrestore(&tm.lock, fl);
-	return E_OK;
+	return ret;
 }
 EXPORT_SYMBOL(timer_close);
 
+/* tm.lock held */
 static void clear_expiry(TIMER_ID id)
 {
-	unsigned long fl;
-
-	spin_lock_irqsave(&tm.lock, fl);
 	tm.expired &= ~BIT(id);
 	tm_wr(BIT(id), TMR_STS);
-	spin_unlock_irqrestore(&tm.lock, fl);
 }
 
 ER timer_cfg(TIMER_ID id, UINT32 interval, TIMER_MODE mode, TIMER_STATE state)
@@ -199,6 +217,11 @@ ER timer_cfg(TIMER_ID id, UINT32 interval, TIMER_MODE mode, TIMER_STATE state)
 	if (!interval)
 		return E_PAR;
 
+	spin_lock_irqsave(&tm.lock, fl);
+	if (!still_open(id)) {
+		spin_unlock_irqrestore(&tm.lock, fl);
+		return E_SYS;
+	}
 	ctrl = tm_rd(TMR_CTRL(id));
 	if (ctrl & TMR_CTRL_EN) {
 		ctrl &= ~TMR_CTRL_EN;
@@ -207,7 +230,6 @@ ER timer_cfg(TIMER_ID id, UINT32 interval, TIMER_MODE mode, TIMER_STATE state)
 	}
 	clear_expiry(id);
 
-	spin_lock_irqsave(&tm.lock, fl);
 	v = tm_rd(TMR_INTEN);
 	if (mode & TIMER_MODE_ENABLE_INT)
 		v |= BIT(id);
@@ -246,22 +268,22 @@ ER timer_pause_play(TIMER_ID id, TIMER_STATE state)
 
 	if (ret)
 		return ret;
-	if (state == TIMER_STATE_PLAY) {
+	spin_lock_irqsave(&tm.lock, fl);
+	if (!still_open(id)) {
+		ret = E_SYS;
+	} else if (state == TIMER_STATE_PLAY) {
 		if (tm.ch[id].state == TS_PAUSED)
 			wait_en(id, false);
 		clear_expiry(id);
-		spin_lock_irqsave(&tm.lock, fl);
 		tm_wr(tm_rd(TMR_CTRL(id)) | TMR_CTRL_EN, TMR_CTRL(id));
 		wait_en(id, true);
 		tm.ch[id].state = TS_RUNNING;
-		spin_unlock_irqrestore(&tm.lock, fl);
 	} else {
-		spin_lock_irqsave(&tm.lock, fl);
 		tm_wr(tm_rd(TMR_CTRL(id)) & ~TMR_CTRL_EN, TMR_CTRL(id));
 		tm.ch[id].state = TS_PAUSED;
-		spin_unlock_irqrestore(&tm.lock, fl);
 	}
-	return E_OK;
+	spin_unlock_irqrestore(&tm.lock, fl);
+	return ret;
 }
 EXPORT_SYMBOL(timer_pause_play);
 
@@ -319,6 +341,10 @@ ER timer_reload(TIMER_ID id, UINT32 interval)
 	if (ret)
 		return ret;
 	spin_lock_irqsave(&tm.lock, fl);
+	if (!still_open(id)) {
+		spin_unlock_irqrestore(&tm.lock, fl);
+		return E_SYS;
+	}
 	if (tm_rd(TMR_RELOAD(id)) & TMR_RELOAD_GO) {
 		ret = E_SYS;
 	} else {
@@ -418,17 +444,24 @@ static irqreturn_t tm_thread(int irq, void *data)
 	for (id = 1; id < TMR_NUM; id++) {
 		TIMER_CB cb;
 		bool close;
+		u32 gen;
 
 		if (!(pend & BIT(id)))
 			continue;
 		spin_lock_irqsave(&tm.lock, fl);
 		cb = (tm.used & BIT(id)) ? tm.ch[id].cb : NULL;
 		close = (tm.used & BIT(id)) && tm.ch[id].auto_close;
+		gen = tm.ch[id].gen;
 		spin_unlock_irqrestore(&tm.lock, fl);
 		if (cb)
 			cb(id);
-		if (close)
-			timer_close(id);
+		if (!close)
+			continue;
+		/* only the open this expiry belongs to: not a later reopen */
+		spin_lock_irqsave(&tm.lock, fl);
+		if (still_open(id) && tm.ch[id].gen == gen)
+			close_locked(id);
+		spin_unlock_irqrestore(&tm.lock, fl);
 	}
 	return IRQ_HANDLED;
 }
