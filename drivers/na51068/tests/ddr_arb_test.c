@@ -123,6 +123,17 @@ static void test_fields(void)
 	CHECK_EQ(offsetof(struct arb_wp_attr, level), 12);
 	CHECK_EQ(offsetof(struct arb_wp_attr, start), 16);
 	CHECK_EQ(sizeof(struct arb_wp_attr), 24);
+	{
+		unsigned int end = 0;
+
+		CHECK_EQ(arb_wp_end(0x10000000, 0x100, &end), 0);
+		CHECK_EQ(end, 0x100000ff);
+		CHECK_EQ(arb_wp_end(0xffffff00, 0x100, &end), 0);
+		CHECK_EQ(end, 0xffffffff);
+		CHECK_EQ(arb_wp_end(0, 0, &end), -1);
+		CHECK_EQ(arb_wp_end(0xffffff00, 0x200, &end), -1);
+		CHECK_EQ(arb_wp_end(0x200, 0xffffff00, &end), -1);
+	}
 }
 
 int main(void)

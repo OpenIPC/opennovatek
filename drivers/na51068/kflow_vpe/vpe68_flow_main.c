@@ -122,6 +122,7 @@ static void vpe_req_complete(struct vpe_req *r, bool all_fail)
 		root->callback(root);
 	if (atomic_dec_and_test(&vpe_inflight))
 		wake_up(&vpe_drain_wq);
+	module_put(THIS_MODULE);
 }
 
 static void vpe_drv_done(void *param)
@@ -161,6 +162,8 @@ static int vpe_putjob(void *data)
 	r->list.callback = vpe_drv_done;
 	r->list.job_num = n;
 	put_cnt += n;
+	/* the callback is this module's code: rmmod waits until it has run */
+	__module_get(THIS_MODULE);
 	atomic_inc(&vpe_inflight);
 
 	i = 0;
@@ -445,9 +448,11 @@ static void __exit vpe68_exit(void)
 	proc_remove(vpe_proc);
 	misc_deregister(&vpe_misc);
 	vpe_module_uninit();
-	/* chains still in vpe321_drv call back into this module */
-	if (!wait_event_timeout(vpe_drain_wq, !atomic_read(&vpe_inflight), 5 * HZ))
-		pr_warn("kflow_vpe: %d chains still in flight\n", atomic_read(&vpe_inflight));
+	/*
+	 * no chain is in vpe321_drv: each holds a module reference (rmmod
+	 * refuses until they are back); the last may still be returning
+	 */
+	wait_event(vpe_drain_wq, !atomic_read(&vpe_inflight));
 	destroy_workqueue(vpe_wq);
 	vfree(vpe_ctx.fd);
 }

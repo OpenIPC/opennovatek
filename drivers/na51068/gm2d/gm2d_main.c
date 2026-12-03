@@ -11,6 +11,7 @@
  * interrupt. The kernel side keeps the buffer, the locks the library
  * takes, the clocks and the reset. docs/gm2d.md has the details.
  */
+#include <linux/capability.h>
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
@@ -227,6 +228,20 @@ static irqreturn_t gm2d_isr(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * The lists are the caller's register writes, physical addresses
+ * included, and the mapping holds the engine's registers: CAP_SYS_RAWIO,
+ * as for /dev/mem (and as NA51103's kflow_gfx jobs). libgm2d's users run
+ * as root.
+ */
+static int gm2d_may_dma(void)
+{
+	if (capable(CAP_SYS_RAWIO))
+		return 1;
+	gm2d_dbg(DBG_ERR, "lists and the mapping need CAP_SYS_RAWIO (physical addresses)\n");
+	return 0;
+}
+
 static long gm2d_start_block(struct gm2d_dev *g, unsigned long chip)
 {
 	unsigned int addr, words;
@@ -235,6 +250,8 @@ static long gm2d_start_block(struct gm2d_dev *g, unsigned long chip)
 
 	if (chip != 0)
 		return -EINVAL;
+	if (!gm2d_may_dma())
+		return -EPERM;
 	mutex_lock(&g->hw_lock);
 	rc = gm2d68_start_prepare(g->shared, (u32)g->shared_dma, &addr, &words);
 	if (rc) {
@@ -377,6 +394,8 @@ static int gm2d_mmap(struct file *f, struct vm_area_struct *vma)
 
 	if (!g || gm2d68_mmap_check(vma->vm_pgoff, len, 1))
 		return -EINVAL;
+	if (!gm2d_may_dma())
+		return -EPERM;
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
 	vma->vm_flags |= VM_IO | VM_DONTEXPAND | VM_DONTDUMP;
 	if (remap_pfn_range(vma, vma->vm_start, g->shared_dma >> PAGE_SHIFT,
@@ -688,16 +707,23 @@ static const struct of_device_id ssca_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, ssca_of_match);
 
+/*
+ * No sysfs unbind: open files and mappings use the list buffer and the
+ * registers unlocked; rmmod waits for them (the fops' owner), an unbind
+ * would not.
+ */
 static struct platform_driver gm2d_driver = {
 	.probe = gm2d_probe,
 	.remove = gm2d_remove,
-	.driver = { .name = "gm2d", .of_match_table = gm2d_of_match },
+	.driver = { .name = "gm2d", .of_match_table = gm2d_of_match,
+		    .suppress_bind_attrs = true },
 };
 
 static struct platform_driver ssca_driver = {
 	.probe = ssca_probe,
 	.remove = ssca_remove,
-	.driver = { .name = "ssca", .of_match_table = ssca_of_match },
+	.driver = { .name = "ssca", .of_match_table = ssca_of_match,
+		    .suppress_bind_attrs = true },
 };
 
 static int __init gm2d_init(void)

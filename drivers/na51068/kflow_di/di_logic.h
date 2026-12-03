@@ -252,6 +252,10 @@ static inline int di_check_param(const struct di_vg_param *p, unsigned int max_h
 		return DI_PTY_ERR_DST_FMT;
 	if (!p->src.w || !p->src.h)
 		return DI_PTY_ERR_DIM;
+	/* the engine's 13-bit sizes; the windows are checked inside them */
+	if (p->src.bg_w > 0x1fff || p->src.bg_h > 0x1fff ||
+	    p->dst.bg_w > 0x1fff || p->dst.bg_h > 0x1fff)
+		return DI_PTY_ERR_BOUND;
 	n = di_stripes(p->src.w);
 	if (n > DI_MAX_STRIPES)
 		return DI_PTY_ERR_WIDTH;
@@ -346,6 +350,51 @@ struct di_job_bufs {
 	unsigned int src_pa;
 	unsigned int dst_pa[2];		/* 0: channel off */
 };
+
+/*
+ * Bytes of a destination picture: raster and MB as they are (the buffer
+ * sizes are aligned by di_check_param()), the compressed types as
+ * NA51103's vendor (dei_uti_get_dst_buf_sz, the same engine family).
+ */
+static inline unsigned int di_dst_buf_size(unsigned int w, unsigned int h, int type)
+{
+	unsigned int h2 = (h + 1) & ~1u;
+
+	switch (type) {
+	case DES_TYPE_YUV422_PRO:
+	case DES_TYPE_YUV422_MB:	return h2 * ((w + 7) & ~7u) * 2;
+	case DES_TYPE_YUV422_YC:	return h2 * ((w + 31) >> 5) * 0x30;
+	case DES_TYPE_YUV420_PRO:
+	case DES_TYPE_YUV420_MB:	return h2 * ((w + 15) & ~15u) * 3 >> 1;
+	case DES_TYPE_YUV420_YC:	return h2 * ((((w + 31) >> 5) * 3 + 1) >> 1) * 0x30 >> 1;
+	}
+	return 0;
+}
+
+/*
+ * The job's buffers hold what the engine reads and writes (as NA51103's
+ * dei_bufs_check): the source frame, bg_h lines of bg_w 4:2:2 pixels
+ * (here bg_h is the frame's: interleaved, the fields are its alternate
+ * lines; one after the other, two planes bg_w * bg_h bytes apart) and,
+ * per enabled channel, a whole destination picture. p passed
+ * di_check_param() (13-bit sizes: the products cannot wrap). NULL, or
+ * what does not fit.
+ */
+static inline const char *di_bufs_check(const struct di_vg_param *p, const struct di_job_bufs *b,
+					unsigned int src_size, const unsigned int dst_size[2])
+{
+	int dt = di_dst_type(p->dst_fmt), i;
+	unsigned long long need;
+
+	need = (unsigned long long)p->src.bg_w * p->src.bg_h * 2;
+	if (need > src_size || b->src_pa + need > 0x100000000ull)
+		return "source past its buffer";
+	need = di_dst_buf_size(p->dst.bg_w, p->dst.bg_h, dt);
+	for (i = 0; i < 2; i++)
+		if (b->dst_pa[i] && (need > dst_size[i] || b->dst_pa[i] + need > 0x100000000ull))
+			return "destination past its buffer";
+	return NULL;
+}
 
 /*
  * The engine job of stripe i (the vendor's roi, tmnr, dif and gmm

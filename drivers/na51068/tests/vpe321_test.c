@@ -342,10 +342,21 @@ static int run_refs(void)
 	return bad != 0;
 }
 
+/* out_dup_num past out_dup_info[]: refused without reading past it (ASan) */
+static void test_dup_num(void)
+{
+	struct vpe321_config_s *c = calloc(1, sizeof(*c));
+
+	c->out_img_info[VPE321_MAX_IMG - 1].out_dup_num = 255;
+	CHECK(vpe321_job_check(c) != 0);
+	free(c);
+}
+
 int main(int argc, char **argv)
 {
 	vpe321_log = logf_;
 	if (argc > 1)
 		return compare_file(argv[1]);
+	test_dup_num();
 	return run_refs() || test_failures != 0;
 }

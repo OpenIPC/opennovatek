@@ -62,6 +62,13 @@ as one list (as the vendor's); each job is completed with status 1 or -1
 and `root->callback(root)` runs once, after the last. `stop(fd)` releases
 the channel's TMNR reference once its jobs are through.
 
+Unlike the vendor's, a job fails whose buffers are bigger than the
+engine's 13-bit sizes (8191 x 8191), or whose source buffer does not hold
+the frame (`2 * bg_w * bg_h` bytes, both fields) or an enabled channel's
+destination buffer a whole picture
+(raster and MB as they are, the compressed types as NA51103's
+`dei_uti_get_dst_buf_sz`), as NA51103's kflow_dei.
+
 ## /proc/videograph/di
 
 `ver`, `dump_info` (parameters, job counters, channels with their

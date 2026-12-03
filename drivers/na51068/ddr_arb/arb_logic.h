@@ -175,6 +175,18 @@ static inline unsigned int arb_wp_en1(const struct arb_wp_attr *a)
 	return a->mask[4] | (a->mask[5] << 8) | (a->mask[6] << 16) | ((unsigned int)a->mask[7] << 24);
 }
 
+/*
+ * The last byte of [start, start + size): 0, or -1 for an empty range or
+ * one past 4 GiB (the vendor programmed start + size - 1 as it came).
+ */
+static inline int arb_wp_end(unsigned int start, unsigned int size, unsigned int *end)
+{
+	if (!size || size - 1 > 0xffffffffu - start)
+		return -1;
+	*end = start + (size - 1);
+	return 0;
+}
+
 static inline unsigned int arb_wp_mode_shift(unsigned int set)
 {
 	return set == ARB_WP_OUT ? 20 : 4 * set;

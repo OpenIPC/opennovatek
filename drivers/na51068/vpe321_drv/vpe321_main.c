@@ -48,6 +48,7 @@ struct vpe321_dev {
 	struct vpe321_job_list_s *cur;	/* fired, waiting for its interrupt */
 	struct tasklet_struct tasklet;
 	struct timer_list timer;
+	bool stopping;			/* remove(): nothing more is fired */
 	void *pool;			/* the lists' segments */
 	dma_addr_t pool_pa;
 	struct vpe321_cfg cfg;
@@ -56,7 +57,8 @@ struct vpe321_dev {
 	u32 fired, done, errors, timeouts;
 };
 
-static struct vpe321_dev *vdev;
+static struct vpe321_dev *vdev;	/* under vdev_lock: remove() frees it */
+static DEFINE_SPINLOCK(vdev_lock);
 static struct clk *vpe321_clk;
 static struct proc_dir_entry *proc_root;
 
@@ -153,7 +155,7 @@ static struct vpe321_job_list_s *start_next(struct vpe321_dev *d)
 	int n = 0;
 	bool abort = false;
 
-	if (d->cur || vos_list_empty(&d->queue))
+	if (d->cur || d->stopping || vos_list_empty(&d->queue))
 		return NULL;
 	jl = JL_OF(d->queue.next);
 	vos_list_del(&jl->drv_job_list);
@@ -317,19 +319,23 @@ static void vpe321_timeout(struct timer_list *t)
 
 int kdrv_vpe321_trigger(u32 handle, struct vpe321_job_list_s *jl)
 {
-	struct vpe321_dev *d = vdev;
+	struct vpe321_dev *d;
 	unsigned long flags;
 
 	if (!jl)
 		return -EINVAL;
-	if (!d) {
-		fail_all(jl);
-		return 0;
+	/* admitted under vdev_lock, so remove() fails every list it queued */
+	spin_lock_irqsave(&vdev_lock, flags);
+	d = vdev;
+	if (d) {
+		spin_lock(&d->lock);
+		vos_list_add_tail(&jl->drv_job_list, &d->queue);
+		spin_unlock(&d->lock);
+		tasklet_schedule(&d->tasklet);
 	}
-	spin_lock_irqsave(&d->lock, flags);
-	vos_list_add_tail(&jl->drv_job_list, &d->queue);
-	spin_unlock_irqrestore(&d->lock, flags);
-	tasklet_schedule(&d->tasklet);
+	spin_unlock_irqrestore(&vdev_lock, flags);
+	if (!d)
+		fail_all(jl);
 	return 0;
 }
 EXPORT_SYMBOL(kdrv_vpe321_trigger);
@@ -346,23 +352,26 @@ EXPORT_SYMBOL(kdrv_vpe321_get);
 
 static int util_show(struct seq_file *m, void *v)
 {
-	struct vpe321_dev *d = vdev;
+	struct vpe321_dev *d;
 	unsigned long flags;
-	u64 now = ktime_get_ns(), busy, span;
+	u64 now = ktime_get_ns(), busy = 0, span = 0;
 	int util = 0;
 
+	spin_lock_irqsave(&vdev_lock, flags);
+	d = vdev;
 	if (d) {
-		spin_lock_irqsave(&d->lock, flags);
+		spin_lock(&d->lock);
 		busy = d->busy_ns + (d->cur ? now - d->busy_since : 0);
 		span = now - d->util_since;
 		d->busy_ns = 0;
 		d->util_since = now;
 		if (d->cur)
 			d->busy_since = now;
-		spin_unlock_irqrestore(&d->lock, flags);
-		if (span)
-			util = div64_u64(busy * 100, span);
+		spin_unlock(&d->lock);
 	}
+	spin_unlock_irqrestore(&vdev_lock, flags);
+	if (span)
+		util = div64_u64(busy * 100, span);
 	seq_printf(m, "VPE321 drv util: %d\n", util);
 	return 0;
 }
@@ -416,6 +425,7 @@ static const struct proc_ops gating_ops = {
 static int vpe321_probe(struct platform_device *pdev)
 {
 	struct vpe321_dev *d;
+	unsigned long flags;
 	int ret;
 
 	d = devm_kzalloc(&pdev->dev, sizeof(*d), GFP_KERNEL);
@@ -452,7 +462,9 @@ static int vpe321_probe(struct platform_device *pdev)
 		 &d->mem->start, d->irq);
 	wr(d, VPE321_REG_INTS, VPE321_INT_FRAME_DONE | VPE321_INT_LL_DONE);
 	wr(d, VPE321_REG_INTEN, VPE321_INT_LL_DONE);
+	spin_lock_irqsave(&vdev_lock, flags);
 	vdev = d;
+	spin_unlock_irqrestore(&vdev_lock, flags);
 	return 0;
 }
 
@@ -460,26 +472,40 @@ static int vpe321_remove(struct platform_device *pdev)
 {
 	struct vpe321_dev *d = platform_get_drvdata(pdev);
 	struct vpe321_job_list_s *jl;
+	struct vos_list_head q;
 	unsigned long flags;
 	int i;
 
-	/* lists on the engine get a second to finish */
+	/* no list is admitted from here on, none fired */
+	spin_lock_irqsave(&vdev_lock, flags);
+	vdev = NULL;
+	spin_lock(&d->lock);
+	d->stopping = true;
+	spin_unlock(&d->lock);
+	spin_unlock_irqrestore(&vdev_lock, flags);
+	/* the list on the engine gets a second to finish */
 	for (i = 0; i < 100 && READ_ONCE(d->cur); i++)
 		msleep(10);
-	spin_lock_irqsave(&d->lock, flags);
-	vdev = NULL;
-	jl = take_cur(d);
-	spin_unlock_irqrestore(&d->lock, flags);
-	del_timer_sync(&d->timer);
 	free_irq(d->irq, d);
-	tasklet_kill(&d->tasklet);
+	del_timer_sync(&d->timer);
+	tasklet_kill(&d->tasklet);	/* it fires nothing now, nor arms the timer */
+	spin_lock_irqsave(&d->lock, flags);
+	jl = take_cur(d);
+	VOS_INIT_LIST_HEAD(&q);
+	while (!vos_list_empty(&d->queue)) {
+		struct vos_list_head *p = d->queue.next;
+
+		vos_list_del(p);
+		vos_list_add_tail(p, &q);
+	}
+	spin_unlock_irqrestore(&d->lock, flags);
 	if (jl) {
 		vpe321_reset(d);
 		finish(jl, 0, false);
 	}
 	/* queued lists are failed: their owners must not wait */
-	while (!vos_list_empty(&d->queue)) {
-		jl = JL_OF(d->queue.next);
+	while (!vos_list_empty(&q)) {
+		jl = JL_OF(q.next);
 		vos_list_del(&jl->drv_job_list);
 		fail_all(jl);
 	}

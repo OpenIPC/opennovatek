@@ -268,6 +268,54 @@ static void test_checks(void)
 	di_parse_props(&ps, &p);
 	CHECK_EQ(di_check_param(&p, 960), DI_PTY_ERR_BOUND);
 
+	/* 13-bit buffer sizes; a window far down a buffer that big */
+	props(pp, &ps, 720, 576, 1, 0x20, 0x20);
+	pp[1].value = (720 << 16) | 8192;
+	pp[2].value = 8000;
+	pp[6].value = (720 << 16) | 8192;
+	pp[5].value = 8000;
+	di_parse_props(&ps, &p);
+	CHECK_EQ(di_check_param(&p, 960), DI_PTY_ERR_BOUND);
+	pp[1].value = (720 << 16) | 8190;
+	pp[2].value = 7600;
+	pp[6].value = (720 << 16) | 8190;
+	pp[5].value = 7600;
+	di_parse_props(&ps, &p);
+	CHECK_EQ(di_check_param(&p, 960), 0);
+
+	/* the buffers hold the fields and the destination pictures */
+	{
+		struct di_job_bufs b = { 0x07000000, { 0x07800000, 0 } };
+		unsigned int dsz[2] = { 720 * 576 * 2, 0 };
+
+		props(pp, &ps, 720, 576, 1, 0x20, 0x20);	/* a frame of interleaved fields */
+		di_parse_props(&ps, &p);
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2, dsz) == NULL);
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2 - 1, dsz) != NULL);
+		dsz[0]--;
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2, dsz) != NULL);
+		dsz[0]++;
+		b.dst_pa[1] = 0x07900000;			/* channel 1 without room */
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2, dsz) != NULL);
+		b.dst_pa[1] = 0;
+		b.src_pa = 0xfff80000;				/* past 4 GiB */
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2, dsz) != NULL);
+		b.src_pa = 0x07000000;
+		props(pp, &ps, 720, 576, 0, 0x10, 0x20);	/* fields in planes; 4:2:0 out */
+		di_parse_props(&ps, &p);
+		dsz[0] = 720 * 576 * 3 / 2;
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2, dsz) == NULL);
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2 - 1, dsz) != NULL);
+		dsz[0]--;
+		CHECK(di_bufs_check(&p, &b, 720 * 576 * 2, dsz) != NULL);
+		props(pp, &ps, 704, 576, 1, 0x21, 0x20);	/* compressed 4:2:2 */
+		di_parse_props(&ps, &p);
+		dsz[0] = 576 * 22 * 0x30;
+		CHECK(di_bufs_check(&p, &b, 704 * 576 * 2, dsz) == NULL);
+		dsz[0]--;
+		CHECK(di_bufs_check(&p, &b, 704 * 576 * 2, dsz) != NULL);
+	}
+
 	props(pp, &ps, 720, 576, 1, 0x20, 0x20);
 	pp[0].value = 0x10;
 	CHECK_EQ(di_parse_props(&ps, &p), DI_PTY_ERR_SRC_FMT);

@@ -370,7 +370,10 @@ void arb_enable_wp(int id, int set, struct arb_wp_attr *attr)
 		return;
 	}
 	start = attr->start;
-	end = attr->start + attr->size - 1;
+	if (arb_wp_end(start, attr->size, &end)) {
+		pr_err("ddr_arb: empty or wrapping range 0x%08x+0x%x\n", start, attr->size);
+		return;
+	}
 	en0_ofs = MAU_PROT_EN0(set);
 	en1_ofs = MAU_PROT_EN1(set);
 

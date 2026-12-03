@@ -32,7 +32,9 @@ scaler taps from `SCA_INFO` by ratio (the first table step not below
 it), columns from `kdrv_vpe321_get()` with the vendor's statistics block
 step, sharpening and edge smoothing on with the SDK's IQ defaults, MRNR
 on request, the mask mosaic block and alphas, the palette. A chain fails
-as a whole when one job is refused (as the vendor's).
+as a whole when one job is refused (as the vendor's). Every chain in
+vpe321_drv holds a module reference: rmmod is refused (EBUSY) until their
+callbacks, this module's code, have run (as NA51103's kflow_vpe).
 
 ## /dev/kflow_vpe, parameters, exports
 

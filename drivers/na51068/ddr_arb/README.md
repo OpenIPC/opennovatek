@@ -53,7 +53,9 @@ not implemented: unknown command.
 range; level 0 protect write, 1 detect write, 2 protect read, 3 detect read;
 start and size in hex, 256-byte aligned) → `arb_enable_wp()` for that one
 channel. `w stop <set>` → `arb_disable_wp()`. A hit is logged (ratelimited)
-by the interrupt handler; the vendor panicked on some of them.
+by the interrupt handler; the vendor panicked on some of them. An empty
+range or one past 4 GiB is refused (the vendor programmed `start + size - 1`
+as it came out).
 
 ## /proc/nvt_drv_sys/dram_heavyload
 

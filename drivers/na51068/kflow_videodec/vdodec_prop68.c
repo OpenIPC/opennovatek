@@ -9,8 +9,8 @@
  */
 #include "../../na51103/kflow_videodec/vdodec_prop.c"
 
-#define ALIGN16(x)	ALIGN_UP((x), 16u)
-#define ALIGN64(x)	ALIGN_UP((x), 64u)
+#define ALIGN16(x)	ALIGN_UP((x), 16ull)	/* 64-bit: no mask drops high bits */
+#define ALIGN64(x)	ALIGN_UP((x), 64ull)
 
 unsigned int vdodec_vpd_buf_type(unsigned int kdrv_type)
 {
@@ -37,7 +37,8 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	const struct video_properties_t *props = &job->in_prop;
 	const struct video_buf_t *in = &job->in_buf.buf[0];
 	const struct video_buf_t *out = &job->out_buf.buf[0];
-	unsigned int w = 0, h = 0, area;
+	unsigned int w = 0, h = 0;
+	unsigned long long area;	/* ALIGN64(65520)^2 is 4 GiB */
 	int i, n = prop_limit(props, MAX_HUGE_PROPERTIES), err = 0, sub = 0;
 
 	*seen = 0;
@@ -95,7 +96,8 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 
 	if (!w || !h)
 		return VDODEC_ERR_SIZE;
-	area = codec == VDODEC_CODEC_H264 ? ALIGN16(w) * ALIGN16(h) : ALIGN64(w) * ALIGN64(h);
+	area = codec == VDODEC_CODEC_H264 ? (unsigned long long)ALIGN16(w) * ALIGN16(h) :
+					    (unsigned long long)ALIGN64(w) * ALIGN64(h);
 	{
 		/*
 		 * The frame and then, 16-aligned, the MB info the decoder writes
@@ -104,9 +106,8 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 		 */
 		unsigned long long mb_off, mb_size;
 
-		mb_off = ALIGN16((unsigned long long)out->addr_pa + (unsigned long long)area * 3 / 2) -
-			 out->addr_pa;
-		mb_size = ((unsigned long long)area * (codec == VDODEC_CODEC_H264 ? 5 : 1)) >> 4;
+		mb_off = ALIGN16((unsigned long long)out->addr_pa + area * 3 / 2) - out->addr_pa;
+		mb_size = (area * (codec == VDODEC_CODEC_H264 ? 5 : 1)) >> 4;
 		if (mb_off + mb_size > out->size ||
 		    (unsigned long long)out->addr_pa + mb_off + mb_size > 0x100000000ull)
 			return VDODEC_ERR_OUT_SIZE;
@@ -123,7 +124,7 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	prm->out_frame_buffer.size = (int)out->size;
 
 	prm->mbinfo_buffer.ddr_id = (int)out->ddr_id;
-	prm->mbinfo_buffer.addr_pa = (int)ALIGN16(out->addr_pa + area * 3 / 2);
+	prm->mbinfo_buffer.addr_pa = (int)ALIGN16(out->addr_pa + (unsigned int)(area * 3 / 2));
 	prm->mbinfo_buffer.addr_va = 0;
 	prm->mbinfo_buffer.size = (int)((codec == VDODEC_CODEC_H264 ? area * 5 : area) >> 4);
 
@@ -191,6 +192,9 @@ int vdodec_jpeg_parse(VDODEC_JPEG_PARAM *prm, const struct video_entity_job_t *j
 	 * bitstream size (0x700) wins here when the job has one.
 	 */
 	prm->bs_size = have_len ? bs_len : props->p[0].value;
+	/* the header parser and the software decoder read all of it with the CPU */
+	if (!prm->bs_size || prm->bs_size > in->size)
+		return VDODEC_ERR_SPLIT_BS;
 	/* kdrv_jpg wants kernel virtual addresses: the JPEG and the picture */
 	prm->jpeg_hdr_addr = in->addr_va;
 	prm->y_addr = out->addr_va;

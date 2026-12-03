@@ -254,7 +254,12 @@ int vdodec_jpeg_parse(KDRV_VDOJPGD_PARAM *prm, const struct video_entity_job_t *
 		prm->bs_size[1] = prm->bs_size[0] - in->size;
 		prm->bs_size[0] = in->size;
 		prm->bs_addr[1] = job->in_buf.buf[1].addr_pa;
+		if (prm->bs_size[1] > job->in_buf.buf[1].size)
+			return VDODEC_ERR_SPLIT_BS;
 	}
+	/* the engine reads it all; the header parser with the CPU */
+	if (!prm->bs_size[0] || prm->bs_size[0] > in->size)
+		return VDODEC_ERR_SPLIT_BS;
 	prm->dst_ddr_id = out->ddr_id;
 	prm->y_addr = out->addr_pa;
 	prm->y_addr_va = out->addr_va;

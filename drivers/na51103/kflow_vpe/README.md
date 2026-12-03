@@ -99,4 +99,5 @@ Errors return -EINVAL (the vendor's -0x16), -EFAULT on bad user memory.
 
 - Jobs that cannot be prepared are completed as failed (the vendor
   returned -1 to em, which loses them).
-- At unload the module waits (up to 5 s) for jobs still in kdrv_vpe.
+- Every job chain in kdrv_vpe holds a module reference: rmmod is refused
+  (EBUSY) until their callbacks, this module's code, have run.

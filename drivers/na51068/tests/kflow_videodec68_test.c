@@ -137,6 +137,14 @@ static void test_h26x_parse(void)
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), VDODEC_ERR_OUT_SIZE);
 	job.out_buf.buf[0].addr_pa = 0x20000000;
 	job.out_buf.buf[0].size = 0x400000;
+	/* ALIGN64(65520)^2 is 4 GiB: no 32-bit wrap to an empty frame */
+	in_p[2].value = 65520u << 16 | 65520;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), VDODEC_ERR_OUT_SIZE);
+	job.out_buf.buf[0].addr_pa = 0;
+	job.out_buf.buf[0].size = 0xffffffff;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), VDODEC_ERR_OUT_SIZE);
+	job.out_buf.buf[0].addr_pa = 0x20000000;
+	job.out_buf.buf[0].size = 0x400000;
 	/* a zero size */
 	in_p[2].value = 0 << 16 | 576;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), VDODEC_ERR_SIZE);
@@ -231,6 +239,14 @@ static void test_jpeg(void)
 	CHECK_EQ(vdodec_jpeg_parse(&p, &job, NULL), 0);
 	in_p[1].value = 0;
 	CHECK_EQ(vdodec_jpeg_parse(&p, &job, NULL), VDODEC_ERR_SIZE);
+	/* the bitstream must be in in buf 0: the CPU parses it there */
+	in_p[1].value = 640 << 16 | 480;
+	in_p[2].value = 0x40001;
+	CHECK_EQ(vdodec_jpeg_parse(&p, &job, NULL), VDODEC_ERR_SPLIT_BS);
+	in_p[2].value = 0x40000;
+	CHECK_EQ(vdodec_jpeg_parse(&p, &job, NULL), 0);
+	in_p[2].value = 0;
+	CHECK_EQ(vdodec_jpeg_parse(&p, &job, NULL), VDODEC_ERR_SPLIT_BS);
 
 	/* the result: the same block filled in by kdrv_jpg */
 	memset(&p, 0, sizeof(p));

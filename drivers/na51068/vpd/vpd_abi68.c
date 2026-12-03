@@ -252,7 +252,7 @@ static long update_entity(struct file *f, unsigned long arg)
 	}
 	r = -EINVAL;
 	if (u->entity_offs < offsetof(vpd_update_entity_t, entity_offs) ||
-	    u->entity_offs + s68 > (unsigned int)len)
+	    u->entity_offs > (unsigned int)len || s68 > len - (int)u->entity_offs)
 		goto out;
 	r = -ENOMEM;
 	v = kzalloc(sizeof(*v) + s, GFP_KERNEL);

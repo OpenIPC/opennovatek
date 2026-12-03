@@ -14,8 +14,9 @@
  * ARGB8888 and UYVY, copies with format conversion, the five rotations
  * and mirrors, a 2x scale, and SSCA jobs (Y8 2:1 down, NV12 2:1 down,
  * UYVY to NV12). It needs a model that does the engines' work
- * (qemu-bench nt98321 / nt98323) or the board. Exit status 0 when every
- * check passed.
+ * (qemu-bench nt98321 / nt98323) or the board. Last, without
+ * CAP_SYS_RAWIO, the mapping and START_BLOCK are refused (open module;
+ * the vendor's allowed both). Exit status 0 when every check passed.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -25,7 +26,9 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+#include <linux/capability.h>
 #include <kdrv_gfx2d/gm2d68.h>
 
 static int fd = -1, fails;
@@ -420,6 +423,38 @@ static void test_abi(void)
 	expect("GM2D_RESET", xioctl(GM2D_RESET, 0), 0);
 }
 
+/* drops CAP_SYS_RAWIO from the effective set (root keeps the others) */
+static int drop_rawio(void)
+{
+	struct __user_cap_header_struct h = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct d[2];
+
+	if (syscall(SYS_capget, &h, d))
+		return -1;
+	d[CAP_SYS_RAWIO / 32].effective &= ~(1u << (CAP_SYS_RAWIO % 32));
+	return (int)syscall(SYS_capset, &h, d);
+}
+
+/* the lists hold physical addresses: CAP_SYS_RAWIO, as /dev/mem */
+static void test_rawio(void)
+{
+	void *p;
+
+	if (drop_rawio()) {
+		printf("cannot drop CAP_SYS_RAWIO, restriction not checked\n");
+		return;
+	}
+	errno = 0;
+	p = mmap(NULL, GM2D_MAP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	expect("mmap without CAP_SYS_RAWIO refused", p == MAP_FAILED && errno == EPERM, 1);
+	if (p != MAP_FAILED)
+		munmap(p, GM2D_MAP_SIZE);
+	cl_begin();
+	cmd(GM2D_LL_WAIT_GM2D | GM2D_LL_NOP, 0);
+	expect("START_BLOCK without CAP_SYS_RAWIO", cl_run(), -EPERM);
+	expect("GM2D_CHECK_IDLE without it", xioctl(GM2D_CHECK_IDLE, 0), 0);
+}
+
 int main(int argc, char **argv)
 {
 	const char *what = "all";
@@ -459,6 +494,8 @@ int main(int argc, char **argv)
 		test_blit();
 		test_ssca();
 	}
+	if (!strcmp(what, "abi") || !strcmp(what, "all"))
+		test_rawio();	/* last: it drops CAP_SYS_RAWIO */
 	printf("gm2d: %d failure(s)\n", fails);
 	return fails ? 1 : 0;
 }

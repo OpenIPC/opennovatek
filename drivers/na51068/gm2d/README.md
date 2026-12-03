@@ -55,6 +55,13 @@ once in NA51103's docs/gfx2d.md and referred to from docs/gm2d.md.
 
 ## Deliberate differences
 
+- The mapping (the list buffers and the engine's registers) and
+  `GM2D_START_BLOCK` need `CAP_SYS_RAWIO`, as `/dev/mem` does (-EPERM
+  otherwise): the lists carry physical addresses of the caller's choosing,
+  which the vendor module did not look at either. libgm2d's users run as
+  root. NA51103's kflow_gfx jobs need the same.
+- The platform drivers cannot be unbound through sysfs (open files and
+  mappings use the buffer and the registers); rmmod waits for the files.
 - Chips 1..3 (PCIe companions) are refused by every chip-taking ioctl;
   the vendor refused them in mmap but dereferenced their empty entries in
   `CHECK_IDLE` / `START_BLOCK`.
@@ -84,7 +91,8 @@ once in NA51103's docs/gfx2d.md and referred to from docs/gm2d.md.
   locks, clock ioctls, refusals, an empty list, reset), `gm2d pixels`
   (fills, line, pixel in ARGB1555 / ARGB8888 / UYVY, clipping, copies
   with conversion, the five rotations, a 2x scale, SSCA Y8 and NV12 2:1,
-  UYVY to NV12), 90 checks; it passes the same on the vendor module.
+  UYVY to NV12), 90 checks; it passes the same on the vendor module; then
+  the refusals without `CAP_SYS_RAWIO` (3 checks, the open module only).
   Needs qemu-bench's `nvt-gm2d` and `nvt-engine work=ssca` models
   (`nt98321` / `nt98323`) or the board.
 - The SDK's `libgm2d` itself (not in this tree) was run against the open

@@ -322,6 +322,17 @@ static int req_build(struct di_req *req)
 		kd_err("fd 0x%x job %u: no buffer\n", job->fd, job->id);
 		return -EINVAL;
 	}
+	{
+		unsigned int dsz[2] = { job->out_buf.buf[0].size, job->out_buf.buf[1].size };
+		const char *why = di_bufs_check(&p, &b, job->in_buf.buf[0].size, dsz);
+
+		if (why) {
+			kd_err("fd 0x%x job %u: %s (src %ux%u 0x%x+%u, dst %ux%u)\n", job->fd,
+			       job->id, why, p.src.bg_w, p.src.bg_h, b.src_pa,
+			       job->in_buf.buf[0].size, p.dst.bg_w, p.dst.bg_h);
+			return -EINVAL;
+		}
+	}
 
 	spin_lock_irqsave(&g.lock, flags);
 	c = ch_get(job->fd, GFP_ATOMIC);

@@ -339,6 +339,15 @@ static void test_graph(void)
 	CHECK_EQ(get32(obuf, line + 28), h_dout + 12);
 	CHECK_EQ(get32(obuf, line + 4), 0);
 
+	/* a line link near 4 GiB (mapped past the entities, +12) ends the walk */
+	line = ((vpd_graph_t *)gbuf)->line_offs;
+	put32(gbuf, line + 4, 0xfffffff0);
+	CHECK_EQ(vpd68_to_graph(gbuf, glen, obuf, sizeof(obuf), work), len);
+	CHECK_EQ(get32(obuf, ((vpd_graph_t *)obuf)->line_offs + 4), 0xfffffffc);
+	((vpd_graph_t *)gbuf)->line_offs = 0xfffffff0;
+	CHECK_EQ(vpd68_to_graph(gbuf, glen, obuf, sizeof(obuf), work), len);
+	CHECK_EQ(((vpd_graph_t *)obuf)->line_offs, 0xfffffffc);
+
 	/* a broken chain is refused */
 	put32(gbuf, h_disp + 4, h_dec);
 	CHECK(vpd68_graph_out_len(gbuf, glen, work) < 0);

@@ -617,11 +617,13 @@ int vpd68_to_graph(const void *in, unsigned int len, void *out, unsigned int out
 	h->len = eo + (len - ei);
 	h->entity_offs = n ? new_offs[0] : 0;
 	h->line_offs = map_offs(h->line_offs, offs, new_offs, n, ei, eo);
-	for (i = h->line_offs; i && i + VPD_LINE_HEAD_LEN <= (unsigned int)h->len; ) {
+	/* i is the caller's: compared by subtraction, as i + n can wrap */
+	for (i = h->line_offs; i && i <= (unsigned int)h->len &&
+	     (unsigned int)h->len - i >= VPD_LINE_HEAD_LEN; ) {
 		unsigned int k, nr = v68_rd32(out, i + 12), next = v68_rd32(out, i + 4);
 
 		if (v68_rd32(out, i) != VPD_LINE_MAGIC_NUM || nr > VPD_MAX_LINE_ENTITY_NUM ||
-		    i + VPD_LINE_HEAD_LEN + nr * 8 > (unsigned int)h->len)
+		    nr * 8 > (unsigned int)h->len - i - VPD_LINE_HEAD_LEN)
 			break;
 		for (k = 0; k < nr * 2; k++) {
 			unsigned int a = i + VPD_LINE_HEAD_LEN + k * 4;

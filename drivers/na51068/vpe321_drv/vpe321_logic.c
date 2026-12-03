@@ -200,9 +200,10 @@ static int check_align(const struct vpe321_config_s *j)
 		if (!o->out_dup_num)
 			continue;
 		dups += o->out_dup_num;
-		if (o->out_dup_num > 3) {
+		if (o->out_dup_num > ARRAY_SIZE(o->out_dup_info)) {
 			LOG("vpe321: output %d has %u copies\n", r, o->out_dup_num);
 			ret = -1;
+			continue;	/* its copies are past out_dup_info[] */
 		}
 		if (!m->des_width || !m->des_height || !m->des_out_w || !m->des_out_h ||
 		    m->des_out_x + m->des_out_w > m->des_width ||
