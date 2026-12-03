@@ -130,6 +130,10 @@ static unsigned int ent_size(unsigned int type)
 	return 0;
 }
 
+/* an entity's sn as the NA51068 HDAL gives it: chip [19:16], engine [15:8], minor [7:0] */
+#define SN68(type, chip, engine, minor) \
+	((unsigned int)(type) << 24 | (chip) << 16 | (engine) << 8 | (minor))
+
 static unsigned int add_entity(unsigned int *len, unsigned int *prev, unsigned int type,
 			       unsigned int sn)
 {
@@ -198,7 +202,7 @@ static void test_graph(void)
 	memset(g, 0, sizeof(g));
 	strcpy(h->name, "vpd68");
 	h->type = GRAPH_FILE_ENC;
-	a = add_entity(&len, &prev, VPD_DIN_ENTITY_TYPE, EM_FD(TYPE_DATAIN, 0, 0, 1));
+	a = add_entity(&len, &prev, VPD_DIN_ENTITY_TYPE, SN68(TYPE_DATAIN, 0, 0, 1));
 	e = (vpd_entity_t *)(g + a + VPD_ENTITY_HEAD_LEN);
 	e->pool[0].enable = 1;
 	e->pool[0].type = VPD_COMMON_POOL;
@@ -210,7 +214,7 @@ static void test_graph(void)
 	din->fmt = VPD_BUFTYPE_DATA;
 	din->buf_dim.w = 64;
 	din->buf_dim.h = 64;
-	b = add_entity(&len, &prev, VPD_DOUT_ENTITY_TYPE, EM_FD(TYPE_DATAOUT, 0, 0, 1));
+	b = add_entity(&len, &prev, VPD_DOUT_ENTITY_TYPE, SN68(TYPE_DATAOUT, 0, 0, 1));
 	dout = edata(b);
 	dout->id = 1;
 	h->entity_nr = 2;
@@ -298,7 +302,7 @@ static void test_cap(void)
 	mem_init(VPD_ENC_CAP_OUT_POOL, 0x400000);
 	memset(g, 0, sizeof(g));
 	h->type = GRAPH_ENCODE;
-	a = add_entity(&len, &prev, VPD_CAP_ENTITY_TYPE, EM_FD(TYPE_CAPTURE, 0, 1, 0));
+	a = add_entity(&len, &prev, VPD_CAP_ENTITY_TYPE, SN68(TYPE_CAPTURE, 0, 1, 0));
 	e = (vpd_entity_t *)(g + a + VPD_ENTITY_HEAD_LEN);
 	e->pool[0].enable = 1;
 	e->pool[0].type = VPD_ENC_CAP_OUT_POOL;
@@ -318,7 +322,7 @@ static void test_cap(void)
 	cap->target_fps = 25;
 	cap->method = cap->dma_number = cap->auto_aspect_ratio = cap->is_right_extend = 0;
 	cap->flip_mode = 0;
-	b = add_entity(&len, &prev, VPD_MJPEGE_ENTITY_TYPE, EM_FD(TYPE_JPEG_ENC, 0, 0, 2));
+	b = add_entity(&len, &prev, VPD_MJPEGE_ENTITY_TYPE, SN68(TYPE_JPEG_ENC, 0, 0, 2));
 	jpg = edata(b);
 	memset(jpg, 0xfe, sizeof(*jpg));
 	jpg->pch = 0;
