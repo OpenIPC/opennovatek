@@ -115,34 +115,89 @@ out:
 	return c;
 }
 
-static void container_free(struct em_container *c)
+/* drops what a previous user of the fd left: parameters, hooks, counters */
+static void container_clear(struct em_container *c)
 {
 	struct em_process *p, *pn;
 	struct em_param *d, *dn;
+	LIST_HEAD(procs);
+	LIST_HEAD(params);
+	unsigned long flags;
 
-	list_for_each_entry_safe(p, pn, &c->pre_list, list)
+	spin_lock_irqsave(&em_process_lock, flags);
+	list_splice_init(&c->pre_list, &procs);
+	list_splice_init(&c->post_list, &procs);
+	spin_unlock_irqrestore(&em_process_lock, flags);
+	spin_lock_irqsave(&em_param_lock, flags);
+	list_splice_init(&c->params, &params);
+	spin_unlock_irqrestore(&em_param_lock, flags);
+	list_for_each_entry_safe(p, pn, &procs, list)
 		ms_cache_free(em_cache.process, p);
-	list_for_each_entry_safe(p, pn, &c->post_list, list)
-		ms_cache_free(em_cache.process, p);
-	list_for_each_entry_safe(d, dn, &c->params, list)
+	list_for_each_entry_safe(d, dn, &params, list)
 		ms_cache_free(em_cache.param, d);
-	ms_cache_free(em_cache.container, c);
+	c->fail_count = 0;
+	c->sync_target_fd = 0;
+	c->sync_target = NULL;
+	c->latency_target = NULL;
+	memset(c->notify, 0, sizeof(c->notify));
+	memset(&c->cb, 0, sizeof(c->cb));
 }
 
+/* jobs at the entity or queued, a completion running, or reserved buffers */
+static bool container_busy(struct em_container *c)
+{
+	struct em_buf_handle *h;
+	unsigned long flags;
+	bool busy;
+
+	spin_lock_irqsave(&em_stat_lock, flags);
+	busy = c->put_job_count || c->list_count || c->ongoing_callback;
+	spin_unlock_irqrestore(&em_stat_lock, flags);
+	if (busy)
+		return true;
+	spin_lock_irqsave(&em_buf_lock, flags);
+	list_for_each_entry(h, &em_buf_handles, list)
+		if (h->container == c) {
+			busy = true;
+			break;
+		}
+	spin_unlock_irqrestore(&em_buf_lock, flags);
+	return busy;
+}
+
+/*
+ * At deregistration. A container still in use (a job or buffer handle
+ * points at it) is left allocated, with a warning: freeing it would leave
+ * those pointers dangling.
+ */
 void em_containers_free(struct video_entity_t *e)
 {
 	struct rb_root *root = entity_root(e);
 	struct rb_node *n;
 	unsigned long flags;
+	int busy = 0;
 
-	spin_lock_irqsave(&em_container_lock, flags);
-	while ((n = rb_first(root))) {
-		struct em_container *c = rb_entry(n, struct em_container, node);
+	for (;;) {
+		struct em_container *c;
 
-		rb_erase(n, root);
-		container_free(c);
+		spin_lock_irqsave(&em_container_lock, flags);
+		n = rb_first(root);
+		if (n)
+			rb_erase(n, root);
+		spin_unlock_irqrestore(&em_container_lock, flags);
+		if (!n)
+			break;
+		c = rb_entry(n, struct em_container, node);
+		if (container_busy(c)) {
+			busy++;
+			continue;
+		}
+		container_clear(c);
+		ms_cache_free(em_cache.container, c);
 	}
-	spin_unlock_irqrestore(&em_container_lock, flags);
+	if (busy)
+		pr_warn("em: %s deregistered with %d fd(s) still in use; their state is kept\n",
+			e->name, busy);
 }
 
 
@@ -286,7 +341,9 @@ EXPORT_SYMBOL(em_alloc_fd);
 int em_free_fd(unsigned int fd)
 {
 	struct video_entity_t *e;
+	struct em_container *c;
 	unsigned long flags;
+	bool freed = false;
 	int idx;
 
 	spin_lock_irqsave(&em_entity_lock, flags);
@@ -294,10 +351,23 @@ int em_free_fd(unsigned int fd)
 	if (e && EM_FD_CHIP(fd) < e->chips && EM_FD_ENGINE(fd) < e->engines &&
 	    EM_FD_MINOR(fd) < e->minors) {
 		idx = (EM_FD_CHIP(fd) * e->engines + EM_FD_ENGINE(fd)) * e->minors + EM_FD_MINOR(fd);
+		freed = e->ch_used[idx];
 		e->ch_used[idx] = 0;
 		printm("EM", "em_free_fd 0x%x\n", fd);
 	}
 	spin_unlock_irqrestore(&em_entity_lock, flags);
+	/*
+	 * The vendor kept the fd's parameters and hooks for its next owner.
+	 * They are dropped here, unless jobs or buffers of the fd are still out
+	 * (their completion needs them); a later em_alloc_fd() then finds them.
+	 */
+	if (freed) {
+		c = em_container_get(e, fd, false);
+		if (c && !container_busy(c))
+			container_clear(c);
+		else if (c)
+			em_log(1, "em_free_fd 0x%x: still in use, state kept\n", fd);
+	}
 	return 0;
 }
 EXPORT_SYMBOL(em_free_fd);

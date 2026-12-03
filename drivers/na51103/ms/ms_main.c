@@ -206,12 +206,19 @@ int ms_cache_free(void *p_cache, void *buffer)
 }
 EXPORT_SYMBOL(ms_cache_free);
 
+/*
+ * Lookup and creation happen under the cache lock, so two callers asking
+ * for the same absent key share one object. The constructor runs after
+ * the lock is dropped (it may sleep), as in the vendor module: a second
+ * caller of the same key may get the object while it is being constructed.
+ */
 void *ms_cache_alloc_with_key(void *p_cache, unsigned long long key, int *access_cnt,
 			      void (*fn_constructor)(void *user_buffer), int size)
 {
 	struct ms_kcache *k = kcache(p_cache);
 	struct msc_item *it;
 	unsigned long flags;
+	bool extend, created = false;
 	void *p;
 
 	if (!k)
@@ -221,22 +228,22 @@ void *ms_cache_alloc_with_key(void *p_cache, unsigned long long key, int *access
 	if (p) {
 		it = msc_item_of(p);
 		it->access_count++;
-		if (access_cnt)
-			*access_cnt = it->access_count;
-		spin_unlock_irqrestore(&k->lock, flags);
-		return p;
+	} else {
+		p = msc_alloc_keyed(&k->c, size, key);
+		created = p != NULL;
 	}
+	if (p && access_cnt)
+		*access_cnt = msc_item_of(p)->access_count;
+	extend = k->c.extend_pending;
 	spin_unlock_irqrestore(&k->lock, flags);
-
-	p = ms_cache_alloc(p_cache, size);
-	if (!p)
+	if (extend)
+		schedule_work(&extend_work);
+	if (!p) {
+		ms_err("ms_cache_alloc_with_key(%s) failed: size %d (element %d)\n", k->c.name,
+		       size, k->c.size);
 		return NULL;
-	it = msc_item_of(p);
-	it->key = key;
-	it->access_count = 1;
-	if (access_cnt)
-		*access_cnt = 1;
-	if (fn_constructor)
+	}
+	if (created && fn_constructor)
 		fn_constructor(p);
 	return p;
 }
@@ -254,8 +261,11 @@ int ms_cache_free_with_key(void *p_cache, void *buffer,
 		return 0;
 	it = msc_item_of(buffer);
 	spin_lock_irqsave(&k->lock, flags);
-	if (it->magic != MSC_ITEM_MAGIC || !it->in_use) {
+	/* only a keyed object of this cache: another cache's object is not touched */
+	if (it->magic != MSC_ITEM_MAGIC || it->cache != &k->c || !it->in_use || !it->keyed) {
 		spin_unlock_irqrestore(&k->lock, flags);
+		ms_err("ms_cache_free_with_key: %p is not a keyed object of %s\n", buffer,
+		       k->c.name);
 		return 0;
 	}
 	left = --it->access_count;

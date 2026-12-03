@@ -39,9 +39,9 @@ channels in all. `em_alloc_fd(type, chip, engine, minor)` takes a fixed
 channel, or with `minor = -1` (and `engine = -1`) the first free one among
 the last 5 minors of the engine (of any engine), counting down — vpe
 warns when a fixed minor falls in that range. Returns 0 if the type has
-no entity or the channel is taken. `em_free_fd()` frees the channel; the
-fd's state (container: parameters, hooks, counters) stays until the
-entity deregisters.
+no entity or the channel is taken. `em_free_fd()` frees the channel and
+drops the fd's parameters, queued hooks and counters, unless jobs or
+reserved buffers of the fd are still out (then they stay for those).
 
 `struct video_entity_t` is 0x450 bytes in this build (the SDK's 0x250
 plus a 1024-byte `ch_used`); em writes up to offset 0x447 of it.
@@ -60,7 +60,11 @@ plus a 1024-byte `ch_used`); em writes up to offset 0x447 of it.
    a missing version fails the chain (-1). In the thread, the fd's
    queued preprocess hooks run now.
 3. `entity->ops->putjob(root)` is called with em's ops spinlock held and
-   interrupts off: it must not sleep.
+   interrupts off: it must not sleep. Once called, the entity completes
+   every job of the chain through `job->callback`, failed ones too (as
+   vcap316 does, even when its putjob returns -1); em only logs a
+   negative return. A queued chain that cannot be prepared is completed
+   as failed (`src_callback` with status -1).
 4. The entity calls `video_preprocess()`/`video_postprocess()` around its
    work and `job->callback(job)` (on the root) when done, from any
    context. em queues the chain for the callback tasklet (entities of a
@@ -83,8 +87,9 @@ Buffers: `video_reserve_buffer(job, dir)` /
 `..._with_buf_index(job, dir, 0|1)` record the job's buffers in a handle
 and ask gs's `buffer_reserve_func(job, index, dir, bitmap)` (bitmap
 `MS_EM << type index`); for user jobs the trigger's `reserve_buf(pa,
-ddr, fd)` is used instead (buffer 0 only), and buffers marked
-`behavior_bitmap & 2` are not reserved. `video_free_buffer(handle)`
+ddr, fd)` of the job's own work is used instead (buffer 0 only), and
+buffers marked `behavior_bitmap & 2` are not reserved. A refused
+reservation returns NULL. `video_free_buffer(handle)`
 releases through the matching free function; a double free is refused.
 
 ## Jobs from usr_proc: `em_user_putjob()`
@@ -93,12 +98,13 @@ Each `struct video_user_work_t` of the group (`->next`) becomes a job of
 one chain: its named input parameters are resolved to ids
 (`em_query_propertyid`, short or SDK long names; unknown names are
 skipped and logged) and stored as the fd's properties under a fresh
-version (0xffff0001.., shared by the group); its buffer addresses become
+version (0xffff0001.., one per work); its buffer addresses become
 `in_buf`/`out_buf` (sizes default to 2 bytes a pixel of
 `src_bg_dim`/`dst_bg_dim`/`dup_dst_bg_dim`); `h26x_param_addr` is
 replaced by the address of the work's extra data (up to 1 KiB, copied
 behind the properties). `fd == 0` allocates an fd (engine required) and
-frees it after a synchronous job; with an fd, `engine` must be -1.
+frees it when the chain is done (with a callback too, and after a
+timeout once the entity completes it); with an fd, `engine` must be -1.
 `need_stop = 3` stops the fd 100 ms after putting the job.
 
 Without `em_cb_func.callback_job` the call waits up to 3 s for the
@@ -224,6 +230,17 @@ them, where they can be exercised.
   (usr_proc's vpe completion frees the whole group in the first call).
 - `put_job_count` is decremented for every job of a user chain (the
   vendor: the root only).
+- Each work of a user group gets its own property version (the vendor
+  shared one, so two works on one fd read the last work's inputs).
+- Completion and buffer callbacks of user jobs come from the job's own
+  work, not from the fd's last submission.
+- A freed fd's parameters and hooks are dropped (the vendor passed them
+  to the next owner of the channel).
+- A refused gs reservation returns NULL (the vendor returned the
+  handle); a queued chain that cannot be prepared completes as failed
+  (the vendor dropped it).
+- Containers still referenced by jobs or buffer handles are kept at
+  deregistration.
 - A synchronous user job that times out is freed when (if) the entity
   completes it, without touching the caller's work; the vendor leaked it.
 - Containers are freed when the entity deregisters (the vendor leaked

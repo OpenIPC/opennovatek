@@ -23,7 +23,8 @@
 
 #define USER_TIMEOUT_MS		3000
 #define USER_STOP_DELAY_MS	100
-#define EM_JOB_ORPHAN		1	/* job->reserved[0]: the waiter gave up */
+#define EM_JOB_ORPHAN		1	/* root->reserved[0]: the waiter gave up */
+#define EM_JOB_AUTO_FD		1	/* root->reserved[1]: em allocated the fd, frees it at the end */
 
 static DECLARE_WAIT_QUEUE_HEAD(user_wait);
 static DEFINE_SPINLOCK(user_lock);
@@ -89,7 +90,7 @@ static int user_execute(struct video_entity_job_t *root)
 	return overflow ? -1 : status;
 }
 
-static struct video_entity_job_t *prepare_job(struct video_user_work_t *w, unsigned int *ver,
+static struct video_entity_job_t *prepare_job(struct video_user_work_t *w,
 					      struct video_entity_job_t *prev)
 {
 	struct video_entity_job_t *job;
@@ -137,12 +138,14 @@ static struct video_entity_job_t *prepare_job(struct video_user_work_t *w, unsig
 		em_err("em_prepare_job: no entity/container for fd 0x%x\n", w->fd);
 		goto fail;
 	}
-	c->cb = w->em_cb_func;
+	c->cb = w->em_cb_func;	/* informational: completion uses the work's own */
 
-	if (!*ver)
-		*ver = next_version();
+	/*
+	 * one version per work (the vendor shared one per group): two works of
+	 * a group on the same fd would otherwise read each other's properties
+	 */
 	job->id = atomic_inc_return(&job_serial);
-	job->ver = *ver;
+	job->ver = next_version();
 	job->fd = w->fd;
 	job->priority = PRIORITY_FORCE;
 	job->root_time = get_jiffies_64();
@@ -167,7 +170,7 @@ int em_user_putjob(struct video_user_work_t *user_work)
 {
 	struct video_entity_job_t *root = NULL, *prev = NULL;
 	struct video_user_work_t *w;
-	unsigned int ver = 0, fd = 0;
+	unsigned int fd = 0;
 	bool auto_fd = false, async;
 	unsigned long flags;
 	int need_stop, status;
@@ -206,7 +209,7 @@ int em_user_putjob(struct video_user_work_t *user_work)
 
 		if (!w->fd)
 			w->fd = fd;
-		job = prepare_job(w, &ver, prev);
+		job = prepare_job(w, prev);
 		if (!job) {
 			em_user_free_jobs(root);
 			goto fail;
@@ -220,6 +223,8 @@ int em_user_putjob(struct video_user_work_t *user_work)
 		em_err("Not support for need_stop=%d, fd(%#x)\n", need_stop, fd);
 
 	em_log(1, " em_user_putjob fd(0x%x) jid(%u) ver(%u)\n", fd, root->id, root->ver);
+	if (auto_fd)
+		root->reserved[1] = EM_JOB_AUTO_FD;
 	if (em_putjob(root) < 0) {
 		em_user_free_jobs(root);
 		goto fail;
@@ -228,8 +233,10 @@ int em_user_putjob(struct video_user_work_t *user_work)
 		msleep(USER_STOP_DELAY_MS);
 		em_stopjob(fd);
 	}
-	if (async)
+	if (async) {
+		/* em_user_callback() frees the fd once the chain is done */
 		return 0;
+	}
 
 	left = wait_event_timeout(user_wait, READ_ONCE(root->internal_flags) & FLAGS_USER_DONE,
 				  msecs_to_jiffies(USER_TIMEOUT_MS));
@@ -246,7 +253,8 @@ int em_user_putjob(struct video_user_work_t *user_work)
 			spin_unlock_irqrestore(&user_lock, flags);
 			em_err("Error em_user_putjob fd(0x%x) putjob not response! timeout(%d)\n",
 			       fd, USER_TIMEOUT_MS);
-			goto fail;
+			/* the entity may still use the fd: the chain keeps it (reserved[1]) */
+			return -1;
 		}
 		spin_unlock_irqrestore(&user_lock, flags);
 	}
@@ -272,6 +280,8 @@ int em_user_callback(void *p)
 	int (*cb)(int status, void *user_work);
 	struct video_user_work_t *w;
 	unsigned long flags;
+	unsigned int fd;
+	bool auto_fd;
 	int status;
 
 	if (!root || !root->entity || !root->container) {
@@ -299,8 +309,11 @@ int em_user_callback(void *p)
 		spin_unlock_irqrestore(&em_stat_lock, flags);
 	}
 
-	cb = ((struct em_container *)root->container)->cb.callback_job;
+	/* the submission's own callback, not the fd's latest one */
 	w = root->em_user_priv;
+	cb = w ? w->em_cb_func.callback_job : NULL;
+	fd = root->fd;
+	auto_fd = root->reserved[1] == EM_JOB_AUTO_FD;
 	if (cb) {
 		/*
 		 * The vendor called each job's fd callback after freeing the jobs;
@@ -308,6 +321,8 @@ int em_user_callback(void *p)
 		 * (usr_proc frees the group in it).
 		 */
 		status = user_execute(root);
+		if (auto_fd)
+			em_free_fd(fd);
 		cb(status, w);
 		return 0;
 	}
@@ -315,6 +330,8 @@ int em_user_callback(void *p)
 	if (root->reserved[0] == EM_JOB_ORPHAN) {
 		spin_unlock_irqrestore(&user_lock, flags);
 		user_execute(root);
+		if (auto_fd)
+			em_free_fd(fd);
 		return 0;
 	}
 	root->internal_flags |= FLAGS_USER_DONE;

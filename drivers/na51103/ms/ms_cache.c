@@ -47,6 +47,7 @@ static void item_init(struct msc_cache *c, struct msc_item *it, int on_demand)
 	it->on_demand = on_demand;
 	it->access_count = 0;
 	it->in_use = 0;
+	it->keyed = 0;
 	it->key = 0;
 	link_init(&it->link);
 }
@@ -176,6 +177,7 @@ void *msc_alloc(struct msc_cache *c, int size)
 	}
 	it->access_count = 0;
 	it->key = 0;
+	it->keyed = 0;
 	it->in_use = 1;
 	link_add_tail(&it->link, &c->running_list);
 	c->running++;
@@ -197,6 +199,7 @@ int msc_free(struct msc_cache *c, void *data)
 	if (it->magic != MSC_ITEM_MAGIC || it->cache != c || !it->in_use)
 		return -1;
 	it->in_use = 0;
+	it->keyed = 0;
 	link_del(&it->link);
 	c->running--;
 	link_add_tail(&it->link, &c->ready_list);
@@ -211,8 +214,22 @@ void *msc_find_key(struct msc_cache *c, unsigned long long key)
 	for (l = c->running_list.next; l != &c->running_list; l = l->next) {
 		struct msc_item *it = item_of_link(l);
 
-		if (it->key == key)
+		if (it->keyed && it->key == key)
 			return msc_data(it);
 	}
 	return NULL;
+}
+
+void *msc_alloc_keyed(struct msc_cache *c, int size, unsigned long long key)
+{
+	void *p = msc_alloc(c, size);
+	struct msc_item *it;
+
+	if (!p)
+		return NULL;
+	it = msc_item_of(p);
+	it->key = key;
+	it->keyed = 1;
+	it->access_count = 1;
+	return p;
 }

@@ -53,6 +53,7 @@ struct msc_item {
 	int on_demand;			/* allocated alone, freed at destroy */
 	int access_count;		/* ms_cache_*_with_key */
 	int in_use;			/* handed out */
+	int keyed;			/* shared under key (ms_cache_*_with_key) */
 	unsigned long long key;
 	/* object, 8-byte aligned */
 } __attribute__((aligned(8)));
@@ -110,8 +111,10 @@ int msc_free(struct msc_cache *c, void *data);
  */
 struct msc_item *msc_new_item(struct msc_cache *c, int atomic);
 void msc_add_ready(struct msc_cache *c, struct msc_item *it);
-/* the handed-out object with this key, or NULL */
+/* the handed-out keyed object with this key, or NULL */
 void *msc_find_key(struct msc_cache *c, unsigned long long key);
+/* a new object shared under key, access count 1; NULL as msc_alloc() */
+void *msc_alloc_keyed(struct msc_cache *c, int size, unsigned long long key);
 int msc_valid(const struct msc_cache *c);
 
 #endif

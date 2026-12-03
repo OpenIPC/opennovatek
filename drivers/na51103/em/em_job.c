@@ -42,6 +42,8 @@ struct buffer_operations em_buf_ops;
 #define job_of_pj(l) container_of((struct em_list *)(l), struct video_entity_job_t, putjob_list)
 #define job_of_cb(l) container_of((struct em_list *)(l), struct video_entity_job_t, callback_list)
 
+#define EM_CHAIN_MAX	32
+
 #define for_each_job(j, root) for ((j) = (root); (j); (j) = (j)->next_job)
 
 static struct em_container *job_container(struct video_entity_job_t *j)
@@ -291,16 +293,14 @@ static int chain_init(struct video_entity_job_t *root)
 static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 {
 	struct video_entity_t *e = root->entity;
-	struct video_entity_job_t *j, *end;
+	struct video_entity_job_t *j, *k;
 	unsigned long flags;
 	int ret;
 
+	/* count and flag every job first, so that a failure below can complete them all */
 	for_each_job(j, root) {
-		const struct em_type *t = entity_type(j->entity);
-		struct em_container *c = job_container(j);
-
 		spin_lock_irqsave(&em_stat_lock, flags);
-		c->put_job_count++;
+		job_container(j)->put_job_count++;
 		spin_unlock_irqrestore(&em_stat_lock, flags);
 		j->status = JOB_STATUS_ONGOING;
 		if (!j->callback)
@@ -311,18 +311,28 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 			em_props_end(&j->out_prop, 0);
 		j->internal_flags = FLAGS_PUTJOB | (j == root ? FLAGS_ROOTJOB : 0) |
 				    (j->is_trigger_mode == 1 ? FLAGS_TRIGGER_MODE : 0);
+	}
+	for_each_job(j, root) {
+		const struct em_type *t = entity_type(j->entity);
+
 		if (t && t->prepare_job_in && t->prepare_job_in(j) < 0) {
 			em_err("Error prepare job_in %s_%u_%u_%u fd 0x%x\n",
 			       ((struct video_entity_t *)j->entity)->name, EM_FD_CHIP(j->fd),
 			       EM_FD_ENGINE(j->fd), EM_FD_MINOR(j->fd), j->fd);
-			/* undo what was counted so far; the chain is not put */
-			end = j->next_job;
-			for (j = root; j != end; j = j->next_job) {
-				spin_lock_irqsave(&em_stat_lock, flags);
-				job_container(j)->put_job_count--;
-				spin_unlock_irqrestore(&em_stat_lock, flags);
-				j->internal_flags = 0;
+			if (!from_thread) {
+				/* the caller gets -1 and keeps the chain */
+				for_each_job(k, root) {
+					spin_lock_irqsave(&em_stat_lock, flags);
+					job_container(k)->put_job_count--;
+					spin_unlock_irqrestore(&em_stat_lock, flags);
+					k->internal_flags = 0;
+				}
+				return -1;
 			}
+			/* em_putjob() returned 0 long ago: complete the chain as failed */
+			for_each_job(k, root)
+				k->status = JOB_STATUS_FAIL;
+			root->callback(root);
 			return -1;
 		}
 		if (from_thread && em_preprocess_enabled)
@@ -333,6 +343,13 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 	spin_lock_irqsave(&em_ops_lock, flags);
 	ret = e->ops->putjob(root);
 	spin_unlock_irqrestore(&em_ops_lock, flags);
+	/*
+	 * An entity that was called completes every job of the chain, failed
+	 * ones included: vcap316 fails the jobs it cannot queue through its
+	 * normal callback even when it returns -1. So a negative return is only
+	 * logged, as by the vendor; treating it as "not taken" would complete
+	 * those jobs twice.
+	 */
 	if (ret < 0)
 		pr_warn("em: [Warning] Should not %s_%u_%u_%u jid(%u) status(%d)!\n", e->name,
 			EM_FD_CHIP(root->fd), EM_FD_ENGINE(root->fd), EM_FD_MINOR(root->fd),
@@ -384,8 +401,10 @@ static int putjob_thread(void *unused)
 {
 	set_user_nice(current, MIN_NICE);
 	while (!kthread_should_stop()) {
-		struct video_entity_job_t *root;
+		struct em_container *held[EM_CHAIN_MAX];
+		struct video_entity_job_t *root, *j;
 		unsigned long flags;
+		int n;
 
 		wait_event_interruptible_timeout(pj_wait, !list_empty(&pj_list) ||
 						 kthread_should_stop(), HZ);
@@ -397,12 +416,25 @@ static int putjob_thread(void *unused)
 			}
 			root = job_of_pj(pj_list.next);
 			list_del_init(job_pj_link(root));
+			/*
+			 * the chain may be completed and freed by its owner before
+			 * putjob_process() returns: note its containers now (they
+			 * stay allocated while list_count holds them busy)
+			 */
+			n = 0;
+			for_each_job(j, root) {
+				if (n < EM_CHAIN_MAX)
+					held[n++] = job_container(j);
+				else
+					job_container(j)->list_count--;
+			}
 			spin_unlock_irqrestore(&pj_lock, flags);
 
 			putjob_process(root, true);
 
 			spin_lock_irqsave(&pj_lock, flags);
-			chain_list_count(root, -1);
+			while (n)
+				held[--n]->list_count--;
 			spin_unlock_irqrestore(&pj_lock, flags);
 		}
 	}
@@ -456,6 +488,7 @@ static void callback_process(bool thread)
 {
 	for (;;) {
 		struct video_entity_job_t *root = NULL, *j;
+		struct em_container *rc = NULL;
 		struct list_head *l;
 		unsigned long flags;
 		bool defer = false;
@@ -475,7 +508,8 @@ static void callback_process(bool thread)
 		}
 		if (root) {
 			list_del_init(job_cb_link(root));
-			job_container(root)->ongoing_callback = 1;
+			rc = job_container(root);
+			rc->ongoing_callback = 1;
 		}
 		spin_unlock_irqrestore(&cb_lock, flags);
 		if (defer)
@@ -486,10 +520,11 @@ static void callback_process(bool thread)
 		if (thread && em_postprocess_enabled)
 			for_each_job(j, root)
 				em_run_process(j, true);
+		/* the chain belongs to its owner again once src_callback ran: not touched after */
 		handle_callback(root);
 
 		spin_lock_irqsave(&cb_lock, flags);
-		job_container(root)->ongoing_callback = 0;
+		rc->ongoing_callback = 0;
 		spin_unlock_irqrestore(&cb_lock, flags);
 	}
 }
@@ -681,42 +716,46 @@ static void *reserve(struct video_entity_job_t *job, int dir, int index)
 		h->buf_info.buf[i].ddr_id = bi->buf[i].ddr_id;
 	}
 	h->pa = bi->buf[0].addr_pa;
-	spin_lock_irqsave(&em_buf_lock, flags);
-	list_add_tail(&h->list, &em_buf_handles);
-	spin_unlock_irqrestore(&em_buf_lock, flags);
-	em_log(1, "reserve_buf %s 0x%p fd 0x%x jid(%d) pa(0x%x)\n", dir ? "OUT" : "IN", h,
-	       job->fd, job->id, h->pa);
 
 	if (job->internal_flags & FLAGS_TRIGGER_MODE) {
-		/* user jobs: the trigger's own reserve function, buffer 0 only */
+		/* user jobs: the reserve/free functions of the job's own work, buffer 0 only */
+		const struct video_user_work_t *w = job->em_user_priv;
+
 		if (index == 2) {
 			em_err("Only support to reserve index0 when trigger mode, val(%d)\n", index);
-			goto unlink;
+			goto fail;
 		}
-		if (!c->cb.reserve_buf) {
+		if (!w || !w->em_cb_func.reserve_buf) {
 			/* nothing to reserve with: the user keeps the buffer */
 			h->bypass = 1;
 			return h;
 		}
 		h->index = 0;
-		if (c->cb.reserve_buf(h->buf_info.buf[0].addr_pa, h->buf_info.buf[0].ddr_id,
-				      h->fd) < 0) {
+		h->free_buf = w->em_cb_func.free_buf;
+		if (w->em_cb_func.reserve_buf(h->buf_info.buf[0].addr_pa,
+					      h->buf_info.buf[0].ddr_id, h->fd) < 0) {
 			em_err("Error! user reserve function failed, fd(%x) value!\n", h->fd);
-			goto unlink;
+			goto fail;
 		}
 		h->user_reserve = 1;
-		return h;
+	} else {
+		if (!em_buf_ops.buffer_reserve_func) {
+			em_err("Error buffer_reserve_func\n");
+			goto fail;
+		}
+		ret = em_buf_ops.buffer_reserve_func(job, index, dir, h->bitmap);
+		if (ret < 0) {
+			em_err("buffer_reserve_func failed (%d), fd 0x%x jid(%u)\n", ret, job->fd,
+			       job->id);
+			goto fail;
+		}
 	}
-	if (!em_buf_ops.buffer_reserve_func) {
-		em_err("Error buffer_reserve_func\n");
-		goto unlink;
-	}
-	ret = em_buf_ops.buffer_reserve_func(job, index, dir, h->bitmap);
-	if (ret < 0)
-		em_log(1, "buffer_reserve_func returned %d\n", ret);
+	spin_lock_irqsave(&em_buf_lock, flags);
+	list_add_tail(&h->list, &em_buf_handles);
+	spin_unlock_irqrestore(&em_buf_lock, flags);
+	em_log(1, "reserve_buf %s 0x%p fd 0x%x jid(%d) pa(0x%x)\n", dir ? "OUT" : "IN", h,
+	       job->fd, job->id, h->pa);
 	return h;
-unlink:
-	handle_unlink(h);
 fail:
 	ms_cache_free(em_cache.buf_handle, h);
 	return NULL;
@@ -757,16 +796,17 @@ int video_free_buffer(void *rev_handle)
 	}
 	h->in_use = 0;
 	if (h->bypass) {
+		handle_unlink(h);	/* never listed; harmless */
+		h->magic = 0;
 		ms_cache_free(em_cache.buf_handle, h);
 		return 0;
 	}
 	if (h->user_reserve) {
-		if (!h->container->cb.free_buf) {
+		if (!h->free_buf) {
 			em_err("Call user_free_buf, but it is NULL. jid(%u)\n", h->jid);
 			ret = -1;
 		} else {
-			ret = h->container->cb.free_buf(h->buf_info.buf[0].addr_pa,
-							h->buf_info.buf[0].ddr_id);
+			ret = h->free_buf(h->buf_info.buf[0].addr_pa, h->buf_info.buf[0].ddr_id);
 		}
 	} else if (!em_buf_ops.buffer_free_func) {
 		em_err("Error buffer_free_func\n");

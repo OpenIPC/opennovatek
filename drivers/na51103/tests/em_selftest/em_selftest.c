@@ -64,6 +64,9 @@ static int jpeg_putjobs, cap_putjobs, stops;
 static unsigned int jpeg_in_pa, jpeg_src_bg, jpeg_props, cap_src_dim, cap_type, cap_pre_ok;
 static int cap_fail_next;
 static void *cap_handle;
+static void *jpeg_handle;		/* user jobs: buffer reserved without a reserve_buf */
+static int jpeg_handle_ok, jpeg_seen;
+static unsigned int jpeg_bg[4];		/* src_bg_dim of the jobs of one chain */
 
 static void st_add_out(struct video_entity_job_t *j, int i, int id, unsigned int v)
 {
@@ -78,6 +81,10 @@ static void complete_fn(struct work_struct *w)
 	struct video_entity_job_t *j = p->job;
 
 	if (EM_FD_TYPE(j->fd) == TYPE_JPEG_ENC) {
+		if (jpeg_handle) {
+			jpeg_handle_ok = video_free_buffer(jpeg_handle) == 0;
+			jpeg_handle = NULL;
+		}
 		st_add_out(j, 0, 0x700, ST_BS_LEN);	/* bitstream_size */
 		st_add_out(j, 1, 0x809, ST_SLICE);	/* slice_type */
 		st_add_out(j, 2, 0, 0);
@@ -112,7 +119,14 @@ static int jpeg_putjob(void *data)
 {
 	struct video_entity_job_t *j = data;
 
+	struct video_entity_job_t *k;
+
 	jpeg_putjobs++;
+	jpeg_seen = 0;
+	for (k = j; k && jpeg_seen < 4; k = k->next_job)
+		jpeg_bg[jpeg_seen++] = em_get_property_value(&k->in_prop, 0x004, 0);
+	if (!jpeg_handle)
+		jpeg_handle = video_reserve_buffer(j, 1);
 	jpeg_in_pa = j->in_buf.buf[0].addr_pa;
 	jpeg_src_bg = em_get_property_value(&j->in_prop, 0x004, 0);
 	jpeg_props = 0;
@@ -164,6 +178,63 @@ static int enc_cb(void *cb_info, void *user_data)
 	return 0;
 }
 
+/* two works of one group on the same fd keep their own inputs (Qodo #2) */
+static void test_user_chain(unsigned int fd)
+{
+	struct video_user_work_t *w = kcalloc(2, sizeof(*w), GFP_KERNEL);
+	int i;
+
+	if (!w) {
+		failures++;
+		return;
+	}
+	for (i = 0; i < 2; i++) {
+		w[i].type = TYPE_JPEG_ENC;
+		w[i].fd = fd;
+		w[i].engine = ALLOC_AUTO;
+		w[i].minor = ALLOC_AUTO;
+		strcpy(w[i].in_param[0].name, "src_bg_dim");
+		w[i].in_param[0].value = 100 + i;
+	}
+	w[0].next = &w[1];
+	ST_EQ(em_user_putjob(w), 0);
+	ST_EQ(jpeg_seen, 2);
+	ST_EQ(jpeg_bg[0], 100);
+	ST_EQ(jpeg_bg[1], 101);
+	kfree(w);
+}
+
+static DECLARE_COMPLETION(auto_done);
+static int auto_cb(int status, void *user_work)
+{
+	complete(&auto_done);
+	return 0;
+}
+
+/* an fd em allocates for a job with a callback is freed when it is done (Qodo #14) */
+static void test_user_auto_fd(void)
+{
+	struct video_user_work_t *w = kzalloc(sizeof(*w), GFP_KERNEL);
+	unsigned int auto_fd = EM_FD(TYPE_JPEG_ENC, 0, 0, 7);
+
+	if (!w) {
+		failures++;
+		return;
+	}
+	w->type = TYPE_JPEG_ENC;
+	w->engine = 0;
+	w->minor = ALLOC_AUTO;
+	strcpy(w->in_param[0].name, "src_fmt");
+	w->em_cb_func.callback_job = auto_cb;
+	ST_EQ(em_user_putjob(w), 0);
+	ST_EQ(w->fd, auto_fd);
+	ST_CHECK(wait_for_completion_timeout(&auto_done, HZ) > 0);
+	/* free again: the same automatic channel comes back */
+	ST_EQ(em_alloc_fd(TYPE_JPEG_ENC, 0, 0, ALLOC_AUTO), auto_fd);
+	em_free_fd(auto_fd);
+	kfree(w);
+}
+
 static void test_user_jobs(void)
 {
 	usr_buffer_info_t in = { .ddr_id = 0, .addr_pa = 0x9600000, .size = 0x10000 };
@@ -207,6 +278,13 @@ static void test_user_jobs(void)
 	ST_CHECK(enc_priv == &enc_info);
 	ST_EQ(jpeg_putjobs, 2);
 
+	/* the entity reserved the output without a reserve_buf: listed nowhere (Qodo #6) */
+	ST_CHECK(jpeg_handle_ok);
+	ST_EQ(em_query_buffer(fd), 0);
+
+	test_user_chain(fd);
+	test_user_auto_fd();
+
 	/* stop goes to the entity */
 	ST_EQ(usr_stop_fd(fd), 0);
 	ST_EQ(stops, 1);
@@ -248,8 +326,12 @@ static int src_cb(void *job)
 	return 0;
 }
 
+static int gs_reserve_fail;
+
 static int gs_reserve(void *job, int index, int dir, unsigned int bitmap)
 {
+	if (gs_reserve_fail)
+		return -1;
 	reserves++;
 	reserve_bitmap = bitmap;
 	return 0;
@@ -386,6 +468,30 @@ static void test_gs_jobs(void)
 	ST_EQ(em_putjob(&s->job), -1);
 	ST_EQ(cap_putjobs, 2);
 
+	/* ... and, when queued behind a hook, completed as failed (Qodo #11) */
+	reinit_completion(&cap_done);
+	s->job.priority = PRIORITY_NORMAL;
+	ST_EQ(em_queue_preprocess(fd, 0, pre_fn, &pre_runs), 0);
+	ST_EQ(em_putjob(&s->job), 0);
+	ST_CHECK(wait_for_completion_timeout(&cap_done, HZ) > 0);
+	ST_EQ(s->job.status, JOB_STATUS_FAIL);
+	ST_EQ(cap_putjobs, 2);
+	ST_EQ(em_get_entity_fail_count(fd), 1);
+	em_dequeue_preprocess(fd, pre_fn);
+
+	/* a reservation gs refuses gives no handle and no free (Qodo #1) */
+	reinit_completion(&cap_done);
+	s->job.ver = 7;
+	s->job.priority = PRIORITY_FORCE;
+	cap_fail_next = 0;
+	gs_reserve_fail = 1;
+	ST_EQ(em_putjob(&s->job), 0);
+	ST_CHECK(wait_for_completion_timeout(&cap_done, HZ) > 0);
+	ST_CHECK(cap_handle == NULL);
+	ST_EQ(frees, 2);
+	ST_EQ(em_query_buffer(fd), 0);
+	gs_reserve_fail = 0;
+
 	/* notifications: counted and passed to vpd from signal loss on */
 	ST_EQ(video_entity_notify(&cap_ent, fd, VG_SIGNAL_LOSS, 1), 0);
 	ST_EQ(notifies, 1);
@@ -398,6 +504,14 @@ static void test_gs_jobs(void)
 	ST_EQ(em_stopjob(fd), 0);
 	ST_EQ(em_destroy_param(fd, 7), 0);
 	ST_EQ(em_destroy_param(fd, 7), -1);
+	/* a freed fd does not pass its parameters and hooks on (Qodo #4) */
+	ST_EQ(em_set_param(fd, 9, cap_data), 0);
+	ST_EQ(em_queue_postprocess(fd, 0, post_fn, NULL), 0);
+	em_free_fd(fd);
+	ST_EQ(em_alloc_fd(TYPE_CAPTURE, 0, 5, 2), fd);
+	ST_EQ(em_check_postprocess(fd), 0);
+	s->job.ver = 9;
+	ST_EQ(em_putjob(&s->job), -1);		/* version 9 is gone */
 	em_free_fd(fd);
 	em_register_vpd_ops(NULL);
 	em_register_buffer_ops(NULL);

@@ -147,18 +147,25 @@ static void test_config(void)
 
 static void test_key(void)
 {
-	void *a, *b;
+	void *a, *b, *plain;
 
 	CHECK_EQ(msc_init(&c, 32, 4, 0, "T_key"), 0);
-	a = msc_alloc(&c, 32);
-	msc_item_of(a)->key = 0x1234567800000001ULL;
-	b = msc_alloc(&c, 32);
-	msc_item_of(b)->key = 2;
+	plain = msc_alloc(&c, 32);		/* ordinary object: key 0, not keyed */
+	CHECK(msc_find_key(&c, 0) == NULL);	/* a keyed request for 0 must not get it */
+	a = msc_alloc_keyed(&c, 32, 0x1234567800000001ULL);
+	CHECK_EQ(msc_item_of(a)->access_count, 1);
+	b = msc_alloc_keyed(&c, 32, 0);
+	CHECK(b != plain);
 	CHECK(msc_find_key(&c, 0x1234567800000001ULL) == a);
-	CHECK(msc_find_key(&c, 2) == b);
+	CHECK(msc_find_key(&c, 0) == b);
 	CHECK(msc_find_key(&c, 3) == NULL);
+	CHECK(msc_alloc_keyed(&c, 31, 5) == NULL);	/* size still checked */
 	msc_free(&c, b);
-	CHECK(msc_find_key(&c, 2) == NULL);	/* only objects in use */
+	CHECK(msc_find_key(&c, 0) == NULL);	/* only objects in use */
+	/* a freed keyed object comes back as an ordinary one */
+	b = msc_alloc(&c, 32);
+	CHECK_EQ(msc_item_of(b)->keyed, 0);
+	CHECK(msc_find_key(&c, 0) == NULL);
 	msc_release(&c);
 	CHECK_EQ(live, 0);
 }

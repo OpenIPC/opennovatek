@@ -96,3 +96,8 @@ headers; they were read from the vendor's use of their arguments.
 - `ms_cache_free()` recognises a double free by a flag in the object
   header instead of walking the in-use list.
 - The background extension runs from a work item instead of a vg timer.
+- Keyed objects are looked up and created under the cache lock, and only
+  objects created through `ms_cache_alloc_with_key()` are found by key
+  (the vendor could hand an ordinary object to a key-0 request, and two
+  concurrent requests for a new key could each create one).
+  `ms_cache_free_with_key()` refuses objects of another cache.
