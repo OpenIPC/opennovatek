@@ -413,7 +413,7 @@ static void f_mask(int area, int alpha, int mosaic)
 	w->mask_did = mosaic;
 	w->mask_pal_sel = 1;
 	w->mask_line_hit_op = area;
-	w->mask_alpha = alpha;
+	w->mask_alpha = 256 - alpha;	/* what kflow_vpe gives vpe321_drv (the vendor's) */
 	for (i = 0; i < 4; i++) {	/* kflow_vpe's lines, clockwise */
 		const int *a = pt[i], *b = pt[(i + 1) & 3];
 

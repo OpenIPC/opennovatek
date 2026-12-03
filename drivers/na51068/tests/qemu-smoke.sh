@@ -388,6 +388,11 @@ if have kflow_vpe; then	# /dev/kflow_vpe as Sofia's HDAL uses it; em jobs throug
 		x insmod kflow_vpe68_selftest.ko n=300 seed=3 && x rmmod kflow_vpe68_selftest
 		dmesg | grep -q "kflow_vpe68_selftest: 164 jobs finished, 136 failed, 0 chains timed out" ||
 			{ echo "kflow_vpe68_selftest failed"; fails=$((fails + 1)); }
+		# the fd's masks, a pattern image and TMNR in em jobs, against qemu-bench's model
+		x insmod kflow_vpe68_selftest.ko pixels=1 && x rmmod kflow_vpe68_selftest
+		dmesg | grep "kflow_vpe68_selftest: \(FAIL\|pixels\)"
+		dmesg | grep -q "kflow_vpe68_selftest: pixels: [0-9]* checks, 0 failed" ||
+			{ echo "kflow_vpe68_selftest pixels failed"; fails=$((fails + 1)); }
 	fi
 	x cat /proc/kflow_vpe/dump_info
 fi
