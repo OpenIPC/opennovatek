@@ -19,9 +19,9 @@ and [`h26x_param.h`](../include/kflow_common/h26x_param.h).
 
 ## em.ko and ms.ko
 
-The vendor module depends on em.ko and ms.ko, which are not replaced yet
-and whose vendor builds do not load on 5.10. open_usr_proc does not link
-against them:
+The vendor module depends on em.ko and ms.ko (now `open_em.ko` and
+`open_ms.ko`). open_usr_proc does not link against them, so it still
+loads (and fails its triggers) without them:
 
 - `em_alloc_fd`, `em_free_fd`, `em_signal`, `em_stopjob`, `em_user_putjob`
   are taken with `symbol_get()` the first time they are needed, and again
