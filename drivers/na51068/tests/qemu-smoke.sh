@@ -29,6 +29,13 @@ echo "board $BOARD"
 # with -ENODEV, as on the real boards.
 nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
 	case "$out" in *"No such device"*) [ $rc -ne 0 ] && return 0 ;; esac; fails=$((fails + 1)); return 1; }
+# vcap_selftest's source: on the AHB DVRs the first NVP6158C's BT.656 stream
+# on XCAP0 (its I2C bus: fvideo's), on the NVR the BT.1120 pair
+case "$BOARD" in
+AHB80N16T-LM-V2)	vst="ahd=1 ahd_bus=0";;
+AHB*)			vst="ahd=1 ahd_bus=1";;
+*)			vst=;;
+esac
 loaded=
 ld() { m=$1; shift; have "$m" || { echo "- open_$m.ko not built, skipped"; return 0; }
 	x insmod "open_$m.ko" "$@" && loaded="open_$m $loaded"; }
@@ -273,10 +280,10 @@ if have vcap316_common; then
 	x bin/vcap_ioctl host
 	if [ -f vcap_selftest.ko ]; then
 		w 1 /proc/videograph/vcap0/repeat_dummy
-		x insmod vcap_selftest.ko updummy=1 && x rmmod vcap_selftest
+		x insmod vcap_selftest.ko updummy=1 $vst && x rmmod vcap_selftest
 		dmesg | grep "vcap_selftest:"
 		w 0 /proc/videograph/vcap0/repeat_dummy
-		x insmod vcap_selftest.ko fatal=1
+		x insmod vcap_selftest.ko fatal=1 $vst
 		w 99 /proc/vcap316/vcap0/vcap0.0/dbg_mode
 		x grep "Fatal reset: 1" /proc/vcap316/vcap0/vcap0.0/diagnostic/global
 		x rmmod vcap_selftest
@@ -297,7 +304,7 @@ if have vcap316_common; then
 	x insmod open_vcap316_common.ko vi_dup=1
 	x insmod open_vcap316_host0.ko
 	if [ -f vcap_selftest.ko ]; then
-		x insmod vcap_selftest.ko dup=1 && x rmmod vcap_selftest
+		x insmod vcap_selftest.ko dup=1 $vst && x rmmod vcap_selftest
 		x sh -c 'dmesg | grep "vcap_selftest: vi_dup"'
 	fi
 	x rmmod open_vcap316_host0
