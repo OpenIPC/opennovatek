@@ -220,7 +220,9 @@ static void layout_orphan(struct msp_mgr *m, struct msp_flayout *fl, struct msp_
 /*
  * The vendor frees a pool even with buffers in use, leaving their
  * holders with dangling handles. Here such buffers are detached instead
- * (pool NULL): freeing them later only releases their memory.
+ * (pool NULL): each keeps the pool's mapping (map_get) until it is freed,
+ * the release paths find it by address (msp_detached_by_pa), and freeing
+ * it then only releases its memory.
  */
 static void pool_free(struct msp_mgr *m, struct msp_pool *p)
 {
@@ -241,6 +243,7 @@ static void pool_free(struct msp_mgr *m, struct msp_pool *p)
 
 		msp_list_del(&b->used);
 		msp_list_add_before(&b->used, &m->detached);
+		b->map = m->map_get ? m->map_get(p) : NULL;
 		b->pool = NULL;
 	}
 	while (!msp_list_empty(&p->retired)) {
@@ -279,6 +282,8 @@ int msp_pool_create(struct msp_mgr *m, struct msp_pool **out, int n,
 			return -1;	/* "hybrid pool must in same ddr ch" */
 		if (attr[i].type != MS_FIXED_BUF && attr[i].type != MS_VARLEN_BUF)
 			return -1;
+		if (attr[i].size > 0xffffffffu - total)
+			return -1;	/* the sizes wrap */
 		total += attr[i].size;
 	}
 	if (!total || start_pa + total - 1 < start_pa || !range_free(m, ddr, start_pa, total))
@@ -364,6 +369,9 @@ void msp_mgr_release(struct msp_mgr *m)
 		msp_list_del(&b->used);
 		if (b->user_buf)
 			msp_list_del(&b->ulink);
+		if (b->map && m->map_put)
+			m->map_put(b->map);
+		b->map = NULL;
 		if (!b->flayout)
 			MSP_FREE(b);
 	}
@@ -860,6 +868,9 @@ static void implicit_complete(struct msp_buf *b)
 static void orphan_put(struct msp_mgr *m, struct msp_buf *b)
 {
 	msp_list_del(&b->used);
+	if (b->map && m->map_put)
+		m->map_put(b->map);
+	b->map = NULL;
 	b->in_use = 0;
 	b->magic = MSP_FREED_MAGIC;
 	if (b->user_buf) {
@@ -984,11 +995,29 @@ static struct msp_buf *buf_in(struct msp_pool *p, unsigned int pa)
 	return NULL;
 }
 
+/* a held buffer of a destroyed pool (magic: MSP_FIXED_MAGIC or MSP_VARLEN_MAGIC) */
+struct msp_buf *msp_detached_by_pa(struct msp_mgr *m, unsigned int pa, int ddr,
+				   unsigned int magic)
+{
+	struct msp_link *l;
+
+	for (l = m->detached.next; l != &m->detached; l = l->next) {
+		struct msp_buf *b = msp_entry(l, struct msp_buf, used);
+
+		if (b->magic != magic || b->alloc_counter <= 0 || (ddr >= 0 && b->ddr != ddr))
+			continue;
+		if (magic == MSP_VARLEN_MAGIC ? b->pa == pa : pa >= b->pa && pa - b->pa < b->size)
+			return b;
+	}
+	return NULL;
+}
+
 struct msp_buf *msp_buf_by_pa(struct msp_mgr *m, unsigned int pa, int ddr)
 {
 	struct msp_pool *p = msp_fixed_pool_by_pa(m, pa, ddr);
+	struct msp_buf *b = p ? buf_in(p, pa) : NULL;
 
-	return p ? buf_in(p, pa) : NULL;
+	return b ? b : msp_detached_by_pa(m, pa, ddr, MSP_FIXED_MAGIC);
 }
 
 #define PATH_MASK	0xFF000000u
@@ -1045,11 +1074,11 @@ int msp_release(struct msp_mgr *m, unsigned int pa, unsigned int tag, int ddr, i
 
 	if (freed)
 		*freed = 0;
-	if (!p)
-		return -1;
-	b = buf_in(p, pa);
+	b = p ? buf_in(p, pa) : NULL;
 	if (!b)
-		return -5;
+		b = msp_detached_by_pa(m, pa, ddr, MSP_FIXED_MAGIC);
+	if (!b)
+		return p ? -5 : -1;
 	if (pool)
 		*pool = b->pool;
 	return msp_buf_free(m, b, tag, freed);
@@ -1806,7 +1835,7 @@ struct msp_buf *msp_varlen_by_pa(struct msp_mgr *m, unsigned int pa)
 					return b;
 			}
 		}
-	return NULL;
+	return msp_detached_by_pa(m, pa, -1, MSP_VARLEN_MAGIC);
 }
 
 int msp_release_varlen(struct msp_mgr *m, unsigned int pa, unsigned int tag, int *freed,

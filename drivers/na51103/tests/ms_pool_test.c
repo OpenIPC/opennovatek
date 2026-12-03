@@ -62,7 +62,7 @@ static void test_create(void)
 		{ "bs", 0, MS_VARLEN_BUF, 1 * MB },
 	};
 	ms_pool_attribute_t bad = { "x", 1, MS_FIXED_BUF, MB };
-	struct msp_pool *out[3], *q;
+	struct msp_pool *out[3], *q, *o2_dummy[2];
 	int flags[3] = { 0, 0, 0 };
 
 	msp_mgr_init(&mgr);
@@ -87,6 +87,14 @@ static void test_create(void)
 		struct msp_pool *o2[2];
 
 		CHECK_EQ(msp_pool_create(&mgr, o2, 2, m2, flags, BASE + 64 * MB), -1);
+	}
+	/* sizes that wrap 32 bits, a range past 4 GiB */
+	{
+		ms_pool_attribute_t big[2] = { { "w1", 0, MS_FIXED_BUF, 0xfff00000u },
+					       { "w2", 0, MS_FIXED_BUF, 0x00200000u } };
+
+		CHECK_EQ(msp_pool_create(&mgr, o2_dummy, 2, big, flags, 0x1000), -1);
+		CHECK_EQ(msp_pool_create(&mgr, o2_dummy, 1, &big[1], flags, 0xfff00000u), -1);
 	}
 	fail_next = 1;
 	CHECK_EQ(msp_pool_create(&mgr, &q, 1, &bad, flags, BASE), -1);
@@ -505,6 +513,22 @@ static void test_varlen(void)
 	CHECK_EQ(live, 0);
 }
 
+static int map_refs;
+static int map_token;
+
+static void *test_map_get(struct msp_pool *p)
+{
+	(void)p;
+	map_refs++;
+	return &map_token;
+}
+
+static void test_map_put(void *map)
+{
+	CHECK(map == &map_token);
+	map_refs--;
+}
+
 static void test_user(void)
 {
 	ms_fixed_buf_des_t d[] = { { 4096, 1, 0 }, { 0, 0, 0 } };
@@ -555,11 +579,23 @@ static void test_user(void)
 	b = msp_fixed_alloc(p, 4096, 0, "x", MS_GS, 0, 1, 1);
 	c = msp_user_alloc(p, 4096, MS_LIB, "app");
 	CHECK(a && b && c && !b->flayout);
+	mgr.map_get = test_map_get;
+	mgr.map_put = test_map_put;
+	map_refs = 0;
 	CHECK_EQ(msp_pool_destroy(&mgr, p), 0);
+	CHECK_EQ(map_refs, 3);		/* each detached buffer keeps the mapping */
 	CHECK_EQ(msp_buf_free(&mgr, a, MS_GS, &freed), 0);
-	CHECK_EQ(msp_buf_free(&mgr, b, MS_GS, &freed), 0);
+	CHECK_EQ(map_refs, 2);
+	/* found by address (the release paths, /dev/ms's free) */
+	CHECK(msp_buf_by_pa(&mgr, b->pa + 1, 0) == b);
+	CHECK(msp_buf_by_pa(&mgr, c->pa, 0) == c);
+	CHECK_EQ(msp_release(&mgr, b->pa, MS_GS, 0, &freed, NULL), 0);
+	CHECK_EQ(map_refs, 1);
 	CHECK_EQ(mgr.ddr[0].user_cnt, 1);
 	msp_mgr_release(&mgr);	/* c still held */
+	CHECK_EQ(map_refs, 0);
+	mgr.map_get = NULL;
+	mgr.map_put = NULL;
 	CHECK_EQ(live, 0);
 }
 

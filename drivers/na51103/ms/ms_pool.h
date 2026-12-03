@@ -113,6 +113,7 @@ struct msp_buf {
 	unsigned int path;		/* path tag of the last ms_reserve_buffer() (bits 24..31) */
 	struct msp_link used;		/* pool->used, sorted by begin */
 	struct msp_link ulink;		/* ddr user buffers */
+	void *map;			/* detached: its pool's mapping, held (map_get) */
 };
 
 struct msp_subpool {
@@ -223,6 +224,9 @@ struct msp_mgr {
 	struct msp_link detached;	/* those buffers */
 	unsigned long (*map)(struct msp_pool *p);
 	void (*unmap)(struct msp_pool *p);
+	/* a detached buffer keeps its destroyed pool's mapping until it is freed */
+	void *(*map_get)(struct msp_pool *p);
+	void (*map_put)(void *map);
 };
 
 /* list helpers */
@@ -305,6 +309,8 @@ int msp_buf_free(struct msp_mgr *m, struct msp_buf *b, unsigned int tag, int *fr
 struct msp_pool *msp_fixed_pool_by_pa(struct msp_mgr *m, unsigned int pa, int ddr);
 /* the fixed buffer in use (of a fixed pool) holding pa */
 struct msp_buf *msp_buf_by_pa(struct msp_mgr *m, unsigned int pa, int ddr);
+struct msp_buf *msp_detached_by_pa(struct msp_mgr *m, unsigned int pa, int ddr,
+				   unsigned int magic);
 /*
  * ms_reserve_buffer(): the new reference count, -1 (no pool, bad
  * arguments, double reserve, conflicting path), -2 (not a fixed

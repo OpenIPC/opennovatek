@@ -136,6 +136,30 @@ static void unmap_cb(struct msp_pool *p)
 		list_add_tail(&m->node, &dead_maps);
 }
 
+/* under msp_lock: a buffer detached from pool p keeps p's mapping */
+static void *map_get_cb(struct msp_pool *p)
+{
+	struct msp_map *m = p->priv;
+
+	if (m)
+		m->refs++;
+	return m;
+}
+
+static void reap_work_fn(struct work_struct *w);
+static DECLARE_WORK(reap_work, reap_work_fn);
+
+/* under msp_lock, in any context: the last detached buffer of a mapping went */
+static void map_put_cb(void *map)
+{
+	struct msp_map *m = map;
+
+	if (--m->refs == 0) {
+		list_add_tail(&m->node, &dead_maps);
+		schedule_work(&reap_work);	/* unmapping sleeps */
+	}
+}
+
 /* after dropping msp_lock: unmap what pool destruction released */
 static void reap_maps(void)
 {
@@ -150,6 +174,11 @@ static void reap_maps(void)
 		list_del(&m->node);
 		unmap_range(m);
 	}
+}
+
+static void reap_work_fn(struct work_struct *w)
+{
+	reap_maps();
 }
 
 /* ---- deferred wake-ups (buffers freed by anyone but gs) ---- */
@@ -260,8 +289,17 @@ int ms_pool_create(int ms_pool_point_array[], int pool_nr, ms_pool_attribute_t *
 		ms_err("ms_pool_create: bad arguments (nr %d)\n", pool_nr);
 		return -1;
 	}
-	for (i = 0; i < pool_nr; i++)
+	for (i = 0; i < pool_nr; i++) {
+		if (attr_array[i].size > UINT_MAX - total) {
+			ms_err("ms_pool_create: pool sizes overflow\n");
+			return -1;
+		}
 		total += attr_array[i].size;
+	}
+	if (total && start_pa + total - 1 < start_pa) {
+		ms_err("ms_pool_create: pa(%#x) size(%#x) past 4 GiB\n", start_pa, total);
+		return -1;
+	}
 	if (!total || attr_array[0].ddr_no < 0 || attr_array[0].ddr_no >= MSP_MAX_DDR) {
 		ms_err("Check create pool ddrid(%d) fail\n", attr_array[0].ddr_no);
 		return -1;
@@ -1205,6 +1243,8 @@ int ms_pool_init(struct proc_dir_entry *ms_dir, struct proc_dir_entry *fixed,
 	msp_mgr_init(&mgr);
 	mgr.map = map_cb;
 	mgr.unmap = unmap_cb;
+	mgr.map_get = map_get_cb;
+	mgr.map_put = map_put_cb;
 	dir_ms = ms_dir;
 	dir_fixed = fixed;
 	dir_varlen = varlen;
@@ -1231,6 +1271,7 @@ void ms_pool_exit(void)
 		pr_warn("ms: pools not destroyed by their users\n");
 	msp_mgr_release(&mgr);
 	spin_unlock_irqrestore(&msp_lock, flags);
+	cancel_work_sync(&reap_work);
 	reap_maps();
 }
 
@@ -1378,6 +1419,7 @@ static long ioc_alloc(unsigned long arg)
 	unsigned long flags;
 	struct msp_pool *p;
 	struct msp_buf *b = NULL;
+	unsigned int pa;
 	long ret = 0;
 
 	if (copy_from_user(&a, u, sizeof(a)))
@@ -1415,8 +1457,22 @@ static long ioc_alloc(unsigned long arg)
 	ms_dbg(1, "%s:pool(%s) pa(%#x) sz(%d) caller(%#x)\n", __func__, a.info.pool_name, b->pa,
 	       a.info.size, a.info.alloc_tag);
 	/* as the vendor: only the address goes back (no mapping for user space) */
-	if (put_user(b->pa, &u->info.addr_pa))
+	pa = b->pa;
+	if (put_user(pa, &u->info.addr_pa)) {
+		/* the caller never learns the address: the buffer goes back (if still there) */
+		int freed = 0;
+
+		spin_lock_irqsave(&msp_lock, flags);
+		b = msp_buf_by_pa(&mgr, pa, a.info.ddr_id);
+		p = b ? b->pool : NULL;
+		if (b && b->user_buf)
+			msp_buf_free(&mgr, b, a.info.alloc_tag, &freed);
+		if (freed && p)
+			after_free(p, a.info.alloc_tag, flags);
+		else
+			spin_unlock_irqrestore(&msp_lock, flags);
 		return -EFAULT;
+	}
 	return 0;
 }
 
@@ -1438,12 +1494,13 @@ static long ioc_free(unsigned long arg)
 		return -EINVAL;
 	}
 	spin_lock_irqsave(&msp_lock, flags);
-	if (!msp_fixed_pool_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id)) {
+	/* also a buffer of a destroyed pool (detached), still held */
+	b = msp_buf_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id);
+	if (!b && !msp_fixed_pool_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id)) {
 		spin_unlock_irqrestore(&msp_lock, flags);
 		ms_err("ms_ioctl_free_buf:pa(%#x) ddrid(%d) fail\n", a.info.addr_pa, a.info.ddr_id);
 		return -ENOENT;
 	}
-	b = msp_buf_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id);
 	if (!b) {
 		spin_unlock_irqrestore(&msp_lock, flags);
 		ms_err("%s:Can't find buf(%#x), ddrid(%d)\n", __func__, a.info.addr_pa,

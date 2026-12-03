@@ -233,6 +233,9 @@ not in the SDK).
   it); `gs_destroy_buffer_pool` refuses a pool still linked (-8).
 - Handles are checked by looking them up, not by reading a magic through
   the pointer.
+- Every job handed to em holds a module reference until em calls it back:
+  `rmmod open_gs` fails (EBUSY) while jobs are at entities, instead of
+  freeing them under their callbacks.
 - Version switch: frames in flight at an apply are not carried into the
   new version (`MODE_ACCEPT_DIFF_VER_INPUT` is refused by both); jobs of
   the old version finish and their output is dropped.

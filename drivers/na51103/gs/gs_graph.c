@@ -195,6 +195,7 @@ void gs_core_exit(void)
 	gs_for_each_safe(l, n, &gs.jobs) {
 		gs_list_del(l);
 		GS_FREE(gs_entry(l, struct gs_job, link));
+		gsp_module_hold(0);	/* the job's reference (rmmod -f) */
 	}
 	gs_for_each_safe(l, n, &gs.actions) {
 		gs_list_del(l);
