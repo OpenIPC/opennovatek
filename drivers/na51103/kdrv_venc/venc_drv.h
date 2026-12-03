@@ -105,6 +105,7 @@ extern unsigned int venc_max_chn;
 extern spinlock_t venc_rc_lock;
 extern rc_cb venc_rc_table;
 extern KDRV_VDOENC_INFO_BUF_INFO venc_info_buf;
+extern unsigned int venc_ref_buf_num;
 
 int venc_proc_init(void);
 void venc_proc_exit(void);

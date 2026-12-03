@@ -35,6 +35,7 @@ static int info_show(struct seq_file *m, void *v)
 		   h26x_enc_max_width, h26x_enc_max_height, venc_max_chn);
 	seq_printf(m, "info buffer: 0x%08x, %u bytes (not used)\n",
 		   venc_info_buf.addr_pa, venc_info_buf.size);
+	seq_printf(m, "reference pool: %u buffers recorded (not used)\n", venc_ref_buf_num);
 	seq_printf(m, "rate control: %s\n",
 		   venc_rc_table.h26xEnc_RcInit ? "nvt_vencrc" : "none (fixed QP)");
 	seq_puts(m, "chn codec  width height gop  frames      bytes  qp type errors\n");

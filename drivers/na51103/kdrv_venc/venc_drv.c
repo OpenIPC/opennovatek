@@ -1247,6 +1247,44 @@ static void once(const char *what)
 /* VDOENC_SET_INFO_BUF: the vendor's info buffer pool, per chip; kept, not used */
 KDRV_VDOENC_INFO_BUF_INFO venc_info_buf;
 
+/*
+ * VDOENC_SET_REF_BUF / SET_RELEASE_REF_BUF / GET_REF_BUF: the vendor's
+ * per-chip reference pool, which libhdal's hd_common_mem_init() fills
+ * through /dev/videoenc (kflow_videoenc passes id 0, the chip, not a
+ * channel). Channels here keep their references in their own working
+ * memory, so the buffers are only recorded, by buf_id.
+ */
+#define VENC_REF_BUF_MAX	64
+static KDRV_VDOENC_REF_BUF_INFO venc_ref_buf[VENC_REF_BUF_MAX];
+unsigned int venc_ref_buf_num;
+
+static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b)
+{
+	KDRV_VDOENC_REF_BUF_INFO *e;
+
+	if (pid == VDOENC_SET_RELEASE_REF_BUF && !b) {
+		memset(venc_ref_buf, 0, sizeof(venc_ref_buf));
+		venc_ref_buf_num = 0;
+		return 0;
+	}
+	if (!b || b->buf_id >= VENC_REF_BUF_MAX || b->chip_id >= h26x_enc_max_chip)
+		return -1;
+	e = &venc_ref_buf[b->buf_id];
+	if (pid == VDOENC_SET_REF_BUF) {
+		if (!b->addr_pa || !b->size)
+			return -1;
+		if (!e->size)
+			venc_ref_buf_num++;
+		*e = *b;
+		venc_dbg("reference buffer %u: 0x%x+%u (kept; channels use their own memory)\n",
+			 b->buf_id, b->addr_pa, b->size);
+	} else if (e->size) {
+		memset(e, 0, sizeof(*e));
+		venc_ref_buf_num--;
+	}
+	return 0;
+}
+
 INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 {
 	struct venc_chn *ch;
@@ -1261,6 +1299,8 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 			 venc_info_buf.addr_pa, venc_info_buf.size);
 		return 0;
 	}
+	if (pid == VDOENC_SET_REF_BUF || pid == VDOENC_SET_RELEASE_REF_BUF)
+		return ref_buf_set(pid, param);
 	ch = chn_get(id);
 	if (!ch)
 		return -1;
@@ -1313,10 +1353,6 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 	case VDOENC_SET_STOP:
 		/* nothing is kept between pictures but the reference */
 		ch->ctx.force_idr = 1;
-		break;
-	case VDOENC_SET_REF_BUF:
-	case VDOENC_SET_RELEASE_REF_BUF:
-		/* the reference lives in the channel's working memory */
 		break;
 	case VDOENC_SET_DUMPINFO:
 		break;
@@ -1455,6 +1491,14 @@ INT32 kdrv_videoenc_get(UINT32 id, KDRV_VDOENC_GET_PARAM_ID pid, VOID *param)
 		return -1;
 	/* channel-less queries */
 	switch (pid) {
+	case VDOENC_GET_REF_BUF: {
+		KDRV_VDOENC_REF_BUF_INFO *b = param;
+
+		if (b->buf_id >= VENC_REF_BUF_MAX || !venc_ref_buf[b->buf_id].size)
+			return -1;
+		*b = venc_ref_buf[b->buf_id];
+		return 0;
+	}
 	case VDOENC_GET_MEM_SIZE: {
 		KDRV_VDOENC_MEM_INFO *m = param;
 
