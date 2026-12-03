@@ -44,6 +44,8 @@ int lcd310_flip(struct lcd310 *l, int n, unsigned int pa);
 int lcd310_set_mixer(struct lcd310 *l, const int map[LCD300_PLANES]);
 int lcd310_set_blend(struct lcd310 *l, const int blend[LCD300_PLANES]);
 int lcd310_set_ckey(struct lcd310 *l, int plane, int enable, int r, int g, int b);
+/* palette entry idx (0..255): RGB565, for the 1/2/4/8 bit formats */
+int lcd310_set_palette(struct lcd310 *l, int idx, unsigned int rgb565);
 /* called from the IRQ thread after each frame end */
 int lcd310_set_vsync_cb(struct lcd310 *l, void (*cb)(void *data), void *data);
 unsigned int lcd310_frame_count(struct lcd310 *l);
