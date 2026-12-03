@@ -73,8 +73,9 @@ NTSC / PAL) and bank 5 + ch 0xF0..0xF5 (the code again and line counts);
 bank 1 0xC0 + 2 * port sets each output port's channel time slots. The
 number of channels it sets up comes from Xiongmai's crypto HWID
 (libXMcrypto `get_dvr_hwinfo` 129), which libXMcrypto reads from the SPI
-NOR (the `boot` mtd partition at `/sbin/envext` / 2 - 0x400), not from
-the chip. The firmware names neither family; the
+NOR (the `boot` mtd partition at `/sbin/envext` / 2 - 0x400 = 0x2FC00;
+`boot` starts at flash 0x10000 in the board's layout, so flash
+0x3FC00), not from the chip. The firmware names neither family; the
 AHB80N04R-MH-V3 carries an NVP6158C (confirmed by the board's owner).
 
 qemu-bench's `nt98331` models the receiver (`ahd=`, an NVP6158C by
