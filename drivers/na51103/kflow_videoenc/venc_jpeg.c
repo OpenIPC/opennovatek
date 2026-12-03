@@ -51,6 +51,7 @@ static int jpeg_start(struct venc_job *j)
 			 c->jin.src_fmt);
 		return -EINVAL;
 	}
+#ifndef VENC_JPEG_NO_RC	/* a kdrv_jpg without rate control (NA51068) */
 	{
 		KDRV_VDOJPGE_RC rc;
 
@@ -65,6 +66,7 @@ static int jpeg_start(struct venc_job *j)
 			c->jrc_set = 1;
 		}
 	}
+#endif
 	memset(pre, 0, sizeof(pre));
 	if (video_preprocess(job, pre) < 0) {
 		venc_err(c->eng, "{chn%u} video preprocess fail\n", c->minor);

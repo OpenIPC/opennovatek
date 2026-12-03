@@ -135,7 +135,8 @@ EXPORT_SYMBOL(vcap_drv_lli_remove);
 
 static int version_show(struct seq_file *m, void *v)
 {
-	seq_puts(m, "Version : " VCAP_VERSION_STR "\nKDRV_Version : 0.3.1\nIOCTL_Version: 0.3.1\n");
+	seq_puts(m, "Version : " VCAP_VERSION_STR "\nKDRV_Version : " VCAP_KDRV_VERSION_STR
+		 "\nIOCTL_Version: " VCAP_IOC_VERSION_STR "\n");
 	return 0;
 }
 
@@ -191,4 +192,4 @@ static void __exit vcap_common_exit(void)
 module_init(vcap_common_init);
 module_exit(vcap_common_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("NA51103 VCAP316 video capture (open vcap316_common)");
+MODULE_DESCRIPTION(VCAP_CHIP_DESC " VCAP316 video capture (open vcap316_common)");

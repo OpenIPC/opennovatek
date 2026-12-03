@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: open_kdrv_jpg (NA51068) through the kdrv API (see jpg68_selftest.c).
+include $(src)/../../chip.mk
+obj-m += jpg68_selftest.o

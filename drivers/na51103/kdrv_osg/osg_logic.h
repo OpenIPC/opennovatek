@@ -65,6 +65,15 @@
 #define OSG_LL_ADDR_H		0x340	/* list address bits 35:32 */
 #define OSG_ADDR_H		0x344	/* job address bits 35:32 (written 0) */
 #define OSG_REG_SIZE		0x1000
+#ifndef OSG_LL_END_TAG		/* the end command's [3:0]; NA51068's driver writes 0 */
+#define OSG_LL_END_TAG(n)	(n)
+#endif
+#ifndef OSG_DISABLE_AT_REMOVE	/* NA51068's driver clears GLB EN when it goes */
+#define OSG_DISABLE_AT_REMOVE	0
+#endif
+#ifndef OSG_HAS_ADDR_H		/* NA51068 (32-bit addresses) has no 0x340 / 0x344 */
+#define OSG_HAS_ADDR_H		1
+#endif
 
 /* BT.601 RGB -> YCbCr coefficients written at probe */
 #define OSG_CST0_VAL		0x000f4b26u
@@ -234,6 +243,8 @@ static inline const char *osg_cfg_check(const struct osg_drv_job_cfg *c)
 			w = g->img_h;	/* the window on the target is the rotated one */
 			h = g->img_w;
 		}
+		if (OSG_MB_GRAPH_NEEDS_WORK && osg_fmt_is_mb(d->fmt) && !g->rot_addr)
+			return "MB target without a work buffer";
 		if (g->fg_alpha > OSG_ALPHA_MAX || g->bg_alpha > OSG_ALPHA_MAX)
 			return "alpha";
 		why = osg_check_common(d, g->disp_x, g->disp_y, w, h,
@@ -360,8 +371,10 @@ static inline int osg_job_writes(const struct osg_drv_job_cfg *c, u32 seg, u32 g
 			for (i = 0; i < 16; i++)
 				OSG_W(OSG_PAL(i), osg_pack_color(g->pal_tab[i].b, g->pal_tab[i].g,
 								 g->pal_tab[i].r, g->pal_tab[i].a));
-		OSG_W(OSG_ADDR_H, 0);
-		if (g->rot_mode != OSG_DRV_ROT_0) {
+		if (OSG_HAS_ADDR_H)
+			OSG_W(OSG_ADDR_H, 0);
+		if (g->rot_mode != OSG_DRV_ROT_0 ||
+		    (OSG_MB_GRAPH_NEEDS_WORK && osg_fmt_is_mb(d->fmt))) {
 			OSG_W(OSG_ROT, g->rot_addr & ~7u);
 			*rot = 1;
 		}
@@ -381,7 +394,8 @@ static inline int osg_job_writes(const struct osg_drv_job_cfg *c, u32 seg, u32 g
 			       ((u32)m->y1 << 24));
 		OSG_W(OSG_DSP1, osg_dsp1(0, m->fg_alpha, m->hollow_en ? 1 : 0,
 					 m->hollow_bd_size, 0));
-		OSG_W(OSG_ADDR_H, 0);
+		if (OSG_HAS_ADDR_H)
+			OSG_W(OSG_ADDR_H, 0);
 		break;
 	}
 	case OSG_DRV_MOSAIC: {
@@ -400,7 +414,8 @@ static inline int osg_job_writes(const struct osg_drv_job_cfg *c, u32 seg, u32 g
 		OSG_W(OSG_GRA1, osg_pack13(sw, m->img_h));
 		OSG_W(OSG_DSP0, osg_pack13(x, m->disp_y));
 		OSG_W(OSG_DSP1, osg_dsp1(0, m->fg_alpha, 0, 0, m->block_size));
-		OSG_W(OSG_ADDR_H, 0);
+		if (OSG_HAS_ADDR_H)
+			OSG_W(OSG_ADDR_H, 0);
 		break;
 	}
 	}

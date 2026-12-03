@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_rtc_BM.o
+open_rtc_BM-y := rtc_bm.o xm_rtc_regs.o

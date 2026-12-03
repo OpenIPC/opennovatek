@@ -25,7 +25,7 @@ static int info_show(struct seq_file *m, void *v)
 	struct venc_engine *e = venc_eng;
 	unsigned int i;
 
-	seq_puts(m, "open_kdrv_venc: NA51103 H.264/H.265 encoder\n");
+	seq_puts(m, VENC_PROC_TITLE "\n");
 	if (!e) {
 		seq_puts(m, "no engine\n");
 		return 0;
@@ -206,7 +206,7 @@ static int gating_show(struct seq_file *m, void *v)
 
 static int stub_show(struct seq_file *m, void *v)
 {
-	seq_printf(m, "%s: not implemented by open_kdrv_venc\n",
+	seq_printf(m, "%s: not implemented by " VENC_MOD_NAME "\n",
 		   (const char *)m->private);
 	return 0;
 }
@@ -296,7 +296,7 @@ int venc_proc_init(void)
 {
 	unsigned int i;
 
-	proc_root = proc_mkdir("kdrv_venc", NULL);
+	proc_root = proc_mkdir(VENC_PROC_DIR, NULL);
 	if (!proc_root)
 		return -ENOMEM;
 	for (i = 0; i < ARRAY_SIZE(entries); i++)

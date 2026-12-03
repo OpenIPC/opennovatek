@@ -132,7 +132,7 @@ struct au_item {
 };
 
 struct au_cfg {
-	unsigned int rate, width, stereo, tdm, master, ratio;
+	unsigned int rate, width, stereo, tdm, master, ratio, depth;
 };
 
 struct au_tx {
@@ -250,6 +250,8 @@ static void au_read_cfg(int handle, struct au_cfg *c, bool tx)
 			 &c->tdm);
 	kdrv_audioio_get(handle, KDRV_AUDIO_GLOBAL_OPMODE, &c->master);
 	kdrv_audioio_get(handle, KDRV_AUDIO_GLOBAL_BITCLK_RATIO, &c->ratio);
+	kdrv_audioio_get(handle, tx ? KDRV_AUDIO_OUT_QUEUE_DEPTH : KDRV_AUDIO_CAP_QUEUE_DEPTH,
+			 &c->depth);
 }
 
 /* the configuration of a device that is not open: open its engine for a moment */
@@ -1357,17 +1359,41 @@ static int aout_param_show(struct seq_file *m, void *v)
 	return 0;
 }
 
+/*
+ * The vendor's proc_audio_vg_info_show(): a line per present device, which
+ * open_vpd's (and the vendor's) slvsys_parsing_AuRxInfoParam() /
+ * AuTxInfoParam() read into the platform info's audio entries; libhdal's
+ * audio capture and output find their devices there. Loopback (LB) rows
+ * are not printed: the TX loopback record engines are not supported.
+ */
+#define VG_INFO_ROW "   %s     %d      %d: 0x%08x        %6u          %2u     %2u,         %4u          %4u   %4d   %s"
+
 static int vg_info_show(struct seq_file *m, void *v)
 {
 	int n;
 
-	seq_puts(m, " ## Chip 0 ##\n");
-	for (n = 0; n < RX_DEVS; n++)
-		seq_printf(m, "## Chip0 rx engine(%d)##: put(%u) done(%u) failed(%u) blocks(%u)\n", n,
-			   rxs[n].put, rxs[n].done, rxs[n].failed, rxs[n].blocks);
-	for (n = 0; n < TX_DEVS; n++)
-		seq_printf(m, "## Chip0 tx engine(%d)##: put(%u) done(%u) failed(%u) in engine(%u)\n",
-			   n, txs[n].put, txs[n].done, txs[n].failed, txs[n].triggered);
+	seq_puts(m, "#type  chip dev_no: kdrv_engine  sample_rate   bit_width   type,  channel_num  bitclk_ratio  queue  op_mode Description\n");
+	mutex_lock(&dev_lock);
+	for (n = 0; n < RX_DEVS; n++) {
+		struct au_cfg c = rxs[n].cfg;
+
+		if (rxs[n].handle < 0 && au_peek_cfg(false, n, &c))
+			continue;	/* no such device */
+		seq_printf(m, VG_INFO_ROW "\n", "RX", 0, n, KDRV_AUDIO_ENG_RX(n), c.rate, c.width,
+			   c.stereo, c.tdm, c.ratio, c.depth, c.master ? "master" : " slave");
+	}
+	for (n = 0; n < TX_DEVS; n++) {
+		struct au_cfg c = txs[n].cfg;
+		unsigned int eng = KDRV_AUDIO_ENG_TX(n);
+
+		if (txs[n].handle < 0 && au_peek_cfg(true, n, &c))
+			continue;
+		seq_printf(m, VG_INFO_ROW " %s\n", "TX", 0, n, eng, c.rate, c.width, c.stereo,
+			   c.tdm, c.ratio, c.depth, c.master ? "master" : " slave",
+			   eng == 0x7004 ? "HDMI" : "");
+	}
+	mutex_unlock(&dev_lock);
+	seq_puts(m, "#  type: 0(mono) 1(stereo)\n");
 	return 0;
 }
 
@@ -1443,7 +1469,15 @@ AF_PROC(aout_job, ignore_write);
 AF_PROC(aout_param, ignore_write);
 AF_PROC(acap_job, ignore_write);
 AF_PROC(acap_param, ignore_write);
-AF_PROC(vg_info, ignore_write);
+/* read_iter: open_vpd reads vg_info with kernel_read() */
+static int vg_info_open(struct inode *i, struct file *f)
+{
+	return single_open(f, vg_info_show, NULL);
+}
+static const struct proc_ops vg_info_ops = {
+	.proc_open = vg_info_open, .proc_read_iter = seq_read_iter, .proc_lseek = seq_lseek,
+	.proc_release = single_release, .proc_write = ignore_write,
+};
 AF_PROC(live_info, ignore_write);
 
 static void proc_init(void)

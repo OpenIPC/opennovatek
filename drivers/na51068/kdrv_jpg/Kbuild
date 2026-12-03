@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_kdrv_jpg.o
+open_kdrv_jpg-y := kdrv_jpg68.o jpg68_dec.o \
+	sw_djpeg.o sw_jdmarker.o sw_jdapimin.o sw_jdinput.o sw_jutils.o sw_jcomapi.o \
+	sw_wrbmp.o sw_jmemmgr.o sw_jmemnobs.o sw_jerror.o sw_jdapistd.o sw_jdatasrc.o \
+	sw_jdmaster.o sw_jdsample.o sw_jdarith.o sw_jdhuff.o sw_jdcoefct.o sw_jddctmgr.o \
+	sw_jidctint.o sw_jidctfst.o sw_jquant1.o sw_jdpostct.o sw_jdmerge.o sw_jdmainct.o \
+	sw_jquant2.o sw_jdcolor.o sw_jaricom.o sw_jidctflt.o
+# the IJG library port, as NA51103's kdrv_jpgdec builds it
+CFLAGS_sw_djpeg.o += -D__LINUX
+ccflags-y += -D__LINUX

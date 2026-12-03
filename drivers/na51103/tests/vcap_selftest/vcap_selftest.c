@@ -85,6 +85,8 @@ static int nxparam;
 } while (0)
 
 #define FILL	0xee
+/* MD_*_PARAM id of the luma difference threshold in the chip's ABI (13 on NA51103) */
+#define LUMA_DIFF	VCAP_IOC_MD_PID_OUT(13)
 
 struct buf {
 	u8 *va;
@@ -291,12 +293,12 @@ static void test_md(void)
 	memset(&mp, 0, sizeof(mp));
 	mp.level = 1;
 	mp.value = 77;
-	ST_EQ(vcap_kdrv_set_md_param(0, 0, 0, 0, 13, &mp), 0);		/* luma diff */
+	ST_EQ(vcap_kdrv_set_md_param(0, 0, 0, 0, LUMA_DIFF, &mp), 0);
 	mp.value = 0;
-	ST_EQ(vcap_kdrv_get_md_param(0, 0, 0, 0, 13, &mp), 0);
+	ST_EQ(vcap_kdrv_get_md_param(0, 0, 0, 0, LUMA_DIFF, &mp), 0);
 	ST_EQ(mp.value, 77);
 	mp.level = 0;
-	ST_EQ(vcap_kdrv_get_md_param(0, 0, 0, 0, 13, &mp), 0);
+	ST_EQ(vcap_kdrv_get_md_param(0, 0, 0, 0, LUMA_DIFF, &mp), 0);
 	ST_EQ(mp.value, 0);
 	memset(&tp, 0, sizeof(tp));
 	ST_EQ(vcap_kdrv_get_td_param(0, 0, 0, 0, 3, &tp), 0);

@@ -440,53 +440,55 @@ static inline u32 jpg_get16(const u8 *p)
 /*
  * Parse a JPEG header up to and including SOS. Baseline (SOF0) only, 8-bit
  * Q tables; formats: 3 components H2V2 / H2V1 (or 1 component), the
- * chroma 1x1. Every length is checked against 'size'.
+ * chroma 1x1. Every length is checked against 'size', by subtraction
+ * (pos <= end <= size throughout: no sum can wrap whatever size is).
  */
 static inline u32 jpg_parse_header(const u8 *buf, u32 size, struct jpg_hdr_info *h)
 {
-	u32 pos = 2, seg, len, i, n, total;
+	u32 pos = 2, seg, len, i, n, total, end;
 	bool sof = false;
 
 	memset(h, 0, sizeof(*h));
 	if (size < 4 || buf[0] != 0xff || buf[1] != 0xd8)
 		return JPG_HDR_ER_SOI_NF;
 	for (;;) {
-		if (pos + 4 > size)
+		if (size - pos < 4)
 			return JPG_HDR_ER_MARKER;
 		if (buf[pos] != 0xff)
 			return JPG_HDR_ER_MARKER;
 		while (buf[pos + 1] == 0xff) {		/* fill bytes */
-			if (++pos + 4 > size)
+			if (size - ++pos < 4)
 				return JPG_HDR_ER_MARKER;
 		}
 		seg = buf[pos + 1];
 		if (seg == 0xd8 || seg == 0xd9 || (seg >= 0xd0 && seg <= 0xd7) || seg == 0x01)
 			return JPG_HDR_ER_MARKER;
 		len = jpg_get16(buf + pos + 2);
-		if (len < 2 || pos + 2 + len > size)
+		if (len < 2 || len > size - pos - 2)
 			return seg == 0xdb ? JPG_HDR_ER_DQT_LEN :
 			       seg == 0xc4 ? JPG_HDR_ER_DHT_LEN : JPG_HDR_ER_MARKER;
+		end = pos + 2 + len;
 		switch (seg) {
 		case 0xdb:			/* DQT */
-			for (i = pos + 4; i < pos + 2 + len; i += 65) {
+			for (i = pos + 4; i < end; i += 65) {
 				if ((buf[i] >> 4) != 0 || (buf[i] & 0xf) > 3)
 					return JPG_HDR_ER_DQT_TYPE;
-				if (i + 65 > pos + 2 + len)
+				if (end - i < 65)
 					return JPG_HDR_ER_DQT_LEN;
 				h->q[buf[i] & 3] = buf + i + 1;
 			}
 			break;
 		case 0xc4:			/* DHT */
-			for (i = pos + 4; i < pos + 2 + len; i += 17 + total) {
+			for (i = pos + 4; i < end; i += 17 + total) {
 				u32 tc = buf[i] >> 4, th = buf[i] & 0xf;
 
-				if (i + 17 > pos + 2 + len)
+				if (end - i < 17)
 					return JPG_HDR_ER_DHT_LEN;
 				for (total = 0, n = 0; n < 16; n++)
 					total += buf[i + 1 + n];
 				if (tc > 1 || th > 1 || (tc == 0 && total > 12) || total > 162)
 					return JPG_HDR_ER_DHT_TYPE;
-				if (i + 17 + total > pos + 2 + len)
+				if (end - i - 17 < total)
 					return JPG_HDR_ER_DHT_LEN;
 				if (tc) {
 					h->ac_bits[th] = buf + i + 1;
@@ -547,12 +549,12 @@ static inline u32 jpg_parse_header(const u8 *buf, u32 size, struct jpg_hdr_info 
 			if (buf[pos + 5 + 2 * n] != 0 || buf[pos + 6 + 2 * n] != 63 ||
 			    buf[pos + 7 + 2 * n] != 0)
 				return JPG_HDR_ER_SOF_NBL;
-			h->header_len = pos + 2 + len;
+			h->header_len = end;
 			return JPG_HDR_OK;
 		default:			/* APPn, COM, DNL...: skipped */
 			break;
 		}
-		pos += 2 + len;
+		pos = end;
 	}
 }
 

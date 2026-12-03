@@ -14,10 +14,10 @@
 #include <linux/workqueue.h>
 #include "vdodec_int.h"
 
-static unsigned int max_minor_num = 128;
+static unsigned int max_minor_num = VDODEC_CHIP_MINORS;
 module_param(max_minor_num, uint, 0444);
 MODULE_PARM_DESC(max_minor_num, "max minor num");
-static unsigned int max_job_array = 2048;
+static unsigned int max_job_array = VDODEC_CHIP_JOB_ARRAY;
 module_param(max_job_array, uint, 0444);
 MODULE_PARM_DESC(max_job_array, "max list num of job can callback fail.");
 static int en_h265 = 1;
@@ -104,7 +104,7 @@ static struct vdodec_item *item_get(void)
 	return it;
 }
 
-static void item_put(struct vdodec_item *it)
+void vdodec_item_put(struct vdodec_item *it)
 {
 	unsigned long flags;
 
@@ -117,7 +117,7 @@ static void item_put(struct vdodec_item *it)
 }
 
 /* in use and still waiting for its callback */
-static struct vdodec_item *item_find_job(unsigned int job_id)
+struct vdodec_item *vdodec_item_find_job(unsigned int job_id)
 {
 	struct vdodec_item *it = NULL;
 	unsigned long flags;
@@ -152,7 +152,7 @@ static struct vdodec_item *item_find_ref(unsigned int pa, unsigned int job_id)
 	return it;
 }
 
-static void item_link(struct vdodec_item *it)
+void vdodec_item_link(struct vdodec_item *it)
 {
 	struct vdodec_chip_list *cl = &vdodec_chip_lists[it->chip];
 	unsigned long flags;
@@ -162,7 +162,7 @@ static void item_link(struct vdodec_item *it)
 	spin_unlock_irqrestore(&cl->lock, flags);
 }
 
-static void item_unlink(struct vdodec_item *it)
+void vdodec_item_unlink(struct vdodec_item *it)
 {
 	struct vdodec_chip_list *cl = &vdodec_chip_lists[it->chip];
 	unsigned long flags;
@@ -173,6 +173,9 @@ static void item_unlink(struct vdodec_item *it)
 }
 
 /* ---- kdrv_jpg, taken when first needed ---- */
+
+#if !VDODEC_CHIP_OWN_JPEG
+/* NA51103's kdrv_jpg interface; NA51068 has its own (na51068/kflow_videodec/vdodec_jpeg68.c) */
 
 static struct vdodec_jpeg_ops jops;
 static int jops_ok;
@@ -219,38 +222,59 @@ const struct vdodec_jpeg_ops *vdodec_jpeg(void)
 	return jops_ok ? &jops : NULL;
 }
 
+int vdodec_jpeg_close(unsigned int id)
+{
+	const struct vdodec_jpeg_ops *j = vdodec_jpeg();
+
+	return j ? j->close(id) : -1;
+}
+
+int vdodec_jpeg_open(unsigned int chip)
+{
+	const struct vdodec_jpeg_ops *j = vdodec_jpeg();
+	unsigned char info[3] = { 0 };
+	int id;
+
+	if (!j) {
+		vd_err("JPEG decoding needs kdrv_jpg.ko\n");
+		return -1;
+	}
+	id = j->open(chip, KDRV_VDODEC_ENGINE_JPEG);
+	if (id < 0 || id == 0) {
+		j->get(0, VDODEC_GET_JPEG_INFO, info);
+		vd_err("kdrv_jpeg_open fail(%d), please increase jpeg_dec_max_chn(%d) when insert kdrv_jpg.ko\n",
+		       id, info[2]);
+		return -1;
+	}
+	return id;
+}
+
+void vdodec_jpeg_init(void)
+{
+	vdodec_jpeg();
+}
+
+void vdodec_jpeg_exit(void)
+{
+	if (jops_ok)
+		jpeg_put_syms();
+}
+#endif
+
 static int kdrv_close(unsigned int id)
 {
-	const struct vdodec_jpeg_ops *j;
-
-	if (((id & 0xffffff) >> 8) == KDRV_VDODEC_ENGINE_JPEG) {
-		j = vdodec_jpeg();
-		return j ? j->close(id) : -1;
-	}
+	if (((id & 0xffffff) >> 8) == KDRV_VDODEC_ENGINE_JPEG)
+		return vdodec_jpeg_close(id);
 	return kdrv_videodec_h26x_close(id);
 }
 
 static int kdrv_open(int codec, unsigned int chip)
 {
-	const struct vdodec_jpeg_ops *j;
 	unsigned char info[3] = { 0 };
 	int id;
 
-	if (codec == VDODEC_CODEC_JPEG) {
-		j = vdodec_jpeg();
-		if (!j) {
-			vd_err("JPEG decoding needs kdrv_jpg.ko\n");
-			return -1;
-		}
-		id = j->open(chip, KDRV_VDODEC_ENGINE_JPEG);
-		if (id < 0 || id == 0) {
-			j->get(0, VDODEC_GET_JPEG_INFO, info);
-			vd_err("kdrv_jpeg_open fail(%d), please increase jpeg_dec_max_chn(%d) when insert kdrv_jpg.ko\n",
-			       id, info[2]);
-			return -1;
-		}
-		return id;
-	}
+	if (codec == VDODEC_CODEC_JPEG)
+		return vdodec_jpeg_open(chip);
 	id = kdrv_videodec_h26x_open(chip, vdodec_codec_engine(codec));
 	if (id < 0 || id == 0) {
 		kdrv_videodec_h26x_get(0, H26XD_GET_CHIP_INFO, info);
@@ -419,7 +443,7 @@ static int start_h26x(struct vdodec_item *it, struct vdodec_chn *c, struct video
 
 	/* on the list before the trigger: the callback may come at once */
 	it->state = VDODEC_JOB_TRIGGERED;
-	item_link(it);
+	vdodec_item_link(it);
 	ret = kdrv_videodec_h26x_set(c->kdrv_id, H26XD_SET_INIT, &it->d.h26x);
 	if (ret) {
 		vd_err("chn(%u): kdrv_h26x_set fail(%d)\n", it->chn, ret);
@@ -433,12 +457,13 @@ static int start_h26x(struct vdodec_item *it, struct vdodec_chn *c, struct video
 	}
 	return 0;
 unlink:
-	item_unlink(it);
+	vdodec_item_unlink(it);
 	it->state = VDODEC_JOB_PUTJOB;
 	return ret;
 }
 
-static int start_jpeg(struct vdodec_item *it, struct vdodec_chn *c, struct video_entity_job_t *job)
+#if !VDODEC_CHIP_OWN_JPEG
+int vdodec_jpeg_start(struct vdodec_item *it, struct vdodec_chn *c, struct video_entity_job_t *job)
 {
 	const struct vdodec_jpeg_ops *j = vdodec_jpeg();
 	unsigned int flag = c->user_flag;
@@ -459,16 +484,17 @@ static int start_jpeg(struct vdodec_item *it, struct vdodec_chn *c, struct video
 	spin_unlock_irqrestore(&vdodec_chn_lock, flags);
 
 	it->state = VDODEC_JOB_TRIGGERED;
-	item_link(it);
+	vdodec_item_link(it);
 	vd_log(1, "chn(%u): kdrv_jpeg_trig, jid(%u), id(%d)\n", it->chn, job->id, c->kdrv_id);
 	ret = j->trigger(c->kdrv_id, &it->d.jpeg, it);
 	if (ret) {
 		vd_err("chn(%u): kdrv_jpeg_trig fail(%d)\n", it->chn, ret);
-		item_unlink(it);
+		vdodec_item_unlink(it);
 		it->state = VDODEC_JOB_PUTJOB;
 	}
 	return ret;
 }
+#endif
 
 static int vdodec_putjob(void *p)
 {
@@ -523,13 +549,13 @@ static int vdodec_putjob(void *p)
 
 	if (chn_bind(c, codec, chip, fd))
 		goto fail_item;
-	ret = codec == VDODEC_CODEC_JPEG ? start_jpeg(it, c, job) : start_h26x(it, c, job);
+	ret = codec == VDODEC_CODEC_JPEG ? vdodec_jpeg_start(it, c, job) : start_h26x(it, c, job);
 	if (ret)
 		goto fail_item;
 	return 0;
 
 fail_item:
-	item_put(it);
+	vdodec_item_put(it);
 fail:
 	vd_err("%s vdodec_putjob fail, jid(%u)\n", vdodec_codec_name(codec), job->id);
 	fail_job(job);
@@ -563,16 +589,16 @@ static int vdodec_stop(unsigned int fd)
 
 /* ---- completions ---- */
 
-static void finish(struct vdodec_item *it)
+void vdodec_finish(struct vdodec_item *it)
 {
 	struct video_entity_job_t *job = it->job;
 
 	job->callback(job);
 	it->state = VDODEC_JOB_CALLBACK_DONE;
-	item_unlink(it);
+	vdodec_item_unlink(it);
 	vd_log(1, "chn(%u): vg_cb finish, jid(%u) st(%d)\n", it->chn, it->job_id, job->status);
 	if (!it->res_out)
-		item_put(it);
+		vdodec_item_put(it);
 }
 
 static int h26xdec_callback(KDRV_VDODEC_H26X_CB_DATA *r)
@@ -584,7 +610,7 @@ static int h26xdec_callback(KDRV_VDODEC_H26X_CB_DATA *r)
 
 	if (!r)
 		return 0;
-	it = item_find_job(r->frame_id);
+	it = vdodec_item_find_job(r->frame_id);
 	if (!it) {
 		vd_err("can not find job item id %u\n", r->frame_id);
 		return 0;
@@ -610,7 +636,7 @@ static int h26xdec_callback(KDRV_VDODEC_H26X_CB_DATA *r)
 		       r->frame_id, r->dst_fmt, r->out_dim.w, r->out_dim.h, r->out_bg_dim.w,
 		       r->out_bg_dim.h, r->poc);
 	}
-	finish(it);
+	vdodec_finish(it);
 	return 0;
 }
 
@@ -666,7 +692,7 @@ static int h26xdec_free_buf(unsigned int pa, unsigned int priv, unsigned int fra
 	spin_unlock_irqrestore(&vdodec_chn_lock, flags);
 	/* a reference dropped before its job's callback keeps the item */
 	if (it->state == VDODEC_JOB_CALLBACK_DONE)
-		item_put(it);
+		vdodec_item_put(it);
 	return 0;
 }
 
@@ -676,6 +702,7 @@ static KDRV_VDODEC_H26X_CB_OPS h26xdec_cb_ops = {
 	.free_buf = h26xdec_free_buf,
 };
 
+#if !VDODEC_CHIP_OWN_JPEG
 static INT32 jpegdec_callback(VOID *result, VOID *user_data)
 {
 	KDRV_VDOJPGD_RESULT *r = result;
@@ -705,11 +732,11 @@ static INT32 jpegdec_callback(VOID *result, VOID *user_data)
 		c->cb.jpeg = *r;
 		spin_unlock_irqrestore(&vdodec_chn_lock, flags);
 	}
-	finish(it);
+	vdodec_finish(it);
 	return 0;
 out:
 	if (!it->res_out)
-		item_put(it);
+		vdodec_item_put(it);
 	return 0;
 }
 
@@ -756,6 +783,7 @@ int kflow_videodec_jpeg_get(unsigned int fd, int param_id, void *param)
 	return ret;
 }
 EXPORT_SYMBOL(kflow_videodec_jpeg_get);
+#endif
 
 /* ---- module ---- */
 
@@ -788,7 +816,7 @@ static int __init vdodec_init(void)
 			registered = 1;
 	}
 	kdrv_videodec_h26x_set(0, H26XD_SET_CB_FUNC, &h26xdec_cb_ops);
-	vdodec_jpeg();
+	vdodec_jpeg_init();
 
 	vdodec_proc_init();
 	vdodec_ioctl_init();
@@ -819,8 +847,7 @@ static void __exit vdodec_exit(void)
 	cancel_delayed_work_sync(&fail_work);
 	fail_work_fn(NULL);
 	destroy_workqueue(cb_wq);
-	if (jops_ok)
-		jpeg_put_syms();
+	vdodec_jpeg_exit();
 	kvfree(fails);
 	kvfree(items);
 	kvfree(vdodec_chns);

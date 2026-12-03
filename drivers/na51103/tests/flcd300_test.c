@@ -63,6 +63,26 @@ static void test_indim_fmt_ids(void)
 	CHECK_EQ(l3_infmt(LCD300_INFMT_YUV420, &bpp), L3_FMT_YUV420);
 	CHECK_EQ(bpp, 12);
 	CHECK_EQ(l3_infmt(LCD300_INFMT_ARGB8888_RLE, &bpp), -EINVAL);
+	/* the vendor's CH_CTRL codes (dev_channel_cfg of both chips' flcd300) */
+	CHECK_EQ(l3_infmt(LCD300_INFMT_RGB565, &bpp), 0);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_ARGB8888, &bpp), 3);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_RGB888, &bpp), 2);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_RGB2BPP, &bpp), 5);	/* the NA51103 App's cursor */
+	CHECK_EQ(bpp, 2);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_RGB4BPP, &bpp), 6);	/* Sofia's (NA51068) */
+	CHECK_EQ(bpp, 4);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_RGB1BPP, &bpp), 4);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_RGB8BPP, &bpp), 7);
+	CHECK_EQ(bpp, 8);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_ARGB5551, &bpp), -EINVAL);
+	/* palette RAM: two RGB565 entries a word, even in [15:0] */
+	CHECK_EQ(L3_PALETTE_OFF(0), 0xF000);
+	CHECK_EQ(L3_PALETTE_OFF(5), 0xF008);
+	CHECK_EQ(L3_PALETTE_OFF(255), 0xF1FC);
+	CHECK_EQ(l3_palette_word(0x12345678, 4, 0xF800), 0x1234F800);
+	CHECK_EQ(l3_palette_word(0x12345678, 5, 0x001F), 0x001F5678);
+	CHECK_EQ(l3_palette_default[0], 0xFFFF);	/* white */
+	CHECK_EQ(l3_palette_default[7], 0x0000);	/* black */
 	l3_codec_ids(l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x60, NULL), &hd, &vg);
 	CHECK(hd == 51 && vg == 11);
 	l3_codec_ids(l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x50, NULL), &hd, &vg);

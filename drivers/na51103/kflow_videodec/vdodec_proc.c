@@ -13,6 +13,7 @@ static int engine_spec_show(struct seq_file *m, void *v)
 	KFLOW_VIDEODEC_HW_SPEC_INFO s;
 	const VDODEC_H26X_SPEC *h[2];
 	static const char *const name[2] = { "H.264", "H.265" };
+	unsigned int k;
 	int i;
 
 	vdodec_fill_hw_spec(&s);
@@ -28,8 +29,10 @@ static int engine_spec_show(struct seq_file *m, void *v)
 		seq_printf(m, "  addr_align: first_out(%u) extra_out(%u) mbinfo(%u)\n",
 			   h[i]->first_out_buf_addr_align, h[i]->extra_out_buf_addr_align,
 			   h[i]->mbinfo_buf_addr_align);
-		seq_printf(m, "  out_buf_fmt(%#x %#x %#x %#x)\n", h[i]->out_buf_fmt[0],
-			   h[i]->out_buf_fmt[1], h[i]->out_buf_fmt[2], h[i]->out_buf_fmt[3]);
+		seq_puts(m, "  out_buf_fmt(");
+		for (k = 0; k < ARRAY_SIZE(h[i]->out_buf_fmt); k++)
+			seq_printf(m, k ? " %#x" : "%#x", h[i]->out_buf_fmt[k]);
+		seq_puts(m, ")\n");
 	}
 	seq_printf(m, "[H.26x] in_bs_buf_addr_align(%u)\n", s.h26x.in_bs_buf_addr_align);
 	seq_puts(m, "[JPEG]\n");
@@ -111,16 +114,34 @@ static void chn_one(struct seq_file *m, unsigned int chn, struct vdodec_chn *c)
 	seq_printf(m, "  Chn(%u): fd(%#x) kdrv_id(%#x)\n", chn, c->job_fd, c->kdrv_id);
 }
 
+#if !VDODEC_CHIP_OWN_JPEG
+void vdodec_jpeg_show_set(struct seq_file *m, const struct vdodec_chn *c)
+{
+	const KDRV_VDOJPGD_PARAM *j = &c->set.jpeg;
+
+	seq_printf(m, "      INIT: fd(%#x) job_id(%u)\n", c->job_fd, j->job_id);
+	seq_printf(m, "      IN_BUF: jpeg_hdr_addr(%#x) size(%u)\n", j->bs_addr_va, j->bs_size[0]);
+	seq_printf(m, "      OUT_BUF: y_addr(%#x) c_addr(%#x)\n", j->y_addr, j->c_addr);
+}
+
+void vdodec_jpeg_show_cb(struct seq_file *m, const struct vdodec_chn *c)
+{
+	const KDRV_VDOJPGD_RESULT *j = &c->cb.jpeg;
+
+	seq_printf(m, "      Callback: job_id(%u) dst_fmt(%#08x)\n", j->job_id,
+		   vdodec_vpd_buf_type(j->dst_fmt));
+	seq_printf(m, "                out_dim(%ux%u) out_bg_dim(%ux%u)\n", j->width, j->height,
+		   j->bg_width, j->bg_height);
+}
+#endif
+
 static void kdrv_set_one(struct seq_file *m, unsigned int chn, struct vdodec_chn *c)
 {
 	const KDRV_VDODEC_H26X_PARAM *p = &c->set.h26x;
-	const KDRV_VDOJPGD_PARAM *j = &c->set.jpeg;
 
 	seq_printf(m, "  Chn(%u): kdrv_id(%#x) %s\n", chn, c->kdrv_id, vdodec_codec_name(c->codec));
 	if (c->codec == VDODEC_CODEC_JPEG) {
-		seq_printf(m, "      INIT: fd(%#x) job_id(%u)\n", c->job_fd, j->job_id);
-		seq_printf(m, "      IN_BUF: jpeg_hdr_addr(%#x) size(%u)\n", j->bs_addr_va, j->bs_size[0]);
-		seq_printf(m, "      OUT_BUF: y_addr(%#x) c_addr(%#x)\n", j->y_addr, j->c_addr);
+		vdodec_jpeg_show_set(m, c);
 		return;
 	}
 	seq_printf(m, "      INIT: fd(%#x) job_id(%u) codec_type(%u) bs_size(%u) hdal_max_ref_num(%u)\n",
@@ -142,15 +163,11 @@ static void kdrv_set_one(struct seq_file *m, unsigned int chn, struct vdodec_chn
 static void cb_data_one(struct seq_file *m, unsigned int chn, struct vdodec_chn *c)
 {
 	const KDRV_VDODEC_H26X_CB_DATA *r = &c->cb.h26x;
-	const KDRV_VDOJPGD_RESULT *j = &c->cb.jpeg;
 
 	seq_printf(m, "  Chn(%u): codec(%s) kdrv_id(%#x)\n", chn, vdodec_codec_name(c->codec),
 		   c->kdrv_id);
 	if (c->codec == VDODEC_CODEC_JPEG) {
-		seq_printf(m, "      Callback: job_id(%u) dst_fmt(%#08x)\n", j->job_id,
-			   vdodec_vpd_buf_type(j->dst_fmt));
-		seq_printf(m, "                out_dim(%ux%u) out_bg_dim(%ux%u)\n", j->width, j->height,
-			   j->bg_width, j->bg_height);
+		vdodec_jpeg_show_cb(m, c);
 		return;
 	}
 	seq_printf(m, "      Callback: job_id(%u) src_fmt(%#08x) dst_fmt(%#08x)\n", r->frame_id,

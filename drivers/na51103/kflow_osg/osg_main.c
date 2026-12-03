@@ -41,10 +41,14 @@ MODULE_PARM_DESC(workbuf_num, "ioctl working buffer num (mask)");
 static unsigned int target_img_fmt;
 module_param(target_img_fmt, uint, 0444);
 MODULE_PARM_DESC(target_img_fmt, "image format of source image");
-static unsigned int max_pattern_height;
+#ifndef OSG_DEF_PATTERN_W	/* NA51068's defaults: 720 x 480 */
+#define OSG_DEF_PATTERN_W	0
+#define OSG_DEF_PATTERN_H	0
+#endif
+static unsigned int max_pattern_height = OSG_DEF_PATTERN_H;
 module_param(max_pattern_height, uint, 0444);
 MODULE_PARM_DESC(max_pattern_height, "the maximum height of all setting pattern");
-static unsigned int max_pattern_width;
+static unsigned int max_pattern_width = OSG_DEF_PATTERN_W;
 module_param(max_pattern_width, uint, 0444);
 MODULE_PARM_DESC(max_pattern_width, "the maximum width of all setting pattern");
 static short max_win = 384;
@@ -112,8 +116,26 @@ static struct osg_graph_palette_table_t osg_graph_pal;
 static struct osg_graph_colorkey_table_t osg_graph_ckey;
 static struct osg_mask_palette_table_t osg_mask_pal;
 
+#ifndef OSG_ROT_ALLOC_ELSEWHERE	/* NA51068: dma_alloc_coherent(), as the vendor */
 static struct vos_mem_info_t osg_rot_info;
 static VOS_MEM_HDL osg_rot_hdl;
+
+/* the rotation work buffer: its physical address, or 0 */
+static u32 osg_rot_alloc(u32 size)
+{
+	vos_mem_init_info(&osg_rot_info, VOS_MEM_TYPE_NONCACHE, size, NULL);
+	osg_rot_hdl = vos_mem_alloc_contiguous(&osg_rot_info);
+	return osg_rot_hdl ? (u32)osg_rot_info.paddr : 0;
+}
+
+static void osg_rot_free(void)
+{
+	if (osg_rot_hdl) {
+		vos_mem_release_contiguous(osg_rot_hdl);
+		osg_rot_hdl = NULL;
+	}
+}
+#endif
 static struct osg_rot_buf osg_rot;	/* one engine's (the boards have one) */
 
 static DEFINE_SPINLOCK(osg_q_lock);
@@ -167,6 +189,16 @@ static void osg_run_done(struct osg_drv_job_head *head)
 }
 
 /* engine jobs for one em job; returns the number put (0: nothing to draw), < 0 error */
+#ifndef OSG_DRAW_DESCENDING	/* NA51068 draws the highest window index first */
+#define OSG_DRAW_DESCENDING	0
+#endif
+
+/* the k-th window index to draw */
+static inline u32 osg_draw_idx(u32 k)
+{
+	return OSG_DRAW_DESCENDING ? osg_max_win - 1 - k : k;
+}
+
 static int osg_job_build(struct osg_req *r, struct video_entity_job_t *job)
 {
 	const struct osg_window_info_t **gw = NULL;
@@ -175,7 +207,7 @@ static int osg_job_build(struct osg_req *r, struct video_entity_job_t *job)
 	struct osg_chan *ch;
 	struct osg_run *run = NULL;
 	const char *why;
-	u32 n = 0, i;
+	u32 n = 0, i, k;
 	int c, ret = 0;
 
 	why = osg_parse_job(&job->in_prop, &job->in_buf.buf[0], &t);
@@ -209,7 +241,8 @@ static int osg_job_build(struct osg_req *r, struct video_entity_job_t *job)
 		ret = -1;
 		goto out;
 	}
-	for (i = 0; i < osg_max_win; i++) {
+	for (k = 0; k < osg_max_win; k++) {
+		i = osg_draw_idx(k);
 		if (!mw[i])
 			continue;
 		if (osg_mask_cfg(mw[i], &t, &osg_mask_pal, &run->cfg[n]))
@@ -218,7 +251,8 @@ static int osg_job_build(struct osg_req *r, struct video_entity_job_t *job)
 		else
 			n++;
 	}
-	for (i = 0; i < osg_max_win; i++) {
+	for (k = 0; k < osg_max_win; k++) {
+		i = osg_draw_idx(k);
 		if (!gw[i])
 			continue;
 		if (osg_graph_cfg(gw[i], &t, &osg_graph_pal, &osg_graph_ckey, &osg_rot,
@@ -543,10 +577,7 @@ static void osg_free_state(void)
 		vfree(osg_chans);
 		osg_chans = NULL;
 	}
-	if (osg_rot_hdl) {
-		vos_mem_release_contiguous(osg_rot_hdl);
-		osg_rot_hdl = NULL;
-	}
+	osg_rot_free();
 	memset(&osg_rot, 0, sizeof(osg_rot));
 }
 
@@ -594,10 +625,8 @@ int osg_module_init(void *param)
 							target_img_fmt : OSG_SRC_ARGB8888,
 							max_pattern_width, max_pattern_height);
 	if (rot_size) {
-		vos_mem_init_info(&osg_rot_info, VOS_MEM_TYPE_NONCACHE, rot_size, NULL);
-		osg_rot_hdl = vos_mem_alloc_contiguous(&osg_rot_info);
-		if (osg_rot_hdl) {
-			osg_rot.pa = osg_rot_info.paddr;
+		osg_rot.pa = osg_rot_alloc(rot_size);
+		if (osg_rot.pa) {
 			osg_rot.size = rot_size;
 		} else {
 			flow_err("no %u bytes for the rotation buffer\n", rot_size);
@@ -626,7 +655,9 @@ out:
 	mutex_unlock(&osg_init_lock);
 	return ret;
 }
+#ifndef OSG_INIT_SET_ELSEWHERE	/* NA51068 exports its own (other init ABI) */
 EXPORT_SYMBOL(osg_module_init);
+#endif
 
 int osg_module_uninit(void)
 {
@@ -660,7 +691,9 @@ int osg_module_set(unsigned int cmd, unsigned long arg)
 	}
 	return osg_flow_set(cmd, (void *)arg);
 }
+#ifndef OSG_INIT_SET_ELSEWHERE
 EXPORT_SYMBOL(osg_module_set);
+#endif
 
 int osg_module_get(unsigned int cmd, unsigned long arg)
 {
@@ -774,10 +807,13 @@ static long osg_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	return -EINVAL;
 }
 
+#ifndef OSG_IOCTL_ENTRY		/* NA51068: its init command in front */
+#define OSG_IOCTL_ENTRY osg_ioctl
+#endif
 static const struct file_operations osg_fops = {
 	.owner = THIS_MODULE,
-	.unlocked_ioctl = osg_ioctl,
-	.compat_ioctl = osg_ioctl,
+	.unlocked_ioctl = OSG_IOCTL_ENTRY,
+	.compat_ioctl = OSG_IOCTL_ENTRY,
 };
 
 static struct miscdevice osg_misc = {

@@ -56,8 +56,10 @@ static int graphic_drop;
 module_param(graphic_drop, int, 0644);
 MODULE_PARM_DESC(graphic_drop, "graphic_drop");
 static int gating_en = 1;
+#ifndef OSG_GATING_PARAM_ELSEWHERE	/* NA51068 names it osg_sw_gate */
 module_param(gating_en, int, 0644);
 MODULE_PARM_DESC(gating_en, "1 for enable sw auto gating, 0 for always release.");
+#endif
 
 u16 osg_max_eng_num = 1;		/* the vendor's max_eng_num */
 #define OSG_INT_MODE		1	/* done interrupt once per list */
@@ -234,9 +236,10 @@ static bool osg_fire(struct osg_eng *e, struct osg_ctx *x)
 			x->cur = osg_next_cfg(x->head, c);
 			x->seg = 0;
 		}
-		osg_ll_end(&e->ll[k], e->fire_cnt);
+		osg_ll_end(&e->ll[k], OSG_LL_END_TAG(e->fire_cnt));
 		wmb();
-		osg_wr(e, OSG_LL_ADDR_H, 0);
+		if (OSG_HAS_ADDR_H)
+			osg_wr(e, OSG_LL_ADDR_H, 0);
 		osg_wr(e, OSG_LL_ADDR, (u32)e->ll_pa & ~7u);
 	} else {
 		struct osg_reg_write w[OSG_MAX_WRITES];
@@ -773,6 +776,11 @@ static int osg_remove(struct platform_device *pdev)
 		osg_hw_reset(e);
 		e->running = false;
 	}
+	if (OSG_DISABLE_AT_REMOVE) {
+		osg_clk_on(e);
+		osg_wr(e, OSG_GLB, osg_rd(e, OSG_GLB) & ~OSG_GLB_EN);
+		osg_clk_idle(e);
+	}
 	spin_unlock_irqrestore(&e->lock, flags);
 	cancel_work_sync(&e->done_work);
 	osg_run_callbacks(e);
@@ -801,6 +809,7 @@ static struct platform_driver osg_driver = {
 };
 
 /* layout of the interface structures in this build (include/kdrv_videoosg) */
+#ifndef OSG_DRV_NO_DDR_ID	/* NA51068's are asserted in its osg_main.c */
 static_assert(offsetof(struct osg_drv_job_cfg, dst_img.addr) == 0x04);
 static_assert(offsetof(struct osg_drv_job_cfg, dst_img.fmt) == 0x10);
 static_assert(offsetof(struct osg_drv_job_cfg, graph.img_addr) == 0x14);
@@ -821,6 +830,7 @@ static_assert(offsetof(struct osg_drv_job_head, id) == 0x0c);
 static_assert(offsetof(struct osg_drv_job_head, job_list_root) == 0x10);
 static_assert(offsetof(struct osg_drv_job_head, callback) == 0x18);
 static_assert(sizeof(struct osg_drv_job_head) == 0x1c);
+#endif
 
 static int __init osg_module_init(void)
 {

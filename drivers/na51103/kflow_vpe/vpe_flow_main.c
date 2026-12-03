@@ -156,6 +156,7 @@ static void vpe_req_complete(struct vpe_req *r, bool all_fail)
 		root->callback(root);
 	if (atomic_dec_and_test(&vpe_inflight))
 		wake_up(&vpe_drain_wq);
+	module_put(THIS_MODULE);
 }
 
 static void vpe_drv_done(struct vpe_drv_job_head *head)
@@ -256,6 +257,8 @@ static int vpe_putjob(void *data)
 	r->n = n;
 	INIT_WORK(&r->fail_work, vpe_fail_work);
 	put_cnt += n;
+	/* the callback is this module's code: rmmod waits until it has run */
+	__module_get(THIS_MODULE);
 	atomic_inc(&vpe_inflight);
 
 	i = 0;
@@ -612,9 +615,11 @@ static void __exit vpe_flow_exit(void)
 		proc_remove(vpe_proc);
 	vpe_module_uninit();
 	misc_deregister(&vpe_misc);
-	/* jobs still in kdrv_vpe call back into this module: wait for them */
-	if (!wait_event_timeout(vpe_drain_wq, !atomic_read(&vpe_inflight), 5 * HZ))
-		vpe_err("%d job chains still in kdrv_vpe\n", atomic_read(&vpe_inflight));
+	/*
+	 * no chain is in kdrv_vpe: each holds a module reference (rmmod
+	 * refuses until they are back); the last may still be returning
+	 */
+	wait_event(vpe_drain_wq, !atomic_read(&vpe_inflight));
 	destroy_workqueue(vpe_wq);	/* runs pending failure completions */
 	if (vpe_ctx.fd) {
 		unsigned int i, n = vpe_ctx.chips * vpe_ctx.engines * vpe_ctx.minors;

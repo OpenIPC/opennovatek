@@ -203,6 +203,7 @@ int vcap_input_device_set_clk_divider(int id, int vport, int div)
 }
 EXPORT_SYMBOL(vcap_input_device_set_clk_divider);
 
+#if VCAP_IOC_HAS_CSI
 int vcap_input_device_set_csi_ch_src(int id, int ch, int src)
 {
 	struct vcap_input_dev_t *d = vcap_input_get(id);
@@ -213,6 +214,7 @@ int vcap_input_device_set_csi_ch_src(int id, int ch, int src)
 	return 0;
 }
 EXPORT_SYMBOL(vcap_input_device_set_csi_ch_src);
+#endif
 
 /* ---- /proc ---- */
 
@@ -428,7 +430,7 @@ EXPORT_SYMBOL(vcap_input_device_proc_remove);
 
 static int version_show(struct seq_file *m, void *v)
 {
-	seq_puts(m, "Version: 0.3.1\n");
+	seq_puts(m, "Version: " VCAP_KDRV_VERSION_STR "\n");
 	return 0;
 }
 

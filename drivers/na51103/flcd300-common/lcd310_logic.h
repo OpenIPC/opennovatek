@@ -83,13 +83,41 @@
 #define L3_TV_HBLK	0x84C
 #define L3_FRAME_RST	0x854
 
-/* hardware format codes (CH_CTRL [3:0]) */
+/*
+ * hardware format codes (CH_CTRL [3:0]), as both chips' vendor
+ * flcd300-drv/dev_channel_cfg() map the HDAL's LCD300_INFMT_*:
+ * 0 RGB565, 1 ARGB1555, 2 RGB888, 3 ARGB8888, 4..7 1/2/4/8 bits a pixel
+ * through the palette, 8 YUV422, 9 YUV420.
+ */
+#define L3_FMT_RGB565	0
 #define L3_FMT_ARGB1555	1
 #define L3_FMT_RGB888	2		/* 32 bits a pixel, top byte ignored */
-#define L3_FMT_RGB565	3
-#define L3_FMT_ARGB8888	5
+#define L3_FMT_ARGB8888	3
+#define L3_FMT_PAL1	4		/* palette indexes, 1 bit a pixel */
+#define L3_FMT_PAL2	5
+#define L3_FMT_PAL4	6
+#define L3_FMT_PAL8	7
 #define L3_FMT_YUV422	8		/* packed, 16 bits a pixel */
 #define L3_FMT_YUV420	9		/* luma plane, then CbCr interleaved */
+
+/*
+ * The palette RAM: 256 RGB565 entries, two a word from 0xF000 (entry 2k
+ * in [15:0], 2k + 1 in [31:16]), shared by the planes in palette
+ * formats. The vendor's reset values for entries 0..7.
+ */
+#define L3_PALETTE	0xF000
+#define L3_PALETTE_N	256
+static const unsigned short l3_palette_default[8] = {
+	0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
+};
+
+/* the palette word holding entry idx, with entry idx set to rgb565 */
+static inline unsigned int l3_palette_word(unsigned int old, int idx, unsigned int rgb565)
+{
+	return idx & 1 ? (old & 0xFFFF) | (rgb565 & 0xFFFF) << 16 :
+			 (old & 0xFFFF0000u) | (rgb565 & 0xFFFF);
+}
+#define L3_PALETTE_OFF(idx)	(L3_PALETTE + ((idx) >> 1) * 4)
 
 enum l3_out { L3_OUT_NONE, L3_OUT_VGA, L3_OUT_HDMI, L3_OUT_BT1120 };
 
@@ -240,7 +268,11 @@ static inline int l3_infmt(int infmt, unsigned int *bpp)
 	case LCD300_INFMT_RGB888:	*bpp = 32; return L3_FMT_RGB888;
 	case LCD300_INFMT_RGB565:	*bpp = 16; return L3_FMT_RGB565;
 	case LCD300_INFMT_ARGB1555:	*bpp = 16; return L3_FMT_ARGB1555;
-	default:			return -EINVAL;	/* compressed, RLE, palette */
+	case LCD300_INFMT_RGB1BPP:	*bpp = 1; return L3_FMT_PAL1;
+	case LCD300_INFMT_RGB2BPP:	*bpp = 2; return L3_FMT_PAL2;
+	case LCD300_INFMT_RGB4BPP:	*bpp = 4; return L3_FMT_PAL4;
+	case LCD300_INFMT_RGB8BPP:	*bpp = 8; return L3_FMT_PAL8;
+	default:			return -EINVAL;	/* compressed, RLE, ARGB5551 */
 	}
 }
 

@@ -16,7 +16,6 @@
 #include <kflow_videocapture/vcap316.h>
 #include "vcap_logic.h"
 
-#define VCAP_VERSION_STR	"0.4.3"
 #define VCAP_HOST_MAX		1
 
 extern int vcap_dbg;
@@ -135,13 +134,14 @@ struct vcap_dev {
 	struct vcap_host *host;
 	void __iomem *base;
 	int irq;
-	struct clk *clk[5];			/* aclk_m0..2, mclk, patclk */
+	struct clk *clk[VCAP_PLAT_CLKS];	/* vcap_plat.c: aclk_m0..2, mclk, patclk, ... */
 	bool sram_on;
 	spinlock_t *lock;			/* the host's */
 	struct vcap_ch ch[VCAP_CH_MAX];
 	bool vi_setup[VCAP_VI_MAX];
 	int upd_base, upd_count;
 	unsigned long *upd_used;
+	u32 lk_off[VCAP_CH_WORDS], lk_val[VCAP_CH_WORDS];	/* link_frame()'s scratch (host lock) */
 	u32 tick_ms;
 	u32 ts_sync_ms, ts_last;
 	u32 hw_cap;
@@ -204,13 +204,23 @@ int vcap_dev_stop(struct vcap_host *h, int ch, int p);
 void vcap_dev_set_palette(struct vcap_dev *d, int i, u32 c);
 void vcap_dev_patgen_apply(struct vcap_dev *d);
 void vcap_dev_vi_clk_apply(struct vcap_dev *d, int vi, int vport);
+u32 vcap_dev_patgen_clk(u32 norm);
+
+/* vcap_plat.c: the chip's own (clocks, SRAM, pinmux, input mux, limits) */
+bool vcap_plat_available(struct vcap_host *h);
+void vcap_plat_clocks(struct vcap_dev *d, struct device *dev, bool on);
+void vcap_plat_sram(bool on);
+void vcap_plat_vi_pinmux(struct vcap_dev *d, struct vcap_input_dev_t *in);
+void vcap_plat_hw_ability(struct vcap_ioc_hw_ability_t *a);
+void vcap_plat_hw_limit(struct vcap_ioc_hw_limit_t *l);
 void vcap_dev_clear_diag(struct vcap_dev *d, int ch);
 void vcap_dev_fatal_reset(struct vcap_host *h);
 u32 vcap_rd(struct vcap_dev *d, u32 off);
 void vcap_wr(struct vcap_dev *d, u32 off, u32 v);
 
 /* vcap_md.c */
-#define VCAP_MD_WORD(w)	(((w) >= 0x138 / 4 && (w) < 0x190 / 4) || ((w) >= 0x1f0 / 4 && (w) < 0x200 / 4))
+#define VCAP_MD_WORD(w)	(((w) >= CH_MD_BASE / 4 && (w) < CH_MD_END / 4) || \
+			 ((w) >= CH_MD_DMA(0) / 4 && (w) < CH_MD_DMA(4) / 4))
 #define NOTIFY_TAMPER_ON	BIT(8)
 #define NOTIFY_TAMPER_OFF	BIT(9)
 void vcap_md_ch_init(struct vcap_dev *d, int ch);

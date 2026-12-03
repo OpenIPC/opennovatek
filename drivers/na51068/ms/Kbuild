@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_ms.o
+open_ms-y := ms_main.o ms_cache.o ms_pool.o ms_pool_core.o
+# msp_varlen_layout() keeps a slot table on the stack (~1.9 KiB): within the
+# 2048-byte frame limit of the NA51103 kernel config, over 4.9's 1024.
+ccflags-y += -Wframe-larger-than=2048

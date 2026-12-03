@@ -247,7 +247,7 @@ static inline int osg_rot_rect(u32 W, u32 H, u32 align, const struct osg_rect *i
 static inline void osg_cfg_target(struct osg_drv_job_cfg *c, const struct osg_target *t)
 {
 	c->dst_img.addr = t->pa;
-	c->dst_img.ddr_id = t->ddr_id;
+	OSG_SET_DDR_ID(c->dst_img.ddr_id, t->ddr_id);
 	c->dst_img.w = t->w;
 	c->dst_img.h = t->h;
 	c->dst_img.fmt = t->fmt;
@@ -334,17 +334,18 @@ static inline int osg_graph_cfg(const struct osg_window_info_t *w, const struct 
 	c->op = OSG_DRV_GRAPH;
 	osg_cfg_target(c, t);
 	g->img_addr = w->st_grap.pa_addr;
-	g->img_ddr_id = w->st_grap.source_img_ddr_id;
+	OSG_SET_DDR_ID(g->img_ddr_id, w->st_grap.source_img_ddr_id);
 	g->src_fmt = w->st_grap.type <= OSG_SRC_4BIT_PALETTE ? w->st_grap.type : 0;
 	g->img_w = w->st_grap.width;
 	g->img_h = w->st_grap.height;
 	g->rot_mode = osg_rot_supported(t->fmt) ? t->rot : OSG_DRV_ROT_0;
-	if (g->rot_mode != OSG_DRV_ROT_0) {
+	if (g->rot_mode != OSG_DRV_ROT_0 ||
+	    (OSG_MB_GRAPH_NEEDS_WORK && osg_rot_supported(t->fmt))) {
 		if (!rb || !rb->pa)
 			return -1;	/* no rotation buffer (max_pattern_* too small) */
 		g->rot_addr = rb->pa;
 		g->rot_size = rb->size;
-		g->rot_ddr_id = rb->ddr_id;
+		OSG_SET_DDR_ID(g->rot_ddr_id, rb->ddr_id);
 	}
 	in.x = w->st_disp.pos_x;
 	in.y = w->st_disp.pos_y;
@@ -371,9 +372,18 @@ static inline int osg_graph_cfg(const struct osg_window_info_t *w, const struct 
 
 /* ---- window set checks (SET_MULTI_WINDOW / SET_MULTI_MASK) ---- */
 
+/*
+ * NA51068 (OSG_WIN_CHECK_CONTENT 0) stores whatever enabled windows it is
+ * given: one past max_win is never drawn, one without a size or graphic
+ * fails alone when drawn.
+ */
+#ifndef OSG_WIN_CHECK_CONTENT
+#define OSG_WIN_CHECK_CONTENT	1
+#endif
+
 static inline const char *osg_graph_win_check(const struct osg_window_info_t *w, u32 max_win)
 {
-	if (w->enable != 1)
+	if (w->enable != 1 || !OSG_WIN_CHECK_CONTENT)
 		return NULL;
 	if (w->osg_idx >= max_win)
 		return "osg_idx >= max_win";
@@ -388,7 +398,7 @@ static inline const char *osg_graph_win_check(const struct osg_window_info_t *w,
 
 static inline const char *osg_mask_win_check(const struct osg_mask_mosaic_win_t *m, u32 max_win)
 {
-	if (m->enable != 1)
+	if (m->enable != 1 || !OSG_WIN_CHECK_CONTENT)
 		return NULL;
 	if (m->mask_idx >= max_win)
 		return "mask_idx >= max_win";
@@ -398,6 +408,10 @@ static inline const char *osg_mask_win_check(const struct osg_mask_mosaic_win_t 
 }
 
 /* ---- hardware limits (IOCTL_OSG_GET_HW_SPEC_*) ---- */
+
+#ifndef OSG_SPEC_KNOWN_TYPES	/* NA51068 refuses other buffer types (NA51103: 4:2:2) */
+#define OSG_SPEC_KNOWN_TYPES	0
+#endif
 
 static inline const char *osg_hwspec_info(KFLOW_OSG_HW_SPEC_INFO *s)
 {
@@ -417,6 +431,8 @@ static inline const char *osg_hwspec_info(KFLOW_OSG_HW_SPEC_INFO *s)
 	int known;
 
 	fmt = osg_dstfmt(s->tar_type, &known);
+	if (OSG_SPEC_KNOWN_TYPES && !known)
+		return "target type";
 	for (i = 0; i < 6 && tar[i][0] != fmt; i++)
 		;
 	if (i == 6)

@@ -1,0 +1,51 @@
+# open_kflow_audio (vendor `hdal/kflow_audioio/kflow_audio.ko`, NA51068)
+
+The HDAL's audio device and flow over open_nvt_audio. NA51068's module has
+another ABI than NA51103's (no `/dev/kflow_audioio`): `/dev/nvt_audev` and
+VG audio jobs ([docs/audio68.md](../docs/audio68.md)). New code; the job
+layout helpers are NA51103's (`../../na51103/kflow_audio/kflow_logic.h`).
+
+    insmod kflow_audio.ko           # after open_nvt_audio, open_em, open_log
+
+- `/dev/nvt_audev` (magic `'f'`, the vendor's 18 commands): `INIT_DSP`
+  (the HDAL's 212-byte set-up → open_nvt_audio's arrays, then open),
+  `UNINIT_DSP`, `GET_DRV_CONFIG`, ownership, channel and device selection
+  with the vendor's range checks (-EFAULT), `GET_HW_SPEC_INFO` (4/4),
+  volume, underrun count; -515 before the set-up, as the vendor;
+  `read()`/`write()`: PCM of the selected record channel / playback
+  device, without waiting (as the vendor: O_NONBLOCK);
+- the em entities (`au68_vg.c`): `acap68` (TYPE_AU_GRAB) and `aout68`
+  (TYPE_AU_RENDER), device = the fd's engine (or its minor when the engine
+  is 0). A grab job takes `au_frame_samples` of each channel in
+  `au_channel_bmp` at its `au_buf_offset` (open_usr_proc's layout) or in
+  equal planes, and reports offsets and lengths; a render job's 16-bit
+  mono PCM goes to the device and the job finishes once it is queued.
+  Jobs move from a 10 ms work item; they fail before `INIT_DSP`;
+- exports `gm_codec_register`, `gm_codec_deregister` (a codec's `init()`
+  gets the record channels and SSPs, as the vendor), `au_audio_vg_init`,
+  `au_audio_vg_exit`; parameter `au_vg_dal_mode`;
+- `/proc/videograph/audio/info` (device state, em job counters, codecs),
+  `dbglevel`;
+- `/proc/audio/au_info`, the vendor's table of record channels and
+  playback devices (vch, chip, SSP, rate/size/channel/encoder bitmaps,
+  description) that open_vpd builds the platform info's audio entries
+  from; libhdal's audio capture counts its ports there.
+
+Not implemented: codec types other than PCM (no codec module ships), the
+vendor's job-level live sound and resampling, its
+`property`/`job`/`debug`/`au_job` /proc files. Which em engine/minor the
+App's vpd uses for a device is not known from a running board: both are
+accepted.
+
+Tested in qemu-bench (nt98323 AHB80N16T-LM-V2 and NBD80N32RA-KL, nt98321
+AHB80N04R-MH; `nvt-ftssp010`, TDM channel k hears 250 (k + 1) Hz):
+
+- `tools/audio68`: every command and its errors; `init` with the boards'
+  configuration; `rec` channel 0 and 5 → 250 Hz and 1500 Hz; `tone` 1 kHz
+  on device 0 (SSP1, 8 kHz) and 1 (SSP6, 48 kHz): 1600 and 9600 samples
+  of it in the model's output files;
+- `tests/au68_selftest` (`tone=1`): an au grab of channels 0 and 5 through
+  usr_proc and em (offsets 0 / 640, the tones' zero crossings) and an au
+  render of 200 ms on HDMI, 13 checks.
+
+AHB88N04R-LM ships an older build (1.00.04), not covered.

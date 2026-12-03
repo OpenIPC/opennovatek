@@ -12,11 +12,10 @@
 #ifndef _KFLOW_VIDEOCAPTURE_VCAP_IOCTL_H_
 #define _KFLOW_VIDEOCAPTURE_VCAP_IOCTL_H_
 
-#define VCAP_IOC_VERSION		0x000301
+#include <kflow_videocapture/vcap316_chip.h>	/* VCAP_IOC_VERSION and the chip's ABI choices */
 
 /* ioctl numbers: 'V', _IOR/_IOW with the structure size in [29:16] */
 #define VCAP_IOC_VER			0x80045601
-#define VCAP_IOC_HOST_INIT		0x41305602
 #define VCAP_IOC_HOST_UNINIT		0x40085603
 #define VCAP_IOC_VG_FD_MAKE		0x80105604
 #define VCAP_IOC_VG_FD_CONVERT		0x80105605
@@ -63,21 +62,21 @@
 #define VCAP_IOC_PATGEN_GET_INFO	0x8038565a
 #define VCAP_IOC_PATGEN_GET_PARAM	0x8020565b
 #define VCAP_IOC_PATGEN_SET_PARAM	0x4020565c
+#if VCAP_IOC_HAS_MISC
 #define VCAP_IOC_MISC_GET_PARAM		0x80205664
 #define VCAP_IOC_MISC_SET_PARAM		0x40205665
+#endif
 
 #define VCAP_IOC_SIZE(cmd)		(((cmd) >> 16) & 0x3fff)
 #define VCAP_IOC_IS_READ(cmd)		(((cmd) >> 31) & 1)
 
 /* limits of the index bytes */
-#define VCAP_IOC_VI_MAX			4	/* VIs of one vcap (HOST_INIT takes 32 entries) */
-#define VCAP_IOC_HOST_VI_MAX		32
+#define VCAP_IOC_VI_MAX			4	/* VIs of one vcap (HOST_INIT takes VCAP_IOC_HOST_VI_MAX) */
 #define VCAP_IOC_VI_CH_MAX		4
 #define VCAP_IOC_VI_VPORT_MAX		2
 #define VCAP_IOC_PATH_MAX		4
 #define VCAP_IOC_MD_LEVEL_MAX		4
 #define VCAP_IOC_PALETTE_MAX		8
-#define VCAP_IOC_MASK_WIN_MAX		8
 #define VCAP_IOC_SCALER_RULE_MAX	17
 
 /* VI mode (HOST_INIT vi[].mode, the host module's vi_mode) */
@@ -102,10 +101,11 @@ enum {
 	VCAP_IOC_VI_SRC_XCAP4_5,
 	VCAP_IOC_VI_SRC_XCAP6_7,
 	VCAP_IOC_VI_SRC_CSI0 = 12,
-	VCAP_IOC_VI_SRC_MAX = 20
 };
+#define VCAP_IOC_VI_SRC_MAX		(VCAP_IOC_HAS_CSI ? 20 : 12)
 
-enum { VCAP_IOC_VI_FMT_BT656 = 0, VCAP_IOC_VI_FMT_BT1120, VCAP_IOC_VI_FMT_CSI, VCAP_IOC_VI_FMT_MAX };
+enum { VCAP_IOC_VI_FMT_BT656 = 0, VCAP_IOC_VI_FMT_BT1120, VCAP_IOC_VI_FMT_CSI };
+#define VCAP_IOC_VI_FMT_MAX		(VCAP_IOC_HAS_CSI ? 3 : 2)
 
 enum {
 	VCAP_IOC_VI_TDM_1CH_BYPASS = 0,
@@ -125,7 +125,8 @@ enum { VCAP_IOC_VI_CHID_NONE = 0, VCAP_IOC_VI_CHID_EAV_SAV, VCAP_IOC_VI_CHID_HOR
 
 /* VI_CH_SET_NORM format values (the ioctl's own numbering) */
 enum { VCAP_IOC_VI_CH_FMT_BT656 = 0, VCAP_IOC_VI_CH_FMT_BT1120, VCAP_IOC_VI_CH_FMT_BT656DH,
-       VCAP_IOC_VI_CH_FMT_CSI_16BIT, VCAP_IOC_VI_CH_FMT_MAX };
+       VCAP_IOC_VI_CH_FMT_CSI_16BIT };
+#define VCAP_IOC_VI_CH_FMT_MAX		(VCAP_IOC_HAS_CSI ? 4 : 3)
 
 /* VI vport parameter ids */
 enum { VCAP_IOC_VI_VPORT_PARAM_CLK_INV = 0, VCAP_IOC_VI_VPORT_PARAM_CLK_DELAY,
@@ -135,7 +136,8 @@ enum { VCAP_IOC_VI_VPORT_PARAM_CLK_INV = 0, VCAP_IOC_VI_VPORT_PARAM_CLK_DELAY,
 /* VI channel parameter ids */
 enum { VCAP_IOC_VI_CH_PARAM_DATA_RANGE = 0, VCAP_IOC_VI_CH_PARAM_YC_SWAP, VCAP_IOC_VI_CH_PARAM_FPS,
        VCAP_IOC_VI_CH_PARAM_TIMEOUT_MS, VCAP_IOC_VI_CH_PARAM_VCH_ID, VCAP_IOC_VI_CH_PARAM_VLOS,
-       VCAP_IOC_VI_CH_PARAM_CSI_VC, VCAP_IOC_VI_CH_PARAM_MAX };
+       VCAP_IOC_VI_CH_PARAM_CSI_VC };
+#define VCAP_IOC_VI_CH_PARAM_MAX	(VCAP_IOC_HAS_CSI ? 7 : 6)
 
 /* pattern generator parameter ids */
 enum { VCAP_IOC_PATGEN_PARAM_NORM = 0, VCAP_IOC_PATGEN_PARAM_ENABLE, VCAP_IOC_PATGEN_PARAM_MODE,
@@ -208,7 +210,7 @@ struct vcap_ioc_hw_limit_t {			/* 0x124 */
 	unsigned int reserved[8];
 };
 
-struct vcap_ioc_host_t {			/* 0x130 */
+struct vcap_ioc_host_t {			/* 0x130 (0xb0 with 16 VIs) */
 	unsigned int version;
 	unsigned char host;
 	unsigned int nr_of_vi;			/* 0x08, <= 32 */
@@ -494,7 +496,9 @@ _VCAP_IOC_SZ(vcap_ioc_mask_ctrl_t, VCAP_IOC_MASK_CTRL);
 _VCAP_IOC_SZ(vcap_ioc_mask_win_t, VCAP_IOC_MASK_SET_WIN);
 _VCAP_IOC_SZ(vcap_ioc_patgen_info_t, VCAP_IOC_PATGEN_GET_INFO);
 _VCAP_IOC_SZ(vcap_ioc_chip_param_t, VCAP_IOC_PATGEN_SET_PARAM);
+#if VCAP_IOC_HAS_MISC
 _VCAP_IOC_SZ(vcap_ioc_chip_param_t, VCAP_IOC_MISC_SET_PARAM);
+#endif
 #undef _VCAP_IOC_SZ
 #endif
 

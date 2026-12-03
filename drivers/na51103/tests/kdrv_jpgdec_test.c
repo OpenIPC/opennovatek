@@ -16,6 +16,7 @@
 
 /* sw_dec_proc.c (the /proc switch) is not built here */
 int g_stuff_zeros;
+int host_kmalloc_fail;
 
 _Static_assert(__builtin_offsetof(JpgSWDec, uv_swap) == 0x10, "uv_swap");
 _Static_assert(sizeof(void *) != 4 || __builtin_offsetof(JpgSWDec, jpeg_hdr_addr) == 0x14,
@@ -173,6 +174,23 @@ int main(void)
 			CHECK(sof);
 			out = decode(big, len[k], 0, 485888, &d);
 			CHECK_EQ(d.error_type, -1);
+			free(out);
+		}
+	}
+
+	/*
+	 * jpgdecInit()'s own allocations (private, decompressor, error
+	 * manager) failing one by one: refused, and jpgdecFree() frees only
+	 * what was allocated (ASan: no wild free, no leak)
+	 */
+	{
+		int n;
+
+		for (n = 1; n <= 3; n++) {
+			host_kmalloc_fail = n;
+			out = decode(jd_base_jpg, sizeof(jd_base_jpg), 0, RAW, &d);
+			CHECK_EQ(d.error_type, -1);
+			CHECK_EQ(host_kmalloc_fail, 0);
 			free(out);
 		}
 	}

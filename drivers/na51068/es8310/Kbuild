@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_es8310.o
+open_es8310-y := es8310.o es8310_seq.o

@@ -135,8 +135,9 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 			p->blend[i] = clamp(a.bl.blend[i], 0, 255);
 		ret = p->lcd ? lcd310_set_blend(p->lcd, p->blend) : -ENODEV;
 		break;
-	case LCD300_IOC_SET_PALETTE:
-		break;			/* palette formats are not supported */
+	case LCD300_IOC_SET_PALETTE:	/* shared by the planes in 1/2/4/8-bit formats */
+		ret = p->lcd ? lcd310_set_palette(p->lcd, a.pal.index, a.pal.rgb565) : -ENODEV;
+		break;
 	case LCD300_IOC_GET_INFO:
 		lcd310_get_info(p->lcd, &a.info);
 		break;
@@ -204,6 +205,7 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	case LCD300_IOC_SET_YGAMMA:
 		break;			/* accepted, not applied: see the README */
 	case LCD300_IOC_SET_WRITEBACK:
+	case LCD300_IOC_SET_WRITEBACK16:
 	case LCD300_IOC_SET_FHD_WB:
 	case LCD300_IOC_SET_WBADDR_EX:
 	case LCD300_IOC_WB_52:
@@ -256,10 +258,23 @@ static void set_bitfields(struct fb_var_screeninfo *v, int infmt)
 		if (infmt == LCD300_INFMT_ARGB8888)
 			v->transp = (struct fb_bitfield){ 24, 8, 0 };
 		break;
+	case LCD300_INFMT_RGB1BPP:
+	case LCD300_INFMT_RGB2BPP:
+	case LCD300_INFMT_RGB4BPP:
+	case LCD300_INFMT_RGB8BPP:	/* palette indexes */
+		v->bits_per_pixel = 1 << (infmt - LCD300_INFMT_RGB1BPP);
+		v->red = v->green = v->blue = (struct fb_bitfield){ 0, v->bits_per_pixel, 0 };
+		break;
 	default:		/* YUV: 4:2:2 packed 16 bits, 4:2:0 shown as 8 */
 		v->bits_per_pixel = infmt == LCD300_INFMT_YUV422 ? 16 : 8;
 		break;
 	}
+}
+
+static int pip_fb_visual(int infmt)
+{
+	return infmt >= LCD300_INFMT_RGB1BPP && infmt <= LCD300_INFMT_RGB8BPP ?
+	       FB_VISUAL_PSEUDOCOLOR : FB_VISUAL_TRUECOLOR;
 }
 
 static int var_infmt(const struct fb_var_screeninfo *v, int cur)
@@ -267,6 +282,14 @@ static int var_infmt(const struct fb_var_screeninfo *v, int cur)
 	if (cur == LCD300_INFMT_YUV420 || cur == LCD300_INFMT_YUV422)
 		return cur;	/* the video plane keeps its YUV format */
 	switch (v->bits_per_pixel) {
+	case 1:
+		return LCD300_INFMT_RGB1BPP;
+	case 2:
+		return LCD300_INFMT_RGB2BPP;
+	case 4:
+		return LCD300_INFMT_RGB4BPP;
+	case 8:
+		return LCD300_INFMT_RGB8BPP;
 	case 16:
 		return v->green.length == 6 ? LCD300_INFMT_RGB565 : LCD300_INFMT_ARGB1555;
 	case 32:
@@ -317,6 +340,7 @@ static int pip_fb_set_par(struct fb_info *info)
 	pl->src_h = info->var.yres;
 	pl->yoffset = info->var.yoffset;
 	info->fix.line_length = info->var.xres * info->var.bits_per_pixel / 8;
+	info->fix.visual = pip_fb_visual(pl->infmt);
 	ret = pip_plane_apply(p, f->n);
 	mutex_unlock(&p->lock);
 	return ret;
@@ -343,6 +367,9 @@ static int pip_fb_setcolreg(unsigned int regno, unsigned int r, unsigned int g, 
 	struct pip_fb *f = info->par;
 	const struct fb_var_screeninfo *v = &info->var;
 
+	if (info->fix.visual == FB_VISUAL_PSEUDOCOLOR)	/* the hardware palette, RGB565 */
+		return lcd310_set_palette(f->p->lcd, regno,
+					  (r >> 11) << 11 | (g >> 10) << 5 | b >> 11);
 	if (regno >= 16)
 		return -EINVAL;
 	f->pseudo[regno] = (r >> (16 - v->red.length)) << v->red.offset |
@@ -389,7 +416,8 @@ static void pip_fb_destroy(struct fb_info *info)
 	framebuffer_release(info);
 }
 
-static const struct fb_ops pip_fb_ops = {
+/* not const: fb_info.fbops is a plain pointer before Linux 5.6 (NA51068) */
+static struct fb_ops pip_fb_ops = {
 	.owner		= THIS_MODULE,
 	.fb_check_var	= pip_fb_check_var,
 	.fb_set_par	= pip_fb_set_par,
@@ -435,7 +463,7 @@ void pip_fb_update(struct pip *p, int n)
 					       pl->len / (pl->src_w * bpp / 8 ? : 1));
 	info->var.yoffset = pl->yoffset;
 	info->fix.line_length = info->var.xres * info->var.bits_per_pixel / 8;
-	info->fix.visual = FB_VISUAL_TRUECOLOR;
+	info->fix.visual = pip_fb_visual(pl->infmt);
 }
 
 int pip_fb_init(struct pip *p)

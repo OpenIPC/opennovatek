@@ -48,6 +48,8 @@ struct h265_pic_cfg {
 	u32 y, uv, mv, stride;		/* stride: the hardware line offset */
 	u32 bs_table_pa, scaling_pa, rpic_pa, mcinfo_pa, rlist_pa;
 	u32 cmd_pa;			/* AD -> BIN command area (CABAC buffer start) */
+	/* NA51068 (H26XD_CHIP_H265_FIFO): its work areas, 0x0a0, 0x110, 0x0c8 */
+	u32 mbs_pa, mbs4_pa, qp_pa;
 	u32 bin_pa, bin_size;		/* CABAC data */
 	u32 au_size;			/* eced_max_dec_len */
 	u32 ad_dma_conf;		/* the previous picture's BIN dma_conf (bit 19 cleared) */
@@ -74,5 +76,12 @@ void h265_build_bs_table(u32 *tbl, u32 slice_pa, u32 size, u32 pa2, u32 len2);
 void h265_build_scaling(u8 *tbl, const struct h265_sps *sps, const struct h265_pps *pps);
 /* one picture: AD, wait, bin length read-back, BIN, start, end */
 void h265_build_ll(struct h26xd_ll *ll, const struct h265_pic_cfg *c, u32 cache_word, u8 slot);
+/*
+ * the reduced copy for kflow's ratio of a w x h picture (CTBs of ctb
+ * samples): 0x1d0, the 0x120 bits, its line offset and lines; 0 when the
+ * chip has no copy for that ratio
+ */
+int h265d_sub_layout(u32 ratio, u32 w, u32 h, u32 ctb, u32 *word, u32 *out_fmt,
+		     u32 *stride, u32 *lines);
 
 #endif

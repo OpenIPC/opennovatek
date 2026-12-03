@@ -37,7 +37,9 @@
 #include <kflow_common/em.h>
 #include <kflow_common/usr.h>
 
+#ifndef OSG_REGS		/* NA51068 includes this file with its own */
 #define OSG_REGS	0xf0300000
+#endif
 #define TGT_PA		0x09600000
 #define GRAPH_PA	0x09700000
 #define TGT_W		1920
@@ -275,7 +277,8 @@ static void st_trig_cb(UINT32 id, UINT32 p0, UINT32 p1)
 
 static void test_handles(void)
 {
-	struct osg_drv_dst_img dst = { TGT_PA, 0, TGT_W, TGT_H, OSG_DST_YUV420_SEM_P };
+	struct osg_drv_dst_img dst = { .addr = TGT_PA, .w = TGT_W, .h = TGT_H,
+				       .fmt = OSG_DST_YUV420_SEM_P };
 	struct osg_drv_mask_cfg m = { 0 };
 	struct osg_drv_trig_sts ts;
 	INT32 h, id;
@@ -373,8 +376,14 @@ static void test_flow(void)
 	gw[0].st_disp.fg_alpha = 7;
 	gi = (struct multi_osg_window_info_t){ fd, 1, gw };
 	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), 0);
-	gw[0].osg_idx = 9999;		/* refused whole */
+	gw[0].osg_idx = 9999;		/* refused whole (NA51068: stored, never drawn) */
+#ifdef OSG_WIN_CHECK_CONTENT
+	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), 0);
+	gw[0].osg_idx = 0;
+	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), 0);
+#else
 	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), -1);
+#endif
 	gw[0].osg_idx = 0;
 	memset(gw, 0, sizeof(gw));
 	ST_EQ(osg_module_get(IOCTL_OSG_GET_MULTI_WINDOW, (unsigned long)&gi), 0);

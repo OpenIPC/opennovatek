@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: not one of the open_*.ko replacements (see h26xdec68_selftest.c).
+include $(src)/../../chip.mk
+obj-m += h26xdec68_selftest.o
+ccflags-y += -I$(src)/../../../na51103/tests

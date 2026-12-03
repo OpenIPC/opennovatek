@@ -171,10 +171,12 @@ static long dispatch(unsigned int cmd, void *buf)
 		return vcap_kdrv_get_patgen_param(c, v, ((struct vcap_ioc_chip_param_t *)buf)->pid, buf);
 	case VCAP_IOC_PATGEN_SET_PARAM:
 		return vcap_kdrv_set_patgen_param(c, v, ((struct vcap_ioc_chip_param_t *)buf)->pid, buf);
+#if VCAP_IOC_HAS_MISC
 	case VCAP_IOC_MISC_GET_PARAM:
 		return vcap_kdrv_get_misc_param(c, v, ((struct vcap_ioc_chip_param_t *)buf)->pid, buf);
 	case VCAP_IOC_MISC_SET_PARAM:
 		return vcap_kdrv_set_misc_param(c, v, ((struct vcap_ioc_chip_param_t *)buf)->pid, buf);
+#endif
 	}
 	return -ENOIOCTLCMD;
 }
@@ -194,15 +196,17 @@ static const unsigned int known_cmds[] = {
 	VCAP_IOC_MASK_CTRL, VCAP_IOC_MASK_GET_WIN, VCAP_IOC_MASK_SET_WIN,
 	VCAP_IOC_HOST_GET_SCALER_RULE, VCAP_IOC_HOST_SET_SCALER_RULE,
 	VCAP_IOC_HOST_GET_FRAME_FILTER, VCAP_IOC_HOST_SET_FRAME_FILTER, VCAP_IOC_PATGEN_GET_INFO,
-	VCAP_IOC_PATGEN_GET_PARAM, VCAP_IOC_PATGEN_SET_PARAM, VCAP_IOC_MISC_GET_PARAM,
-	VCAP_IOC_MISC_SET_PARAM,
+	VCAP_IOC_PATGEN_GET_PARAM, VCAP_IOC_PATGEN_SET_PARAM,
+#if VCAP_IOC_HAS_MISC
+	VCAP_IOC_MISC_GET_PARAM, VCAP_IOC_MISC_SET_PARAM,
+#endif
 };
 
 static bool cmd_known(unsigned int cmd)
 {
 	int i;
 
-	BUILD_BUG_ON(ARRAY_SIZE(known_cmds) != 49);	/* and VER: the vendor's 50 */
+	BUILD_BUG_ON(ARRAY_SIZE(known_cmds) != 47 + 2 * VCAP_IOC_HAS_MISC);	/* and VER: the vendor's 50 */
 	for (i = 0; i < ARRAY_SIZE(known_cmds); i++)
 		if (known_cmds[i] == cmd)
 			return true;
@@ -220,7 +224,7 @@ static long vcap_misc_ioctl(struct file *file, unsigned int cmd, unsigned long a
 	if (_IOC_TYPE(cmd) != VCAP_IOC_MAGIC)
 		return -ENOIOCTLCMD;
 	if (cmd == VCAP_IOC_VER) {
-		u32 ver = VCAP_KDRV_VERSION;
+		u32 ver = VCAP_IOC_VERSION;	/* the structures' version (NA51103: = kdrv) */
 
 		return copy_to_user(ua, &ver, sizeof(ver)) ? -EFAULT : 0;
 	}

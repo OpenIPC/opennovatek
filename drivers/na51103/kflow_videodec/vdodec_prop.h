@@ -15,6 +15,7 @@
 /* engine argument of kdrv_videodec_jpeg_open(): handle = ... | 0x3300 << 8 | ... */
 #define KDRV_VDODEC_ENGINE_JPEG	0x3300
 #include <kflow_videodec/kflow_videodec.h>
+#include <kflow_videodec/vdodec_chip.h>
 
 #define VDODEC_CODEC_JPEG	KDRV_VDODEC_CODEC_JPEG
 #define VDODEC_CODEC_H264	KDRV_VDODEC_CODEC_H264
@@ -61,7 +62,7 @@ const char *vdodec_codec_name(int codec);
  */
 int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job_t *job,
 		      int codec, unsigned int *user_flag, unsigned int *seen);
-int vdodec_jpeg_parse(KDRV_VDOJPGD_PARAM *prm, const struct video_entity_job_t *job,
+int vdodec_jpeg_parse(VDODEC_JPEG_PARAM *prm, const struct video_entity_job_t *job,
 		      unsigned int *user_flag);
 
 /* sub copy ratio as numerator | denominator << 16 (property 0x517), or -1 */
@@ -74,7 +75,7 @@ int vdodec_sub_ratio_fraction(unsigned int ratio, unsigned int *value);
  * VDODEC_ERR_SIZE for a zero sub_bg_dim with a ratio set).
  */
 int vdodec_h26x_out_props(struct video_properties_t *props, const KDRV_VDODEC_H26X_CB_DATA *r);
-int vdodec_jpeg_out_props(struct video_properties_t *props, const KDRV_VDOJPGD_RESULT *r);
+int vdodec_jpeg_out_props(struct video_properties_t *props, const VDODEC_JPEG_RESULT *r);
 
 void vdodec_fill_hw_spec(KFLOW_VIDEODEC_HW_SPEC_INFO *spec);
 

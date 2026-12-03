@@ -55,9 +55,9 @@ static void md_regs_region(struct vcap_dev *d, int ch)
 	struct vcap_ch *c = &d->ch[ch];
 	u32 *w = c->want;
 
-	w[0x138 / 4] = vcap_md_reg_start(&c->md_rgn);
-	w[0x13c / 4] = vcap_md_reg_mb(&c->md_rgn);
-	w[0x140 / 4] = (w[0x140 / 4] & ~0xffffu) | (8192 / (c->md_rgn.size * c->md_rgn.size));
+	w[CH_MD(0x138) / 4] = vcap_md_reg_start(&c->md_rgn);
+	w[CH_MD(0x13c) / 4] = vcap_md_reg_mb(&c->md_rgn);
+	w[CH_MD(0x140) / 4] = (w[CH_MD(0x140) / 4] & ~0xffffu) | (8192 / (c->md_rgn.size * c->md_rgn.size));
 }
 
 static void md_hw_on(struct vcap_dev *d, int ch)
@@ -84,7 +84,7 @@ void vcap_md_ch_init(struct vcap_dev *d, int ch)
 	u32 off;
 
 	vcap_md_defaults(c->want);
-	for (off = 0x140; off < 0x190; off += 4)
+	for (off = CH_MD(0x140); off < CH_MD_END; off += 4)
 		md_commit(d, ch, off);
 }
 
@@ -306,7 +306,7 @@ int vcap_md_param(struct vcap_host *h, int ch, bool set, bool td, u32 pid, u32 l
 	r = td ? vcap_td_param_set(d->ch[ch].want, pid, *val) :
 		 vcap_md_param_set(d->ch[ch].want, pid, level, *val);
 	if (!r)
-		for (off = 0x140; off < 0x190; off += 4)
+		for (off = CH_MD(0x140); off < CH_MD_END; off += 4)
 			if (before[off / 4] != d->ch[ch].want[off / 4])
 				md_commit(d, ch, off);
 	spin_unlock_irqrestore(&h->lock, flags);

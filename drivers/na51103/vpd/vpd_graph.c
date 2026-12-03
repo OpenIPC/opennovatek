@@ -252,13 +252,29 @@ static int util_graph_type(unsigned int type)
 	return -1;
 }
 
+/*
+ * An entity's sn: type [31:24], then chip, engine and minor. NA51103's
+ * vpd takes chip [23:20], engine [19:12], minor [11:0]; NA51068's
+ * (vpem_create_entity()) chip [19:16], engine [15:8], minor [7:0] -- its
+ * HDAL's HDMI audio render is sn 0x80000101, engine 1 minor 1.
+ */
+#ifdef CHIP_NA51068
+#define SN_CHIP(sn)	(((sn) >> 16) & 0xf)
+#define SN_ENGINE(sn)	(((sn) >> 8) & 0xff)
+#define SN_MINOR(sn)	((sn) & 0xff)
+#else
+#define SN_CHIP(sn)	(((sn) >> 20) & 0xf)
+#define SN_ENGINE(sn)	(((sn) >> 12) & 0xff)
+#define SN_MINOR(sn)	((sn) & 0xfff)
+#endif
+
 static int setup_entity(struct vpd_slot *s, vpd_entity_t *e, struct vpd_epriv *p, int ver_no)
 {
 	static struct vpd_em_data d;	/* under vpd_lock */
 	unsigned int sn = e->sn, em_type = vpd_em_type(sn >> 24);
 	int i, gtype;
 
-	p->fd = em_type ? vpd_em_fd(em_type, (sn >> 20) & 0xf, (sn >> 12) & 0xff, sn & 0xfff) : 0;
+	p->fd = em_type ? vpd_em_fd(em_type, SN_CHIP(sn), SN_ENGINE(sn), SN_MINOR(sn)) : 0;
 	if (!p->fd) {
 		vpd_err("%s entity sn %#x: no em fd (type, engine or minor out of range, or em full)\n",
 			vpd_entity_type_name(e->type), sn);
@@ -789,7 +805,13 @@ static long alloc_usr_proc_fd(void __user *arg)
 	mutex_unlock(&vpd_lock);
 	if (copy_to_user(arg, &u, sizeof(u)))
 		return -EFAULT;
-	return u.fd;	/* the vendor returns the fd */
+	/*
+	 * The vendor returns the fd; but an audio entity's (types 0x80, 0x81)
+	 * has bit 31 set, and a negative return is an error to libc: the
+	 * HDAL (audiocap_init_p) then sees errno, not the fd it reads from
+	 * the structure. Those return 0.
+	 */
+	return (int)u.fd < 0 ? 0 : u.fd;
 }
 
 long vpd_ioctl_graph(unsigned int cmd, void __user *arg)

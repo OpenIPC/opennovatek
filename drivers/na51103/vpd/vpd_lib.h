@@ -233,4 +233,17 @@ int vpd_vgbuf_take(unsigned int t, int post, const struct video_properties_t *in
 		   const struct video_buf_t *buf1, struct vpd_vgbuf *b);
 void vpd_vgbuf_fill(const struct vpd_vgbuf *b, vpd_vg_buffer_t *o);
 
+/*
+ * The platform info's audio part (in vpd_sys_info_t's rest[], from 6652):
+ * 10 grab entries of 80 bytes, then 10 render entries of 76, built from
+ * /proc/videograph/kflow_audioio/vg_info. The text is not modified.
+ */
+#define VPD_AU_GRAB_OFF		0
+#define VPD_AU_GRAB_SIZE	80
+#define VPD_AU_GRAB_NUM		10
+#define VPD_AU_RENDER_OFF	800
+#define VPD_AU_RENDER_SIZE	76
+#define VPD_AU_RENDER_NUM	10
+void vpd_au_info_build(unsigned char *au, const char *text);
+
 #endif

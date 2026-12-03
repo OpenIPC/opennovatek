@@ -1,0 +1,1093 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * open_kflow_vpe (NA51068): the hardware-independent part. em job
+ * properties to a VPE321 job (struct vpe321_config_s, the SDK's GPL
+ * vpe321_drv.h), the per-fd settings of /dev/kflow_vpe (the SDK's GPL
+ * vpe_ioctl.h), the hardware information. Built into the module and, on
+ * the host, into tests/kflow_vpe68_test.c.
+ *
+ * Written from the behaviour of the vendor's kflow_vpe.ko 1.1.19: the jobs
+ * it hands vpe321_drv were recorded (open_vpe321_drv dbg=2 under the stock
+ * kflow_vpe, tests/kflow_vpe68_selftest's em jobs) and this builds the
+ * same ones; see ../docs/vpe321.md. The IQ defaults are the SDK's GPL
+ * iq_param headers (k_flow/source/kflow_videoprocess/vpe/iq_param,
+ * Novatek). The property parsing and the per-fd layout follow
+ * ../../na51103/kflow_vpe (same project).
+ */
+#ifndef VPE68_FLOW_H
+#define VPE68_FLOW_H
+
+#ifdef __KERNEL__
+#include <linux/kernel.h>
+#include <linux/string.h>
+#include <linux/errno.h>
+#else
+#include <errno.h>
+#endif
+#include <kflow_common/em.h>
+#include <kdrv_videoprocess/vpe321_drv.h>
+#include <kflow_videoprocess/vpe_ioctl.h>
+
+#define VPE68_HI(v)	((unsigned int)(v) >> 16)
+#define VPE68_LO(v)	((unsigned int)(v) & 0xffff)
+#define VPE68_MASKS	8
+#define VPE68_PALETTE	8
+
+/* ---- per-fd settings and the global ones ---- */
+
+struct vpe68_fd {
+	unsigned char used;
+	unsigned char pipe_mode;
+	unsigned char shp_en;
+	unsigned char shp_out_sel;
+	sharpen_param_t shp;
+	edgesmooth_param_t es;		/* es.edge_smooth_en: on */
+	unsigned char es_out_sel;
+	unsigned char mrnr_en;
+	mrnr_param_t mrnr;
+	unsigned char tmnr_en;
+	tmnr_param_t tmnr;
+	fd_tmnr_map_idx_t tmnr_map;
+	fd_tmnr_buf_info_t tmnr_buf;
+	int yuv_range;			/* sca_range_t */
+	fd_sca_buf_info_t wk_buf;
+	mask_win_t mask_win[VPE68_MASKS];
+	mask_param_t mask_param[VPE68_MASKS];
+	mask_bitmap_t mask_bitmap;
+	mask_mosaic_block_t mosaic;
+	pat_img_sel_info_t pat_sel;
+	unsigned char md_en;
+	md_win_size_t md_win;
+	md_buf_info_t md_buf;
+	md_lv_vplane_info_t md_vplane;
+	unsigned int md_param[MD_LV_MAX][VPE_IOC_MD_PARAM_MAX];
+	unsigned int md_scene, md_tamper;	/* the last job's MD status */
+
+	/* TMNR runtime: the previous source, the next job's reference */
+	unsigned int ref_pa;
+	unsigned short ref_w, ref_h;
+	void *ref_handle;
+};
+
+struct vpe68_global {
+	palette_config_t palette[VPE68_PALETTE];
+	sca_info_set_t sca;
+	pat_img_info_t pat_img[MAX_VPE_PATTERN_COUNT];
+};
+
+struct vpe68_ctx {
+	unsigned int chips, engines, minors;
+	struct vpe68_fd *fd;
+	struct vpe68_global g;
+};
+
+/* the SDK's IQ defaults (iq_param/vpe_iq_def_*.h) */
+static const sharpen_param_t vpe68_shp_def = {
+	.edge_weight_src_sel = 0, .edge_weight_th = 2, .edge_weight_gain = 175,
+	.noise_level = 0,
+	.noise_curve = { 50, 50, 50, 48, 47, 44, 39, 38, 37, 36, 35, 35, 35, 35, 35, 35, 35 },
+	.blend_inv_gamma = 64, .edge_sharp_str1 = 10, .edge_sharp_str2 = 10,
+	.flat_sharp_str = 5, .coring_th = 0, .bright_halo_clip = 96, .dark_halo_clip = 96,
+};
+
+static const edgesmooth_param_t vpe68_es_def = {
+	.edge_smooth_en = 1, .edge_smooth_y_edeng_th_lo = 10, .edge_smooth_y_edeng_th_hi = 70,
+	.edge_smooth_y_ew_lo = 2, .edge_smooth_y_ew_hi = 32, .edge_smooth_y_edi_th = 31,
+	.edge_smooth_y_ds_str = 5,
+};
+
+/* the edge-directed smoothing filter for each strength 0..7: fa, fb, fc */
+static const unsigned char vpe68_es_str[8][3] = {
+	{ 0, 0, 16 }, { 0, 1, 14 }, { 0, 2, 12 }, { 0, 3, 10 },
+	{ 0, 4, 8 }, { 1, 4, 6 }, { 2, 4, 4 }, { 3, 3, 4 },
+};
+
+static const mrnr_param_t vpe68_mrnr_def = {
+	.t_y_edge_detection = { { 161, 322, 483, 447, 419, 320, 195, 130 },
+				{ 108, 215, 308, 272, 246, 185, 125, 100 } },
+	.t_cb_edge_detection = 249, .t_cr_edge_detection = 249,
+	.t_y_edge_smoothing = { { 66, 132, 161, 149, 140, 107, 80, 53 },
+				{ 44, 88, 103, 91, 82, 62, 51, 41 } },
+	.t_cb_edge_smoothing = 153, .t_cr_edge_smoothing = 153,
+	.nr_strength_y = { 0, 0 }, .nr_strength_c = 10,
+};
+
+static const tmnr_param_t vpe68_tmnr_def = {
+	.luma_dn_en = 1, .chroma_dn_en = 1, .tmnr_fcs_en = 0,
+	.nr_str_y_3d = 8, .nr_str_y_2d = 16, .nr_str_c_3d = 16, .nr_str_c_2d = 16,
+	.blur_str_y = 1, .center_wzero_y_2d_en = 1, .center_wzero_y_3d_en = 1,
+	.small_vibrat_supp_y_en = 0, .avoid_residue_th_y = 2, .avoid_residue_th_c = 1,
+	.y_base = { 146, 147, 107, 110, 102, 104, 104, 104 },
+	.motion_level_th_y_k1 = 8, .motion_level_th_y_k2 = 8,
+	.motion_level_th_c_k1 = 8, .motion_level_th_c_k2 = 8,
+	.y_coefa = { 5, 5, 5, 5, 5, 5, 5, 5 },
+	.y_coefb = { 27, 27, 20, 12, 7, 10, 10, 10 },
+	.y_std = { 20, 70, 70, 70, 70, 50, 28, 18 },
+	.cb_mean = { 33, 33, 34, 32, 29, 28, 28, 28 },
+	.cb_std = { 10, 9, 10, 10, 9, 9, 9, 9 },
+	.cr_mean = { 23, 23, 25, 23, 20, 20, 21, 21 },
+	.cr_std = { 7, 7, 8, 7, 7, 7, 7, 7 },
+	.lut_y_3d_1_th = { 11, 33, 55, 77 }, .lut_y_3d_2_th = { 40, 14, 7, 3 },
+	.lut_y_2d_th = { 11, 33, 55, 77 }, .lut_c_3d_th = { 37, 19, 11, 7 },
+	.lut_c_2d_th = { 11, 33, 55, 77 },
+	.tmnr_fcs_str = 4, .tmnr_fcs_th = 32,
+	.dithering_en = 1, .dithering_bit_y = 2, .dithering_bit_u = 1, .dithering_bit_v = 1,
+	.err_compensate = 1,
+};
+
+/* scaler low-pass taps by ratio 1.00x .. 8.00x (SCA_COEFF_PARAM_T_DEF) */
+static const signed char vpe68_sca_def[17][4] = {
+	{ 0, 0, 0, 64 }, { 0, 0, 3, 58 }, { 0, 0, 7, 50 }, { 0, 0, 11, 42 },
+	{ 0, 1, 13, 36 }, { 0, 1, 15, 32 }, { 0, 2, 15, 30 }, { 0, 3, 15, 28 },
+	{ 0, 4, 15, 26 }, { 1, 4, 15, 24 }, { 1, 5, 15, 22 }, { 2, 7, 14, 18 },
+	{ 3, 8, 13, 16 }, { 4, 8, 13, 14 }, { 4, 9, 12, 14 }, { 6, 9, 11, 12 },
+	{ 6, 9, 11, 12 },
+};
+static const unsigned short vpe68_sca_ratio[17] = {
+	1000, 1250, 1500, 1750, 2000, 2250, 2500, 2750, 3000, 3250, 3500, 3750,
+	4000, 5000, 6000, 7000, 8000,
+};
+
+/* the background / mask palette the vendor starts with (Y, Cb, Cr) */
+static const unsigned char vpe68_pal_def[VPE68_PALETTE][3] = {
+	{ 16, 128, 128 }, { 235, 128, 128 }, { 82, 90, 240 }, { 41, 240, 110 },
+	{ 210, 16, 146 }, { 81, 91, 81 }, { 81, 91, 161 }, { 105, 203, 63 },
+};
+
+static inline void vpe68_fd_init(struct vpe68_fd *f)
+{
+	int i;
+
+	memset(f, 0, sizeof(*f));
+	f->shp_en = 1;
+	f->shp = vpe68_shp_def;
+	f->es = vpe68_es_def;
+	f->mrnr = vpe68_mrnr_def;
+	f->tmnr = vpe68_tmnr_def;
+	f->yuv_range = VPE_RANGE_DISABLE;
+	f->mosaic.mosaic_blkw = 8;
+	f->mosaic.mosaic_blkh = 8;
+	for (i = 0; i < VPE68_MASKS; i++)
+		f->mask_param[i].alpha = 256;
+	f->pat_sel.index = VPE_PATTERN_SEL_DISABLE;
+	f->md_win.width = 32;
+	f->md_win.height = 32;
+}
+
+/* the settings an fd starts with (initialised once, then read only) */
+static inline const struct vpe68_fd *vpe68_fd_default(void)
+{
+	static struct vpe68_fd def;
+	static int done;
+
+	if (!done) {
+		vpe68_fd_init(&def);
+		done = 1;
+	}
+	return &def;
+}
+
+static inline void vpe68_global_init(struct vpe68_global *g)
+{
+	int i;
+
+	memset(g, 0, sizeof(*g));
+	for (i = 0; i < VPE68_PALETTE; i++) {
+		g->palette[i].idx = i;
+		g->palette[i].pal_config_y = vpe68_pal_def[i][0];
+		g->palette[i].pal_config_cb = vpe68_pal_def[i][1];
+		g->palette[i].pal_config_cr = vpe68_pal_def[i][2];
+	}
+	for (i = 0; i < 17; i++) {
+		sca_param_t *p = &g->sca.sca_1000x_param + i;
+
+		memcpy(p->sca_ceffH, vpe68_sca_def[i], 4);
+		memcpy(p->sca_ceffV, vpe68_sca_def[i], 4);
+	}
+}
+
+/* the fd's index: chip * engines * minors + engine * minors + minor */
+static inline struct vpe68_fd *vpe68_ctx_fd(struct vpe68_ctx *c, int fd)
+{
+	unsigned int chip = ((unsigned int)fd >> 16) & 0xf;
+	unsigned int eng = ((unsigned int)fd >> 8) & 0xff;
+	unsigned int minor = (unsigned int)fd & 0xff;
+
+	if (!c->fd || ((unsigned int)fd >> 24) != TYPE_VPE || chip >= c->chips ||
+	    eng >= c->engines || minor >= c->minors)
+		return NULL;
+	return &c->fd[(chip * c->engines + eng) * c->minors + minor];
+}
+
+/* ---- em job properties ---- */
+
+struct vpe68_job {
+	unsigned int src_fmt;
+	unsigned int src_x, src_y, src_w, src_h, src_bg_w, src_bg_h;
+	unsigned int src_type;		/* 0xff: not given */
+	unsigned int dst_fmt;		/* 0xffffffff: not given */
+	unsigned int dst_x, dst_y, dst_w, dst_h, dst_bg_w, dst_bg_h;
+	unsigned int dst2_w, dst2_h;
+	unsigned int feat;
+	unsigned int hole_x, hole_y, hole_w, hole_h;
+	unsigned int flip, rot;
+	int yuv_range;			/* -1: not given */
+};
+
+/* vpd buffer type to the VPE321 source / destination type; -1 unsupported */
+static inline int vpe68_src_type(unsigned int t)
+{
+	switch (t) {
+	case 0x10: return SRC_TYPE_YUV420;
+	case 0x11: return SRC_TYPE_SCE_YUV420;
+	case 0x12: return SRC_TYPE_YUV420_MB;
+	case 0x13: return SRC_TYPE_HEVC;
+	case 0x14: return SRC_TYPE_MCP100;
+	case 0x20: return SRC_TYPE_YUV422;
+	case 0x21: return SRC_TYPE_SCE_YUV422;
+	case 0x22: return SRC_TYPE_YUV422_MB;
+	default: return -1;
+	}
+}
+
+static inline int vpe68_dst_type(unsigned int t)
+{
+	switch (t) {
+	case 0x10: return DES_TYPE_YUV420;
+	case 0x11: return DES_TYPE_SCE_YUV420;
+	case 0x12: return DES_TYPE_YUV420_MB;
+	case 0x20: return DES_TYPE_YUV422;
+	case 0x21: return DES_TYPE_SCE_YUV422;
+	case 0x22: return DES_TYPE_YUV422_MB;
+	default: return -1;
+	}
+}
+
+/* reads the job's properties (the vendor's checks); 0 or -1 (msg says why) */
+static inline int vpe68_parse(const struct video_property_t *p, unsigned int max,
+			      struct vpe68_job *j, char *msg, int len)
+{
+	unsigned int i, v;
+
+	memset(j, 0, sizeof(*j));
+	j->src_type = 0xff;
+	j->dst_fmt = 0xffffffff;
+	j->yuv_range = -1;
+	for (i = 0; i < max && p[i].id; i++) {
+		v = p[i].value;
+		switch (p[i].id) {
+		case 0x001:
+			if (vpe68_src_type(v) < 0)
+				goto bad;
+			j->src_fmt = v;
+			break;
+		case 0x002: j->src_x = VPE68_HI(v); j->src_y = VPE68_LO(v); break;
+		case 0x003:
+			j->src_w = VPE68_HI(v); j->src_h = VPE68_LO(v);
+			if (!j->src_w || !j->src_h)
+				goto bad;
+			break;
+		case 0x004:
+			j->src_bg_w = VPE68_HI(v); j->src_bg_h = VPE68_LO(v);
+			if (!j->src_bg_w || !j->src_bg_h)
+				goto bad;
+			break;
+		case 0x006:
+			if (!VPE68_HI(v) || !VPE68_LO(v))
+				goto bad;
+			break;
+		case 0x007: j->src_type = v & 0xff; break;
+		case 0x100:
+			if (vpe68_dst_type(v) < 0)
+				goto bad;
+			j->dst_fmt = v;
+			break;
+		case 0x101: j->dst_x = VPE68_HI(v); j->dst_y = VPE68_LO(v); break;
+		case 0x102:
+			j->dst_w = VPE68_HI(v); j->dst_h = VPE68_LO(v);
+			if (!j->dst_w || !j->dst_h)
+				goto bad;
+			break;
+		case 0x103:
+			j->dst_bg_w = VPE68_HI(v); j->dst_bg_h = VPE68_LO(v);
+			if (!j->dst_bg_w || !j->dst_bg_h)
+				goto bad;
+			break;
+		case 0x105:
+			j->dst2_w = VPE68_HI(v); j->dst2_h = VPE68_LO(v);
+			if (!j->dst2_w || !j->dst2_h)
+				goto bad;
+			break;
+		case 0x300: j->feat = v; break;
+		case 0x301: j->hole_x = VPE68_HI(v); j->hole_y = VPE68_LO(v); break;
+		case 0x302:
+			j->hole_w = VPE68_HI(v); j->hole_h = VPE68_LO(v);
+			if (!j->hole_w || !j->hole_h)
+				goto bad;
+			break;
+		case 0x403:
+			j->flip = (v & 0xff) >> 4;
+			j->rot = v & 0xf;
+			if (j->flip > 3 || j->rot > 2 || (j->flip && j->rot))
+				goto bad;
+			break;
+		case 0x512:
+			if (v > 2)
+				goto bad;
+			j->yuv_range = v == 1 ? VPE_RANGE_PC2TV : v == 2 ? VPE_RANGE_TV2PC : 0;
+			break;
+		case 0x513:
+			if (!VPE68_HI(v) || !VPE68_LO(v))
+				goto bad;
+			break;
+		default:
+			break;
+		}
+		continue;
+bad:
+		snprintf(msg, len, "property %#x = %#x", p[i].id, v);
+		return -1;
+	}
+	return 0;
+}
+
+/* ---- alignment the vendor checks (its per-format tables) ---- */
+
+struct vpe68_align { unsigned short x, y, w, h; };
+
+/* source frame and window, per vpe321_src_type_t */
+static inline int vpe68_src_align(int t, struct vpe68_align *bg, struct vpe68_align *crop)
+{
+	static const struct { signed char t; struct vpe68_align bg; } tab[] = {
+		{ SRC_TYPE_YUV422, { 1, 1, 8, 2 } }, { SRC_TYPE_YUV422_MB, { 1, 1, 16, 16 } },
+		{ SRC_TYPE_YUV420, { 1, 1, 16, 2 } }, { SRC_TYPE_YUV420_MB, { 1, 1, 16, 16 } },
+		{ SRC_TYPE_HEVC, { 1, 1, 16, 4 } }, { SRC_TYPE_SCE_YUV422, { 1, 1, 32, 2 } },
+		{ SRC_TYPE_SCE_YUV420, { 1, 1, 32, 2 } }, { SRC_TYPE_MCP100, { 1, 1, 16, 2 } },
+	};
+	unsigned int i;
+
+	for (i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
+		if (tab[i].t != t)
+			continue;
+		*bg = tab[i].bg;
+		crop->x = 2; crop->y = 2; crop->w = 8; crop->h = 2;
+		return 0;
+	}
+	return -1;
+}
+
+/* destination frame, window, result, hole, per vpe321_des_type_t */
+static inline int vpe68_dst_align(int t, struct vpe68_align a[4])
+{
+	static const struct vpe68_align tab[6][4] = {
+		{ { 1, 1, 8, 2 }, { 2, 2, 2, 2 }, { 2, 2, 2, 2 }, { 2, 2, 2, 2 } },
+		{ { 1, 1, 16, 16 }, { 16, 16, 16, 16 }, { 2, 2, 2, 2 }, { 1, 1, 1, 1 } },
+		{ { 1, 1, 16, 2 }, { 4, 2, 4, 2 }, { 2, 2, 4, 2 }, { 4, 2, 4, 2 } },
+		{ { 1, 1, 16, 16 }, { 16, 16, 16, 16 }, { 2, 2, 4, 2 }, { 1, 1, 1, 1 } },
+		{ { 1, 1, 32, 2 }, { 32, 2, 32, 2 }, { 2, 2, 4, 2 }, { 32, 2, 32, 2 } },
+		{ { 1, 1, 32, 2 }, { 32, 2, 32, 2 }, { 2, 2, 8, 2 }, { 32, 2, 32, 2 } },
+	};
+
+	if (t < 0 || t > 5)
+		return -1;
+	memcpy(a, tab[t], sizeof(tab[t]));
+	return 0;
+}
+
+static inline int vpe68_misaligned(unsigned int x, unsigned int y, unsigned int w,
+				   unsigned int h, const struct vpe68_align *a)
+{
+	return (x % a->x) || (y % a->y) || (w % a->w) || (h % a->h);
+}
+
+/* the low-pass taps' index for a ratio (src / dst, x1000): the first >= */
+static inline int vpe68_ratio_idx(unsigned int src, unsigned int dst)
+{
+	unsigned int r;
+	int i;
+
+	if (!dst || dst >= src)
+		return 0;
+	r = src * 1000 / dst;
+	for (i = 0; i < 17; i++)
+		if (vpe68_sca_ratio[i] >= r)
+			return i;
+	return 16;
+}
+
+/* TMNR / MD statistics block step for a source window (the vendor's) */
+static inline unsigned int vpe68_isqrt(unsigned int v)
+{
+	unsigned int r = 0, b = 1u << 30;
+
+	while (b > v)
+		b >>= 2;
+	while (b) {
+		if (v >= r + b) {
+			v -= r + b;
+			r = (r >> 1) + b;
+		} else {
+			r >>= 1;
+		}
+		b >>= 2;
+	}
+	return r;
+}
+
+static inline unsigned int vpe68_ne_step(unsigned int w, unsigned int h)
+{
+	unsigned int v = ((h >> 1) * (w >> 1)) >> 11;
+
+	return vpe68_isqrt(v ? v : 1);
+}
+
+typedef int (*vpe68_get_fn)(u32 handle, u32 parm, struct col_info_get_s *q);
+
+/*
+ * One em job to one VPE321 job (one output, one copy). st: the fd's
+ * settings (NULL: the defaults). Returns 0, or -1 with msg.
+ */
+static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_t *in,
+			      const struct video_buf_t *out, const struct vpe68_fd *st,
+			      const struct vpe68_global *g, vpe68_get_fn get,
+			      struct col_info_get_s *q, struct vpe321_config_s *c,
+			      char *msg, int len)
+{
+	struct glb_img_info_s *gi = &c->glb_img_info;
+	struct out_img_info_s *o = &c->out_img_info[0];
+	struct res_dim_info_s *m = &o->res_dim_info;
+	struct vpe68_align sa_bg = { 1, 1, 1, 1 }, sa_crop = { 1, 1, 1, 1 }, da[4];
+	unsigned int dfmt_t, rlt_x = 0, rlt_y = 0, rlt_w, rlt_h, i;
+	int st_type, dt;
+
+	if (!st)
+		st = vpe68_fd_default();
+	memset(c, 0, sizeof(*c));
+	st_type = vpe68_src_type(j->src_fmt);
+	if (!in || !in->addr_pa || !in->size || st_type < 0) {
+		snprintf(msg, len, "source format %#x / buffer", j->src_fmt);
+		return -1;
+	}
+	if (!out || !out->addr_pa || !out->size) {
+		snprintf(msg, len, "no output buffer");
+		return -1;
+	}
+	dfmt_t = j->dst_fmt != 0xffffffff ? j->dst_fmt : (unsigned int)out->btype;
+	dt = vpe68_dst_type(dfmt_t);
+	if (dt < 0) {
+		snprintf(msg, len, "destination format %#x", dfmt_t);
+		return -1;
+	}
+
+	/* the source */
+	vpe68_src_align(st_type, &sa_bg, &sa_crop);
+	if (vpe68_misaligned(0, 0, j->src_bg_w, j->src_bg_h, &sa_bg) ||
+	    vpe68_misaligned(j->src_x, j->src_y, j->src_w, j->src_h, &sa_crop)) {
+		snprintf(msg, len, "source %ux%u %ux%u@%u,%u misaligned", j->src_bg_w,
+			 j->src_bg_h, j->src_w, j->src_h, j->src_x, j->src_y);
+		return -1;
+	}
+	gi->src_type = st_type;
+	gi->src_addr = in->addr_pa;
+	gi->src_width = j->src_bg_w;
+	gi->src_height = j->src_bg_h;
+	gi->src_in_x = j->src_x;
+	gi->src_in_y = j->src_y;
+	gi->src_in_w = j->src_w;
+	gi->src_in_h = j->src_h;
+	/* a 4:2:0 source given as "type 0" has its chroma in V, U order */
+	gi->src_uv_swap = st_type == SRC_TYPE_YUV420 && j->src_type == 0;
+	if (j->rot)
+		gi->rotation = j->rot == 1 ? ROTATION_ROT_COUNTERCLOCKWISE : ROTATION_ROT_CLOCKWISE;
+	else if (j->flip)
+		gi->rotation = j->flip == 1 ? ROTATION_ROT_VFLIP : j->flip == 2 ?
+			       ROTATION_ROT_HFLIP : ROTATION_ROT_VFLIP_HFLIP;
+
+	/*
+	 * A hole is where a second picture (DST_XY2 / DST_DIM2) goes: the
+	 * vendor builds a second output for it, which this flow does not
+	 * (both refused; the vendor refuses a hole without one too).
+	 */
+	if ((j->hole_w && j->hole_h) || (j->dst2_w && j->dst2_h)) {
+		snprintf(msg, len, "picture-in-picture (hole %ux%u) not supported", j->hole_w,
+			 j->hole_h);
+		return -1;
+	}
+	/* the output: window, result region (keeping the aspect ratio on request) */
+	rlt_w = j->dst_w;
+	rlt_h = j->dst_h;
+	if (j->feat & 0xf00) {
+		unsigned int sw = j->src_w, sh = j->src_h, fw, fh;
+
+		fw = (rlt_h * sw / sh) & ~3u;
+		fh = (rlt_w * sh / sw) & ~1u;
+		if (rlt_w < fw) {
+			rlt_y = ((rlt_h - fh) >> 1) & ~1u;
+			rlt_h = fh;
+			o->out_bg_sel = (j->feat & 0xfffff) >> 12;
+		} else if (fh > rlt_h) {
+			rlt_x = ((rlt_w - fw) >> 1) & ~1u;
+			rlt_w = fw;
+			o->out_bg_sel = (j->feat & 0xfffff) >> 12;
+		}
+		/* vendor: an exact fit keeps the window and drops the colour */
+	}
+	/*
+	 * beyond 8x the vendor scales in two passes through SCA_WK_BUF: not
+	 * done here (refused, as the vendor does without a working buffer)
+	 */
+	{
+		unsigned int sw = j->rot ? j->src_h : j->src_w, sh = j->rot ? j->src_w : j->src_h;
+
+		if (sw * 8 < rlt_w || sh * 8 < rlt_h || rlt_w * 8 < sw || rlt_h * 8 < sh) {
+			snprintf(msg, len, "scaling %ux%u to %ux%u is over 8x", sw, sh, rlt_w, rlt_h);
+			return -1;
+		}
+	}
+	vpe68_dst_align(dt, da);
+	if (j->dst_x + j->dst_w > j->dst_bg_w || j->dst_y + j->dst_h > j->dst_bg_h ||
+	    rlt_x + rlt_w > j->dst_w || rlt_y + rlt_h > j->dst_h || rlt_w < 64 || rlt_h < 32 ||
+	    vpe68_misaligned(0, 0, j->dst_bg_w, j->dst_bg_h, &da[0]) ||
+	    vpe68_misaligned(j->dst_x, j->dst_y, j->dst_w, j->dst_h, &da[1]) ||
+	    vpe68_misaligned(rlt_x, rlt_y, rlt_w, rlt_h, &da[2])) {
+		snprintf(msg, len, "destination %ux%u window %ux%u@%u,%u result %ux%u@%u,%u",
+			 j->dst_bg_w, j->dst_bg_h, j->dst_w, j->dst_h, j->dst_x, j->dst_y,
+			 rlt_w, rlt_h, rlt_x, rlt_y);
+		return -1;
+	}
+	o->out_dup_num = 1;
+	o->out_dup_info[0].des_type = dt;
+	o->out_dup_info[0].out_addr = out->addr_pa;
+	m->des_width = j->dst_bg_w;
+	m->des_height = j->dst_bg_h;
+	m->des_out_x = j->dst_x;
+	m->des_out_y = j->dst_y;
+	m->des_out_w = j->dst_w;
+	m->des_out_h = j->dst_h;
+	m->des_rlt_x = rlt_x;
+	m->des_rlt_y = rlt_y;
+	m->des_rlt_w = rlt_w;
+	m->des_rlt_h = rlt_h;
+	if (j->hole_w && j->hole_h && j->hole_x >= j->dst_x + rlt_x &&
+	    j->hole_y >= j->dst_y + rlt_y) {
+		m->hole_x = j->hole_x - j->dst_x - rlt_x;
+		m->hole_y = j->hole_y - j->dst_y - rlt_y;
+		m->hole_w = j->hole_w;
+		m->hole_h = j->hole_h;
+	}
+
+	/*
+	 * YUV range conversion, on every output: the job's (0 none, 1 PC to
+	 * TV, 2 TV to PC), unless VPE_IOC_SET_SCA_YUV_RANGE set another
+	 */
+	{
+		int range = j->yuv_range > 0 ? j->yuv_range : 0;
+
+		if (st->yuv_range != VPE_RANGE_DISABLE)
+			range = st->yuv_range;
+		for (i = 0; i < VPE321_MAX_IMG; i++)
+			c->out_img_info[i].res_des_drt = range;
+	}
+
+	/* the scaler's taps for the window's ratio (the first table entry >= it) */
+	{
+		const sca_param_t *sp = &g->sca.sca_1000x_param;
+		int hi = vpe68_ratio_idx(gi->src_in_w, m->des_out_w);
+		int vi = vpe68_ratio_idx(gi->src_in_h, m->des_out_h);
+		struct res_sca_info_s *s = &o->res_sca_info;
+
+		s->sca_iq_en = 1;
+		s->sca_y_luma_algo_en = g->sca.sca_y_luma_algo_en;
+		s->sca_x_luma_algo_en = g->sca.sca_x_luma_algo_en;
+		s->sca_y_chroma_algo_en = g->sca.sca_y_chroma_algo_en;
+		s->sca_x_chroma_algo_en = g->sca.sca_x_chroma_algo_en;
+		s->sca_map_sel = g->sca.sca_map_sel;
+		for (i = 0; i < 4; i++) {
+			s->sca_ceffH[i] = (u16)(s16)sp[hi].sca_ceffH[i];
+			s->sca_ceffV[i] = (u16)(s16)sp[vi].sca_ceffV[i];
+		}
+	}
+
+	/* columns, from vpe321_drv */
+	memset(q, 0, sizeof(*q));
+	q->src_width = gi->src_width;
+	q->src_height = gi->src_height;
+	q->src_in_width = gi->src_in_w;
+	q->src_in_height = gi->src_in_h;
+	q->src_in_x = gi->src_in_x;
+	q->src_in_y = gi->src_in_y;
+	q->out_width[0] = m->des_out_w;
+	q->des_dup_num[0] = 1;
+	q->des_type[0][0] = dt;
+	q->md_win_size = st->md_win.width == st->md_win.height && st->md_win.width == 32;
+	q->rotation = gi->rotation;
+	q->src_type = gi->src_type;
+	q->ne_blk_sample_step = vpe68_ne_step(j->src_w, j->src_h);
+	if (get(0, 0, q)) {
+		snprintf(msg, len, "columns of %ux%u", gi->src_in_w, gi->src_in_h);
+		return -1;
+	}
+	c->col_info.col_num = q->col_num;
+	memcpy(c->col_info.col_size_info, q->col_size_info, sizeof(q->col_size_info));
+
+	/* IQ: sharpen and edge smoothing by default, MRNR on request */
+	if (st->shp_en)
+		c->func_mode |= FUNC_SHP_EN;
+	c->sharpen_param.edge_weight_src_sel = st->shp.edge_weight_src_sel;
+	c->sharpen_param.edge_weight_th = st->shp.edge_weight_th;
+	c->sharpen_param.edge_weight_gain = st->shp.edge_weight_gain;
+	c->sharpen_param.noise_level = st->shp.noise_level;
+	memcpy(c->sharpen_param.noise_curve, st->shp.noise_curve, 17);
+	c->sharpen_param.blend_inv_gamma = st->shp.blend_inv_gamma;
+	c->sharpen_param.edge_sharp_str1 = st->shp.edge_sharp_str1;
+	c->sharpen_param.edge_sharp_str2 = st->shp.edge_sharp_str2;
+	c->sharpen_param.flat_sharp_str = st->shp.flat_sharp_str;
+	c->sharpen_param.coring_th = st->shp.coring_th;
+	c->sharpen_param.bright_halo_clip = st->shp.bright_halo_clip;
+	c->sharpen_param.dark_halo_clip = st->shp.dark_halo_clip;
+	c->sharpen_param.sharpen_out_sel = st->shp_out_sel;
+	if (st->es.edge_smooth_en) {
+		const edgesmooth_param_t *e = &st->es;
+		struct edge_smooth_param_s *d = &c->edge_smooth_param;
+		unsigned int hi = e->edge_smooth_y_edeng_th_hi, s = e->edge_smooth_y_ds_str & 7;
+
+		if (hi <= e->edge_smooth_y_edeng_th_lo)
+			hi = e->edge_smooth_y_edeng_th_lo + 1;
+		c->func_mode |= FUNC_EDGE_SMOOTH_EN;
+		d->edge_smooth_out_sel = st->es_out_sel;
+		d->edeng_th_lo = e->edge_smooth_y_edeng_th_lo;
+		d->edeng_th_hi = e->edge_smooth_y_edeng_th_hi;
+		d->ew_lo = e->edge_smooth_y_ew_lo;
+		d->ew_hi = e->edge_smooth_y_ew_hi;
+		d->ew_slope = ((int)e->edge_smooth_y_ew_hi - (int)e->edge_smooth_y_ew_lo) * 8 /
+			      (int)(hi - e->edge_smooth_y_edeng_th_lo);
+		d->edi_th = e->edge_smooth_y_edi_th;
+		d->mask_th_cnt = 9;
+		d->ds_fa = vpe68_es_str[s][0];
+		d->ds_fb = vpe68_es_str[s][1];
+		d->ds_fc = vpe68_es_str[s][2];
+	}
+	for (i = 0; i < 8; i++) {
+		c->mrnr_param.t_y_edge_detection_l1[i] = st->mrnr.t_y_edge_detection[0][i];
+		c->mrnr_param.t_y_edge_detection_l2[i] = st->mrnr.t_y_edge_detection[1][i];
+		c->mrnr_param.t_y_edge_smoothing_l1[i] = st->mrnr.t_y_edge_smoothing[0][i];
+		c->mrnr_param.t_y_edge_smoothing_l2[i] = st->mrnr.t_y_edge_smoothing[1][i];
+	}
+	c->mrnr_param.t_cb_edge_detection_l2_1 = st->mrnr.t_cb_edge_detection;
+	c->mrnr_param.t_cr_edge_detection_l2_1 = st->mrnr.t_cr_edge_detection;
+	c->mrnr_param.t_cb_edge_smoothing_1 = st->mrnr.t_cb_edge_smoothing;
+	c->mrnr_param.t_cr_edge_smoothing_1 = st->mrnr.t_cr_edge_smoothing;
+	c->mrnr_param.nr_strength_y[0] = st->mrnr.nr_strength_y[0];
+	c->mrnr_param.nr_strength_y[1] = st->mrnr.nr_strength_y[1];
+	c->mrnr_param.nr_strength_c_1 = st->mrnr.nr_strength_c;
+	if (st->mrnr_en)
+		c->func_mode |= FUNC_MRNR_EN;
+
+	/* masks: the mosaic block and every window's alpha, even when off */
+	c->mask_param.mosaic_blkw = st->mosaic.mosaic_blkw;
+	c->mask_param.mosaic_blkh = st->mosaic.mosaic_blkh;
+	for (i = 0; i < VPE68_MASKS; i++)
+		c->mask_param.mask_num[i].mask_alpha = st->mask_param[i].alpha;
+
+	for (i = 0; i < VPE68_PALETTE; i++) {
+		c->palette[i].pal_y = g->palette[i].pal_config_y;
+		c->palette[i].pal_cb = g->palette[i].pal_config_cb;
+		c->palette[i].pal_cr = g->palette[i].pal_config_cr;
+	}
+	return 0;
+}
+
+/* ---- VPE_IOC_GET_HW_SPEC_INFO: limits and alignments of two formats ---- */
+
+static inline int vpe68_hw_info(vpe_hw_info_t *h)
+{
+	struct vpe68_align bg, crop, d[4];
+	int st = vpe68_src_type(h->src_fmt), dt = vpe68_dst_type(h->dst_fmt);
+
+	if (st < 0 || dt < 0 || vpe68_src_align(st, &bg, &crop) || vpe68_dst_align(dt, d))
+		return -1;
+	h->src.min_w = 64;
+	h->src.min_h = 64;
+	h->src.max_w = 0x1000;
+	h->src.max_h = 0x1000;
+	h->src.bg_w = bg.w;
+	if (!(h->feature & VPE_FEATURE_ROT)) {
+		h->src.bg_h = bg.h;
+		h->src.x = crop.x;
+		h->src.y = crop.y;
+		h->src.w = crop.w;
+		h->src.h = crop.h;
+	} else {	/* vendor: these, as it returns them */
+		h->src.bg_h = bg.w;
+		h->src.x = crop.y;
+		h->src.y = crop.x;
+		h->src.w = crop.w;
+		h->src.h = crop.w;
+	}
+	h->dst.min_w = 64;
+	h->dst.min_h = 32;
+	h->dst.max_w = 0x1000;
+	h->dst.max_h = 0x1000;
+	h->dst.bg_w = d[0].w;
+	h->dst.bg_h = d[0].h;
+	h->dst.x = d[1].x;
+	h->dst.y = d[1].y;
+	h->dst.w = d[1].w;
+	h->dst.h = d[1].h;
+	h->dst.hole_x = d[3].x;
+	h->dst.hole_y = d[3].y;
+	h->dst.hole_w = d[3].w;
+	h->dst.hole_h = d[3].h;
+	return 0;
+}
+
+/* ---- /dev/kflow_vpe commands on the settings ---- */
+
+#define VPE68_IOC_NR(cmd)	((cmd) & 0xff)
+#define VPE68_IOC_TYPE(cmd)	(((cmd) >> 8) & 0xff)
+#define VPE68_IOC_IS_GET(cmd)	((((cmd) >> 30) & 3) == 3)	/* _IOWR */
+#define VPE68_IOC_IS_SET(cmd)	((((cmd) >> 30) & 3) == 1)	/* _IOW */
+
+/* the bytes each command carries (its structure; 0: no such command) */
+static inline unsigned int vpe68_ioc_size(unsigned int nr)
+{
+	switch (nr) {
+	case 100: return sizeof(fd_pipe_mode_t);
+	case 111: case 121: case 130: case 210: return sizeof(fd_en_info_t);
+	case 132: return sizeof(fd_sharpen_out_t);
+	case 112: return sizeof(fd_mrnr_param_t);
+	case 122: return sizeof(fd_tmnr_param_t);
+	case 123: return sizeof(fd_tmnr_map_idx_t);
+	case 126: return sizeof(fd_tmnr_buf_info_t);
+	case 131: return sizeof(fd_sharpen_param_t);
+	case 140: return sizeof(sca_info_set_t);
+	case 141: return sizeof(fd_edgesmooth_param_t);
+	case 180: return sizeof(fd_sca_buf_info_t);
+	case 181: return sizeof(fd_sca_yuv_range_t);
+	case 200: return sizeof(palette_config_t);
+	case 201: return sizeof(mask_win_t);
+	case 202: return sizeof(mask_param_t);
+	case 203: return sizeof(mask_bitmap_t);
+	case 204: return sizeof(mask_mosaic_block_t);
+	case 207: return sizeof(pat_img_info_t);
+	case 208: return sizeof(pat_img_sel_info_t);
+	case 211: return sizeof(md_win_size_t);
+	case 212: return sizeof(md_buf_info_t);
+	case 213: return sizeof(md_evt_info_t);
+	case 214: return sizeof(md_sts_info_t);
+	case 215: return sizeof(md_param_info_t);
+	case 216: return sizeof(md_lv_vplane_info_t);
+	case 217: return sizeof(init_info_t);
+	case 219: return sizeof(vpe_hw_info_t);
+	case 220: case 221: case 222: case 225: case 226: return sizeof(int32_t);
+	default: return 0;
+	}
+}
+
+/*
+ * One command on arg (a kernel copy of vpe68_ioc_size() bytes; a get fills
+ * it in). 0 or a negative errno; INIT / UNINIT are the module's.
+ */
+static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
+{
+	unsigned int nr = VPE68_IOC_NR(cmd);
+	int get = VPE68_IOC_IS_GET(cmd), set = VPE68_IOC_IS_SET(cmd), fd;
+	struct vpe68_fd *s;
+
+	if (VPE68_IOC_TYPE(cmd) != VPE_IOC_MAGIC || (!get && !set) || !vpe68_ioc_size(nr))
+		return -EINVAL;
+	if (nr == 219)	/* vendor: 1 when it knows the formats */
+		return get && !vpe68_hw_info(arg) ? 1 : -EPERM;
+	if (nr == 217 || nr == 218)
+		return -ENOTTY;
+	switch (nr) {	/* the global settings */
+	case 140:
+		if (get)
+			memcpy((char *)arg + 4, (char *)&x->g.sca + 4, sizeof(sca_info_set_t) - 4);
+		else
+			memcpy((char *)&x->g.sca + 4, (char *)arg + 4, sizeof(sca_info_set_t) - 4);
+		return 0;
+	case 200: {
+		palette_config_t *p = arg;
+
+		if (p->idx >= VPE68_PALETTE)
+			return -EINVAL;
+		if (get)
+			*p = x->g.palette[p->idx];
+		else
+			x->g.palette[p->idx] = *p;
+		return 0;
+	}
+	case 207: {
+		pat_img_info_t *p = arg;
+		unsigned int i = p->index;
+
+		if (i >= MAX_VPE_PATTERN_COUNT)
+			return -EINVAL;
+		if (get) {
+			*p = x->g.pat_img[i];
+			p->index = i;
+		} else {
+			x->g.pat_img[i] = *p;
+		}
+		return 0;
+	}
+	default:
+		break;
+	}
+	fd = *(int *)arg;	/* per fd from here: the fd is the first word */
+	s = vpe68_ctx_fd(x, fd);
+	if (!s)
+		return -EINVAL;
+	if (set)
+		s->used = 1;
+	switch (nr) {
+	case 100: {
+		fd_pipe_mode_t *p = arg;
+
+		if (get) {
+			p->mode = (int8_t)s->pipe_mode;
+		} else {
+			if (p->mode < 0 || p->mode > 5)
+				return -EINVAL;
+			s->pipe_mode = p->mode;
+		}
+		return 0;
+	}
+	case 111: case 121: case 130: case 210: {
+		fd_en_info_t *p = arg;
+		unsigned char *v = nr == 111 ? &s->mrnr_en : nr == 121 ? &s->tmnr_en :
+				   nr == 130 ? &s->shp_en : &s->md_en;
+
+		if (get)
+			p->enable = *v;
+		else
+			*v = !!p->enable;
+		return 0;
+	}
+	case 132: {
+		fd_sharpen_out_t *p = arg;
+
+		if (get) {
+			p->out_sel = s->shp_out_sel;
+		} else {
+			if (p->out_sel < 0 || p->out_sel > 1)
+				return -EINVAL;
+			s->shp_out_sel = p->out_sel;
+		}
+		return 0;
+	}
+	case 112: {
+		fd_mrnr_param_t *p = arg;
+
+		if (get)
+			p->param = s->mrnr;
+		else
+			s->mrnr = p->param;
+		return 0;
+	}
+	case 122: {
+		fd_tmnr_param_t *p = arg;
+
+		if (get)
+			p->param = s->tmnr;
+		else
+			s->tmnr = p->param;
+		return 0;
+	}
+	case 123: {
+		fd_tmnr_map_idx_t *p = arg;
+
+		if (get) {
+			p->map_en = s->tmnr_map.map_en;
+			p->map_idx = s->tmnr_map.map_idx;
+		} else {
+			if (p->map_idx < 0 || p->map_idx > 2)
+				return -EINVAL;
+			s->tmnr_map = *p;
+		}
+		return 0;
+	}
+	case 126: {
+		fd_tmnr_buf_info_t *p = arg;
+
+		if (get) {
+			*p = s->tmnr_buf;
+			p->fd = fd;
+		} else {
+			s->tmnr_buf = *p;
+		}
+		return 0;
+	}
+	case 131: {
+		fd_sharpen_param_t *p = arg;
+
+		if (get) {
+			p->param = s->shp;
+		} else {
+			if (p->param.edge_weight_src_sel > 1 || p->param.blend_inv_gamma > 128)
+				return -EINVAL;
+			s->shp = p->param;
+		}
+		return 0;
+	}
+	case 141: {
+		fd_edgesmooth_param_t *p = arg;
+
+		if (get)
+			p->param = s->es;
+		else
+			s->es = p->param;
+		return 0;
+	}
+	case 180: {
+		fd_sca_buf_info_t *p = arg;
+
+		if (get) {
+			if (!s->wk_buf.pbuf_addr)
+				return -EPERM;	/* vendor: none set yet */
+			*p = s->wk_buf;
+			p->fd = fd;
+		} else {
+			s->wk_buf = *p;
+		}
+		return 0;
+	}
+	case 181: {
+		fd_sca_yuv_range_t *p = arg;
+
+		if (get) {
+			p->yuv_range = (sca_range_t)s->yuv_range;
+		} else {
+			if ((int)p->yuv_range < 0 || p->yuv_range >= VPE_RANGE_MAXTYPE)
+				return -EINVAL;
+			s->yuv_range = p->yuv_range;
+		}
+		return 0;
+	}
+	case 201: case 202: {
+		int i = ((int *)arg)[1];
+
+		if (i < 0 || i >= VPE68_MASKS)
+			return -EINVAL;
+		if (nr == 201) {
+			if (get)
+				*(mask_win_t *)arg = s->mask_win[i];
+			else
+				s->mask_win[i] = *(mask_win_t *)arg;
+		} else {
+			if (get)
+				*(mask_param_t *)arg = s->mask_param[i];
+			else
+				s->mask_param[i] = *(mask_param_t *)arg;
+		}
+		return 0;
+	}
+	case 203:
+		if (get)
+			*(mask_bitmap_t *)arg = s->mask_bitmap;
+		else
+			s->mask_bitmap = *(mask_bitmap_t *)arg;
+		return 0;
+	case 204:
+		if (get)
+			*(mask_mosaic_block_t *)arg = s->mosaic;
+		else
+			s->mosaic = *(mask_mosaic_block_t *)arg;
+		return 0;
+	case 208: {
+		pat_img_sel_info_t *p = arg;
+
+		if (get) {
+			*p = s->pat_sel;
+			p->fd = fd;
+		} else {
+			if (p->index != VPE_PATTERN_SEL_DISABLE && p->index >= MAX_VPE_PATTERN_COUNT)
+				return -EINVAL;
+			s->pat_sel = *p;
+		}
+		return 0;
+	}
+	case 211: {
+		md_win_size_t *p = arg;
+
+		if (!set || p->width != p->height || (p->width != 16 && p->width != 32))
+			return -EINVAL;
+		s->md_win = *p;
+		return 0;
+	}
+	case 212:
+		if (!set)
+			return -EINVAL;
+		s->md_buf = *(md_buf_info_t *)arg;
+		return 0;
+	case 213: {
+		md_evt_info_t *p = arg;
+
+		if (!get)
+			return -EINVAL;
+		/* no motion detection runs here: no event */
+		memset((char *)p + 4, 0, sizeof(*p) - 4);
+		return 0;
+	}
+	case 214: {
+		md_sts_info_t *p = arg;
+
+		if (!get)
+			return -EINVAL;
+		p->value = p->id == VPE_IOC_MD_STS_TAMPER ? s->md_tamper : s->md_scene;
+		return 0;
+	}
+	case 215: {
+		md_param_info_t *p = arg;
+
+		if (p->level >= MD_LV_MAX || (unsigned int)p->id >= VPE_IOC_MD_PARAM_MAX)
+			return -EINVAL;
+		if (get)
+			p->value = s->md_param[p->level][p->id];
+		else
+			s->md_param[p->level][p->id] = p->value;
+		return 0;
+	}
+	case 216:
+		if (get)
+			*(md_lv_vplane_info_t *)arg = s->md_vplane;
+		else
+			s->md_vplane = *(md_lv_vplane_info_t *)arg;
+		return 0;
+	case 220: case 221: case 222: case 225: case 226: {
+		/* forget the fd's settings of a block */
+		const struct vpe68_fd *d = vpe68_fd_default();
+
+		if (!set)
+			return -EINVAL;
+		if (nr == 220) {
+			s->mrnr_en = 0;
+			s->mrnr = d->mrnr;
+		} else if (nr == 221) {
+			s->tmnr_en = 0;
+			s->tmnr = d->tmnr;
+			memset(&s->tmnr_buf, 0, sizeof(s->tmnr_buf));
+			memset(&s->tmnr_map, 0, sizeof(s->tmnr_map));
+		} else if (nr == 222) {
+			s->shp_en = d->shp_en;
+			s->shp = d->shp;
+			s->shp_out_sel = 0;
+		} else if (nr == 225) {
+			memcpy(s->mask_win, d->mask_win, sizeof(d->mask_win));
+			memcpy(s->mask_param, d->mask_param, sizeof(d->mask_param));
+			s->mosaic = d->mosaic;
+			memset(&s->mask_bitmap, 0, sizeof(s->mask_bitmap));
+		} else {
+			s->md_en = 0;
+			s->md_win = d->md_win;
+			memset(&s->md_buf, 0, sizeof(s->md_buf));
+		}
+		return 0;
+	}
+	default:
+		return -EINVAL;	/* TMNR_STA_*: no handler (the vendor's has none either) */
+	}
+}
+
+#endif

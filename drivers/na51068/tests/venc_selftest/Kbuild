@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: NA51103's venc_selftest against open_h26xenc, with NA51068's TMNR defaults.
+include $(src)/../../chip.mk
+obj-m += venc_selftest.o
+ccflags-y += -DVENC_ST_TMNR_Y3D=8 -DVENC_ST_TMNR_C2D=16 -DVENC_ST_TMNR_YBASE=146

@@ -40,7 +40,11 @@ MODULE_PARM_DESC(debug_print, "print the LCD drivers' register writes");
 module_param(debug_dmesg, int, 0644);
 MODULE_PARM_DESC(debug_dmesg, "accepted (the vendor's trace switch)");
 
-static const char *const clk_name[LCD310_MAX_DEV] = { "f0800000.lcd3", "f0810000.lcd3" };
+/* a chip sharing this file names its clocks first */
+#ifndef LCD310_CLK_NAMES
+#define LCD310_CLK_NAMES	{ "f0800000.lcd3", "f0810000.lcd3" }
+#endif
+static const char *const clk_name[LCD310_MAX_DEV] = LCD310_CLK_NAMES;
 static struct proc_dir_entry *proc_root[LCD310_MAX_DEV], *proc_cmn;
 static DEFINE_MUTEX(lcdinfo_lock);
 static vg_lcdinfo_cb lcdinfo_cb[VG_LCDINFO_MAX];

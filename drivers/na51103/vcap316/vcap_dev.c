@@ -18,19 +18,8 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/slab.h>
-#include <plat/efuse_protected.h>
-#include <plat/nvt-sramctl.h>
-#include <plat/top.h>
 #include <plat/nvt_jiffies.h>
 #include "vcap_int.h"
-
-static int skip_efuse;
-module_param(skip_efuse, int, 0444);
-MODULE_PARM_DESC(skip_efuse, "Build the capture device even if the eFuse says the SKU has none (bring-up)");
-
-static const char *const clk_names[] = {
-	"vcap_aclk_m0", "vcap_aclk_m1", "vcap_aclk_m2", "vcap_mclk", "vcap_patclk",
-};
 
 /* pattern generator norms: width/height (0x6484), V-blank, H-blank, interval, clock */
 static const struct {
@@ -43,6 +32,12 @@ static const struct {
 	{ 960, 1080, 45, 720, 4, 74250000 },	{ 960, 1080, 45, 280, 4, 74250000 },
 	{ 1920, 1080, 45, 560, 4, 74250000 },
 };
+
+/* the pattern generator's pixel clock for a norm (vcap_plat.c sets it) */
+u32 vcap_dev_patgen_clk(u32 norm)
+{
+	return patgen_norm[norm < ARRAY_SIZE(patgen_norm) ? norm : 3].clk;
+}
 
 static const u32 palette_default[8] = {
 	0x8080eb, 0x808010, 0xf05a52, 0x6ef029, 0x9210d2, 0x515b51, 0xa15b51, 0x3fcb69,
@@ -206,9 +201,9 @@ static bool param_word(int w)
 
 	if (off < 0x008)			/* SUBCH */
 		return false;
-	if (off >= 0x1b0 && off < 0x1f0)	/* DMA addresses: per frame, in the table */
+	if (off >= CH_DMA_BASE && off < CH_MD_DMA(0))	/* DMA addresses: per frame, in the table */
 		return false;
-	if (off >= 0x230)			/* LL pointers */
+	if (off >= VCAP_CH_LL)			/* LL pointers (and what follows) */
 		return false;
 	return true;
 }
@@ -226,63 +221,13 @@ static void ch_replay(struct vcap_dev *d, int ch)
 
 /* ---- VI and channel setup ---- */
 
-static void vi_pinmux(struct vcap_dev *d, struct vcap_input_dev_t *in)
-{
-	PIN_GROUP_CONFIG cfg = { .pin_function = PIN_FUNC_VCAP };
-	int vi = in->vi_idx % 4, pin = in->clk_pin[0];
-	u32 want = 0;
-
-	if (in->vi_src < VCAP_IOC_VI_SRC_XCAP0_1)
-		want |= BIT(in->vi_src & 7);
-	else if (in->vi_src < VCAP_IOC_VI_SRC_CSI0)
-		want |= 3u << ((in->vi_src - VCAP_IOC_VI_SRC_XCAP0_1) * 2);
-	if (vi == 3 && pin == 2)
-		want |= PIN_VCAP_CFG_CAP3_CLK_3RD_PINMUX;
-	else
-		want |= (pin ? 0x200u : 0x100u) << (vi * 2);
-	if (nvt_pinmux_capture(&cfg, 1)) {
-		vcap_wrn("vi#%d: pinmux read failed\n", vi);
-		return;
-	}
-	if ((cfg.config & want) == want)
-		return;
-	cfg.config |= want;
-	if (nvt_pinmux_update(&cfg, 1))
-		vcap_wrn("vi#%d: pinmux update failed\n", vi);
-}
-
-/* clock delay / invert of XCAP n (0x6200) and the VI's input mux (0x6208) */
-void vcap_dev_vi_clk_apply(struct vcap_dev *d, int vi, int vport)
-{
-	struct vcap_input_dev_t *in = vcap_input_get(vi);
-	u32 v, b, x;
-
-	if (!in || vport != 0)
-		return;
-	/* the clock of a VI is the XCAP it takes data from */
-	x = in->vi_src < VCAP_IOC_VI_SRC_XCAP0_1 ? (in->vi_src & 3) :
-	    ((in->vi_src - VCAP_IOC_VI_SRC_XCAP0_1) * 2) & 3;
-	b = (in->clk_dly[0] & 0xf) | (in->clk_dly[0] ? 0x80 : 0) | (in->clk_inv[0] ? 0x40 : 0);
-	v = vcap_rd(d, VI_CLK_DLY);
-	v = (v & ~(0xffu << (x * 8))) | b << (x * 8);
-	vcap_wr(d, VI_CLK_DLY, v);
-	/* clocks from source x; data: DAT0_HI8 = DAT2_LO8 = 4 (single edge) [inf] */
-	v = (x & 3) | (x & 3) << 4 | 1 << 16 | 1 << 17;
-	if (in->data_swap[0])
-		v |= 3 << 24;
-	if (in->data_swap[1])
-		v |= 3 << 26;
-	vcap_wr(d, VI_MUX(vi), v);
-}
-
 static void vi_global_setup(struct vcap_dev *d, int vi, struct vcap_input_dev_t *in)
 {
 	u32 chid = in->id_extract, chs = vcap_tdm_ch_mask(in->tdm), s;
 
 	if (chid != 0 && chid != 2 && chid != 3)
 		chid = 1;
-	if (!vcap_cap_pinctrl)
-		vi_pinmux(d, in);
+	vcap_plat_vi_pinmux(d, in);	/* nothing with cap_pinctrl=1 on NA51103 */
 	vcap_dev_vi_clk_apply(d, vi, 0);
 	vcap_wr(d, VI_CTRL(vi), vcap_tdm_hw(in->tdm) | chid << 6 | VI_CTRL_DEFAULT);
 	for (s = 0; s < 4; s++) {
@@ -422,7 +367,7 @@ static int link_frame(struct vcap_dev *d, int ch, int p, struct vcap_item *it,
 {
 	struct vcap_ch *c = &d->ch[ch];
 	struct vcap_path *pa = &c->path[p];
-	u32 b = VCAP_CH_BASE(ch), off[VCAP_CH_WORDS], val[VCAP_CH_WORDS];
+	u32 b = VCAP_CH_BASE(ch), *off = d->lk_off, *val = d->lk_val;
 	int n = 0, ntab, idx, tslot, tail, w, i, k, slot;
 	int upd[VCAP_UPD_TABS_MAX];
 	struct vcap_table *t;
@@ -932,7 +877,7 @@ static void dev_defaults(struct vcap_dev *d)
 	for (vi = 0; vi < VCAP_VI_MAX; vi++)
 		for (off = 0; off < 0x28; off += 4)
 			vcap_wr(d, VI_BASE(vi) + off, off ? 0 : VI_CTRL_DEFAULT);
-	for (off = 0x6200; off < 0x6220; off += 4)
+	for (off = 0x6200; VCAP_INMUX_6200 && off < 0x6220; off += 4)
 		vcap_wr(d, off, 0);
 	for (off = 0x6300; off < 0x6320; off += 4)
 		vcap_wr(d, off, 0);
@@ -941,7 +886,7 @@ static void dev_defaults(struct vcap_dev *d)
 	for (off = 0x6600; off <= 0x667c; off += 4)
 		vcap_wr(d, off, 0xffffffff);
 	for (off = 0x6680; off <= 0x67ec; off += 4)
-		vcap_wr(d, off, off == FLAG_6718 ? 0xffffffff : 0);
+		vcap_wr(d, off, VCAP_FLAG_6718_SET && off == FLAG_6718 ? 0xffffffff : 0);
 	for (off = 0; off < VCAP_CH_MAX * VCAP_CH_STRIDE; off += 4)
 		vcap_wr(d, off, 0);
 }
@@ -995,50 +940,6 @@ static void dev_init(struct vcap_dev *d)
 	vcap_set(d, GCTRL1, GCTRL1_SINGLE_FIRE);
 }
 
-static void dev_clocks(struct vcap_dev *d, struct device *dev, bool on)
-{
-	struct vcap_host_pdata *pd = &d->host->pd;
-	int i;
-
-	if (!on) {
-		for (i = ARRAY_SIZE(clk_names) - 1; i >= 0; i--)
-			if (!IS_ERR_OR_NULL(d->clk[i])) {
-				clk_disable_unprepare(d->clk[i]);
-				clk_put(d->clk[i]);
-				d->clk[i] = NULL;
-			}
-		return;
-	}
-	for (i = 0; i < ARRAY_SIZE(clk_names); i++) {
-		d->clk[i] = clk_get(dev, clk_names[i]);
-		if (IS_ERR(d->clk[i])) {
-			vcap_wrn("no clock %s\n", clk_names[i]);
-			d->clk[i] = NULL;
-			continue;
-		}
-		if (i == 3) {		/* mclk from pll19 (or pll0) */
-			struct clk *parent = clk_get(dev, pd->mclk_src ? "pll0" : "pll19");
-
-			if (!IS_ERR(parent)) {
-				if (!pd->mclk_src)
-					clk_set_rate(parent, clk_round_rate(parent, pd->mclk_freq));
-				clk_set_parent(d->clk[i], parent);
-				clk_put(parent);
-			}
-		}
-		if (i == 4) {		/* the pattern generator's norm clock */
-			u32 n = pd->patgen_norm < ARRAY_SIZE(patgen_norm) ? pd->patgen_norm : 3;
-
-			clk_set_rate(d->clk[i], clk_round_rate(d->clk[i], patgen_norm[n].clk));
-		}
-		if (clk_prepare_enable(d->clk[i])) {
-			vcap_wrn("clock %s not enabled\n", clk_names[i]);
-			clk_put(d->clk[i]);
-			d->clk[i] = NULL;
-		}
-	}
-}
-
 static void vcap_watchdog(struct timer_list *t);
 
 int vcap_dev_construct(struct vcap_host *h)
@@ -1056,13 +957,8 @@ int vcap_dev_construct(struct vcap_host *h)
 		vcap_info("%s: no VI enabled, device not built (power_mode=0)\n", h->name);
 		return 0;
 	}
-	if (efuse_check_available_extend2(EFUSE_ABILITY_VCAP1_AVL, 0, NVT_EFUSE_VERSION) != 1) {
-		if (!skip_efuse) {
-			vcap_err("%s: the chip has no capture block (eFuse)\n", h->name);
-			return -ENODEV;
-		}
-		vcap_wrn("%s: eFuse says no capture block; skip_efuse=1\n", h->name);
-	}
+	if (!vcap_plat_available(h))
+		return -ENODEV;
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!res)
 		return -ENODEV;
@@ -1076,8 +972,8 @@ int vcap_dev_construct(struct vcap_host *h)
 		ret = -ENOMEM;
 		goto err_free;
 	}
-	dev_clocks(d, &pdev->dev, true);
-	nvt_disable_sram_shutdown(VCAP_SD);
+	vcap_plat_clocks(d, &pdev->dev, true);
+	vcap_plat_sram(true);
 	d->sram_on = true;
 	d->hw_cap = vcap_rd(d, HW_CAPABILITY);
 	for (slot = 0; slot < LLI_SLOTS * 2; slot++)
@@ -1152,8 +1048,8 @@ int vcap_dev_construct(struct vcap_host *h)
 err_bitmap:
 	bitmap_free(d->upd_used);
 err_unmap:
-	nvt_enable_sram_shutdown(VCAP_SD);
-	dev_clocks(d, &pdev->dev, false);
+	vcap_plat_sram(false);
+	vcap_plat_clocks(d, &pdev->dev, false);
 	iounmap(d->base);
 err_free:
 	kfree(d);
@@ -1185,9 +1081,9 @@ void vcap_dev_deconstruct(struct vcap_host *h)
 	free_irq(d->irq, h);
 	tasklet_kill(&h->tasklet);
 	vcap_md_free(h, d);
-	dev_clocks(d, &h->pdev->dev, false);
+	vcap_plat_clocks(d, &h->pdev->dev, false);
 	if (d->sram_on)
-		nvt_enable_sram_shutdown(VCAP_SD);
+		vcap_plat_sram(false);
 	iounmap(d->base);
 	bitmap_free(d->upd_used);
 	kfree(d);

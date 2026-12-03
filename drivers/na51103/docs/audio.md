@@ -166,5 +166,7 @@ Magic `'a'`, every command `_IOWR`; every structure starts with
 `/proc/videograph/kflow_audioio/`: `param` (per device; `echo r|t DEV
 s|w|t|r|m|n|a VALUE > param` sets rate, width, type, bit clock ratio,
 master, channels, accumulation ms), `acap_job`, `aout_job`, `acap_param`,
-`aout_param`, `vg_info` (job and block counters), `live_info`,
+`aout_param`, `vg_info` (the vendor's device table, a line per present RX and
+TX device; open_vpd builds the platform info's audio entries from it),
+`live_info`,
 `engine_spec`, `dbglevel`, `dump_data` (not implemented).

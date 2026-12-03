@@ -214,7 +214,11 @@ static void test_jpeg_parse(void)
 	CHECK_EQ(vdodec_jpeg_parse(&p, &job, &flag), 0);
 	/* longer than in buf 0 with an in buf 1: two segments (AHB) */
 	in_p[0].value = job.in_buf.buf[0].size + 100;
+	CHECK_EQ(vdodec_jpeg_parse(&p, &job, &flag), VDODEC_ERR_SPLIT_BS);	/* no in buf 1 */
 	job.in_buf.buf[1].addr_pa = 0x3000000;
+	job.in_buf.buf[1].size = 99;
+	CHECK_EQ(vdodec_jpeg_parse(&p, &job, &flag), VDODEC_ERR_SPLIT_BS);	/* too short */
+	job.in_buf.buf[1].size = 100;
 	CHECK_EQ(vdodec_jpeg_parse(&p, &job, &flag), 0);
 	CHECK_EQ(p.bs_size[0], job.in_buf.buf[0].size);
 	CHECK_EQ(p.bs_size[1], 100);
@@ -225,6 +229,8 @@ static void test_jpeg_parse(void)
 	in_p[0].value = 0x91;
 	CHECK_EQ(vdodec_jpeg_parse(&p, &job, &flag), 0);
 	CHECK_EQ(p.bs_size[0], 0x91);
+	in_p[0].value = 0;					/* an empty bitstream */
+	CHECK_EQ(vdodec_jpeg_parse(&p, &job, &flag), VDODEC_ERR_SPLIT_BS);
 }
 
 static unsigned int out_val(unsigned int id, int *found)

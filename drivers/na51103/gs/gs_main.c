@@ -598,12 +598,17 @@ static int gs_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
+/* another chip's user ABI can be put in front of gs_ioctl() (NA51068) */
+#ifndef GS_IOCTL_ENTRY
+#define GS_IOCTL_ENTRY gs_ioctl
+#endif
+
 static const struct file_operations gs_fops = {
 	.owner = THIS_MODULE,
 	.open = gs_open,
 	.release = gs_release,
-	.unlocked_ioctl = gs_ioctl,
-	.compat_ioctl = gs_ioctl,
+	.unlocked_ioctl = GS_IOCTL_ENTRY,
+	.compat_ioctl = GS_IOCTL_ENTRY,
 };
 
 static struct miscdevice gs_dev = {

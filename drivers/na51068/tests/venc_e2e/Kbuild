@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: NA51103's venc_e2e, the encode path end to end (usr_proc, em,
+# open_kflow_videoenc, open_h26xenc / open_kdrv_jpg).
+include $(src)/../../chip.mk
+obj-m += venc_e2e.o

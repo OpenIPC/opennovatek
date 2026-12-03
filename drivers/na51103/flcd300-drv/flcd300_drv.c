@@ -62,6 +62,11 @@ struct lcd310 {
 	struct proc_dir_entry *iq_proc[7];
 };
 
+/* the clock is named after the device on NA51103; a sharing chip may differ */
+#ifndef LCD310_CLK_NAME
+#define LCD310_CLK_NAME(pdev)	dev_name(&(pdev)->dev)
+#endif
+
 static struct lcd310 *devs[LCD310_MAX_DEV];
 static DEFINE_MUTEX(devs_lock);
 
@@ -244,6 +249,22 @@ int lcd310_set_ckey(struct lcd310 *l, int plane, int enable, int r, int g, int b
 }
 EXPORT_SYMBOL(lcd310_set_ckey);
 
+/* palette entry idx (0..255) to rgb565: LCD300_IOC_SET_PALETTE */
+int lcd310_set_palette(struct lcd310 *l, int idx, unsigned int rgb565)
+{
+	unsigned long flags;
+	unsigned int off;
+
+	if (!l || idx < 0 || idx >= L3_PALETTE_N)
+		return -EINVAL;
+	off = L3_PALETTE_OFF(idx);
+	spin_lock_irqsave(&l->lock, flags);
+	l3_w(&l->io, off, l3_palette_word(l3_mmio_r(l, off), idx, rgb565));
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_set_palette);
+
 int lcd310_set_vsync_cb(struct lcd310 *l, void (*cb)(void *data), void *data)
 {
 	unsigned long flags;
@@ -411,6 +432,7 @@ static int lcd310_probe(struct platform_device *pdev)
 {
 	struct lcd310 *l;
 	struct resource *res;
+	unsigned int i;
 	int idx, ret;
 
 	idx = of_device_is_compatible(pdev->dev.of_node, "nvt,lcd300_1") ? 1 : 0;
@@ -429,7 +451,7 @@ static int lcd310_probe(struct platform_device *pdev)
 	l->io.r = l3_mmio_r;
 
 	/* the clock driver releases the reset and ungates the block */
-	l->clk = clk_get(NULL, dev_name(&pdev->dev));
+	l->clk = clk_get(NULL, LCD310_CLK_NAME(pdev));
 	if (IS_ERR(l->clk)) {
 		dev_warn(&pdev->dev, "no clock, running on what the loader left\n");
 		l->clk = NULL;
@@ -450,6 +472,9 @@ static int lcd310_probe(struct platform_device *pdev)
 	}
 	/* a display U-Boot started (the boot logo) stays as it is */
 	l->running = !!(readl(l->base + L3_VTC_CTRL) & VTC_EN);
+	/* the palette's first eight entries as the vendor's reset leaves them */
+	for (i = 0; i < ARRAY_SIZE(l3_palette_default); i++)
+		lcd310_set_palette(l, i, l3_palette_default[i]);
 	platform_set_drvdata(pdev, l);
 	lcd310_proc_init(l);
 	mutex_lock(&devs_lock);

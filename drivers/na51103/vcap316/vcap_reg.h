@@ -1,46 +1,51 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * VCAP316 register map (NA51103, block at 0xF0700000), from
- * docs/vcap316-hw.md. Offsets are from the block base; B = ch * 0x240.
+ * docs/vcap316-hw.md. Offsets are from the block base; B = ch * stride.
+ * The chip's per-channel layout (stride, where the blocks from the source
+ * crop on and the LL pointers sit) is in kflow_videocapture/vcap316_chip.h.
  */
 #ifndef _VCAP316_REG_H_
 #define _VCAP316_REG_H_
 
-#define VCAP_MAP_SIZE		0x17000	/* what the driver maps of the 0x1A000 window */
+#include <kflow_videocapture/vcap316_chip.h>
 
 #define VCAP_CH_MAX		16
 #define VCAP_VI_MAX		4
 #define VCAP_PATH_MAX		4
-#define VCAP_CH_STRIDE		0x240
 #define VCAP_CH_BASE(ch)	((ch) * VCAP_CH_STRIDE)
 
-/* per-channel block, offsets in B */
+/* per-channel block, offsets in B; VCAP_CH_H() moves an NA51103 offset of 0x68 or more */
+#define VCAP_CH_H(off)			((off) + VCAP_CH_HI)
 #define CH_SUBCH(p)		(0x000 + (p) * 2)	/* halfword */
 #define CH_SD_OUT(p)		(0x008 + (p) * 4)
 #define CH_DMA_W(p)		(0x018 + ((p) / 2) * 4)	/* halfword per path */
 #define CH_DMA_CW(p)		(0x020 + ((p) / 2) * 4)
 #define CH_MASK_X(w)		(0x028 + (w) * 8)
 #define CH_MASK_Y(w)		(0x02c + (w) * 8)
-#define CH_SC_X(p)		(0x068 + (p) * 8)
-#define CH_SC_Y(p)		(0x06c + (p) * 8)
-#define CH_SD_CTRL(p)		(0x088 + (p) * 0x20)
-#define CH_SD_STEP(p)		(0x08c + (p) * 0x20)
-#define CH_SD_DIV(p)		(0x090 + (p) * 0x20)
-#define CH_SD_AVG(p)		(0x094 + (p) * 0x20)
-#define CH_SD_HCOEF(p, i)	(0x098 + (p) * 0x20 + (i) * 4)
-#define CH_SD_VCOEF(p, i)	(0x0a0 + (p) * 0x20 + (i) * 4)
-#define CH_MD_BASE		0x138
-#define CH_TC_X(p)		(0x190 + (p) * 8)
-#define CH_TC_Y(p)		(0x194 + (p) * 8)
-#define CH_DMA_ADDR0(p)		(0x1b0 + (p) * 0x10)
-#define CH_DMA_ADDR1(p)		(0x1b4 + (p) * 0x10)
-#define CH_DMA_SKIP(p)		(0x1b8 + (p) * 0x10)
-#define CH_DMA_UVOFS(p)		(0x1bc + (p) * 0x10)
-#define CH_MD_DMA(i)		(0x1f0 + (i) * 4)
-#define CH_EXT_V(p)		(0x200 + (p) * 8)
-#define CH_EXT_H(p)		(0x204 + (p) * 8)
-#define CH_LL_CUR(p)		(0x230 + (p) * 2)	/* halfword */
-#define CH_LL_NEXT(p)		(0x238 + (p) * 2)	/* halfword */
+#define CH_SC_X(p)		VCAP_CH_H(0x068 + (p) * 8)
+#define CH_SC_Y(p)		VCAP_CH_H(0x06c + (p) * 8)
+#define CH_SD_CTRL(p)		VCAP_CH_H(0x088 + (p) * 0x20)
+#define CH_SD_STEP(p)		VCAP_CH_H(0x08c + (p) * 0x20)
+#define CH_SD_DIV(p)		VCAP_CH_H(0x090 + (p) * 0x20)
+#define CH_SD_AVG(p)		VCAP_CH_H(0x094 + (p) * 0x20)
+#define CH_SD_HCOEF(p, i)	VCAP_CH_H(0x098 + (p) * 0x20 + (i) * 4)
+#define CH_SD_VCOEF(p, i)	VCAP_CH_H(0x0a0 + (p) * 0x20 + (i) * 4)
+#define CH_MD(off)		VCAP_CH_H(off)		/* MD block, NA51103 offsets 0x138..0x18F */
+#define CH_MD_BASE		CH_MD(0x138)
+#define CH_MD_END		CH_MD(0x190)
+#define CH_TC_X(p)		VCAP_CH_H(0x190 + (p) * 8)
+#define CH_TC_Y(p)		VCAP_CH_H(0x194 + (p) * 8)
+#define CH_DMA_BASE		VCAP_CH_H(0x1b0)
+#define CH_DMA_ADDR0(p)		VCAP_CH_H(0x1b0 + (p) * 0x10)
+#define CH_DMA_ADDR1(p)		VCAP_CH_H(0x1b4 + (p) * 0x10)
+#define CH_DMA_SKIP(p)		VCAP_CH_H(0x1b8 + (p) * 0x10)
+#define CH_DMA_UVOFS(p)		VCAP_CH_H(0x1bc + (p) * 0x10)
+#define CH_MD_DMA(i)		VCAP_CH_H(0x1f0 + (i) * 4)
+#define CH_EXT_V(p)		VCAP_CH_H(0x200 + (p) * 8)
+#define CH_EXT_H(p)		VCAP_CH_H(0x204 + (p) * 8)
+#define CH_LL_CUR(p)		(VCAP_CH_LL + (p) * 2)	/* halfword */
+#define CH_LL_NEXT(p)		(VCAP_CH_LL + 8 + (p) * 2)	/* halfword */
 
 /* SUBCH halfword bits */
 #define SUBCH_BYPASS		(1 << 0)

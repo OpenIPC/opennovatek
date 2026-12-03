@@ -177,19 +177,26 @@ int jpgdecInit(JpgDec_t *pJpgDec)
 	/* output version number  */
 	pJpgDec->version = version;
 
-	pJpgPrivate = (JpgPrivate_t *)kmalloc(sizeof(JpgPrivate_t), GFP_KERNEL);
+	/*
+	 * jpgdecFree() follows: zeroed, so it sees only what was allocated, and
+	 * pcinfo only with its error manager (jpeg_finish_decompress2 reports
+	 * through it)
+	 */
+	pJpgPrivate = (JpgPrivate_t *)kzalloc(sizeof(JpgPrivate_t), GFP_KERNEL);
 	if (NULL == pJpgPrivate)
 		return -1;
 	pJpgDec->pVoid = (void *)pJpgPrivate;
 
-	pcinfo = (struct jpeg_decompress_struct *)kmalloc(sizeof(struct jpeg_decompress_struct), GFP_KERNEL);
+	pcinfo = (struct jpeg_decompress_struct *)kzalloc(sizeof(struct jpeg_decompress_struct), GFP_KERNEL);
 	if (NULL == pcinfo)
 		return -1;
-	pJpgPrivate->pcinfo = pcinfo;
 
-	pjerr = (struct jpeg_error_mgr *)kmalloc(sizeof(struct jpeg_error_mgr), GFP_KERNEL);
-	if (NULL == pjerr)
+	pjerr = (struct jpeg_error_mgr *)kzalloc(sizeof(struct jpeg_error_mgr), GFP_KERNEL);
+	if (NULL == pjerr) {
+		kfree(pcinfo);
 		return -1;
+	}
+	pJpgPrivate->pcinfo = pcinfo;
 	pJpgPrivate->pjerr = pjerr;
 
 	pcinfo->err = jpeg_std_error(pjerr);

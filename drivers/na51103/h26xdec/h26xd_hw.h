@@ -12,6 +12,7 @@
 #define _H26XDEC_H26XD_HW_H_
 
 #include "h264_ps.h"
+#include <kdrv_videodec/h26xd_chip.h>
 
 /* the 40 KiB window at 0xf0600000 */
 #define H26XD_REG_SIZE		0xa000
