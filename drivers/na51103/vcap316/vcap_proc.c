@@ -28,7 +28,7 @@ static int name##_open(struct inode *inode, struct file *file) \
 	return single_open(file, name##_show, PDE_DATA(inode)); \
 } \
 static const struct proc_ops name##_ops = { \
-	.proc_open = name##_open, .proc_read = seq_read, .proc_write = wr, \
+	.proc_open = name##_open, .proc_read_iter = seq_read_iter, .proc_write = wr, \
 	.proc_lseek = seq_lseek, .proc_release = single_release, \
 }
 
