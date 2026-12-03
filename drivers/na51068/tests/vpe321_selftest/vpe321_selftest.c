@@ -18,6 +18,11 @@
  * a result region inside a window inside a frame with the background, a
  * hole, a 2560-wide picture in two columns), and the outputs read back:
  *   vpe321_selftest: N checks, M failed
+ * pixels=2 (or 3: both) checks the model's pre-scaler work the same way:
+ * rotation, flips and masks (inside, outside, outline, alpha, mosaic)
+ * pixel for pixel, TMNR (toward the reference, its result written, off
+ * out of the pipe), sharpening (in and out of the pipe), edge smoothing,
+ * MRNR and the output's range conversion by their effect.
  */
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -221,6 +226,377 @@ static const struct px_job px_jobs[] = {
 	{ "two columns", 2560, 64, 0, 0, 2560, 64, false, false, 1280, 32, 0, 0, 1280, 32, 0, 0, 1280, 32 },
 };
 
+/*
+ * The pre-scaler work (pixels=2; qemu-bench's nvt-vpe-pix.c.inc, its
+ * docs/novatek.md "VPE pixel work"): a 128x64 source, a 64x32 part of it
+ * (or the part turned) 1:1 into a frame of its size. Rotation, flips and
+ * masks pixel for pixel against the definitions; TMNR, the pipe,
+ * sharpening, edge smoothing and MRNR by their effect.
+ */
+#define F_SW		128
+#define F_SH		64
+#define F_IX		16
+#define F_IY		8
+#define F_IW		64
+#define F_IH		32
+#define PX_REF		0x07400000u
+#define PX_REFW		0x07600000u
+#define PX_MTN		0x07700000u
+
+static u8 f_y(int x, int y) { return (x * 5 + y * 3 + ((x * y) & 7)) & 0xff; }
+static u8 f_cb(int x, int y) { return ((x & ~1) * 7 + y * 11) & 0xff; }
+static u8 f_cr(int x, int y) { return ((x & ~1) * 3 + y * 13 + 64) & 0xff; }
+
+/* the source (4:2:2), from per-pixel functions */
+static void f_fill(u8 (*fy)(int, int))
+{
+	int x, y;
+
+	for (y = 0; y < F_SH; y++)
+		for (x = 0; x < F_SW; x++) {
+			writeb(fy(x, y), px_src + (y * F_SW + x) * 2 + 1);
+			writeb(x & 1 ? f_cr(x, y) : f_cb(x, y),
+			       px_src + (y * F_SW + (x & ~1)) * 2 + (x & 1 ? 2 : 0));
+		}
+}
+
+/* (Y, Cb, Cr) of source pixel (x, y) */
+static void f_src(int x, int y, u8 *p)
+{
+	p[0] = readb(px_src + (y * F_SW + x) * 2 + 1);
+	p[1] = readb(px_src + (y * F_SW + (x & ~1)) * 2);
+	p[2] = readb(px_src + (y * F_SW + (x & ~1)) * 2 + 2);
+}
+
+static struct vpe321_config_s fc;
+static int f_ow, f_oh;		/* the output frame (= window = result) */
+
+static void f_job(int rot, u32 func)
+{
+	struct glb_img_info_s *g = &fc.glb_img_info;
+	struct out_img_info_s *o = &fc.out_img_info[0];
+	struct res_dim_info_s *m = &o->res_dim_info;
+	int k;
+
+	memset(&fc, 0, sizeof(fc));
+	g->src_type = SRC_TYPE_YUV422;
+	g->rotation = rot;
+	g->src_width = F_SW;
+	g->src_height = F_SH;
+	g->src_in_x = F_IX;
+	g->src_in_y = F_IY;
+	g->src_in_w = F_IW;
+	g->src_in_h = F_IH;
+	g->src_addr = PX_SRC;
+	f_ow = rot == ROTATION_ROT_CLOCKWISE || rot == ROTATION_ROT_COUNTERCLOCKWISE ? F_IH : F_IW;
+	f_oh = f_ow == F_IW ? F_IH : F_IW;
+	o->out_dup_num = 1;
+	o->out_dup_info[0].des_type = DES_TYPE_YUV422;
+	o->out_dup_info[0].out_addr = PX_DST;
+	m->des_width = m->des_out_w = m->des_rlt_w = f_ow;
+	m->des_height = m->des_out_h = m->des_rlt_h = f_oh;
+	for (k = 0; k < 8; k++) {
+		fc.palette[k].pal_y = 0x20 + k;
+		fc.palette[k].pal_cb = 0x40 + k;
+		fc.palette[k].pal_cr = 0x60 + k;
+	}
+	fc.func_mode = func;
+	fc.pipe_mode.mode = PIPE_MRNR_TMNR_SHP;
+	fc.md_param.md_win_size = 16;
+	fc.tmnr_glb_param.param.ne_blk_sample_step = 1;
+	/* the vendor's IQ defaults would sharpen: off unless a check sets them */
+}
+
+static int f_run(void)
+{
+	static struct vpe321_job_list_s jl;
+
+	memset_io(px_dst, PX_DST_INIT, f_ow * f_oh * 2);
+	columns(&fc, kdrv_vpe321_get);
+	VOS_INIT_LIST_HEAD(&jl.job_list);
+	jl.callback = cb;
+	jl.job_num = 1;
+	vos_list_add_tail(&fc.config_list, &jl.job_list);
+	reinit_completion(&done);
+	kdrv_vpe321_trigger(0, &jl);
+	if (!wait_for_completion_timeout(&done, HZ) || fc.job_status != STATUS_DONE)
+		return -1;
+	return 0;
+}
+
+/* (Y, Cb or Cr by x) of output pixel (x, y), 4:2:2 */
+static void f_out(int x, int y, u8 *p)
+{
+	p[0] = readb(px_dst + (y * f_ow + x) * 2 + 1);
+	p[1] = readb(px_dst + (y * f_ow + (x & ~1)) * 2 + (x & 1 ? 2 : 0));
+}
+
+/*
+ * Output pixels that differ from want(x, y): Y, and the chroma byte the
+ * pixel carries (Cb at even x, Cr at odd: VPE321 takes each from its own
+ * pixel).
+ */
+static int f_diff(void (*want)(int x, int y, u8 *p))
+{
+	int x, y, bad = 0;
+	u8 p[3], q[2];
+
+	for (y = 0; y < f_oh; y++)
+		for (x = 0; x < f_ow; x++) {
+			want(x, y, p);
+			f_out(x, y, q);
+			bad += q[0] != p[0] || q[1] != p[x & 1 ? 2 : 1];
+		}
+	if (bad)
+		pr_err("vpe321_selftest: %d pixels differ\n", bad);
+	return bad;
+}
+
+/* the part turned clockwise / counter-clockwise, flipped */
+static void w_cw(int x, int y, u8 *p) { f_src(F_IX + y, F_IY + F_IH - 1 - x, p); }
+static void w_ccw(int x, int y, u8 *p) { f_src(F_IX + F_IW - 1 - y, F_IY + x, p); }
+static void w_h(int x, int y, u8 *p) { f_src(F_IX + F_IW - 1 - x, F_IY + y, p); }
+static void w_v(int x, int y, u8 *p) { f_src(F_IX + x, F_IY + F_IH - 1 - y, p); }
+
+/* masks: [M_X0, M_X1) x [M_Y0, M_Y1) of the source */
+#define M_X0	24
+#define M_Y0	12
+#define M_X1	56
+#define M_Y1	28
+static int m_area, m_alpha, m_mosaic;
+
+static bool m_in(int x, int y)
+{
+	return x >= M_X0 && x < M_X1 && y >= M_Y0 && y < M_Y1;
+}
+
+static void w_mask(int x, int y, u8 *p)
+{
+	int sx = F_IX + x, sy = F_IY + y, k;
+	bool in = m_in(sx, sy), hit;
+	u8 m[3] = { 0x21, 0x41, 0x61 };		/* palette 1 */
+
+	f_src(sx, sy, p);
+	hit = m_area == 1 ? !in : m_area == 2 ? in && (!m_in(sx - 1, sy) ||
+		!m_in(sx + 1, sy) || !m_in(sx, sy - 1) || !m_in(sx, sy + 1)) : in;
+	if (!hit)
+		return;
+	if (m_mosaic) {		/* 4x4 blocks on the source's grid: their means */
+		unsigned int s[3] = { 0, 0, 0 };
+		int i, j;
+		u8 q[3];
+
+		for (j = 0; j < 4; j++)
+			for (i = 0; i < 4; i++) {
+				f_src(sx / 4 * 4 + i, sy / 4 * 4 + j, q);
+				for (k = 0; k < 3; k++)
+					s[k] += q[k];
+			}
+		for (k = 0; k < 3; k++)
+			m[k] = (s[k] + 8) / 16;
+	}
+	for (k = 0; k < 3; k++)
+		p[k] = (m[k] * m_alpha + p[k] * (256 - m_alpha) + 128) >> 8;
+}
+
+static void f_mask(int area, int alpha, int mosaic)
+{
+	static const int pt[4][2] = { { M_X0, M_Y0 }, { M_X1, M_Y0 },
+				      { M_X1, M_Y1 }, { M_X0, M_Y1 } };
+	struct mask_num_s *w = &fc.mask_param.mask_num[0];
+	int i;
+
+	f_job(ROTATION_ROT_BYPASS, 0);
+	fc.mask_param.mask_en = 1;
+	fc.mask_param.mosaic_blkw = 4;
+	fc.mask_param.mosaic_blkh = 4;
+	w->mask_did = mosaic;
+	w->mask_pal_sel = 1;
+	w->mask_line_hit_op = area;
+	w->mask_alpha = alpha;
+	for (i = 0; i < 4; i++) {	/* kflow_vpe's lines, clockwise */
+		const int *a = pt[i], *b = pt[(i + 1) & 3];
+
+		w->mask_line[i].mask_line_coeffa = (u16)(a[1] - b[1]);
+		w->mask_line[i].mask_line_coeffb = (u16)(b[0] - a[0]);
+		w->mask_line[i].mask_line_coeffc = (u32)(a[0] * b[1] - a[1] * b[0]) & 0x3fffffff;
+		w->mask_line[i].mask_line_comp = area == 1;
+	}
+	m_area = area;
+	m_alpha = alpha;
+	m_mosaic = mosaic;
+}
+
+/* output luma at (x, y) */
+static int f_oy(int x, int y)
+{
+	return readb(px_dst + (y * f_ow + x) * 2 + 1);
+}
+
+static void f_tmnr(int str, bool pipe_null)
+{
+	struct tmnr_param_t *t = &fc.tmnr_glb_param.param;
+
+	f_job(ROTATION_ROT_BYPASS, FUNC_TMNR_EN | FUNC_TMNR_RLT_EN);
+	if (pipe_null)
+		fc.pipe_mode.mode = PIPE_NULL;
+	t->luma_dn_en = 1;
+	t->motion_level_th_y_k1 = 20;
+	t->motion_level_th_y_k2 = 30;
+	t->nr_str_y_3d = str;
+	t->refr_width = t->refw_width = F_IW;
+	t->refr_height = t->refw_height = F_IH;
+	fc.tmnr_glb_param.dma.refr_addr = PX_REF;
+	fc.tmnr_glb_param.dma.refw_addr = PX_REFW;
+	fc.tmnr_glb_param.dma.tmnr_motr_addr = PX_MTN;
+	fc.tmnr_glb_param.dma.tmnr_motw_addr = PX_MTN;
+}
+
+static u8 f_flat110(int x, int y) { return 110; }
+static u8 f_edge(int x, int y) { return x < F_IX + 32 ? 60 : 160; }
+static u8 f_noise(int x, int y) { return 100 + ((x + y) & 1 ? 4 : -4); }
+static u8 f_stair(int x, int y)
+{
+	return x >= F_IX + 48 ? 200 : x >= F_IX + 8 + (y - F_IY) / 2 * 2 ? 140 : 40;
+}
+
+static void px_feat(void)
+{
+	u8 __iomem *ref = ioremap(PX_REF, 0x400000);
+	int x, y, i, last, ok, d;
+
+	if (!ref) {
+		px_check(false, "ioremap ref", 0, 0, 0);
+		return;
+	}
+	f_fill(f_y);
+
+	/* rotation and flips (vpe321_drv: the processed part in the turned picture) */
+	f_job(ROTATION_ROT_CLOCKWISE, 0);
+	px_check(!f_run() && !f_diff(w_cw), "rotation clockwise", 0, 0, 0);
+	f_job(ROTATION_ROT_COUNTERCLOCKWISE, 0);
+	px_check(!f_run() && !f_diff(w_ccw), "rotation counter-clockwise", 0, 0, 0);
+	f_job(ROTATION_ROT_HFLIP, 0);
+	px_check(!f_run() && !f_diff(w_h), "H flip", 0, 0, 0);
+	f_job(ROTATION_ROT_VFLIP, 0);
+	px_check(!f_run() && !f_diff(w_v), "V flip", 0, 0, 0);
+
+	/* masks */
+	f_mask(0, 256, 0);
+	px_check(!f_run() && !f_diff(w_mask), "mask inside", 0, 0, 0);
+	f_mask(1, 256, 0);
+	px_check(!f_run() && !f_diff(w_mask), "mask outside", 0, 0, 0);
+	f_mask(2, 256, 0);
+	px_check(!f_run() && !f_diff(w_mask), "mask outline", 0, 0, 0);
+	f_mask(0, 64, 0);
+	px_check(!f_run() && !f_diff(w_mask), "mask alpha 64", 0, 0, 0);
+	f_mask(0, 256, 1);
+	px_check(!f_run() && !f_diff(w_mask), "mask mosaic", 0, 0, 0);
+
+	/*
+	 * TMNR: a flat 110 against an NV12 reference of 100 above and 200
+	 * below (the part's size): the top moves toward it, further with
+	 * a stronger 3D strength; the bottom (moved by 90) stays; out of
+	 * the pipe nothing happens; the result is the reference written.
+	 */
+	f_fill(f_flat110);
+	for (y = 0; y < F_IH; y++)
+		memset_io(ref + y * F_IW, y < F_IH / 2 ? 100 : 200, F_IW);
+	memset_io(ref + F_IW * F_IH, 0x80, F_IW * F_IH / 2);
+	last = 110;
+	for (i = 8; i <= 32; i *= 2) {
+		f_tmnr(i, false);
+		ok = !f_run();
+		d = f_oy(0, 0);
+		px_check(ok && d < last && d > 100 && f_oy(0, F_IH - 1) == 110,
+			 "TMNR toward the reference", d, last, i);
+		last = d;
+	}
+	{
+		u8 __iomem *rw = ref + (PX_REFW - PX_REF);
+
+		ok = 1;
+		for (y = 0; y < F_IH; y++)
+			for (x = 0; x < F_IW; x++)
+				ok &= readb(rw + y * F_IW + x) == f_oy(x, y);
+		px_check(ok, "TMNR result written as the next reference", 0, 0, 0);
+	}
+	f_tmnr(32, true);
+	px_check(!f_run() && f_oy(0, 0) == 110, "TMNR out of the pipe (PIPE_NULL)",
+		 f_oy(0, 0), 0, 0);
+
+	/* sharpening: the step across an edge grows with the strength */
+	f_fill(f_edge);
+	last = 100;
+	for (i = 4; i <= 32; i *= 2) {
+		struct sharpen_param_s *s = &fc.sharpen_param;
+
+		f_job(ROTATION_ROT_BYPASS, FUNC_SHP_EN);
+		s->edge_weight_th = 2;
+		s->edge_weight_gain = 175;
+		s->edge_sharp_str1 = s->edge_sharp_str2 = s->flat_sharp_str = i;
+		s->bright_halo_clip = s->dark_halo_clip = 255;
+		ok = !f_run();
+		d = f_oy(32, 4) - f_oy(31, 4);
+		px_check(ok && d > last && f_oy(4, 4) == 60 && f_oy(60, 4) == 160,
+			 "sharpening", d, last, i);
+		last = d;
+	}
+	fc.pipe_mode.mode = PIPE_NULL;
+	ok = !f_run();
+	px_check(ok && f_oy(32, 4) - f_oy(31, 4) == 100, "sharpening out of the pipe",
+		 f_oy(32, 4) - f_oy(31, 4), 0, 0);
+
+	/*
+	 * edge smoothing: a staircase changes, the straight edge does not.
+	 * vpe321_drv (as the vendor's) writes the edge smoothing registers
+	 * only with sharpening on (kflow_vpe always turns both on): sharpen
+	 * at strength 0.
+	 */
+	f_fill(f_stair);
+	f_job(ROTATION_ROT_BYPASS, FUNC_EDGE_SMOOTH_EN | FUNC_SHP_EN);
+	fc.edge_smooth_param.edeng_th_lo = 10;
+	fc.edge_smooth_param.edeng_th_hi = 70;
+	fc.edge_smooth_param.ew_lo = 2;
+	fc.edge_smooth_param.ew_hi = 32;
+	fc.edge_smooth_param.ew_slope = 3;
+	fc.edge_smooth_param.ds_fa = 1;
+	fc.edge_smooth_param.ds_fb = 4;
+	fc.edge_smooth_param.ds_fc = 6;
+	ok = !f_run();
+	{
+		int stair = 0, straight = 0;
+
+		for (y = 0; y < F_IH; y++)
+			for (x = 0; x < F_IW; x++) {
+				int ch = f_oy(x, y) != f_stair(F_IX + x, F_IY + y);
+
+				stair += ch && x < 46;
+				straight += ch && x >= 49;
+			}
+		px_check(ok && stair && !straight, "edge smoothing", stair, straight, 0);
+	}
+
+	/* MRNR (and the TV range it works in): +-4 noise flattened */
+	f_fill(f_noise);
+	f_job(ROTATION_ROT_BYPASS, FUNC_MRNR_EN);
+	fc.mrnr_param.nr_strength_y[0] = 15;
+	memset(fc.mrnr_param.t_y_edge_smoothing_l1, 64, 8);
+	ok = !f_run();
+	for (x = 2; x < F_IW - 2; x++)
+		ok &= f_oy(x, 4) >= 97 && f_oy(x, 4) <= 103;
+	px_check(ok, "MRNR", f_oy(2, 4), f_oy(3, 4), 0);
+
+	/* range conversion of the output (PC to TV) */
+	f_fill(f_flat110);
+	f_job(ROTATION_ROT_BYPASS, 0);
+	fc.out_img_info[0].res_des_drt = 2;
+	ok = !f_run();
+	px_check(ok && f_oy(0, 0) == 16 + (110 * 219 + 127) / 255, "range conversion",
+		 f_oy(0, 0), 0, 0);
+	iounmap(ref);
+}
+
 static void px_all(void)
 {
 	unsigned int i;
@@ -231,8 +607,11 @@ static void px_all(void)
 		px_check(false, "ioremap", 0, 0, 0);
 		goto out;
 	}
-	for (i = 0; i < ARRAY_SIZE(px_jobs); i++)
-		px_run(&px_jobs[i]);
+	if (pixels & 1)
+		for (i = 0; i < ARRAY_SIZE(px_jobs); i++)
+			px_run(&px_jobs[i]);
+	if (pixels & 2)
+		px_feat();
 out:
 	pr_info("vpe321_selftest: %d checks, %d failed\n", px_checks, px_failed);
 	if (px_src)

@@ -95,7 +95,7 @@ x bin/gfx_test pixels
 for s in vpe osg dei; do
 	[ -f ${s}_selftest.ko ] || continue
 	[ $s = dei ] && [ ! -d /sys/bus/platform/devices/f0610000.dei ] && continue
-	a=; [ $s = vpe ] && a=model_columns=1	# qemu-bench's column model checks a 2-column scale
+	a=; [ $s = vpe ] && a="model_columns=1 pixels=1"	# qemu-bench's model: a 2-column scale, rotation, masks, filters
 	x insmod ${s}_selftest.ko $a && dmesg | grep "${s}_selftest:"
 	x rmmod ${s}_selftest
 done

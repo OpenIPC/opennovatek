@@ -375,7 +375,7 @@ fi
 if have vpe321_drv; then	# VPE321: list engine and the scaler model's pixels
 	x cat /proc/kdrv_vpe321/gating_en
 	if [ -f vpe321_selftest.ko ]; then
-		x insmod vpe321_selftest.ko pixels=1 && x rmmod vpe321_selftest
+		x insmod vpe321_selftest.ko pixels=3 && x rmmod vpe321_selftest
 		dmesg | grep -q "vpe321_selftest: [0-9]* checks, 0 failed" || { echo "vpe321_selftest failed"; fails=$((fails + 1)); }
 	fi
 fi
