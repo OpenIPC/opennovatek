@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_kflow_audio.o
+open_kflow_audio-y := kflow_audio68.o au68_vg.o

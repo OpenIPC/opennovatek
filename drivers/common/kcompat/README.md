@@ -12,6 +12,7 @@ introduced the interface, so on 5.10 it compiles to nothing:
 | Interface | Since | On older kernels |
 |---|---|---|
 | `struct proc_ops` | 5.6 | `struct file_operations`, member names mapped |
+| `.proc_read_iter = seq_read_iter` | 5.10 | `.read = seq_read` |
 | `mmap_read_lock()` … | 5.8 | `mmap_sem` |
 | `fallthrough` | 5.4 | the attribute |
 | `static_assert()` | 5.1 | `_Static_assert` |

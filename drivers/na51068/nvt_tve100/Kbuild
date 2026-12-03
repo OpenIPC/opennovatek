@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_nvt_tve100.o
+open_nvt_tve100-y := tve100.o

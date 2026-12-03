@@ -47,6 +47,13 @@
 #define proc_ioctl		unlocked_ioctl
 #define proc_compat_ioctl	compat_ioctl
 #define proc_mmap		mmap
+/*
+ * seq_read_iter (5.10): a seq_file /proc entry read through
+ * .proc_read_iter is a plain .read = seq_read before it (4.9's
+ * kernel_read() reads through .read too).
+ */
+#define proc_read_iter		read
+#define seq_read_iter		seq_read
 #endif /* < 5.6 */
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)

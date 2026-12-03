@@ -36,6 +36,12 @@
 #include <videoout/lcd_codec.h>
 #include "tve100_logic.h"
 
+/* whether the package has the CVBS output (a sharing chip may say) */
+#ifndef TVE_CVBS_AVAILABLE
+#define TVE_CVBS_AVAILABLE() \
+	efuse_check_available_extend2(EFUSE_ABILITY_CVBS_AVL, 0, NVT_EFUSE_VERSION)
+#endif
+
 /* ---- module parameters, as the vendor's ---- */
 
 static int vga_dac_skip_ctrl;
@@ -580,8 +586,7 @@ static int tve_probe(struct platform_device *pdev)
 	tve = t;
 
 	tve_trim_from_efuse();
-	t->cvbs_avail = efuse_check_available_extend2(EFUSE_ABILITY_CVBS_AVL, 0,
-						      NVT_EFUSE_VERSION);
+	t->cvbs_avail = TVE_CVBS_AVAILABLE();
 	if (t->cvbs_avail)
 		platform_video_dac_config(TVE_DAC_CVBS_B14, 0);
 	else

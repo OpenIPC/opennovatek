@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_nvt_audio.o
+open_nvt_audio-y := nvt_audio68.o au68_engine.o

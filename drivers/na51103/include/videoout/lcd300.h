@@ -279,6 +279,8 @@ struct lcd300_mp {
 #define LCD300_IOC_GET_PLANE_STATE	_IOR(LCD300_IOC_MAGIC, 20, struct lcd300_plane_state)
 #define LCD300_IOC_SET_PLANE_STATE	_IOW(LCD300_IOC_MAGIC, 21, struct lcd300_plane_state)
 #define LCD300_IOC_SET_WRITEBACK	_IOW(LCD300_IOC_MAGIC, 22, char[0x34])	/* XM: 52 bytes */
+/* NA51068's flcd300-pip (the SDK's struct lcd300_write_back): 16 bytes */
+#define LCD300_IOC_SET_WRITEBACK16	_IOW(LCD300_IOC_MAGIC, 22, char[0x10])
 #define LCD300_IOC_GET_LAYER_MAPPING	_IOR(LCD300_IOC_MAGIC, 24, struct lcd300_layer_mapping)
 #define LCD300_IOC_SET_LAYER_MAPPING	_IOW(LCD300_IOC_MAGIC, 25, struct lcd300_layer_mapping)
 #define LCD300_IOC_GET_BLENDING		_IOR(LCD300_IOC_MAGIC, 28, struct lcd300_blending)

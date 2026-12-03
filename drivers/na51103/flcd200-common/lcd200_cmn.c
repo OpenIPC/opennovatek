@@ -313,7 +313,8 @@ static void ffb_destroy(struct fb_info *info)
 	ffb_release(info);
 }
 
-static const struct fb_ops ffb_ops = {
+/* not const: fb_info.fbops is a plain pointer before Linux 5.6 (NA51068) */
+static struct fb_ops ffb_ops = {
 	.owner		= THIS_MODULE,
 	.fb_check_var	= ffb_check_var,
 	.fb_set_par	= ffb_set_par,

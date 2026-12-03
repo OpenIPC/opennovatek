@@ -34,7 +34,9 @@ static unsigned int single_vout;
 module_param(single_vout, uint, 0644);
 MODULE_PARM_DESC(single_vout, "0:off, 1:on");
 
+#ifndef LCD200_CLK_NAME		/* a sharing chip names its own */
 #define LCD200_CLK_NAME		"f0820000.lcd2"
+#endif
 
 struct lcd200_dev {
 	struct device *dev;

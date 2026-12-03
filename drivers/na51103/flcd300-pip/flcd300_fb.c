@@ -204,6 +204,7 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	case LCD300_IOC_SET_YGAMMA:
 		break;			/* accepted, not applied: see the README */
 	case LCD300_IOC_SET_WRITEBACK:
+	case LCD300_IOC_SET_WRITEBACK16:
 	case LCD300_IOC_SET_FHD_WB:
 	case LCD300_IOC_SET_WBADDR_EX:
 	case LCD300_IOC_WB_52:
@@ -389,7 +390,8 @@ static void pip_fb_destroy(struct fb_info *info)
 	framebuffer_release(info);
 }
 
-static const struct fb_ops pip_fb_ops = {
+/* not const: fb_info.fbops is a plain pointer before Linux 5.6 (NA51068) */
+static struct fb_ops pip_fb_ops = {
 	.owner		= THIS_MODULE,
 	.fb_check_var	= pip_fb_check_var,
 	.fb_set_par	= pip_fb_set_par,

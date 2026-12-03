@@ -62,6 +62,11 @@ struct lcd310 {
 	struct proc_dir_entry *iq_proc[7];
 };
 
+/* the clock is named after the device on NA51103; a sharing chip may differ */
+#ifndef LCD310_CLK_NAME
+#define LCD310_CLK_NAME(pdev)	dev_name(&(pdev)->dev)
+#endif
+
 static struct lcd310 *devs[LCD310_MAX_DEV];
 static DEFINE_MUTEX(devs_lock);
 
@@ -429,7 +434,7 @@ static int lcd310_probe(struct platform_device *pdev)
 	l->io.r = l3_mmio_r;
 
 	/* the clock driver releases the reset and ungates the block */
-	l->clk = clk_get(NULL, dev_name(&pdev->dev));
+	l->clk = clk_get(NULL, LCD310_CLK_NAME(pdev));
 	if (IS_ERR(l->clk)) {
 		dev_warn(&pdev->dev, "no clock, running on what the loader left\n");
 		l->clk = NULL;
