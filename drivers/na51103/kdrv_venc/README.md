@@ -100,7 +100,10 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   enough does it allocate (coherent DMA memory, which the NVR's kernels
   have little of: without the pool, half of an 8-stream App's channels
   failed with "out of DMA memory"). `info` lists the buffers and which
-  are in use.
+  are in use. A buffer in use stays as it is until its channel closes:
+  releasing or replacing it is refused (-1, so EIO), and the release of
+  the whole pool keeps such buffers (and fails), so no second channel
+  can be given the same memory.
 - `VDOENC_GET_MEM_SIZE`, `GET_DESC` (the parameter sets), `GET_ISIFRAME`,
   `GET_GOPNUM`, `GET_RC/CBR/VBR/EVBR/FIXQP`, `GET_SPEC_INFO`,
   `GET_MODULE_INFO`.

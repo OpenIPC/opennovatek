@@ -587,9 +587,9 @@ static int set_ch_param(u8 vi, u8 ch, u32 pid, struct vcap_ioc_vi_ch_param_t *p)
 		 * AHB80N04R-MH-V3 App passes the AD driver's status (2, 3).
 		 * Only a change is notified.
 		 */
-		if (p->value == x->vlos)
+		if (!!p->value == x->vlos)
 			return 0;
-		x->vlos = p->value ? 1 : 0;
+		x->vlos = !!p->value;
 		vcap_input_device_notify(vi, ch, x->vlos ? VCAP_INPUT_NOTIFY_SIGNAL_LOSS :
 					 VCAP_INPUT_NOTIFY_SIGNAL_PRESENT);
 		return 0;

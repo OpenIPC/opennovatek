@@ -106,7 +106,12 @@ def alive(pid):
         return False
     except PermissionError:
         pass
-    return True
+    # exited but not yet reaped by the boot script (it waits after us): a zombie
+    try:
+        stat = open('/proc/%d/stat' % pid).read()
+        return stat[stat.rindex(')') + 2] not in 'ZX'
+    except (OSError, ValueError, IndexError):
+        return True
 
 
 def main():

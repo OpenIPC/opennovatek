@@ -688,7 +688,7 @@ static void test_trig(void)
 	te.fd = jfd;
 	te.in_frame_buffer.addr_pa = hdal_base;
 	te.in_frame_buffer.size = 320 * 240 * 3 / 2;
-	te.max_out_bs_buffer.addr_pa = 0x06f00000;
+	te.max_out_bs_buffer.addr_pa = hdal_base + 0x100000;
 	te.max_out_bs_buffer.size = 0x10000;
 	te.in_frame_info.type = VPD_BUFTYPE_YUV420_SP;
 	te.in_frame_info.dim.w = 320;
@@ -713,7 +713,7 @@ static void test_trig(void)
 	td.fd = dfd;
 	td.in_bs_buffer.addr_pa = hdal_base;
 	td.in_bs_buffer.size = 4096;
-	td.out_frame_buffer.addr_pa = 0x06f00000;
+	td.out_frame_buffer.addr_pa = hdal_base + 0x100000;
 	td.out_frame_buffer.size = 320 * 240 * 3 / 2;
 	td.decoded_out_frame_info.type = VPD_BUFTYPE_YUV420_SP;
 	td.decoded_out_frame_info.dim.w = 320;

@@ -1299,14 +1299,28 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 {
 	KDRV_VDOENC_REF_BUF_INFO *e;
 	unsigned long flags;
+	int busy = 0, c, i;
 
+	/*
+	 * A buffer a channel works in (ref_pool_take) stays in the pool, as
+	 * it is, until the channel closes: releasing or replacing it would
+	 * let another channel take the same memory. Refused (-1).
+	 */
 	if (pid == VDOENC_SET_RELEASE_REF_BUF && !b) {
 		spin_lock_irqsave(&venc_ref_lock, flags);
-		memset(venc_ref_buf, 0, sizeof(venc_ref_buf));
-		memset(venc_ref_owner, 0, sizeof(venc_ref_owner));
-		venc_ref_buf_num = 0;
+		for (c = 0; c < VENC_REF_CHIPS; c++)
+			for (i = 0; i < VENC_REF_BUF_MAX; i++) {
+				if (venc_ref_owner[c][i]) {
+					busy++;
+				} else if (venc_ref_buf[c][i].size) {
+					memset(&venc_ref_buf[c][i], 0, sizeof(venc_ref_buf[c][i]));
+					venc_ref_buf_num--;
+				}
+			}
 		spin_unlock_irqrestore(&venc_ref_lock, flags);
-		return 0;
+		if (busy)
+			venc_wrn("reference pool: %d buffer(s) in use by channels, kept\n", busy);
+		return busy ? -1 : 0;
 	}
 	if (!b || b->buf_id >= VENC_REF_BUF_MAX || !ref_chip_ok(b->chip_id))
 		return -1;
@@ -1314,16 +1328,23 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 		return -1;
 	spin_lock_irqsave(&venc_ref_lock, flags);
 	e = &venc_ref_buf[b->chip_id][b->buf_id];
-	if (pid == VDOENC_SET_REF_BUF) {
+	if (venc_ref_owner[b->chip_id][b->buf_id] &&
+	    (pid != VDOENC_SET_REF_BUF || e->addr_pa != b->addr_pa || e->size != b->size)) {
+		busy = 1;
+	} else if (pid == VDOENC_SET_REF_BUF) {
 		if (!e->size)
 			venc_ref_buf_num++;
 		*e = *b;
 	} else if (e->size) {
 		memset(e, 0, sizeof(*e));
-		venc_ref_owner[b->chip_id][b->buf_id] = 0;
 		venc_ref_buf_num--;
 	}
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	if (busy) {
+		venc_wrn("chip %u reference buffer %u is in use by a channel\n",
+			 b->chip_id, b->buf_id);
+		return -1;
+	}
 	if (pid == VDOENC_SET_REF_BUF)
 		venc_dbg("chip %u reference buffer %u: 0x%x+%u (kept; channels use their own memory)\n",
 			 b->chip_id, b->buf_id, b->addr_pa, b->size);
