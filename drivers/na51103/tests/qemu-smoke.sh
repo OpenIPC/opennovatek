@@ -163,11 +163,16 @@ x cat /proc/flcd200/statistic
 x test -c /dev/kflow_audioio
 x cat /proc/nvt_audio/dump_dts
 x cat /proc/videograph/kflow_audioio/param
-x bin/kflow_audioio test 1 1
+# the I2S port the board tree enables: 1 on the AHB80N04R-MH-V3 (the AHD
+# receiver's 16-channel TDM), 0 on the NBD80N32RA-KL-V3 (the ES8310, 2 ch)
+au=$(awk '$1 == "RX" && $5 != 0 { sub(":", "", $3); print $3; exit }' /proc/videograph/kflow_audioio/param)
+au=${au:-1}
+echo "audio port $au"
+x bin/kflow_audioio test $au $au
 if [ -f au_selftest.ko ]; then
-	x bin/kflow_audioio open rx 1; x bin/kflow_audioio open tx 1
-	x insmod au_selftest.ko && dmesg | grep "au_selftest:"; x rmmod au_selftest
-	x bin/kflow_audioio close tx 1; x bin/kflow_audioio close rx 1
+	x bin/kflow_audioio open rx $au; x bin/kflow_audioio open tx $au
+	x insmod au_selftest.ko rec_dev=$au play_dev=$au && dmesg | grep "au_selftest:"; x rmmod au_selftest
+	x bin/kflow_audioio close tx $au; x bin/kflow_audioio close rx $au
 fi
 # video input chips
 x test -c /dev/fvideodev
