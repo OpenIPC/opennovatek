@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Every directory here with a Kbuild is one open_*.ko. They are built in one
+# pass so that modpost sees the symbols the modules export to each other
+# (XmCommon -> XmDemux -> XmGpio -> XmGpioI2c -> ..., kwrap -> log -> ...).
+obj-m += $(patsubst $(src)/%/Kbuild,%/,$(wildcard $(src)/*/Kbuild))

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmRtc.o
+open_XmRtc-y := xm_rtc.o xm_rtc_regs.o
+ccflags-y += -Werror

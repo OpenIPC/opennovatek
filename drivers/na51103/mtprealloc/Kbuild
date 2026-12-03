@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_mtprealloc.o
+open_mtprealloc-y := mtprealloc.o mtprealloc_slots.o
+ccflags-y += -Werror -I$(src)/../include
