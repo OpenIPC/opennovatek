@@ -88,3 +88,13 @@ module of the stock firmware imports it.
   block the NBD layout leaves unused); open_h26xdec parses a joined copy
   and hands the hardware both pieces in one bitstream descriptor. A job
   whose bitstream does not fit both buffers fails with a message.
+
+## Shared with NA51068
+
+`drivers/na51068/kflow_videodec/` builds `vdodec_main.c`, `vdodec_ioctl.c`
+and `vdodec_proc.c` for NT98321/NT98323. Per chip
+(`include/kflow_videodec/vdodec_chip.h`): the minors, the failed-job list,
+the version, the JPEG job / result types, and whether the property
+conversions (`VDODEC_CHIP_OWN_PROP`) and the JPEG backend
+(`VDODEC_CHIP_OWN_JPEG`, the `vdodec_jpeg_*` functions of
+`vdodec_int.h`) are this tree's or the chip's own.

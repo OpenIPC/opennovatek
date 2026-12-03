@@ -145,6 +145,10 @@ struct h26xd_dev {
 	u32 h265_ad, h265_bin;		/* H.265 AD / BIN status of the last job */
 	u32 h265_dma_conf;		/* the last BIN dma_conf (the next AD's) */
 	u8 h265_slot;			/* list read-back slot, alternating */
+	u8 h265_running;		/* the list in flight is H.265's */
+	void *h265_work;		/* H26XD_CHIP_H265_FIFO: the work areas */
+	dma_addr_t h265_work_pa;
+	u32 h265_work_size;
 	u8 job_id;
 };
 
@@ -465,6 +469,8 @@ static irqreturn_t h26xd_isr(int irq, void *arg)
 {
 	u32 sts = rd(H26XD_JOB_INT_STS), ad, bin;
 
+	if (H26XD_CHIP_H264_IRQ_FLG && !hd->h265_running && (rd(H264D_INT_FLG) & 0x1f))
+		sts |= 1;	/* the chip raises it from the core's flags */
 	if (sts & 1) {
 		/* H.264 job */
 		wr(H26XD_JOB_INT_ACK, 1);
@@ -495,9 +501,33 @@ static void hw_reset_ll(void)
 	int i;
 
 	wr(H26XD_LL_CTRL, 1);
-	for (i = 0; i < 256 && !(rd(H26XD_LL_STS) & 0x80000000); i++)
+	for (i = 0; H26XD_CHIP_LL_RESET_POLL && i < 256 && !(rd(H26XD_LL_STS) & 0x80000000); i++)
 		udelay(1);
 	wr(H26XD_LL_CTRL, 0);
+}
+
+/* wait (up to 256 us) for bits of a register to clear */
+static void hw_poll_clear(u32 off, u32 bits)
+{
+	int i;
+
+	for (i = 0; i < 256 && (rd(off) & bits); i++)
+		udelay(1);
+}
+
+/* the bus wraps' and the H.264 BIN stage's resets (NA51068's imvq_init) */
+static void __maybe_unused hw_reset_wraps(void)
+{
+	wr(0x0004, rd(0x0004) | 0x10001);
+	hw_poll_clear(0x0004, 1);
+	hw_poll_clear(0x0004, 0x10000);
+	wr(H264D_BIN_CTRL, rd(H264D_BIN_CTRL) | 1);
+	hw_poll_clear(H264D_BIN_CTRL, 1);
+	wr(0x0004, rd(0x0004) | 0x10);
+	hw_poll_clear(0x0004, 0x10);
+	wr(0x0004, rd(0x0004) | 0x100);
+	hw_poll_clear(0x0004, 0x100);
+	wr(H264D_BIN_CTRL, rd(H264D_BIN_CTRL) | 2);
 }
 
 /* run one list; 0 when it ran to its end and the picture is done */
@@ -509,7 +539,8 @@ static int hw_run(u32 ll_pa)
 	reinit_completion(&hd->done);
 	hd->int_flags = 0;
 	hd->h265_ad = hd->h265_bin = 0;
-	wr(H26XD_LL_CFG, rd(H26XD_LL_CFG) | 0xff00);
+	if (H26XD_CHIP_LL_CFG)
+		wr(H26XD_LL_CFG, rd(H26XD_LL_CFG) | 0xff00);
 	wr(H26XD_LL_ADDR, ll_pa);
 	wmb();
 	wr(H26XD_LL_CTRL, 2);
@@ -760,7 +791,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 		if (h264d_sub_layout(p->sub_yuv_ratio, 0, sps->pic_width_in_mbs + 1,
 				     sps->pic_height_in_map_units + 1, &code, &stride, &sh_h) &&
 		    stride * sh_h * 3 / 2 <= (u32)p->sub_out_frame_buffer.size) {
-			cfg.sub_ctrl = 1 | code << 8;
+			cfg.sub_ctrl = H264D_SUB_CTRL_WORD(code);
 			cfg.sub_y = p->sub_out_frame_buffer.addr_pa;
 			cfg.sub_uv = cfg.sub_y + stride * sh_h;
 			cfg.sub_stride = stride;
@@ -822,6 +853,55 @@ out:
 
 /* ---- H.265 picture ---- */
 
+/*
+ * The FIFO flow's buffers (H26XD_CHIP_H265_FIFO): the AD -> BIN command
+ * area and the three work areas in the driver's own buffer, all 32-byte
+ * aligned; the CABAC buffer from user space only for pictures with tiles.
+ */
+static int h265_fifo_buffers(struct h265_pic_cfg *cfg, const struct h265_sps *sps,
+			     const struct h265_pps *pps, u32 frame_id)
+{
+	u32 mbs = (ALIGN(sps->width, 64) >> 4) * (ALIGN(sps->height, 64) >> 4);
+	u32 x = (ALIGN(sps->height, 64) >> 4) * 80 + 4, end;
+
+	cfg->cmd_pa = ALIGN((u32)hd->h265_work_pa, 32);
+	cfg->mbs_pa = ALIGN(cfg->cmd_pa + x, 32);
+	cfg->mbs4_pa = ALIGN(cfg->mbs_pa + mbs * 4, 32);
+	cfg->qp_pa = ALIGN(cfg->mbs4_pa + mbs / 4, 32);
+	end = cfg->qp_pa + mbs * 4;
+	if (!hd->h265_work || end > (u32)hd->h265_work_pa + hd->h265_work_size) {
+		pr_err_ratelimited(DRV_NAME ": job %u: %ux%u: no H.265 work buffer that large (h26xd_max_width/height)\n",
+				   frame_id, sps->width, sps->height);
+		return -1;
+	}
+	cfg->wd_load = 0x7fffffff;
+	cfg->bin_pa = 0;
+	cfg->bin_size = 0xffffffff;
+	if (pps->tiles_enabled) {
+		/* the bin data in the CABAC buffer, below 4 GiB (64-bit sums) */
+		u64 start = (u32)cabac.cabac_buffer.addr_pa;
+		u64 bend = start + (u32)cabac.cabac_buffer.size, bin = ALIGN(start, 128);
+
+		if (!start || bend > 0x100000000ull || bin + 0x1000 > bend) {
+			pr_err_ratelimited(DRV_NAME ": job %u: a picture with tiles needs the H.265 CABAC buffer\n",
+					   frame_id);
+			return -1;
+		}
+		cfg->bin_pa = (u32)bin;
+		cfg->bin_size = (u32)(bend - bin);
+	}
+	return 0;
+}
+
+/* its size for the largest picture the parameters allow */
+static u32 h265_fifo_work_size(void)
+{
+	u32 w = min(h26xd_max_width, 8192u), h = min(h26xd_max_height, 8192u);
+	u32 mbs = (ALIGN(w, 64) >> 4) * (ALIGN(h, 64) >> 4);
+
+	return (ALIGN(h, 64) >> 4) * 80 + 4 + mbs * 4 + mbs / 4 + mbs * 4 + 4 * 32;
+}
+
 static void h265_hw_reset(void)
 {
 	int i, st;
@@ -851,9 +931,10 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	struct h265_slice *sh = NULL;
 	const struct h265_sps *sps;
 	const struct h265_pps *pps;
-	struct h265_pic_cfg cfg = { 0 };
-	struct h265_ref refs[16];
-	struct h265_rps rps;
+	/* static: one worker decodes, and 32-bit kernels warn at 1 KiB frames */
+	static struct h265_pic_cfg cfg;
+	static struct h265_ref refs[16];
+	static struct h265_rps rps;
 	struct h264_nal nal;
 	int map[H264_DPB_SIZE], temp0[16], temp1[16], rel[H264_DPB_SIZE];
 	int have = 0, nref = 0, cur, i, nrel, ret = -EINVAL, norasl, k;
@@ -861,6 +942,7 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	struct h26xd_ll ll;
 	s32 poc;
 
+	memset(&cfg, 0, sizeof(cfg));
 	if (!bs || !len || !p->in_bs_buffer.addr_pa) {
 		pr_err_ratelimited(DRV_NAME ": job %u: no bitstream\n", p->frame_id);
 		return -EINVAL;
@@ -949,16 +1031,27 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 				   p->frame_id, sps->width, sps->height, bg_w, bg_h);
 		goto out;
 	}
-	/*
-	 * The CABAC buffer: the AD -> BIN command area, then the bin data,
-	 * all inside the buffer (64-bit sums: nothing wraps).
-	 */
-	x = (ALIGN(sps->height, 64) >> 4) * 160 + 4;
-	{
+	if (pps->tiles_enabled && (pps->num_tile_columns >= H26XD_CHIP_H265_TILE_COLS ||
+				   pps->num_tile_rows >= H26XD_CHIP_H265_TILE_ROWS)) {
+		pr_err_ratelimited(DRV_NAME ": job %u: %ux%u tiles, more than the hardware takes\n",
+				   p->frame_id, pps->num_tile_columns + 1, pps->num_tile_rows + 1);
+		goto out;
+	}
+	if (H26XD_CHIP_H265_FIFO) {
+		if (h265_fifo_buffers(&cfg, sps, pps, p->frame_id))
+			goto out;
+	} else {
+		/*
+		 * The CABAC buffer: the AD -> BIN command area, then the bin data,
+		 * all inside the buffer (64-bit sums: nothing wraps).
+		 */
 		u64 start = (u32)cabac.cabac_buffer.addr_pa;
 		u64 end = start + (u32)cabac.cabac_buffer.size;
-		u64 cmd = ALIGN(start, 64), bin = ALIGN(cmd + x, 128);
+		u64 cmd, bin;
 
+		x = (ALIGN(sps->height, 64) >> 4) * 160 + 4;
+		cmd = ALIGN(start, 64);
+		bin = ALIGN(cmd + x, 128);
 		if (!start || end > 0x100000000ull || bin + x + 0x1000 > end) {
 			pr_err_ratelimited(DRV_NAME ": job %u: no (or too small) H.265 CABAC buffer\n",
 					   p->frame_id);
@@ -1046,27 +1139,19 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	cfg.mcinfo_pa = KB_PA(KB_H265_MCINFO);
 	cfg.rlist_pa = KB_PA(KB_H265_RLIST);
 	cfg.au_size = len;
-	cfg.ad_dma_conf = hd->h265_dma_conf & ~(1u << 19);
+	cfg.ad_dma_conf = H26XD_CHIP_H265_FIFO ? 0 : hd->h265_dma_conf & ~(1u << 19);
 	cfg.refs = refs;
 	cfg.n_refs = nref;
 	cfg.temp0 = temp0;
 	cfg.temp1 = sh->slice_type == H265_SLICE_B ? temp1 : NULL;
 	if (p->sub_yuv_ratio && p->sub_out_frame_buffer.addr_pa && sps->width > p->yuv_width_thrd) {
-		u32 code, ctb = 1u << sps->log2_ctb, aw = ALIGN(sps->width, ctb), ah = ALIGN(sps->height, ctb);
-		u32 sw, shh, stride;
+		u32 word, fmt, shh, stride;
 
-		switch (p->sub_yuv_ratio) {
-		case 4: code = 0; sw = aw / 4; shh = ah / 4; break;
-		case 2: code = 1; sw = aw / 2; shh = ah / 2; break;
-		case 32: code = 2; sw = aw * 5 / 8; shh = ah * 5 / 8; break;
-		case 64: code = 3; sw = aw * 3 / 4; shh = ah * 3 / 4; break;
-		default: code = 4; sw = shh = 0; break;
-		}
-		stride = ALIGN(sw, 16);
-		shh = ALIGN(shh, 2);
-		if (code < 4 && stride * shh * 3 / 2 <= (u32)p->sub_out_frame_buffer.size) {
-			cfg.out_fmt = 1u << 31 | code << 29;
-			cfg.sub_word = 1 | (code ? code << 8 : 0);
+		if (h265d_sub_layout(p->sub_yuv_ratio, sps->width, sps->height, 1u << sps->log2_ctb,
+				     &word, &fmt, &stride, &shh) &&
+		    stride * shh * 3 / 2 <= (u32)p->sub_out_frame_buffer.size) {
+			cfg.out_fmt = fmt;
+			cfg.sub_word = word;
 			cfg.sub_y = p->sub_out_frame_buffer.addr_pa;
 			cfg.sub_uv = cfg.sub_y + stride * shh;
 			cfg.sub_stride = stride;
@@ -1074,6 +1159,9 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 			r->sub_bg_dim.h = shh;
 		}
 	}
+	/* the FIFO flow's table covers the access unit from its start */
+	if (H26XD_CHIP_H265_FIFO)
+		slice_off = 0;
 	slice_pa = p->in_bs_buffer.addr_pa + (slice_off < len1 ? slice_off : 0);
 	if (len2 && slice_off >= len1)
 		slice_pa = p->in_bs_buffer2.addr_pa + (slice_off - len1);
@@ -1095,7 +1183,9 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	if (ll.overflow)
 		goto out;
 	wmb();
+	hd->h265_running = 1;
 	ret = hw_run(ll.pa);
+	hd->h265_running = 0;
 	if (!ret && (!(hd->h265_bin & H265_STS_DONE) || (hd->h265_ad & ~H265_STS_DONE) ||
 		     (hd->h265_bin & ~H265_STS_DONE) || rd(H265_AD_ERR))) {
 		stat_hw_err++;
@@ -1288,14 +1378,12 @@ static void h26xd_proc_init(void)
 	proc_create("counter", 0444, proc_dir, &proc_counter_ops);
 	proc_create("utilization", 0444, proc_dir, &proc_util_ops);
 	proc_create("job", 0444, proc_dir, &proc_job_ops);
-	proc_create("h26xd_dbglevel", 0644, proc_dir, &proc_level_ops);
+	proc_create(H26XD_CHIP_PROC_LEVEL, 0644, proc_dir, &proc_level_ops);
 }
 
 /* ---- platform driver ---- */
 
-static const char * const clk_names[5] = {
-	"h264d_mclk", "h264d_aclk", "h265d_mclk", "h265d_aclk", "h264d_pclk",
-};
+static const char * const clk_names[5] = H26XD_CHIP_CLOCKS;
 
 static int h26xd_probe(struct platform_device *pdev)
 {
@@ -1331,24 +1419,52 @@ static int h26xd_probe(struct platform_device *pdev)
 		ret = d->irq;
 		goto err_buf;
 	}
+	if (H26XD_CHIP_H265_FIFO) {
+		/* without it H.265 pictures fail, H.264 still decodes */
+		d->h265_work_size = PAGE_ALIGN(h265_fifo_work_size());
+		d->h265_work = dma_alloc_coherent(&pdev->dev, d->h265_work_size, &d->h265_work_pa,
+						  GFP_KERNEL);
+		if (!d->h265_work)
+			dev_warn(&pdev->dev, "no %u-byte H.265 work buffer: H.265 off\n",
+				 d->h265_work_size);
+	}
 	hd = d;
 	/* idle: lists reset, job interrupt acknowledged, H.264 flags clear */
 	hw_reset_ll();
 	/* common block (vendor setup): HEVC wrap enables, interrupt mask */
 	wr(0x0080, rd(0x0080) | 0x300000);
 	wr(0x186c, rd(0x186c) | 2);
-	wr(0x0004, rd(0x0004) | 0x220222);
+	if (H26XD_CHIP_HW_GATE_BITS) {
+		wr(0x1868, (rd(0x1868) & ~4u) | (h26xd_hw_gate ? 4 : 0));
+		wr(0x0110, (rd(0x0110) & ~4u) | (h26xd_hw_gate ? 4 : 0));
+	}
+	if (H26XD_CHIP_WRAP_RESET)
+		hw_reset_wraps();
+	wr(0x0004, rd(0x0004) | H26XD_CHIP_WRAP_ENABLE);
+	if (H26XD_CHIP_BIN_CFG_INIT)
+		wr(H264D_BIN_CFG, H26XD_CHIP_BIN_CFG_INIT);
+	if (H26XD_CHIP_H265_FIFO) {
+		/* the bus wraps' AXI ids and options, once (NA51103's lists write them) */
+		wr(0x0008, 0x01010101);
+		wr(0x000c, 0x01010101);
+		wr(0x0010, 0x3302f);
+		wr(0x0014, 0x3302f);
+		wr(0x0018, 0x3302f);
+	}
 	wr(H26XD_CORE_INT_MASK, 0x7);
 	wr(H26XD_JOB_INT_ACK, 1);
 	wr(H264D_INT_FLG, 0xff);
 	ret = request_irq(d->irq, h26xd_isr, 0, DRV_NAME, d);
 	if (ret) {
 		hd = NULL;
-		goto err_buf;
+		goto err_work;
 	}
 	platform_set_drvdata(pdev, d);
 	dev_info(&pdev->dev, "H.264 core version 0x%x, irq %d\n", rd(H264D_VERSION) & 0xffff, d->irq);
 	return 0;
+err_work:
+	if (d->h265_work)
+		dma_free_coherent(&pdev->dev, d->h265_work_size, d->h265_work, d->h265_work_pa);
 err_buf:
 	dma_free_coherent(&pdev->dev, H26XD_KBUF_SIZE, d->kbuf, d->kbuf_pa);
 err_clk:
@@ -1367,6 +1483,8 @@ static int h26xd_remove(struct platform_device *pdev)
 	free_irq(d->irq, d);
 	hd = NULL;
 	mutex_unlock(&h26xd_hw_mutex);
+	if (d->h265_work)
+		dma_free_coherent(&pdev->dev, d->h265_work_size, d->h265_work, d->h265_work_pa);
 	dma_free_coherent(&pdev->dev, H26XD_KBUF_SIZE, d->kbuf, d->kbuf_pa);
 	for (i = 0; i < 5; i++)
 		if (d->clk[i])

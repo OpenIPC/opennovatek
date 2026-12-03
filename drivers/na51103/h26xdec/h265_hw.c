@@ -291,6 +291,26 @@ static const u16 bin_words[][2] = {
 	{ 0x150, 0x150 }, { 0x1d0, 0x1e0 }, { 0x1fc, 0x200 }, { 0x208, 0x210 },
 };
 
+#if !H26XD_CHIP_OWN_LL
+int h265d_sub_layout(u32 ratio, u32 w, u32 h, u32 ctb, u32 *word, u32 *out_fmt,
+		     u32 *stride, u32 *lines)
+{
+	u32 code, aw = (w + ctb - 1) & ~(ctb - 1), ah = (h + ctb - 1) & ~(ctb - 1), sw, shh;
+
+	switch (ratio) {
+	case 4: code = 0; sw = aw / 4; shh = ah / 4; break;
+	case 2: code = 1; sw = aw / 2; shh = ah / 2; break;
+	case 32: code = 2; sw = aw * 5 / 8; shh = ah * 5 / 8; break;
+	case 64: code = 3; sw = aw * 3 / 4; shh = ah * 3 / 4; break;
+	default: return 0;
+	}
+	*stride = (sw + 15) & ~15u;
+	*lines = (shh + 1) & ~1u;
+	*out_fmt = 1u << 31 | code << 29;
+	*word = 1 | (code ? code << 8 : 0);
+	return 1;
+}
+
 void h265_build_ll(struct h26xd_ll *ll, const struct h265_pic_cfg *c, u32 cache_word, u8 slot)
 {
 	u32 img[H265_IMG_WORDS];
@@ -324,3 +344,4 @@ void h265_build_ll(struct h26xd_ll *ll, const struct h265_pic_cfg *c, u32 cache_
 	h26xd_ll_write(ll, H265_BIN_BASE, 6);
 	h26xd_ll_end(ll);
 }
+#endif

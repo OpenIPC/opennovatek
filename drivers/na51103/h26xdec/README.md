@@ -146,3 +146,11 @@ The vendor's `h26xd_dbg_mode`, `h26xd_dbgpos`, `local_buf_param`,
   concealment.
 - One H.265 picture per list (the vendor's default mode); the vendor can
   also batch several and overlap one picture's BIN with the next's AD.
+
+## Shared with NA51068
+
+`drivers/na51068/h26xdec/` builds these sources for NT98321/NT98323. What
+differs per chip is read from `include/kdrv_videodec/h26xd_chip.h` (this
+tree's has NA51103's values; NA51068's own header wins there) and, where
+`H26XD_CHIP_OWN_LL` is set, the chip's own H.264 / H.265 list and
+reduced-copy functions replace those of `h26xd_hw.c` / `h265_hw.c`.

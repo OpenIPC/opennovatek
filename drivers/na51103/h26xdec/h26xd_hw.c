@@ -174,6 +174,7 @@ u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const int *l0, int 
 	return (blk[0] & 0xf) | (blk[8] & 0xf) << 4 | (blk[16] & 0xf) << 8 | (blk[16] & 0xf00) << 4;
 }
 
+#if !H26XD_CHIP_OWN_LL
 int h264d_sub_layout(u32 ratio, int compress, u32 mbs_w, u32 mbs_h,
 		     u32 *code, u32 *stride, u32 *height)
 {
@@ -261,3 +262,4 @@ void h264d_build_ll(struct h26xd_ll *ll, const struct h264d_pic_cfg *c)
 	h26xd_ll_write(ll, H264D_CTRL, 2);
 	h26xd_ll_end(ll);
 }
+#endif

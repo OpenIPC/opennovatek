@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: NA51103's h26xdec_selftest (H.264 / H.265 streams against
+# ffmpeg) built for NA51068.
+include $(src)/../../chip.mk
+obj-m += h26xdec_selftest.o
+ccflags-y += -I$(src)/../../../na51103/tests

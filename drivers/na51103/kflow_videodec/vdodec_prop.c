@@ -71,6 +71,7 @@ int vdodec_job_codec(const struct video_entity_job_t *job)
 	return codec;
 }
 
+#if !VDODEC_CHIP_OWN_PROP
 unsigned int vdodec_vpd_buf_type(unsigned int kdrv_type)
 {
 	/* KDRV_BUFTYPE_YUV420_SP (4) .. RGB888 (10) */
@@ -286,6 +287,7 @@ int vdodec_sub_ratio_fraction(unsigned int ratio, unsigned int *value)
 	*value = num | den << 16;
 	return 0;
 }
+#endif
 
 static int put(struct video_properties_t *props, int i, int lim, unsigned int id,
 	       unsigned int value)
@@ -297,6 +299,7 @@ static int put(struct video_properties_t *props, int i, int lim, unsigned int id
 	return i + 1;
 }
 
+#if !VDODEC_CHIP_OWN_PROP
 int vdodec_h26x_out_props(struct video_properties_t *props, const KDRV_VDODEC_H26X_CB_DATA *r)
 {
 	int lim = prop_limit(props, MAX_PROCESS_PROPERTIES), i = 0, ret;
@@ -387,6 +390,7 @@ void vdodec_fill_hw_spec(KFLOW_VIDEODEC_HW_SPEC_INFO *spec)
 	spec->jpeg.out_buf_addr_align = 4;
 	spec->jpeg.out_buf_fmt = vdodec_vpd_buf_type(4);
 }
+#endif
 
 int vdodec_user_info_check(unsigned int fd)
 {
