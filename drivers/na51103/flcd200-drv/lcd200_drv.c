@@ -111,13 +111,19 @@ unsigned int lcd200_hw_fps(void)
 }
 EXPORT_SYMBOL(lcd200_hw_fps);
 
-/* defaults of the colour management block (neutral, as after reset) */
+/*
+ * defaults of the colour management block, as the vendor's dev_reset()
+ * writes them for every mode (flcd200-drv.ko 0x33ec..0x3490, NA51103 and
+ * NA51068 alike): 0x2000, 0x2000, 0x422008, 0x40000, through masked
+ * writes; for a TV output at PAL (the res it hands platform_tve100_config()
+ * is 3) 0x400 is 0x208d instead
+ */
 static void lcd200_cm_defaults(int otype)
 {
 	wr_mask(LCD200_COLOR_MP(0), otype == LCD200_OTYPE_CVBS_PAL ? 0x208d : 0x2000, 0x3fff);
 	wr_mask(LCD200_COLOR_MP(1), 0x2000, 0x7fff);
 	wr_mask(LCD200_COLOR_MP(2), 0x422008, 0xffffff);
-	wr_mask(LCD200_COLOR_MP(3), 0x40000, 0x1fffff);
+	wr_mask(LCD200_COLOR_MP(3), 0x40000, 0x1f1fff);
 }
 
 int lcd200_hw_set_mode(int otype)
