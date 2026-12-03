@@ -117,6 +117,39 @@ static int sig_nr;
 static int lcd_ready;
 static int open_count;
 
+/*
+ * The platform info starts out with every capture channel, LCD and audio
+ * entry marked unused, as the vendor's slvsys_init() leaves it: the ids
+ * are signed bit fields and -1 means "none". Left at zero, all 128 capture
+ * entries read as channel 0 and libhdal's product_info dump prints a line
+ * for each, ~6.8 KB into its 5120-byte malloc()ed buffer, corrupting the
+ * App's heap.
+ */
+#define SYS_INFO_AU_GRAB	0	/* in rest[]: 10 x 80 bytes, id in bits 9:0 */
+#define SYS_INFO_AU_RENDER	800	/* in rest[]: 10 x 76 bytes, id in bits 9:0 */
+
+static void sys_info_set_unused(vpd_sys_info_t *si)
+{
+	u16 *id;
+	int i;
+
+	for (i = 0; i < VPD_MAX_CAPTURE_CHANNEL_NUM; i++) {
+		si->cap_info[i].word[0] |= 0x1ff;	/* vcapch */
+		si->cap_info[i].word[1] |= 0x1ff;	/* ch */
+	}
+	for (i = 0; i < VPD_MAX_LCD_NUM; i++) {
+		/* lcdid (3:0) and chipid (23:16) */
+		si->lcd_info[i].word[0] = (si->lcd_info[i].word[0] & 0xff00fff0) | 0x00ff000f;
+		si->lcd_info[i].word[1] |= 0xf0;
+	}
+	for (i = 0; i < 10; i++) {
+		id = (u16 *)(si->rest + SYS_INFO_AU_GRAB + 80 * i);
+		*id |= 0x3ff;
+		id = (u16 *)(si->rest + SYS_INFO_AU_RENDER + 76 * i);
+		*id |= 0x3ff;
+	}
+}
+
 static const vpd_enc_qp_ratio_t default_h26x_qp_ratio[QP_RATIO_TABLE_NU] = {
 	{ 20, 21 }, { 19, 23 }, { 18, 25 }, { 17, 26 }, { 16, 28 }, { 15, 30 }, { 14, 32 },
 	{ 13, 35 }, { 12, 37 }, { 11, 42 }, { 10, 43 }, { 9, 45 }, { 8, 47 }, { 7, 51 },
@@ -726,6 +759,7 @@ static int __init vpd_init(void)
 		ret = -ENOMEM;
 		goto fail_mem;
 	}
+	sys_info_set_unused(sys_info);
 	ret = vpd_graph_init();
 	if (ret)
 		goto fail_mem;

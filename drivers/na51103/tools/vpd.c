@@ -64,6 +64,8 @@ static void test_info(void)
 	CHECK(spec.h264_qp_ratio_table[0].qp == 20 && spec.h264_qp_ratio_table[0].ratio == 21);
 	CHECK(spec.jpg_qp_ratio_table[0].qp == 100 && spec.jpg_qp_ratio_table[99].ratio == 12);
 	CHECK(ioctl(fd, VPD_GET_PLATFORM_INFO, &si) == 0);
+	/* unused entries read -1, or libhdal lists all 128 capture channels */
+	CHECK((si.cap_info[127].word[0] & 0x1ff) == 0x1ff && (si.lcd_info[5].word[0] & 0xf) == 0xf);
 	strcpy(si.graph_name, "vpd tool");
 	si.lcd_info[1].lcd_fmt = 0x20;
 	CHECK(ioctl(fd, VPD_UPDATE_PLATFORM_INFO, &si) == 0);
