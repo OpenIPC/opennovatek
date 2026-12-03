@@ -577,6 +577,18 @@ void vpd68_from_spec_info(const vpd_sys_spec_info_t *s, vpd68_sys_spec_info_t *d
 #define VPD68_AU_RENDER_OFF	10012
 #define VPD68_AU_RENDER_NUM	32
 #define VPD68_AU_ENTRY		84
+/*
+ * After the audio entries both chips' platform info ends alike (the SDK's
+ * dec_info, enc_info, spec_info, transcode_lcd_num, buffer, the capture
+ * DMA bytes, vpe_out_linebuf_sz, chip_num, reserved): 116 bytes, at 12700
+ * here and in the last 116 bytes of NA51103's rest[]. libhdal reads
+ * chip_num (12782) as the chip count: the dataout fd of H.26x path k is
+ * 0x71000000 | (k * chip_num + chip), so with it 0 every encoder's
+ * bitstream went to dataout 0 and the encode graph linked 32 encoders
+ * into one dataout.
+ */
+#define VPD68_SYS_INFO_TAIL_OFF	12700
+#define VPD68_SYS_INFO_TAIL	116
 void vpd68_au_info_build(unsigned char *sys_info, char *au_info);
 void vpd68_to_poll_obj(const vpd68_poll_obj_t *s, vpd_poll_obj_t *d);
 void vpd68_from_poll_obj(const vpd_poll_obj_t *s, vpd68_poll_obj_t *d);

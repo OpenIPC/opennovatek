@@ -63,6 +63,10 @@ SIZE(vpd68_set_usr_env_setting_t, 16);
 SIZE(vpd68_cvbs_vision_t, 48);
 SIZE(gs68_left_frames_t, 16);
 VPD68_ASSERT(sizeof(ms_usr_buffer_info_t) == 64, "ms_usr_buffer_info_t is 64 bytes");
+/* the common tail after the audio entries: 116 bytes at the end of both blocks */
+VPD68_ASSERT(VPD68_AU_RENDER_OFF + VPD68_AU_RENDER_NUM * VPD68_AU_ENTRY == VPD68_SYS_INFO_TAIL_OFF,
+	     "NA51068 tail after au_render_info");
+VPD68_ASSERT(VPD68_SYS_INFO_TAIL_OFF + VPD68_SYS_INFO_TAIL == VPD68_SYS_INFO_SIZE, "NA51068 tail at the end");
 /* the capture and display parts of the platform information line up */
 VPD68_ASSERT(VPD68_SYS_INFO_SHARED == 6652, "vpd_sys_info_t shared part");
 VPD68_ASSERT(sizeof(h26x_param_set) - sizeof(VG_H26XENC_RATE_CONTROL) ==
