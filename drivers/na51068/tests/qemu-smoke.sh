@@ -117,8 +117,11 @@ ld mtprealloc7601Usta
 # which em_selftest's test entity holds: it and venc_e2e (usr_proc, em, the
 # flow, the drivers) come at the end, once em_selftest is out.
 # A selftest fails its insmod when a check fails.
+# Their coded pictures ("$t: bs" lines, venc_bs_dump.h) go out whole, for
+# qemu-boot.sh's venc_psnr.py.
 st() { t=$1; shift; [ -f "$t.ko" ] || return 0; x insmod "$t.ko" "$@"
-	dmesg | grep "$t:" | tail -60; grep -q "^$t " /proc/modules && x rmmod "$t"; }
+	dmesg | grep "$t:" | grep -v "$t: bs " | tail -60; dmesg | grep "$t: bs "
+	grep -q "^$t " /proc/modules && x rmmod "$t"; }
 ld kdrv_jpg
 st jpg68_selftest
 ld h26xenc h26x_enc_max_width=3840 h26x_enc_max_height=2160 h26x_enc_max_chn=36 max_total_cam_ch=36

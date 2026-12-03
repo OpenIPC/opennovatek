@@ -21,6 +21,9 @@
 # hdal-memory "media" area, which nvtmem and the DMA tests use.
 # BOARD=<name> picks that board's vg_boot.sh parameters in qemu-smoke.sh
 # (default: by the tree's chip); TIMEOUT (seconds, 1500) bounds the run.
+# With ffmpeg and python3 on the host, the pictures the encoder selftests
+# log are decoded and checked against their source (venc_psnr.py; a
+# failure there counts as a failed step).
 set -u
 QEMU=$1 ZIMAGE=$2 DTB=$3 ROOT=$4 MACHINE=${5:-nt98323} LOG=${6:-qemu-smoke.log}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -54,5 +57,11 @@ timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -
 	-append "console=ttyS0,115200 rdinit=/init mem=${MEM:-104228K} panic=1" </dev/null >"$LOG" 2>&1
 rc=$(sed -n 's/.*SMOKE-RC=\([0-9]*\).*/\1/p' "$LOG" | tail -1)
 [ -n "$rc" ] || { echo "no result, see $LOG"; exit 2; }
+# the encoder selftests' pictures, decoded with ffmpeg and checked against
+# their source (skipped, not failed, when the engine wrote only filler)
+if grep -aq ": bs .* pic " "$LOG" && command -v ffmpeg >/dev/null && command -v python3 >/dev/null; then
+	python3 "$D/../na51103/tests/venc_psnr.py" "$LOG"
+	[ $? = 1 ] && rc=$((rc + 1))
+fi
 [ "$rc" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
 echo "FAIL: $rc step(s), see $LOG"; exit 1
