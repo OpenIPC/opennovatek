@@ -23,6 +23,10 @@ fails=0
 x() { echo "+ $*"; "$@"; rc=$?; echo "  rc=$rc"; [ $rc -eq 0 ] || fails=$((fails + 1)); return $rc; }
 t() { echo "+ $*"; "$@"; echo "  rc=$? (not counted)"; }
 w() { echo "+ echo $1 > $2"; echo "$1" > "$2"; rc=$?; echo "  rc=$rc"; [ $rc -eq 0 ] || fails=$((fails + 1)); }
+# nd: a driver for a chip the board does not fit -- it must refuse to load
+# with -ENODEV, as on the real boards.
+nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
+	case "$out" in *"No such device"*) [ $rc -ne 0 ] && return 0 ;; esac; fails=$((fails + 1)); return 1; }
 # HDAL core, in Load_NT98331's order
 x insmod open_kwrap.ko
 x insmod open_kdrv_hwcopy.ko
@@ -98,7 +102,10 @@ x cat /proc/nvt_drv_sys/dram_info
 # Xiongmai drivers, in loadpublic's order
 for m in XmCommon XmDemux XmGpio XmGpioI2c; do x insmod open_$m.ko; done
 x insmod open_XmVideo.ko g_aResetGpio=2,26 g_I2C=1
-x insmod open_XmE2prom.ko g_aSCL=2,20 g_aSDA=2,21
+# loadpublic loads XmE2prom on both boards, which fit no EEPROM (the
+# hardware ID is the crypto HWID in the SPI NOR): no chip, no module
+nd insmod open_XmE2prom.ko g_aSCL=2,20 g_aSDA=2,21
+x test ! -e /dev/at24c16
 x insmod open_XmPse.ko
 x insmod open_XmLT8612C.ko
 x insmod open_mtprealloc.ko
@@ -126,7 +133,6 @@ x bin/dma_util set 0x9600000 0x1000 0x5a5a5a5a
 x bin/XmGpio print
 t bin/xm_gpio_test selftest 3 15
 x bin/XmDemux print
-t bin/xm_e2prom dump
 t bin/xm_pse info
 t cat /proc/pseinfo
 w t /proc/nvt_jiffies/nvt_jiffies_cmd
@@ -231,7 +237,7 @@ for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
 for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
 grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
 for m in kflow_gfx kdrv_age kdrv_ssca kflow_osg kdrv_osg kflow_vpe kdrv_vpe; do x rmmod open_$m; done
-for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc \
+for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc \
 	 kflow_audio nvt_audio flcd200-pip flcd200-drv flcd200-common flcd300-pip flcd300-drv \
 	 flcd300-common nvt_hdmi20 nvt_tve100 lcd_codec gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
 	x rmmod open_$m

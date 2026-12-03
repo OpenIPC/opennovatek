@@ -117,7 +117,10 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   tried against open_em/open_ms: they are 4.19.148 builds and 5.10
   refuses them (version magic); the smoke test shows that, uncounted, for
   any under `vendor/`.
-- Not testable in QEMU yet: the chips on the GPIO-I2C buses (EEPROM, PSE,
+- The boards fit no EEPROM (their hardware ID is the crypto HWID in the
+  SPI NOR): loadpublic loads XmE2prom anyway, and the smoke test expects
+  it to refuse with -ENODEV, as on the boards.
+- Not testable in QEMU yet: the chips on the GPIO-I2C buses (PSE,
   LT8619C, ES8310) and any GPIO output read-back. qemu-bench's GPIO model
   uses NA51089's register spacing (DIR at 0x20, SET 0x40, CLR 0x60), while
   NA51103 has 12 banks (DIR 0x30, SET 0x60, CLR 0x90), so a pin driven high

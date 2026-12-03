@@ -25,6 +25,10 @@ if [ -z "${BOARD:-}" ]; then
 	esac
 fi
 echo "board $BOARD"
+# nd: a driver for a chip the board does not fit -- it must refuse to load
+# with -ENODEV, as on the real boards.
+nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
+	case "$out" in *"No such device"*) [ $rc -ne 0 ] && return 0 ;; esac; fails=$((fails + 1)); return 1; }
 loaded=
 ld() { m=$1; shift; have "$m" || { echo "- open_$m.ko not built, skipped"; return 0; }
 	x insmod "open_$m.ko" "$@" && loaded="open_$m $loaded"; }
@@ -96,13 +100,14 @@ fi
 ld vpd quiet=0 max_channels=8
 ld ddr_arb
 ld kdrv_irdet
-# board drivers (extdrv). qemu-bench's nt98323 has a 24C02 at 0x50 on I2C 2,
-# so open_at24c loads; it models no RTC, codec or video decoder chips, so
-# open_rtc_BM and open_es8310 (NBD only) refuse to load there: not counted.
+# board drivers (extdrv). vg_boot.sh loads at24c on every board, but none
+# fits an EEPROM (the hardware ID is the crypto HWID in the SPI NOR): it
+# must refuse to load with -ENODEV. open_rtc_BM and open_es8310 (NBD only)
+# need qemu-bench's board chips (its novatek-board-chips models): not counted.
 ldt() { m=$1; shift; have "$m" || return 0
 	t insmod "open_$m.ko" "$@"; grep -q "^open_$m " /proc/modules && loaded="open_$m $loaded"; }
 ld fvideo
-ld at24c
+have at24c && nd insmod open_at24c.ko
 ldt rtc_BM
 ldt es8310
 ld mtprealloc7601Usta
@@ -164,14 +169,7 @@ if have fvideo; then	# absent decoders read 0xff; unknown command and bad pointe
 	x test -c /dev/fvideodev
 	x bin/xm_video selftest
 fi
-if have at24c; then	# the 24C02's first 256 bytes, the signature at 0/1, a byte round trip
-	x test -c /dev/at24c16
-	x bin/xm_e2prom rb 0
-	x bin/xm_e2prom rb 1
-	x bin/xm_e2prom wb 0x20 0x5a
-	x sh -c 'bin/xm_e2prom rb 0x20 | grep -qi 5a'
-	t bin/xm_e2prom dump
-fi
+have at24c && x test ! -e /dev/at24c16	# no EEPROM, no device
 grep -q "^open_rtc_BM " /proc/modules && x test -c /dev/rtc_BM8563
 grep -q "^open_es8310 " /proc/modules && x test -c /dev/ES8310dev
 x test -c /dev/nvt_vos

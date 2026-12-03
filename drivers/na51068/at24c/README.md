@@ -1,9 +1,12 @@
 # at24c -> open_at24c.ko
 
-The board EEPROM of the NA51068 boards: AT24C08 type (1 KiB, 16-byte pages,
-the address bits 8..9 in the bus address) at 7-bit 0x50 on the SoC's
-FTIIC010 bus 2 (all four boards). Sofia keeps its encrypted licence/HWID block
-there and reads it through `/dev/at24c16`. Loaded without parameters:
+The EEPROM driver Xiongmai's NA51068 firmware loads: AT24C08 type (1 KiB,
+16-byte pages, the address bits 8..9 in the bus address) at 7-bit 0x50 on the
+SoC's FTIIC010 bus 2 (all four boards). The boards fit no EEPROM: the module
+finds none and does not load (-ENODEV), and Sofia takes its hardware
+information from the crypto HWID in the SPI NOR. Where a part answers, Sofia
+reads an encrypted licence/HWID block through `/dev/at24c16` (with one present,
+Sofia misreads the board). Loaded without parameters:
 
     insmod open_at24c.ko
 
@@ -57,5 +60,6 @@ vendor returned -1, or 0 for an unknown command).
   from fvideo) is never called there and is not reproduced.
 
 Tests: `tests/at24c_test.c`. Exerciser: NA51103's `tools/xm_e2prom`
-(`rb`, `wb`, `dump`; the qemu smoke test round-trips a byte through
-qemu-bench's 24C02 at 0x50 on bus 2).
+(`rb`, `wb`, `dump`). The qemu smoke test expects the load to fail with
+-ENODEV, as on the boards; qemu-bench's `eeprom-buses=0x5` adds an AT24C08 for
+experiments.
