@@ -4,3 +4,6 @@
 !Makefile
 !.gitignore
 !*.sh
+!em_selftest/
+!Kbuild
+*.mod.c

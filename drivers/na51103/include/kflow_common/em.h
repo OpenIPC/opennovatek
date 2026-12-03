@@ -1,22 +1,292 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * Entity manager (vendor em.ko, kflow_common/em): the part of its API that
- * usr_proc uses to run user-triggered jobs.
+ * Entity manager (vendor em.ko, kflow_common/em; open_em.ko here): the
+ * interface between the HDAL flow modules. Entities (capture, encoders,
+ * vpe, display, audio, ...) register with em; em hands them jobs, either
+ * from the graph service (gs, em_putjob) or from user triggers (usr_proc,
+ * em_user_putjob), and passes the finished jobs back.
  *
- * em.ko is not replaced yet and its vendor build does not load on 5.10;
- * open_usr_proc takes these functions with symbol_get() at run time, so
- * the prototypes are declared here only for that and for a later open em.
- *
- * struct video_user_work_t is 2200 bytes in the Xiongmai NA51103 build, as
- * in the NA51068 SDK (32 properties each way); offsets are checked by
- * static asserts in usr_proc/usr_main.c. Plain C types: the header also
- * builds on the host.
+ * Layouts are those of the Xiongmai NA51103 build of em v3.15 (the
+ * NA51068 SDK's video_entity.h, job.h, common.h and em_api.h with this
+ * build's differences, noted below); the offsets are pinned by static
+ * asserts in em/em_main.c. Plain C types: the header also builds on the
+ * host.
  */
 #ifndef _KFLOW_COMMON_EM_H_
 #define _KFLOW_COMMON_EM_H_
 
+/* ---- entity fd ---- */
+
+/*
+ * This build packs an fd as type[31:24] chip[23:20] engine[19:12]
+ * minor[11:0] (the SDK: chip[19:16] engine[15:8] minor[7:0]).
+ */
+#define EM_FD(type, chip, engine, minor) \
+	((((unsigned int)(type) & 0xff) << 24) | (((unsigned int)(chip) & 0xf) << 20) | \
+	 (((unsigned int)(engine) & 0xff) << 12) | ((unsigned int)(minor) & 0xfff))
+#define EM_FD_TYPE(fd)		(((unsigned int)(fd) >> 24) & 0xff)
+#define EM_FD_CHIP(fd)		(((unsigned int)(fd) >> 20) & 0xf)
+#define EM_FD_ENGINE(fd)	(((unsigned int)(fd) >> 12) & 0xff)
+#define EM_FD_MINOR(fd)		((unsigned int)(fd) & 0xfff)
+
+#define EM_MAX_ENGINES		255	/* engines per entity */
+#define EM_MAX_MINORS		4095	/* minors per engine */
+#define EM_MAX_CHANNELS		1024	/* chips * engines * minors */
+#define EM_AUTO_MINORS		5	/* em_alloc_fd(.., -1) uses the last 5 minors */
+#define ALLOC_AUTO		-1
+
+/* entity types (enum entity_type_t) */
+#define TYPE_CAPTURE		0x10
+#define TYPE_DECODER		0x20
+#define TYPE_ENCODER		0x30
+#define TYPE_H26X_ENC		0x31
+#define TYPE_JPEG_ENC		0x33
+#define TYPE_VPE		0x40
+#define TYPE_OSG		0x41
+#define TYPE_DI			0x42
+#define TYPE_DISPLAY0		0x60
+#define TYPE_DISPLAY1		0x61
+#define TYPE_DISPLAY2		0x62
+#define TYPE_DISPLAY3		0x63
+#define TYPE_DATAIN		0x70
+#define TYPE_DATAOUT		0x71
+#define TYPE_AU_RENDER		0x80
+#define TYPE_AU_GRAB		0x81
+#define TYPE_IVS		0x90
+#define TYPE_3DNR		0x91
+
+/* ---- properties ---- */
+
 #define MAX_PROCESS_PROPERTIES		32
+#define MAX_HUGE_PROPERTIES		140
 #define MAX_EM_USER_PARAM_NAME_LEN	21
+#define EM_PROPERTY_NULL_VALUE		0xfefefefe
+
+/* 8 bytes: word 0 is pch[7:0] | id[31:8]; a list ends at the first id 0 */
+struct video_property_t {
+	unsigned int pch : 8;
+	unsigned int id : 24;
+	unsigned int value;
+};
+
+struct video_properties_t {
+	unsigned int max_p_num;
+	struct video_property_t *p;
+};
+
+/* well-known property ids (enum ve_wellknown_property_id, XM additions) */
+#define ID_NULL			0x000
+#define ID_SRC_FMT		0x001
+#define ID_SRC_XY		0x002
+#define ID_SRC_DIM		0x003
+#define ID_SRC_BG_DIM		0x004
+#define ID_SRC_TYPE		0x007
+#define ID_SRC_FRAME_RATE	0x008
+#define ID_DST_FMT		0x100
+#define ID_DST_XY		0x101
+#define ID_DST_DIM		0x102
+#define ID_DST_BG_DIM		0x103
+#define ID_DUP_DST_BG_DIM	0x108
+#define ID_CAP_FEATURE		0x200
+#define ID_TARGET_FRAME_RATE	0x201
+#define ID_CAP_EXTEND_H		0x202
+#define ID_CAP_EXTEND_V		0x203
+#define ID_FRAME_INTERLACE	0x400
+#define ID_FPS_RATIO		0x401
+#define ID_FLIP_STATUS		0x402
+#define ID_FLIP_ROTATE		0x403
+#define ID_BUF_OFFSET		0x404
+#define ID_BUF_SIZE		0x405
+#define ID_BUF_CLEAN		0x406
+#define ID_MD_OFFSET		0x408
+#define ID_YUV_RANGE		0x512
+#define ID_H26X_PARAM_ADDR	0x810
+
+/*
+ * Output property ids usr_proc reads back from em (out_param, or in_param
+ * for capture); the names are what the callbacks report them as.
+ */
+#define EM_PROP_DST_FMT		0x100	/* [7:0] main, [15:8] sub-yuv buf type */
+#define EM_PROP_DST_DIM		0x102	/* w << 16 | h */
+#define EM_PROP_DST_BG_DIM	0x103
+#define EM_PROP_SUB_YUV		0x500
+#define EM_PROP_POC_INFO	0x510
+#define EM_PROP_SUB_YUV_RATIO	0x517	/* numerator << 16 | denominator */
+#define EM_PROP_BS_LENGTH	0x700
+#define EM_PROP_BS_INFO		0x701
+#define EM_PROP_FRAME_TYPE	0x704
+#define EM_PROP_SLICE_TYPE	0x809
+#define EM_PROP_SPS_OFFSET	0x812	/* .. 0x816: sps, pps, vps, bs offset, svc layer */
+#define EM_PROP_INTRA_16_MB	0x830	/* .. 0x834: mb counts */
+#define EM_PROP_INTRA_32_CU	0x840	/* .. 0x847: cu counts */
+#define EM_PROP_PSNR_Y		0x850	/* .. 0x852 */
+#define EM_PROP_QP		0x853
+#define EM_PROP_EVBR_STATE	0x854
+#define EM_PROP_MOTION_RATIO	0x855
+#define EM_PROP_AU_BUF_OFFSET	0xc05	/* per channel (pch) */
+#define EM_PROP_AU_BUF_LENGTH	0xc06
+
+/* ---- buffers ---- */
+
+#define EM_MAX_BUF_COUNT	4
+#define TYPE_FIX_MEM		0x2002
+#define EM_BEHAVIOR_NO_RESERVE	(1 << 1)	/* buf[0].behavior_bitmap: em does not reserve it */
+
+struct video_buf_t {			/* 0x34 bytes */
+	int mtype;			/* 0x00 memory type */
+	int btype;			/* 0x04 buffer format (buf_type_t) */
+	unsigned int addr_va;		/* 0x08 */
+	unsigned int addr_pa;		/* 0x0c */
+	unsigned int ddr_id;		/* 0x10 */
+	struct {			/* 0x14 buffer properties, passed downstream */
+		unsigned int max_p_num;
+		void *p;
+	} buf_prop;
+	int need_realloc_val;		/* 0x1c */
+	unsigned int size;		/* 0x20 */
+	unsigned short width;		/* 0x24 */
+	unsigned short height;		/* 0x26 */
+	unsigned int behavior_bitmap;	/* 0x28 */
+	unsigned int vari_win_size;	/* 0x2c */
+	unsigned int buf_header_addr;	/* 0x30 */
+};
+
+struct video_bufinfo_t {		/* 0xdc bytes (SDK 0xd8) */
+	int fd;				/* 0x00 */
+	int count;			/* 0x04 */
+	unsigned int reserved;		/* 0x08 XM: one word more, use unknown */
+	struct video_buf_t buf[EM_MAX_BUF_COUNT];	/* 0x0c */
+};
+
+/* ---- jobs ---- */
+
+#define JOB_STATUS_FAIL		-1
+#define JOB_STATUS_ONGOING	0
+#define JOB_STATUS_FINISH	1
+
+#define PRIORITY_NORMAL		0
+#define PRIORITY_HIGH		1
+#define PRIORITY_FORCE		2	/* put to the entity at once */
+
+#define FLAGS_PUTJOB		(1 << 0)	/* handed to the entity */
+#define FLAGS_ROOTJOB		(1 << 1)	/* first job of a chain */
+#define FLAGS_USER_DONE		(1 << 2)	/* user (trigger) job finished */
+#define FLAGS_TRIGGER_MODE	(1 << 3)	/* from em_user_putjob */
+
+#define JOB_FLOW_LOG_NUM	32
+
+struct em_list {			/* a struct list_head, plain C for the host */
+	struct em_list *next, *prev;
+};
+
+struct video_entity_job_t {		/* 0x2d0 bytes */
+	unsigned int id;		/* 0x000 job id */
+	unsigned int ver;		/* 0x004 property version */
+	int fd;				/* 0x008 entity fd */
+	void *entity;			/* 0x00c struct video_entity_t * */
+	int priority;			/* 0x010 PRIORITY_* */
+	int status;			/* 0x014 JOB_STATUS_*, set by the entity */
+	int group_id;			/* 0x018 */
+	int (*callback)(void *job);	/* 0x01c the entity calls it when done (root job) */
+	int (*src_callback)(void *job);	/* 0x020 em calls it after its own handling */
+	unsigned int reserved_24;	/* 0x024 */
+	unsigned long long root_time;	/* 0x028 */
+	struct video_entity_job_t *next_job;	/* 0x030 chain */
+	struct video_properties_t in_prop;	/* 0x034 */
+	struct video_properties_t out_prop;	/* 0x03c */
+	struct video_bufinfo_t in_buf;	/* 0x044 */
+	struct video_bufinfo_t out_buf;	/* 0x120 */
+	void *em_user_priv;		/* 0x1fc user job: its struct video_user_work_t */
+	void *container;		/* 0x200 em-private */
+	int reserved1;			/* 0x204 */
+	struct em_list putjob_list;	/* 0x208 em-private */
+	struct em_list callback_list;	/* 0x210 em-private */
+	unsigned int internal_flags;	/* 0x218 FLAGS_* */
+	unsigned int flow_log[JOB_FLOW_LOG_NUM];	/* 0x21c */
+	unsigned int flow_log_idx;	/* 0x29c */
+	unsigned int finished_jiffies;	/* 0x2a0 */
+	unsigned int is_trigger_mode : 2;	/* 0x2a4 */
+	unsigned int is_cb_not_put_next : 2;
+	unsigned int reserved_bits : 28;
+	unsigned int reserved[10];	/* 0x2a8 */
+};
+
+/* ---- entities ---- */
+
+struct video_entity_ops_t {
+	int (*putjob)(void *job);	/* struct video_entity_job_t *; may run in atomic context */
+	int (*stop)(unsigned int fd);
+	int reserved0[3];
+	int (*register_clock)(void *clk);
+	int reserved1[4];
+};
+
+#define REALTIME_TASKLET	0x3699
+#define REALTIME_KTHREAD	0x6788
+#define EM_ENTITY_NAME_LEN	32
+
+struct video_entity_t {			/* 0x450 bytes; zero it before registering */
+	int type;			/* 0x000 TYPE_* */
+	char name[EM_ENTITY_NAME_LEN];	/* 0x004 */
+	int chips;			/* 0x024 0 means 1 */
+	int engines;			/* 0x028 */
+	int minors;			/* 0x02c */
+	struct video_entity_ops_t *ops;	/* 0x030 */
+	/* em-private from here */
+	char ch_used[EM_MAX_CHANNELS];	/* 0x034 */
+	void *func;			/* 0x434 */
+	struct em_list entity_list;	/* 0x438 */
+	void *root_node;		/* 0x440 */
+	int realtime;			/* 0x444 REALTIME_* */
+	int reserved2[2];		/* 0x448 */
+};
+
+/* notifications (enum notify_type) */
+enum notify_type {
+	VG_NO_NEW_JOB = 0,
+	VG_HW_DELAYED,
+	VG_FRAME_DROP,
+	VG_SIGNAL_LOSS,
+	VG_SIGNAL_PRESENT,
+	VG_FRAMERATE_CHANGE,
+	VG_HW_CONFIG_CHANGE,
+	VG_TAMPER_ALARM,
+	VG_TAMPER_ALARM_RELEASE,
+	VG_AUDIO_BUFFER_UNDERRUN,
+	VG_AUDIO_BUFFER_OVERRUN,
+	VG_NOTIFY_TYPE_COUNT
+};
+
+/* buffer handling, registered by gs */
+struct buffer_operations {
+	int (*buffer_reserve_func)(void *job, int index, int dir, unsigned int bitmap);
+	int (*buffer_free_func)(void *binfo, int index, unsigned int bitmap);
+	int (*buffer_alloc_func)(void *job, int dir, void *binfo);
+	int (*buffer_realloc_func)(void *p_video_bufinfo, int job_id);
+	int (*buffer_complete_func)(void *p_video_bufinfo, int used_size);
+	void *(*buffer_va_to_pa)(void *va);
+	int (*entity_clock_tick)(void *clk_data, unsigned int last_jiffies, void *last_job);
+};
+
+/* registered by vpd */
+struct vpd_operations {
+	int (*entity_notify_handler)(enum notify_type type, int fd);
+};
+
+/* pre/postprocess hooks (em_queue_preprocess, em_queue_postprocess) */
+typedef int (*em_process_fn)(int fd, int ver, void *in_prop, void *out_prop,
+			     void *in_buf0, void *out_buf0, void *in_buf1, void *out_buf1,
+			     unsigned int root_time, void *priv_param);
+
+#define MAX_BUFFER_INDEX	32
+struct entity_buffer_info_t {
+	unsigned int offset[MAX_BUFFER_INDEX];
+	unsigned short width[MAX_BUFFER_INDEX];
+	unsigned short height[MAX_BUFFER_INDEX];
+	unsigned int fmt[MAX_BUFFER_INDEX];
+};
+
+/* ---- user (trigger) jobs ---- */
 
 /*
  * One job property: usr_proc fills name and value (pch for per-channel
@@ -38,13 +308,13 @@ struct em_callback_func {
 	int (*free_buf)(unsigned int addr_pa, int ddr_id);
 };
 
-struct video_entity_job_t;
+#define EM_MAX_EXTRA_DATA	1024
 
 struct video_user_work_t {
 	int type;			/* 0x000 em entity type (fd >> 24) */
 	int priority;			/* 0x004 */
-	int need_stop;			/* 0x008 */
-	unsigned int fd;		/* 0x00c */
+	int need_stop;			/* 0x008 0, or 3: stop the fd 100 ms after putting */
+	unsigned int fd;		/* 0x00c 0: em allocates one (engine and minor needed) */
 	unsigned int chip;		/* 0x010 */
 	unsigned int engine;		/* 0x014 */
 	unsigned int minor;		/* 0x018 */
@@ -87,42 +357,104 @@ struct video_user_work_t {
 	} extra_in_data;
 };
 
-/*
- * Output property ids usr_proc reads back from em (out_param, or in_param
- * for capture); the names are what the callbacks report them as.
- */
-#define EM_PROP_DST_FMT		0x100	/* [7:0] main, [15:8] sub-yuv buf type */
-#define EM_PROP_DST_DIM		0x102	/* w << 16 | h */
-#define EM_PROP_DST_BG_DIM	0x103
-#define EM_PROP_SUB_YUV		0x500
-#define EM_PROP_POC_INFO	0x510
-#define EM_PROP_SUB_YUV_RATIO	0x517	/* numerator << 16 | denominator */
-#define EM_PROP_BS_LENGTH	0x700
-#define EM_PROP_BS_INFO		0x701
-#define EM_PROP_FRAME_TYPE	0x704
-#define EM_PROP_SLICE_TYPE	0x809
-#define EM_PROP_SPS_OFFSET	0x812	/* .. 0x816: sps, pps, vps, bs offset, svc layer */
-#define EM_PROP_INTRA_16_MB	0x830	/* .. 0x834: mb counts */
-#define EM_PROP_INTRA_32_CU	0x840	/* .. 0x847: cu counts */
-#define EM_PROP_PSNR_Y		0x850	/* .. 0x852 */
-#define EM_PROP_QP		0x853
-#define EM_PROP_EVBR_STATE	0x854
-#define EM_PROP_MOTION_RATIO	0x855
-#define EM_PROP_AU_BUF_OFFSET	0xc05	/* per channel (pch) */
-#define EM_PROP_AU_BUF_LENGTH	0xc06
-
 #define SIG_FORCE_KEYFRAME	0x464B4559	/* 'FKEY' */
 #define SIG_SOURCE_OUT		0x534F5554	/* 'SOUT' */
 
-/* fd = type << 24 | ...; 0 on error */
+/* ---- /dev/em ioctls ---- */
+
+#define EM_IOCTL_VA_TO_PA	0x5050	/* unsigned int: user va in, pa out */
+#define EM_IOCTL_QUERY_ID_SET	0x5564	/* struct em_param_name[EM_QUERY_SET_LEN] */
+#define EM_IOCTL_QUERY_STR	0x5565	/* struct em_param_name */
+#define EM_IOCTL_TEST_CASES	0x5570	/* vendor self test, not implemented */
+
+#define EM_QUERY_SET_LEN	MAX_HUGE_PROPERTIES
+#define EM_QUERY_NAME_LEN	50
+
+struct em_param_name {			/* 84 bytes, SDK struct video_param_t */
+	char name[EM_QUERY_NAME_LEN];	/* in (QUERY_ID_SET; "" ends the set), out (QUERY_STR) */
+	int vch;
+	int id;				/* out (QUERY_ID_SET), in (QUERY_STR) */
+	unsigned int value;
+	int type;			/* entity type, in */
+	unsigned int reserved[4];
+};
+
+/* ---- API (exported by open_em) ---- */
+
+#ifdef __KERNEL__
+/* fds */
 unsigned int em_alloc_fd(int type, int chip, int engine, int minor);
 int em_free_fd(unsigned int fd);
-int em_signal(int fd, int sig, void *param);
+unsigned int em_query_fd(int type, int chip, int engine, int minor);
+int em_fd_exist(int fd);
+int em_query_entity_name(int fd, char *name, int n_size);
+unsigned int em_query_entity_fd(char *name);
+void em_get_entity_info_by_fd(int fd, void **pp_entity, void **pp_entity_container);
+
+/* entities */
+int video_entity_register(struct video_entity_t *entity);
+int video_entity_deregister(struct video_entity_t *entity);
+int video_entity_notify(struct video_entity_t *entity, int fd, enum notify_type type, int count);
+int video_preprocess(struct video_entity_job_t *ongoing_job, void *param);
+int video_postprocess(struct video_entity_job_t *finish_job, void *param);
+void *video_reserve_buffer(struct video_entity_job_t *job, int dir);
+void *video_reserve_buffer_with_buf_index(struct video_entity_job_t *job, int dir, int buf_index);
+int video_free_buffer(void *rev_handle);
+int video_process_tick(void *clk, unsigned int last_process_jiffies,
+		       struct video_entity_job_t *last_process_job);
+int video_scaling(int format, unsigned int src_phys_addr, unsigned int src_width,
+		  unsigned int src_height, unsigned int dst_phys_addr, unsigned int dst_width,
+		  unsigned int dst_height);
+int video_scaling2(int format, unsigned int src_phys_addr, unsigned int src_width,
+		   unsigned int src_height, unsigned int src_bg_width, unsigned int src_bg_height,
+		   unsigned int dst_phys_addr, unsigned int dst_width, unsigned int dst_height,
+		   unsigned int dst_bg_width, unsigned int dst_bg_height);
+
+/* jobs */
+int em_putjob(struct video_entity_job_t *job);
 int em_stopjob(int fd);
+int em_signal(int fd, int sig, void *param);
 /*
  * Queues the job group starting at user_work; returns < 0 on error. Without
  * em_cb_func.callback_job em completes the job before returning.
  */
 int em_user_putjob(struct video_user_work_t *user_work);
+unsigned int em_get_entity_fail_count(int fd);
+unsigned int em_query_buffer(unsigned int fd);
+
+/* parameters and properties */
+int em_set_param(int fd, int ver, void *param);
+int em_destroy_param(int fd, int ver);
+int em_set_property(int fd, int ver, void *properties);
+int em_destroy_property(int fd, int ver);
+unsigned int em_query_propertyid(int type, void *property_str);
+int em_query_propertystr(int type, int id, void *property_str);
+unsigned int em_get_property_value(struct video_properties_t *prop, int id, int pch);
+void em_print_properties(struct video_properties_t *properties);
+int em_get_bufinfo(int fd, int ver, struct video_bufinfo_t *in_info,
+		   struct video_bufinfo_t *out_info);
+int em_get_entity_buffer_info(struct video_entity_job_t *job, int dir, int fd, int ver,
+			      struct entity_buffer_info_t *info);
+int em_get_entity_spec(int entity_type, void *p_spec);
+const void *em_get_align_level_table(int *p_type_count);
+
+/* pre/postprocess hooks: one-shot, run for the fd's next job */
+int em_check_preprocess(int fd);
+int em_check_postprocess(int fd);
+int em_queue_preprocess(int fd, int high_priority, em_process_fn func, void *priv_param);
+int em_queue_postprocess(int fd, int high_priority, em_process_fn func, void *priv_param);
+int em_dequeue_preprocess(int fd, em_process_fn func);
+int em_dequeue_postprocess(int fd, em_process_fn func);
+
+/* registration by gs and vpd */
+int em_register_buffer_ops(struct buffer_operations *ops);
+int em_register_vpd_ops(struct vpd_operations *ops);
+int em_register_clock(int fd, void *clk);
+int em_sync_tuning_setup_latency_range(int from_fd, int to_fd);
+int em_sync_tuning_target_register(int fd, int target_fd, int threshold);
+
+int em_function_init(void);
+void em_function_cleanup(void);
+#endif /* __KERNEL__ */
 
 #endif /* _KFLOW_COMMON_EM_H_ */

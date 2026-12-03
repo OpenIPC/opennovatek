@@ -26,7 +26,8 @@ numbers come from the vendor's user space and from the GPL headers of the
 Novatek HDAL SDK, since they are the ABI that has to be kept.
 
 Register maps and chip sequences are in [docs/](docs/): [pinmux and GPIO](docs/pinmux-gpio.md)
-(TOP pin-select registers, pad table, XM GPIO naming), [board peripherals](docs/board-peripherals.md)
+(TOP pin-select registers, pad table, XM GPIO naming), [em and ms](docs/em-ms.md) (entity
+manager and memory service: entities, jobs, properties, object caches), [board peripherals](docs/board-peripherals.md)
 (BM8563/RSM4337 RTC, ES8310, DS18B20, AT24C08 and XM's licence block,
 LT8619C + NVP6201, IP808AR/TME7628R PSE), [HDAL core](docs/hdal-core.md) (timer
 block, DDR arbiter priorities, hwcopy engine).
@@ -36,6 +37,7 @@ block, DDR arbiter priorities, hwcopy engine).
     make KERNELDIR=/path/to/linux-5.10 CROSS_COMPILE=arm-openipc-linux-musleabihf-
     make test     # host unit tests
     make tools    # static exercisers for the character devices
+    make selftest # tests/em_selftest/em_selftest.ko, for the qemu smoke test
 
 `KERNELDIR` is a built 5.10 tree for NA51103 AArch32: the NS02501 SDK's
 `BSP/linux-kernel` (5.10.168) until OpenIPC/linux has a `novatek-na51103`
@@ -64,16 +66,25 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   `/proc/pseinfo` format against `libXmDvr`'s own `sscanf` format,
   `sscanf_s`, flag waits, perf lists, `dram_info` commands, the printm
   ring, hwcopy register programming against a fake register file, usr_proc's
-  em job layout).
+  em job layout, em's property lists and names, fd slots, user-job
+  building and results, ms object caches).
 - `tests/qemu-smoke.sh` on the target: in qemu-bench's `nt98331` machine
   (`-M nt98331,aarch32=on -m 1G -kernel zImage -dtb <board tree> -initrd
-  <cpio of the stock AHB80N04R-MH-V3 rootfs plus the modules>`), all 18
+  <cpio of the stock AHB80N04R-MH-V3 rootfs plus the modules>`), all 20
   modules load in the vendor scripts' order and unload without a warning;
   `/dev/nvt_vos` (semaphores, flags, perf), `/dev/log_vg`, `/proc/videograph`,
   `/proc/hdal`, `/proc/nvt_drv_sys/dram_info` (`w dy_pri 5 1 0` from
   `Load_NT98331`) and `/dev/dma_util` (memset and memcpy through the hwcopy
   model) work, and the stock firmware's own `XmGpio` and `XmDemux` tools
-  run against `open_XmGpio` and `open_XmDemux`.
+  run against `open_XmGpio` and `open_XmDemux`. With `em_selftest.ko`
+  (`make selftest`), two test entities run em's job flows: trigger jobs
+  through usr_proc (synchronous and with a callback), and gs-style jobs
+  with parameters, pre/postprocess hooks, buffer reservation,
+  notifications and stop.
+- The stock modules above em/ms (vcap316, kflow_videoenc, ...) cannot be
+  tried against open_em/open_ms: they are 4.19.148 builds and 5.10
+  refuses them (version magic); the smoke test shows that, uncounted, for
+  any under `vendor/`.
 - Not testable in QEMU yet: the chips on the GPIO-I2C buses (EEPROM, PSE,
   LT8619C, ES8310) and any GPIO output read-back. qemu-bench's GPIO model
   uses NA51089's register spacing (DIR at 0x20, SET 0x40, CLR 0x60), while
@@ -121,10 +132,13 @@ from the vendor module.
 | `hdal/comm/hwcopy/kdrv_hwcopy.ko` | [`open_kdrv_hwcopy.ko`](kdrv_hwcopy/) | hwcopy DMA engine | both |
 | `hdal/comm/nvt_dmasys/nvt_dmasys.ko` | [`open_nvt_dmasys.ko`](nvt_dmasys/) | `nvtmem_dma_memcpy/memset`, `/dev/dma_util` | both |
 | `hdal/comm/util/log.ko` | [`open_log.ko`](log/) | `printm`/`damnit`, `/dev/log_vg`, `/proc/videograph`, `/proc/hdal` | both |
+| `hdal/kflow_common/ms/ms.ko` | [`open_ms.ko`](ms/) | object caches (buffer pools not yet) | both |
+| `hdal/kflow_common/em/em.ko` | [`open_em.ko`](em/) | entity manager: entities, fds, jobs, properties | both |
 | `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
 
-`open_usr_proc` calls `em.ko` and `ms.ko`, which are not replaced yet: it
-looks them up when it needs them, so it loads without them and its triggers
-fail until em is there.
+`open_usr_proc` looks up em when it needs it and ms's caches at load:
+load it after `open_ms` and `open_em`, as `Load_NT98331` does.
+`vpd.ko` and `gs.ko` (kflow_common) are not replaced yet; ms's buffer
+pools, which only they use, are exported stubs until then.
 
 `XmVideo.ko` (AHB) is not covered yet.

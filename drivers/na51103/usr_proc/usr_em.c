@@ -2,8 +2,8 @@
 /*
  * open_usr_proc: em.ko and ms.ko at run time.
  *
- * The vendor em.ko and ms.ko do not load on 5.10 and have no open
- * replacement yet, so this module does not link against them: the em_*
+ * em and ms are open_em.ko and open_ms.ko now, but this module still does
+ * not link against them, so that it loads without them: the em_*
  * entry points are taken with symbol_get() the first time a job or fd
  * needs them (and again on every later call until they are all there),
  * so em loaded after usr_proc is picked up. The references are dropped at
