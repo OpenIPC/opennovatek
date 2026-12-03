@@ -90,9 +90,16 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
 - `VDOENC_SET_REF_BUF`, `SET_RELEASE_REF_BUF`, `GET_REF_BUF` (id = chip):
   the vendor's per-chip reference pool, which libhdal's
   `hd_common_mem_init()` fills through `/dev/videoenc` before any channel
-  exists. Recorded by `chip_id` (up to 4) and `buf_id` (up to 64) and
-  counted in `info`, not used
-  (each channel keeps its references in its own working memory).
+  exists, one buffer per channel the App will open, sized for it.
+  Recorded by `chip_id` (up to 4) and `buf_id` (up to 64). As the vendor's
+  channels take their frame buffers from this pool
+  (`allocate_buffer_from_mem_pool`), a channel's SET_INIT without its own
+  `buf_addr` takes the smallest free buffer of chip 0 that holds its whole
+  working memory and gives it back at close; only when none is large
+  enough does it allocate (coherent DMA memory, which the NVR's kernels
+  have little of: without the pool, half of an 8-stream App's channels
+  failed with "out of DMA memory"). `info` lists the buffers and which
+  are in use.
 - `VDOENC_GET_MEM_SIZE`, `GET_DESC` (the parameter sets), `GET_ISIFRAME`,
   `GET_GOPNUM`, `GET_RC/CBR/VBR/EVBR/FIXQP`, `GET_SPEC_INFO`,
   `GET_MODULE_INFO`.
