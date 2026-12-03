@@ -75,6 +75,50 @@ t cat /proc/pseinfo
 w t /proc/nvt_jiffies/nvt_jiffies_cmd
 x rmmod open_vpd
 [ -f em_selftest.ko ] && x rmmod em_selftest
+# capture (AHB80N04R-MH-V3), as Load_NT98331 loads it; after em_selftest,
+# whose test capture entity holds TYPE_CAPTURE. In qemu-bench's nt98331
+# the nvt-vcap316 model captures a test pattern; vcap_selftest.ko puts
+# capture jobs through em and checks the frames.
+if [ -f open_vcap316_common.ko ]; then
+	x insmod open_vcap316_common.ko vi_dup=0
+	x insmod open_vcap316_host0.ko sync_time_div=90 ts_sync_time=300
+	w "1 4 0 0 3 58" /proc/vcap316/vcap0/scaler_rule
+	w "4 4 0 0 15 34" /proc/vcap316/vcap0/scaler_rule
+	x cat /proc/vcap316/version
+	x cat /proc/vcap316/vcap0/scaler_rule
+	x bin/vcap_ioctl info
+	x bin/vcap_ioctl vi 1
+	x bin/vcap_ioctl host
+	w 1 /proc/videograph/vcap0/repeat_dummy
+	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko updummy=1 && dmesg | grep "vcap_selftest:" && x rmmod vcap_selftest
+	w 0 /proc/videograph/vcap0/repeat_dummy
+	if [ -f vcap_selftest.ko ]; then
+		x insmod vcap_selftest.ko fatal=1
+		w 99 /proc/vcap316/vcap0/vcap0.0/dbg_mode
+		x grep "Fatal reset: 1" /proc/vcap316/vcap0/vcap0.0/diagnostic/global
+		x rmmod vcap_selftest
+		x sh -c 'dmesg | grep "vcap_selftest: after fatal reset: ok"'
+	fi
+	x cat /proc/videograph/vcap0/info
+	x rmmod open_vcap316_host0
+	x rmmod open_vcap316_common
+	# normal mode: the device is built at probe from vi_mode
+	x insmod open_vcap316_common.ko
+	x insmod open_vcap316_host0.ko sys_mode=0 vi_mode=3,1
+	x cat /proc/vcap316/vcap0/vcap0.0/status
+	w 0 /proc/vcap316/vcap0/vcap0.0/diagnostic/channel
+	x cat /proc/vcap316/vcap0/vcap0.0/diagnostic/channel
+	w 1 /proc/vcap316/vcap0/vcap0.0/diagnostic/clear
+	x rmmod open_vcap316_host0
+	x rmmod open_vcap316_common
+	# VI duplication: a twin VI serves paths 4..7
+	x insmod open_vcap316_common.ko vi_dup=1
+	x insmod open_vcap316_host0.ko
+	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko dup=1 && x rmmod vcap_selftest &&
+		x sh -c 'dmesg | grep "vcap_selftest: vi_dup"'
+	x rmmod open_vcap316_host0
+	x rmmod open_vcap316_common
+fi
 for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do x rmmod open_$m; done
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)

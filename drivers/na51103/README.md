@@ -31,6 +31,10 @@ manager and memory service: entities, jobs, properties, object caches), [board p
 (BM8563/RSM4337 RTC, ES8310, DS18B20, AT24C08 and XM's licence block,
 LT8619C + NVP6201, IP808AR/TME7628R PSE), [HDAL core](docs/hdal-core.md) (timer
 block, DDR arbiter priorities, hwcopy engine).
+The capture block has its own pair: [VCAP316 hardware](docs/vcap316-hw.md)
+(registers, LLI commands, interrupt, bring-up) and
+[vcap316 software interface](docs/vcap316-sw.md) (exports, em entity,
+ioctls, `/proc`).
 
 ## Building
 
@@ -137,6 +141,7 @@ from the vendor module.
 | `hdal/kflow_common/gs/gs.ko` | [`open_gs.ko`](gs/) | graph service: graph versions, frame buffers, jobs to entities ([docs](docs/gs.md)) | both |
 | `hdal/kflow_common/vpd/vpd.ko` | [`open_vpd.ko`](vpd/) | `/dev/vpd`: HDAL graphs, pools, user triggers ([docs](docs/vpd.md)); bitstream transfer not yet | both |
 | `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
+| `hdal/kflow_videocapture/vcap316/vcap316_common.ko`, `vcap316_host0.ko` | [`open_vcap316_common.ko`, `open_vcap316_host0.ko`](vcap316/) | video capture: em entity `vcap0`, `/dev/vcap0`, LLI engine | AHB |
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.
