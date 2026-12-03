@@ -788,6 +788,11 @@ static int vpd_mmap(struct file *file, struct vm_area_struct *vma)
 			       vma->vm_page_prot);
 }
 
+/* another chip's user ABI can be put in front of vpd_ioctl() (NA51068) */
+#ifndef VPD_IOCTL_ENTRY
+#define VPD_IOCTL_ENTRY vpd_ioctl
+#endif
+
 static const struct file_operations vpd_fops = {
 	.owner = THIS_MODULE,
 	.open = vpd_open,
@@ -795,7 +800,7 @@ static const struct file_operations vpd_fops = {
 	.read = vpd_read,
 	.poll = vpd_poll,
 	.mmap = vpd_mmap,
-	.unlocked_ioctl = vpd_ioctl,
+	.unlocked_ioctl = VPD_IOCTL_ENTRY,
 };
 
 static struct miscdevice vpd_dev = {

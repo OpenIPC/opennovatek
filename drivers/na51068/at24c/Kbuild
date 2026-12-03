@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_at24c.o
+open_at24c-y := at24c.o e2prom_layout.o

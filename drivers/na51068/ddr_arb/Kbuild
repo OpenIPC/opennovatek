@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_ddr_arb.o
+open_ddr_arb-y := ddr_arb.o

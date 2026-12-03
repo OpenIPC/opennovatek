@@ -1,0 +1,9 @@
+*
+!*.c
+!*.h
+!Makefile
+!.gitignore
+!*.sh
+!*_selftest/
+!Kbuild
+*.mod.c

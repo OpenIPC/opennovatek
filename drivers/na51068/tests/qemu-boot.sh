@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# Host side of the smoke test: boot qemu-bench's nt98323 (or nt98321)
+# machine on the OpenIPC 4.9 kernel and a board's own device tree, with an
+# initramfs made of a stock root filesystem plus the built modules, tools,
+# selftests and qemu-smoke.sh, and report qemu-smoke.sh's exit status.
+#
+#   qemu-boot.sh QEMU ZIMAGE DTB ROOTDIR [MACHINE] [LOG]
+#
+# QEMU is qemu-bench's qemu-system-arm, ZIMAGE the kernel's
+# arch/arm/boot/zImage, DTB the board's tree (the flash dump's 0x10000
+# partition: NT98323 boards for nt98323, NT98321 for nt98321) and ROOTDIR an
+# unpacked stock root squashfs (any NA51068 board's). Nothing in ROOTDIR is
+# changed: it is copied. The modules come from the directory this script is
+# in (../*/open_*.ko, ./*/*.ko, ../tools/*); with ONLY="kwrap log ..." in
+# the environment, only those open_<name>.ko are taken. Exit status: 0 when the smoke
+# test passed, 1 when it failed, 2 when the guest did not report.
+# Linux gets the boards' share of the DDR (mem=, 0x65C9000 bytes as in their
+# trees' /memory; MEM= overrides); the rest, from 0x65C9000, is the trees'
+# hdal-memory "media" area, which nvtmem and the DMA tests use.
+set -u
+QEMU=$1 ZIMAGE=$2 DTB=$3 ROOT=$4 MACHINE=${5:-nt98323} LOG=${6:-qemu-smoke.log}
+HERE=$(cd "$(dirname "$0")" && pwd)
+D=$(dirname "$HERE")
+W=$(mktemp -d "${TMPDIR:-/tmp}/na51068-smoke.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+cp -a "$ROOT" "$W/root"
+mkdir -p "$W/root/mods/bin" "$W/root/proc" "$W/root/sys" "$W/root/dev"
+if [ -n "${ONLY:-}" ]; then
+	for m in $ONLY; do cp "$D/$m/open_$m.ko" "$W/root/mods/" 2>/dev/null || cp "$D"/*/"open_$m.ko" "$W/root/mods/"; done
+else
+	cp "$D"/*/open_*.ko "$W/root/mods/"
+fi
+for k in "$HERE"/*/*.ko; do [ -f "$k" ] && cp "$k" "$W/root/mods/"; done
+for b in "$D"/tools/*; do [ -f "$b" ] && [ -x "$b" ] && cp "$b" "$W/root/mods/bin/"; done
+cp "$HERE/qemu-smoke.sh" "$W/root/mods/"
+cat > "$W/root/init" <<'INIT'
+#!/bin/sh
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mount -t tmpfs tmpfs /var 2>/dev/null; mkdir -p /var/tmp /mnt/mtd
+echo "=== smoke init: $(uname -r)"
+sh /mods/qemu-smoke.sh /mods
+echo "SMOKE-RC=$?"
+# init ends here: the kernel panics, and with panic=1 and -no-reboot QEMU quits
+INIT
+chmod +x "$W/root/init"
+(cd "$W/root" && find . | cpio -o -H newc --quiet | gzip -1) > "$W/initrd.gz"
+timeout 600 "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -serial mon:stdio -monitor none \
+	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd.gz" \
+	-append "console=ttyS0,115200 rdinit=/init mem=${MEM:-104228K} panic=1" </dev/null >"$LOG" 2>&1
+rc=$(sed -n 's/.*SMOKE-RC=\([0-9]*\).*/\1/p' "$LOG" | tail -1)
+[ -n "$rc" ] || { echo "no result, see $LOG"; exit 2; }
+[ "$rc" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
+echo "FAIL: $rc step(s), see $LOG"; exit 1

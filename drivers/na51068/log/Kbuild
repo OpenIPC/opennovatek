@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_log.o
+open_log-y := log_main.o log_core.o log_proc.o log_logic.o vg_info.o \
+	vg_info_core.o vg_sync.o
