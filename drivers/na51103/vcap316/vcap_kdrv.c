@@ -582,10 +582,15 @@ static int set_ch_param(u8 vi, u8 ch, u32 pid, struct vcap_ioc_vi_ch_param_t *p)
 		x->vch_id = p->value;
 		return 0;
 	case VCAP_IOC_VI_CH_PARAM_VLOS:
-		if (p->value > 1)
-			return -1;
-		x->vlos = p->value;
-		vcap_input_device_notify(vi, ch, p->value ? VCAP_INPUT_NOTIFY_SIGNAL_LOSS :
+		/*
+		 * Any non-zero value is a loss, as in the vendor module: the
+		 * AHB80N04R-MH-V3 App passes the AD driver's status (2, 3).
+		 * Only a change is notified.
+		 */
+		if (p->value == x->vlos)
+			return 0;
+		x->vlos = p->value ? 1 : 0;
+		vcap_input_device_notify(vi, ch, x->vlos ? VCAP_INPUT_NOTIFY_SIGNAL_LOSS :
 					 VCAP_INPUT_NOTIFY_SIGNAL_PRESENT);
 		return 0;
 #if VCAP_IOC_HAS_CSI
