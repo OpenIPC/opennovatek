@@ -55,6 +55,8 @@ struct vpe68_fd {
 	mask_param_t mask_param[VPE68_MASKS];
 	mask_bitmap_t mask_bitmap;
 	mask_mosaic_block_t mosaic;
+	unsigned char mask_set;		/* a mask command was given: the fd's own masks */
+	int mask_line[VPE68_MASKS][4][3];	/* a, b, c of a window's lines, kept */
 	pat_img_sel_info_t pat_sel;
 	unsigned char md_en;
 	md_win_size_t md_win;
@@ -67,6 +69,7 @@ struct vpe68_fd {
 	unsigned int ref_pa;
 	unsigned short ref_w, ref_h;
 	void *ref_handle;
+	unsigned char mtn_init, mtn_r, mtn_w;	/* the motion buffers' turn */
 };
 
 struct vpe68_global {
@@ -219,6 +222,89 @@ static inline struct vpe68_fd *vpe68_ctx_fd(struct vpe68_ctx *c, int fd)
 	return &c->fd[(chip * c->engines + eng) * c->minors + minor];
 }
 
+/*
+ * A mask window's four points to four lines a*x + b*y + c, as the
+ * vendor's mask_corner_sorting(): the leftmost point (the first of equal
+ * ones), the others by their slope from it ((dy << 8) / dx, a vertical
+ * edge +-10000 << 8) from the largest down, the lines between consecutive
+ * points: a = y0 - y1, b = x1 - x0, c = x0 * y1 - y0 * x1. -1 (and the
+ * lines left as they were) for two equal slopes or a quadrilateral that
+ * is not convex.
+ */
+static inline int vpe68_mask_lines(const mask_point_t *pt, int l[4][3])
+{
+	int x[4], y[4], sl[3], ix[3], ord[4], i, k = 0, left = 0;
+	long long d1, d2, d3;
+
+	for (i = 0; i < 4; i++) {
+		x[i] = pt[i].x;
+		y[i] = pt[i].y;
+	}
+	for (i = 1; i < 4; i++)
+		if (x[i] < x[left])
+			left = i;
+	for (i = 0; i < 4; i++) {
+		if (i == left)
+			continue;
+		if (x[i] == x[left]) {
+			if (y[i] == y[left])
+				return -1;
+			sl[k] = y[i] > y[left] ? 0x271000 : -0x271000;
+		} else {
+			sl[k] = (y[i] - y[left]) * 256 / (x[i] - x[left]);	/* vendor: 32 bits */
+		}
+		ix[k++] = i;
+	}
+	/* vendor: the slopes compared before they are sorted */
+	if (sl[0] == sl[1] || sl[1] == sl[2])
+		return -1;
+	{	/* insertion, largest first */
+		int s2[3], i2[3], n = 0, j, m;
+
+		for (i = 0; i < 3; i++) {
+			for (j = 0; j < n && !(sl[i] > s2[j]); j++)
+				;
+			for (m = n; m > j; m--) {
+				s2[m] = s2[m - 1];
+				i2[m] = i2[m - 1];
+			}
+			s2[j] = sl[i];
+			i2[j] = ix[i];
+			n++;
+		}
+		ord[0] = left;
+		ord[1] = i2[0];
+		ord[2] = i2[1];
+		ord[3] = i2[2];
+	}
+	/* vendor: refused when triangle (0, 1, 3) is larger than (0, 1, 2) and (0, 2, 3) */
+	d1 = (long long)x[ord[0]] * y[ord[1]] - (long long)y[ord[0]] * x[ord[1]] +
+	     (long long)x[ord[1]] * y[ord[2]] - (long long)y[ord[1]] * x[ord[2]] +
+	     (long long)x[ord[2]] * y[ord[0]] - (long long)y[ord[2]] * x[ord[0]];
+	d2 = (long long)x[ord[0]] * y[ord[2]] - (long long)y[ord[0]] * x[ord[2]] +
+	     (long long)x[ord[2]] * y[ord[3]] - (long long)y[ord[2]] * x[ord[3]] +
+	     (long long)x[ord[3]] * y[ord[0]] - (long long)y[ord[3]] * x[ord[0]];
+	d3 = (long long)x[ord[0]] * y[ord[1]] - (long long)y[ord[0]] * x[ord[1]] +
+	     (long long)x[ord[1]] * y[ord[3]] - (long long)y[ord[1]] * x[ord[3]] +
+	     (long long)x[ord[3]] * y[ord[0]] - (long long)y[ord[3]] * x[ord[0]];
+	if (d1 < 0)
+		d1 = -d1;
+	if (d2 < 0)
+		d2 = -d2;
+	if (d3 < 0)
+		d3 = -d3;
+	if (d3 > d1 + d2)
+		return -1;
+	for (i = 0; i < 4; i++) {
+		int a = ord[i], b = ord[(i + 1) & 3];
+
+		l[i][0] = y[a] - y[b];
+		l[i][1] = x[b] - x[a];
+		l[i][2] = x[a] * y[b] - y[a] * x[b];
+	}
+	return 0;
+}
+
 /* ---- em job properties ---- */
 
 struct vpe68_job {
@@ -227,7 +313,8 @@ struct vpe68_job {
 	unsigned int src_type;		/* 0xff: not given */
 	unsigned int dst_fmt;		/* 0xffffffff: not given */
 	unsigned int dst_x, dst_y, dst_w, dst_h, dst_bg_w, dst_bg_h;
-	unsigned int dst2_w, dst2_h;
+	unsigned int dst2_x, dst2_y, dst2_w, dst2_h;
+	unsigned int src2_x, src2_y, src2_w, src2_h;	/* the second picture's part */
 	unsigned int feat;
 	unsigned int hole_x, hole_y, hole_w, hole_h;
 	unsigned int flip, rot;
@@ -292,10 +379,13 @@ static inline int vpe68_parse(const struct video_property_t *p, unsigned int max
 			if (!j->src_bg_w || !j->src_bg_h)
 				goto bad;
 			break;
+		case 0x005: j->src2_x = VPE68_HI(v); j->src2_y = VPE68_LO(v); break;
 		case 0x006:
-			if (!VPE68_HI(v) || !VPE68_LO(v))
+			j->src2_w = VPE68_HI(v); j->src2_h = VPE68_LO(v);
+			if (!j->src2_w || !j->src2_h)
 				goto bad;
 			break;
+		case 0x104: j->dst2_x = VPE68_HI(v); j->dst2_y = VPE68_LO(v); break;
 		case 0x007: j->src_type = v & 0xff; break;
 		case 0x100:
 			if (vpe68_dst_type(v) < 0)
@@ -457,7 +547,10 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 	struct out_img_info_s *o = &c->out_img_info[0];
 	struct res_dim_info_s *m = &o->res_dim_info;
 	struct vpe68_align sa_bg = { 1, 1, 1, 1 }, sa_crop = { 1, 1, 1, 1 }, da[4];
-	unsigned int dfmt_t, rlt_x = 0, rlt_y = 0, rlt_w, rlt_h, i;
+	unsigned int dfmt_t, rlt_x = 0, rlt_y = 0, rlt_w, rlt_h, i, k;
+	const pat_img_info_t *pat;
+	int pip, hole, mtn_r = 0, mtn_w = 0;
+	unsigned int t0_iw = 0, t0_ih = 0, t0_ow = 0, t0_oh = 0;	/* output 0's taps, if not its own */
 	int st_type, dt;
 
 	if (!st)
@@ -504,13 +597,39 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 			       ROTATION_ROT_HFLIP : ROTATION_ROT_VFLIP_HFLIP;
 
 	/*
-	 * A hole is where a second picture (DST_XY2 / DST_DIM2) goes: the
-	 * vendor builds a second output for it, which this flow does not
-	 * (both refused; the vendor refuses a hole without one too).
+	 * A hole is where a second picture (DST_XY2 / DST_DIM2) goes; the
+	 * vendor refuses a hole without one.
 	 */
-	if ((j->hole_w && j->hole_h) || (j->dst2_w && j->dst2_h)) {
-		snprintf(msg, len, "picture-in-picture (hole %ux%u) not supported", j->hole_w,
-			 j->hole_h);
+	pat = st->pat_sel.index < MAX_VPE_PATTERN_COUNT ? &g->pat_img[st->pat_sel.index] : NULL;
+	if (pat && (!pat->buf_addr || !pat->width || !pat->height || vpe68_src_type(pat->type) < 0))
+		pat = NULL;
+	/*
+	 * vendor: TMNR's turn of the motion buffers is taken before the
+	 * scaler's checks (a job they refuse takes it too); a pattern image
+	 * drops it, as turning TMNR off does
+	 */
+	if (st->tmnr_en) {
+		struct vpe68_fd *rt = (struct vpe68_fd *)st;
+
+		if (pat) {
+			rt->mtn_init = 0;
+			rt->ref_pa = 0;
+		} else {
+			if (!rt->mtn_init) {
+				rt->mtn_init = 1;
+				rt->mtn_r = 1;
+				rt->mtn_w = 0;
+			}
+			mtn_r = rt->mtn_r;
+			mtn_w = rt->mtn_w;
+			rt->mtn_r = rt->mtn_w;
+			rt->mtn_w ^= 1;
+		}
+	}
+	pip = j->dst2_w && j->dst2_h;
+	hole = j->hole_w && j->hole_h;
+	if (hole && !pip && !pat) {
+		snprintf(msg, len, "hole %ux%u without a second picture", j->hole_w, j->hole_h);
 		return -1;
 	}
 	/* the output: window, result region (keeping the aspect ratio on request) */
@@ -533,11 +652,55 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 		/* vendor: an exact fit keeps the window and drops the colour */
 	}
 	/*
+	 * a pattern image selected for the fd (VPE_IOC_SET_PATTERN_SEL, the
+	 * vendor's sca_set_pat_info): it is the source, all of it or its
+	 * crop, scaled into a part of the window given in percent (aligned
+	 * as a result region; flush right / bottom when it reaches 100), the
+	 * rest of the window in the selection's background colour
+	 */
+	if (pat) {
+		const pat_img_sel_info_t *ps = &st->pat_sel;
+		struct vpe68_align ra[4];
+
+		vpe68_dst_align(dt, ra);
+		rlt_w = j->dst_w * ps->w / 100;
+		rlt_h = j->dst_h * ps->h / 100;
+		if (rlt_w < 64 || rlt_h < 32) {
+			snprintf(msg, len, "pattern %u: %ux%u < 64x32", ps->index, rlt_w, rlt_h);
+			return -1;
+		}
+		rlt_w &= ~(ra[2].w - 1u);
+		rlt_h &= ~(ra[2].h - 1u);
+		rlt_x = (j->dst_w * ps->x / 100) & ~(ra[2].x - 1u);
+		rlt_y = (j->dst_h * ps->y / 100) & ~(ra[2].y - 1u);
+		if (ps->x + ps->w == 100)
+			rlt_x = j->dst_w - rlt_w;
+		if (ps->y + ps->h == 100)
+			rlt_y = j->dst_h - rlt_h;
+		o->out_bg_sel = ps->bg_color_sel;
+		gi->src_type = vpe68_src_type(pat->type);
+		gi->src_addr = pat->buf_addr;
+		gi->src_width = pat->width;
+		gi->src_height = pat->height;
+		gi->src_uv_swap = 0;
+		gi->rotation = ROTATION_ROT_BYPASS;	/* vendor: a pattern is not turned */
+		if (ps->crop_en == VPE_PATTERN_CROP_ENABLE) {
+			gi->src_in_x = ps->crop_x;
+			gi->src_in_y = ps->crop_y;
+			gi->src_in_w = ps->crop_w;
+			gi->src_in_h = ps->crop_h;
+		} else {
+			gi->src_in_x = gi->src_in_y = 0;
+			gi->src_in_w = pat->width;
+			gi->src_in_h = pat->height;
+		}
+	}
+	/*
 	 * beyond 8x the vendor scales in two passes through SCA_WK_BUF: not
 	 * done here (refused, as the vendor does without a working buffer)
 	 */
 	{
-		unsigned int sw = j->rot ? j->src_h : j->src_w, sh = j->rot ? j->src_w : j->src_h;
+		unsigned int sw = j->rot ? gi->src_in_h : gi->src_in_w, sh = j->rot ? gi->src_in_w : gi->src_in_h;
 
 		if (sw * 8 < rlt_w || sh * 8 < rlt_h || rlt_w * 8 < sw || rlt_h * 8 < sh) {
 			snprintf(msg, len, "scaling %ux%u to %ux%u is over 8x", sw, sh, rlt_w, rlt_h);
@@ -568,14 +731,98 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 	m->des_rlt_y = rlt_y;
 	m->des_rlt_w = rlt_w;
 	m->des_rlt_h = rlt_h;
-	if (j->hole_w && j->hole_h && j->hole_x >= j->dst_x + rlt_x &&
-	    j->hole_y >= j->dst_y + rlt_y) {
-		m->hole_x = j->hole_x - j->dst_x - rlt_x;
-		m->hole_y = j->hole_y - j->dst_y - rlt_y;
-		m->hole_w = j->hole_w;
-		m->hole_h = j->hole_h;
-	}
+	/*
+	 * picture in picture (the vendor's): the engine reads the source
+	 * from its origin to the farther corner of the two parts; output 0
+	 * takes the first part (the job's crop) into the window, minus the
+	 * hole (at its place in the window), output 1 the second part
+	 * (SRC_XY2 / SRC_DIM2; without it all that is read) into the second
+	 * window of the same frame
+	 */
+	if (pip || (hole && pat)) {
+		struct out_img_info_s *o1 = &c->out_img_info[1];
+		struct res_dim_info_s *m1 = &o1->res_dim_info;
 
+		/* vendor: with a pattern image the second output is made but off */
+		o1->out_dup_info[0].des_type = dt;
+		o1->out_dup_info[0].out_addr = out->addr_pa;
+		m1->des_width = j->dst_bg_w;
+		m1->des_height = j->dst_bg_h;
+		m1->des_out_x = j->dst2_x;
+		m1->des_out_y = j->dst2_y;
+		m1->des_out_w = m1->des_rlt_w = j->dst2_w;
+		m1->des_out_h = m1->des_rlt_h = j->dst2_h;
+		if (pat) {	/* vendor: the second part's crop too (a turned job drops it) */
+			m1->sca_crop_x = j->src2_x;
+			m1->sca_crop_y = j->src2_y;
+			m1->sca_crop_w = j->src2_w;
+			m1->sca_crop_h = j->src2_h;
+		}
+	}
+	if (pip && !pat && j->rot && j->src2_w && j->src2_h) {
+		/* vendor: a turned job with a second part keeps only that, output 0 off */
+		if (j->src2_h * 8 < j->dst2_w || j->src2_w * 8 < j->dst2_h ||
+		    j->dst2_w * 8 < j->src2_h || j->dst2_h * 8 < j->src2_w) {
+			snprintf(msg, len, "picture in picture: %ux%u turned to %ux%u is over 8x",
+				 j->src2_w, j->src2_h, j->dst2_w, j->dst2_h);
+			return -1;
+		}
+		/* its taps still for what both parts read into its window */
+		t0_iw = j->src_x + j->src_w > j->src2_x + j->src2_w ?
+			j->src_x + j->src_w : j->src2_x + j->src2_w;
+		t0_ih = j->src_y + j->src_h > j->src2_y + j->src2_h ?
+			j->src_y + j->src_h : j->src2_y + j->src2_h;
+		t0_iw = (t0_iw + sa_crop.h - 1) / sa_crop.h * sa_crop.h;
+		t0_ih = (t0_ih + sa_crop.w - 1) / sa_crop.w * sa_crop.w;
+		t0_ow = m->des_out_w;
+		t0_oh = m->des_out_h;
+		gi->src_in_x = j->src2_x;
+		gi->src_in_y = j->src2_y;
+		gi->src_in_w = j->src2_w;
+		gi->src_in_h = j->src2_h;
+		memset(o, 0, sizeof(*o));
+		c->out_img_info[1].out_dup_num = 1;
+	} else if (pip && !pat) {
+		struct out_img_info_s *o1 = &c->out_img_info[1];
+		struct res_dim_info_s *m1 = &o1->res_dim_info;
+
+		gi->src_in_x = gi->src_in_y = 0;
+		gi->src_in_w = j->src_x + j->src_w > j->src2_x + j->src2_w ?
+			       j->src_x + j->src_w : j->src2_x + j->src2_w;
+		gi->src_in_h = j->src_y + j->src_h > j->src2_y + j->src2_h ?
+			       j->src_y + j->src_h : j->src2_y + j->src2_h;
+		if (j->rot) {	/* vendor: turned, the lines read are whole crop widths */
+			gi->src_in_w = (gi->src_in_w + sa_crop.h - 1) / sa_crop.h * sa_crop.h;
+			gi->src_in_h = (gi->src_in_h + sa_crop.w - 1) / sa_crop.w * sa_crop.w;
+		}
+		/* vendor: the second picture within 8x of its part, or turned of all that is read */
+		if ((j->src2_w && j->src2_h) || j->rot) {
+			unsigned int sw = j->src2_w ? j->src2_w : gi->src_in_h;
+			unsigned int sh = j->src2_w ? j->src2_h : gi->src_in_w;
+
+			if (sw * 8 < j->dst2_w || sh * 8 < j->dst2_h ||
+			    j->dst2_w * 8 < sw || j->dst2_h * 8 < sh) {
+				snprintf(msg, len, "picture in picture: %ux%u to %ux%u is over 8x",
+					 sw, sh, j->dst2_w, j->dst2_h);
+				return -1;
+			}
+		}
+		m->sca_crop_x = j->src_x;
+		m->sca_crop_y = j->src_y;
+		m->sca_crop_w = j->src_w;
+		m->sca_crop_h = j->src_h;
+		if (j->hole_w && j->hole_h) {
+			m->hole_x = j->hole_x - j->dst_x;
+			m->hole_y = j->hole_y - j->dst_y;
+			m->hole_w = j->hole_w;
+			m->hole_h = j->hole_h;
+		}
+		o1->out_dup_num = 1;
+		m1->sca_crop_x = j->src2_x;
+		m1->sca_crop_y = j->src2_y;
+		m1->sca_crop_w = j->src2_w;
+		m1->sca_crop_h = j->src2_h;
+	}
 	/*
 	 * YUV range conversion, on every output: the job's (0 none, 1 PC to
 	 * TV, 2 TV to PC), unless VPE_IOC_SET_SCA_YUV_RANGE set another
@@ -589,13 +836,26 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 			c->out_img_info[i].res_des_drt = range;
 	}
 
-	/* the scaler's taps for the window's ratio (the first table entry >= it) */
-	{
+	/*
+	 * the scaler's taps for the window's ratio (the first table entry >=
+	 * it), from what the engine reads (vendor), for each output with a
+	 * window
+	 */
+	for (k = 0; k < 2; k++) {
 		const sca_param_t *sp = &g->sca.sca_1000x_param;
-		int hi = vpe68_ratio_idx(gi->src_in_w, m->des_out_w);
-		int vi = vpe68_ratio_idx(gi->src_in_h, m->des_out_h);
-		struct res_sca_info_s *s = &o->res_sca_info;
+		const struct res_dim_info_s *mk = &c->out_img_info[k].res_dim_info;
+		struct res_sca_info_s *s = &c->out_img_info[k].res_sca_info;
+		int hi, vi;
 
+		if (!k && t0_ow) {
+			hi = vpe68_ratio_idx(t0_iw, t0_ow);
+			vi = vpe68_ratio_idx(t0_ih, t0_oh);
+		} else if (mk->des_out_w && mk->des_out_h) {
+			hi = vpe68_ratio_idx(gi->src_in_w, mk->des_out_w);
+			vi = vpe68_ratio_idx(gi->src_in_h, mk->des_out_h);
+		} else {
+			continue;
+		}
 		s->sca_iq_en = 1;
 		s->sca_y_luma_algo_en = g->sca.sca_y_luma_algo_en;
 		s->sca_x_luma_algo_en = g->sca.sca_x_luma_algo_en;
@@ -617,12 +877,17 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 	q->src_in_x = gi->src_in_x;
 	q->src_in_y = gi->src_in_y;
 	q->out_width[0] = m->des_out_w;
-	q->des_dup_num[0] = 1;
-	q->des_type[0][0] = dt;
+	q->des_dup_num[0] = o->out_dup_num;
+	q->des_type[0][0] = o->out_dup_info[0].des_type;
+	if (pip && !pat) {
+		q->out_width[1] = c->out_img_info[1].res_dim_info.des_out_w;
+		q->des_dup_num[1] = 1;
+		q->des_type[1][0] = dt;
+	}
 	q->md_win_size = st->md_win.width == st->md_win.height && st->md_win.width == 32;
 	q->rotation = gi->rotation;
 	q->src_type = gi->src_type;
-	q->ne_blk_sample_step = vpe68_ne_step(j->src_w, j->src_h);
+	q->ne_blk_sample_step = vpe68_ne_step(j->src_w, j->src_h);	/* vendor: the job's, even for a pattern */
 	if (get(0, 0, q)) {
 		snprintf(msg, len, "columns of %ux%u", gi->src_in_w, gi->src_in_h);
 		return -1;
@@ -683,11 +948,119 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 	if (st->mrnr_en)
 		c->func_mode |= FUNC_MRNR_EN;
 
-	/* masks: the mosaic block and every window's alpha, even when off */
+	/*
+	 * TMNR (the vendor's tmnr_data_transform_process()): the fd's
+	 * parameters; the reference is the fd's previous source of the same
+	 * size, or the source itself (then "reference as source", status 3,
+	 * no strengths); the two motion buffers take turns, read one, write
+	 * the other. Not for a pattern image.
+	 */
+	if (st->tmnr_en && !pat) {
+		struct vpe68_fd *rt = (struct vpe68_fd *)st;	/* its runtime part */
+		struct tmnr_param_t *t = &c->tmnr_glb_param.param;
+		struct tmnr_dma_t *d = &c->tmnr_glb_param.dma;
+		const tmnr_param_t *p = &st->tmnr;
+		int rot = gi->rotation == ROTATION_ROT_CLOCKWISE ||
+			  gi->rotation == ROTATION_ROT_COUNTERCLOCKWISE;
+
+		c->func_mode |= FUNC_TMNR_EN;
+		if ((gi->src_type & ~4u) == 8)
+			c->func_mode |= FUNC_TMNR_REF_SCE_EN;
+		t->luma_dn_en = p->luma_dn_en;
+		t->chroma_dn_en = p->chroma_dn_en;
+		t->tmnr_fcs_en = p->tmnr_fcs_en;
+		t->nr_str_y_3d = p->nr_str_y_3d;
+		t->nr_str_y_2d = p->nr_str_y_2d;
+		t->nr_str_c_3d = p->nr_str_c_3d;
+		t->nr_str_c_2d = p->nr_str_c_2d;
+		t->blur_str_y = p->blur_str_y;
+		t->center_wzero_y_2d_en = p->center_wzero_y_2d_en;
+		t->center_wzero_y_3d_en = p->center_wzero_y_3d_en;
+		t->small_vibrat_supp_y_en = p->small_vibrat_supp_y_en;
+		t->avoid_residue_th_y = p->avoid_residue_th_y;
+		t->avoid_residue_th_c = p->avoid_residue_th_c;
+		t->motion_level_th_y_k1 = p->motion_level_th_y_k1;
+		t->motion_level_th_y_k2 = p->motion_level_th_y_k2;
+		t->motion_level_th_c_k1 = p->motion_level_th_c_k1;
+		t->motion_level_th_c_k2 = p->motion_level_th_c_k2;
+		for (i = 0; i < 8; i++) {
+			t->y_base[i] = p->y_base[i];
+			t->y_coefa[i] = p->y_coefa[i];
+			t->y_coefb[i] = p->y_coefb[i];
+			t->y_std[i] = p->y_std[i];
+			t->cb_mean[i] = p->cb_mean[i];
+			t->cb_std[i] = p->cb_std[i];
+			t->cr_mean[i] = p->cr_mean[i];
+			t->cr_std[i] = p->cr_std[i];
+		}
+		memcpy(t->lut_y_3d_1_th, p->lut_y_3d_1_th, 4);
+		memcpy(t->lut_y_3d_2_th, p->lut_y_3d_2_th, 4);
+		memcpy(t->lut_y_2d_th, p->lut_y_2d_th, 4);
+		memcpy(t->lut_c_3d_th, p->lut_c_3d_th, 4);
+		memcpy(t->lut_c_2d_th, p->lut_c_2d_th, 4);
+		t->tmnr_fcs_str = p->tmnr_fcs_str;
+		t->tmnr_fcs_th = p->tmnr_fcs_th;
+		t->dithering_en = p->dithering_en;
+		t->dithering_bit_y = p->dithering_bit_y;
+		t->dithering_bit_u = p->dithering_bit_u;
+		t->dithering_bit_v = p->dithering_bit_v;
+		t->err_compensate = p->err_compensate;
+		t->display_motion_map_en = st->tmnr_map.map_en;
+		t->motion_map_channel = st->tmnr_map.map_idx;
+		t->max_blk_edgvar_y = 80;
+		t->refr_width = t->refw_width = rot ? gi->src_height : gi->src_width;
+		t->refr_height = t->refw_height = rot ? gi->src_width : gi->src_height;
+		d->refr_addr = rt->ref_pa && rt->ref_w == gi->src_width &&
+			       rt->ref_h == gi->src_height ? rt->ref_pa : gi->src_addr;
+		if (d->refr_addr == gi->src_addr) {
+			t->ref_as_src = 1;
+			t->status_ctrl = 3;
+			t->nr_str_y_3d = t->nr_str_y_2d = 0;
+			t->nr_str_c_3d = t->nr_str_c_2d = 0;
+		}
+		d->tmnr_motr_addr = st->tmnr_buf.pbuf_addr[mtn_r];
+		d->tmnr_motw_addr = st->tmnr_buf.pbuf_addr[mtn_w];
+		rt->ref_pa = gi->src_addr;
+		rt->ref_w = gi->src_width;
+		rt->ref_h = gi->src_height;
+	}
+
+	/*
+	 * masks: the mosaic block and every window's alpha, even when off;
+	 * with the fd's own masks (vendor: a mask command allocated them)
+	 * every window as the vendor's mask_data_transform_process() copies
+	 * it, enabled or not: 256 - alpha, the area, its lines as they were
+	 * last made, "outside" on each line of an outside window
+	 */
 	c->mask_param.mosaic_blkw = st->mosaic.mosaic_blkw;
 	c->mask_param.mosaic_blkh = st->mosaic.mosaic_blkh;
 	for (i = 0; i < VPE68_MASKS; i++)
 		c->mask_param.mask_num[i].mask_alpha = st->mask_param[i].alpha;
+	if (st->mask_set) {
+		c->mask_param.mask_bitmap_en = st->mask_bitmap.bitmap_en;
+		c->mask_param.mask_bitmap_did = st->mask_bitmap.bitmap_did;
+		c->mask_param.mask_en = 0;
+		for (i = 0; i < VPE68_MASKS; i++) {
+			const mask_win_t *w = &st->mask_win[i];
+			const mask_param_t *mp = &st->mask_param[i];
+			struct mask_num_s *n = &c->mask_param.mask_num[i];
+			int k;
+
+			if (w->enable)
+				c->mask_param.mask_en |= 1u << i;
+			n->mask_did = mp->mosaic_en;
+			n->mask_bitmap = mp->bitmap;
+			n->mask_pal_sel = mp->pal_sel;
+			n->mask_line_hit_op = w->mask_area;
+			n->mask_alpha = 256 - mp->alpha;
+			for (k = 0; k < 4; k++) {
+				n->mask_line[k].mask_line_coeffa = st->mask_line[i][k][0];
+				n->mask_line[k].mask_line_coeffb = st->mask_line[i][k][1];
+				n->mask_line[k].mask_line_coeffc = st->mask_line[i][k][2];
+				n->mask_line[k].mask_line_comp = w->mask_area == VPE_MASK_OUTSIDE;
+			}
+		}
+	}
 
 	for (i = 0; i < VPE68_PALETTE; i++) {
 		c->palette[i].pal_y = g->palette[i].pal_config_y;
@@ -859,10 +1232,15 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 		unsigned char *v = nr == 111 ? &s->mrnr_en : nr == 121 ? &s->tmnr_en :
 				   nr == 130 ? &s->shp_en : &s->md_en;
 
-		if (get)
+		if (get) {
 			p->enable = *v;
-		else
+		} else {
 			*v = !!p->enable;
+			if (nr == 121 && !*v) {	/* vendor: references and turns dropped */
+				s->mtn_init = 0;
+				s->ref_pa = 0;
+			}
+		}
 		return 0;
 	}
 	case 132: {
@@ -970,11 +1348,18 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 
 		if (i < 0 || i >= VPE68_MASKS)
 			return -EINVAL;
+		if (!get)
+			s->mask_set = 1;
 		if (nr == 201) {
-			if (get)
+			if (get) {
 				*(mask_win_t *)arg = s->mask_win[i];
-			else
+			} else {
 				s->mask_win[i] = *(mask_win_t *)arg;
+				/* vendor: lines made now, kept when a later window is refused */
+				if (s->mask_win[i].enable &&
+				    vpe68_mask_lines(s->mask_win[i].point, s->mask_line[i]))
+					s->mask_win[i].enable = 0;
+			}
 		} else {
 			if (get)
 				*(mask_param_t *)arg = s->mask_param[i];
@@ -984,16 +1369,20 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 		return 0;
 	}
 	case 203:
-		if (get)
+		if (get) {
 			*(mask_bitmap_t *)arg = s->mask_bitmap;
-		else
+		} else {
 			s->mask_bitmap = *(mask_bitmap_t *)arg;
+			s->mask_set = 1;
+		}
 		return 0;
 	case 204:
-		if (get)
+		if (get) {
 			*(mask_mosaic_block_t *)arg = s->mosaic;
-		else
+		} else {
 			s->mosaic = *(mask_mosaic_block_t *)arg;
+			s->mask_set = 1;
+		}
 		return 0;
 	case 208: {
 		pat_img_sel_info_t *p = arg;

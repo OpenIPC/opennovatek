@@ -51,15 +51,50 @@ callbacks, this module's code, have run (as NA51103's kflow_vpe).
   `dbg` added.
 - Exports `vpe_module_init/uninit/get/set` (no module imports them).
 
+## The fd's masks, pattern image, TMNR; picture in picture
+
+Matched against the stock module the same way (`kflow_vpe68_selftest
+feat=1`: before each job the fd is set up through `/dev/kflow_vpe` with
+random masks, TMNR, a pattern image, and a hole with a second picture;
+540 chains in two boots, 231 jobs the vendor ran, recorded under the
+4.9 stack and kept in `tests/kflow_vpe68_ref.h`):
+
+- Masks (`SET_MASK_WIN_INFO`, `_PARAM_INFO`, `_MOSAIC_SIZE`,
+  `_BITMAP_INFO`): the vendor's `mask_corner_sorting()` makes a window's
+  four lines when the window is set (the leftmost corner, the others by
+  their slope from it, largest first: counter-clockwise on the screen;
+  a window whose corners are refused is turned off and keeps its old
+  lines). Every job carries every window as `mask_data_transform_process()`
+  copies it, on or off: mosaic, bitmap type, palette entry, area,
+  `256 - alpha`, the lines as last made, "outside" on each line of an
+  outside window.
+- A pattern image (`SET_PATTERN_IMAGE`, `_SEL`) is the source (all of it
+  or its crop, not turned), scaled into the selected percent of the
+  window (aligned as a result region, flush right / bottom at 100 %,
+  64x32 at least), the rest in the selection's background colour; no
+  TMNR for it.
+- TMNR (`SET_TMNR_ENABLE`, `_INFO`, `_MAP_INDEX`, `_MTN_BUF`): the fd's
+  parameters; the reference is the fd's previous source of the same
+  size, or the source itself ("reference as source", status 3, no
+  strengths); the two motion buffers take turns. The vendor's turn
+  follows its em buffer reservation, which fails at times on the
+  selftest's synthetic jobs: 13 recorded jobs have the buffers the other
+  way round (`kflow_vpe68_test` counts them apart).
+- Picture in picture (a hole, `0x301/0x302`, with a second destination,
+  `0x104/0x105`, and optionally a second part of the source,
+  `0x005/0x006`): output 0 the job's crop into the window minus the hole,
+  output 1 the second part into the second window of the same frame;
+  the engine reads the source from its origin to the farther corner of
+  the two parts. A turned job with a second part keeps only that
+  output. A hole without a second destination is refused (vendor).
+
 ## Not implemented
 
-- Picture in picture: a hole (`0x301/0x302`) or a second destination
-  (`0x104/0x105`) is refused (the vendor builds a second output for it;
-  without a second destination it refuses too).
 - Scaling beyond 8x (the vendor's two passes through `SCA_WK_BUF`):
   refused, as the vendor does without a working buffer.
 - Merging the jobs of a chain that share a source into one multi-output
   job, software balancing: one VPE321 job per em job.
-- TMNR and motion detection in jobs: their settings are stored and read
-  back, `MD_EVT_INFO` reports no event, `MD_STS_INFO` zero; pattern
-  images and privacy-mask windows are stored but not applied to jobs yet.
+- Motion detection in jobs: its settings are stored and read back,
+  `MD_EVT_INFO` reports no event, `MD_STS_INFO` zero.
+- TMNR's own reference buffers (the vendor's second mode, writing the
+  filtered picture) and the em reservation of the reference.
