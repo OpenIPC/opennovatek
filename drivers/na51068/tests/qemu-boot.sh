@@ -19,6 +19,8 @@
 # Linux gets the boards' share of the DDR (mem=, 0x65C9000 bytes as in their
 # trees' /memory; MEM= overrides); the rest, from 0x65C9000, is the trees'
 # hdal-memory "media" area, which nvtmem and the DMA tests use.
+# BOARD=<name> picks that board's vg_boot.sh parameters in qemu-smoke.sh
+# (default: by the tree's chip); TIMEOUT (seconds, 1500) bounds the run.
 set -u
 QEMU=$1 ZIMAGE=$2 DTB=$3 ROOT=$4 MACHINE=${5:-nt98323} LOG=${6:-qemu-smoke.log}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -35,6 +37,7 @@ fi
 for k in "$HERE"/*/*.ko; do [ -f "$k" ] && cp "$k" "$W/root/mods/"; done
 for b in "$D"/tools/*; do [ -f "$b" ] && [ -x "$b" ] && cp "$b" "$W/root/mods/bin/"; done
 cp "$HERE/qemu-smoke.sh" "$W/root/mods/"
+[ -n "${BOARD:-}" ] && echo "$BOARD" > "$W/root/mods/board"
 cat > "$W/root/init" <<'INIT'
 #!/bin/sh
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
@@ -46,7 +49,7 @@ echo "SMOKE-RC=$?"
 INIT
 chmod +x "$W/root/init"
 (cd "$W/root" && find . | cpio -o -H newc --quiet | gzip -1) > "$W/initrd.gz"
-timeout 600 "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -serial mon:stdio -monitor none \
+timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -serial mon:stdio -monitor none \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd.gz" \
 	-append "console=ttyS0,115200 rdinit=/init mem=${MEM:-104228K} panic=1" </dev/null >"$LOG" 2>&1
 rc=$(sed -n 's/.*SMOKE-RC=\([0-9]*\).*/\1/p' "$LOG" | tail -1)

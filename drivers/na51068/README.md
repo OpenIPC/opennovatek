@@ -87,6 +87,27 @@ the open modules are built against the running kernel's headers.
   `em_selftest`'s test entities, AT24 on the modelled EEPROM), em_selftest
   passes, and everything unloads without a kernel warning. Passes on
   `nt98323` (AHB80N16T-LM-V2) and `nt98321` (AHB80N04R-MH).
+- The media groups need qemu-bench's NA51068 models (branch
+  `na51068-hdal-models`: VCAP316, the H.26x and FTMCP100 codecs, the
+  decoder, VPE321, DEI321, OSG, GM2D/SSCA, FTSSP010/FTDMAC020 audio and
+  the HDMI monitor's EDID). With them `qemu-smoke.sh` also runs, in
+  this order: the display and video-process loads after `em`
+  (`vg_boot.sh`'s), audio; after the board drivers `open_kdrv_jpg` and
+  `jpg68_selftest`, `open_h26xenc` and `venc_selftest` (with and
+  without `open_nvt_vencrc`) -- kdrv_jpg's encode and decode callbacks
+  are global, so these run before `open_kflow_videoenc` --, then
+  `open_h26xdec` with `h26xdec_selftest` / `h26xdec68_selftest`, and
+  only then `open_kflow_videodec` (it sets the decoder's callbacks and
+  kdrv_jpg's last) and `vdec68_e2e`; after the `/dev/vpd` checks (which
+  need `em_selftest`'s test entities) `em_selftest` is unloaded, since
+  it holds em's capture and JPEG types, and capture (`vcap_selftest`),
+  `open_kflow_videoenc` with `venc_e2e`, the display, audio and
+  video-process interface checks and selftests follow. `qemu-boot.sh`'s
+  `BOARD=` picks the board's `vg_boot.sh` parameters (else by the tree's
+  chip); the machine option `audio-out=<prefix>` keeps the played
+  samples. Passes on all four boards: AHB80N16T-LM-V2 and NBD80N32RA-KL
+  (`nt98323`), AHB80N04R-MH and AHB88N04R-LM (`nt98321`, the
+  AHB80N04R-MH tree and root file system: AHB88N04R-LM's has no `grep`).
 - Not testable in QEMU: the video-input chips, the RTC and ES8310 (absent,
   so `open_rtc_BM`/`open_es8310` refuse to load there, by design), TSE's
   data path, and the DDR arbiter's priority register read-back (qemu-bench
@@ -124,6 +145,29 @@ a README per module, host tests in `tests/<name>_test.c`, tools in
 | `extdrv/rtc_BM.ko` | [`open_rtc_BM`](rtc_BM/) | `/dev/rtc_BM8563`: BM8563 / RSM4337 | XmRtc's register coding |
 | `extdrv/es8310.ko` | [`open_es8310`](es8310/) | `/dev/ES8310dev` (NBD) | XmEs8310's sequence |
 | `extdrv/mtprealloc7601Usta.ko` | [`open_mtprealloc7601Usta`](mtprealloc7601Usta/) | `RTMPQMemAddr` | all |
+| `hdal/kflow_videocapture/vcap316/vcap316_common.ko`, `vcap316_host0.ko` | [`open_vcap316_common`, `open_vcap316_host0`](vcap316/) | video capture, `/dev/vcap0`, `/proc/vcap316` ([docs](docs/vcap316-68.md)) | all but the chip header, `vcap_plat.c`, host0 |
+| `hdal/kdrv_videoenc/h26xenc.ko` | [`open_h26xenc`](h26xenc/) | H.264 / H.265 encoder ([docs](docs/h26x-enc68.md)) | `kdrv_venc` but the chip header and TMNR |
+| `hdal/kdrv_videojpeg/kdrv_jpg.ko` | [`open_kdrv_jpg`](kdrv_jpg/) | FTMCP100 JPEG encode and decode ([docs](docs/jpeg68.md)) | the IJG decoder |
+| `hdal/nvt_vencrc/nvt_vencrc.ko` | [`open_nvt_vencrc`](nvt_vencrc/) | H.26x rate control | all |
+| `hdal/kflow_videoenc/kflow_videoenc.ko` | [`open_kflow_videoenc`](kflow_videoenc/) | encode em entities, `/dev/videoenc` | all |
+| `hdal/kdrv_videodec/h26xdec.ko` | [`open_h26xdec`](h26xdec/) | H.264 / H.265 decoder ([docs](docs/h26xdec.md)) | all but the lists, reduced copies, H.265 FIFO flow |
+| `hdal/kflow_videodec/kflow_videodec.ko` | [`open_kflow_videodec`](kflow_videodec/) | decode em entities, `/dev/vdodec_ioctl` | the flow; NA51068's properties and JPEG backend |
+| `hdal/kdrv_videoout/lcd_codec/lcd_codec.ko` | [`open_lcd_codec`](lcd_codec/) | display output registry | all |
+| `hdal/kdrv_videoout/tve100/nvt_tve100.ko` | [`open_nvt_tve100`](nvt_tve100/) | TV encoder / video DACs, `/dev/tve100` | all |
+| `hdal/kdrv_videoout/hdmi/nvt_hdmi20.ko` | [`open_nvt_hdmi20`](nvt_hdmi20/) | HDMI transmitter, `/dev/hdmi20` | all but the parameters |
+| `hdal/kdrv_videoout/lcd310/flcd300-common.ko` | [`open_flcd300-common`](flcd300-common/) | LCD310 (with NA51103's `flcd300-drv`) | all |
+| `hdal/kflow_videoout/lcd310/flcd300-pip.ko` | [`open_flcd300-pip`](flcd300-pip/) | `/dev/hdal_lcd300_0`, `/dev/fb0..2` from SET_MP_INIT | all but the NA51068 parameters |
+| `hdal/kdrv_videoout/lcd210/flcd200-common.ko` | [`open_flcd200-common`](flcd200-common/) | LCD210 framebuffers | all |
+| `hdal/kflow_videoout/lcd210/flcd200-pip.ko` | [`open_flcd200-pip`](flcd200-pip/) | LCD210, `/dev/hdal_lcd200_0` (with `flcd200-drv`) | all |
+| `hdal/kdrv_audioio/nvt_audio.ko` | [`open_nvt_audio`](nvt_audio/) | FTSSP010 / FTDMAC020 audio engine, `/dev/nvt_audev`, `/dev/gm_audev` ([docs](docs/audio68.md)) | — |
+| `hdal/kflow_audioio/kflow_audio.ko` | [`open_kflow_audio`](kflow_audio/) | audio em entities | job layout helpers |
+| `hdal/kdrv_videoprocess/vpe321/vpe321_drv.ko` | [`open_vpe321_drv`](vpe321_drv/) | VPE321 scaler ([docs](docs/vpe321.md)) | — |
+| `hdal/kflow_videoprocess/vpe/kflow_vpe.ko` | [`open_kflow_vpe`](kflow_vpe/) | VPE em entity, `/dev/kflow_vpe` | — |
+| `hdal/kdrv_videoprocess/dei321/dei321_drv.ko` | [`open_dei321_drv`](dei321_drv/) | DEI321 ([docs](docs/dei321.md)) | — |
+| `hdal/kflow_videoprocess/di/kflow_di.ko` | [`open_kflow_di`](kflow_di/) | DI em entity, `/dev/kflow_di` | — |
+| `hdal/kdrv_videoosg/kdrv_osg.ko` | [`open_kdrv_osg`](kdrv_osg/) | OSG | kdrv_osg logic |
+| `hdal/kflow_videoosg/kflow_osg.ko` | [`open_kflow_osg`](kflow_osg/) | OSG em entity (NA51068 ioctl layer) | kflow_osg core |
+| `extdrv/gm2d.ko` | [`open_gm2d`](gm2d/) | GM2D + SSCA, `/dev/gm2d` ([docs](docs/gm2d.md)) | — |
 
 Not replaced: `kflow_cpu.ko` (needs `kdrv_ai`, which no board ships: it
 cannot load), `mt7601Usta.ko` (mainline `mt7601u`, in OpenIPC's config),
@@ -135,3 +179,14 @@ The load order is `vg_boot.sh`'s, file names prefixed with `open_`:
 kwrap, nvt_dmasys, nvtmem, log, ms, em, (display, capture, video process,
 audio, codecs, OSG), at24c, rtc_BM, mtprealloc7601Usta, gm2d, gs,
 usr_proc, vpd, ddr_arb, kdrv_irdet; fvideo before capture, es8310 on NBD.
+
+### AHB88N04R-LM's older builds
+
+AHB88N04R-LM (NT98321, older SDK build) ships older builds of the display
+and audio modules than the other three boards: lcd_codec, nvt_tve100
+1.00.08, nvt_hdmi20 1.1.14, flcd300-common 1.1.17, flcd300-pip 2.1.19
+(same command numbers as 2.1.24, checked), flcd200-common 1.0.12,
+flcd200-pip 2.0.31, nvt_audio 1.00.09, kflow_audio 1.00.04. The open
+modules follow the newer builds; for AHB88N04R-LM they have run only in
+QEMU, with its vg_boot.sh parameters on the AHB80N04R-MH tree (its own
+tree could not be read from the dump).
