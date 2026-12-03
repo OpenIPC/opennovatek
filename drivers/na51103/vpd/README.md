@@ -227,10 +227,13 @@ frame request upstream).
   jobs. open_vpd accepts the requests (logged once), keeps the lines for
   `VPD_GET_DRAW_LINE` and reports the clear window state as ready.
 - Time alignment of datain timestamps to the frame rate.
-- `VPD_ENV_UPDATE` rebuilding the platform info: the vendor reads the
-  capture, audio and display drivers' `/proc/.../vg_info` text files
-  (`vcap316`, `kflow_audioio`, `flcd300_cmn`, `flcd200_cmn`, `vpe308`); the
-  stored info (what user space last wrote) stays.
+- `VPD_ENV_UPDATE` rebuilds only part of the platform info: the chip
+  part (one chip, the byte at 0x2066 libhdal's videoproc needs, chip 0's
+  DDR ids from nvtmem) and the displays' `lcd_info[]` from
+  `/proc/flcd300_cmn/vg_info` and `/proc/flcd200_cmn/vg_info`, as the
+  vendor; its capture and audio parts (`/proc/vcap316/vcap0/vg_info`,
+  `/proc/videograph/kflow_audioio/vg_info`, `vpe308`) stay as user space
+  last wrote them. Unused entries are -1, as the vendor's.
 - Entity features `VPD_FLAG_REFERENCE_CLOCK` and `VPD_FLAG_SYNC_TUNING`
   (they need that platform info).
 - The user-trigger buffer checks (`ms_reserve_buffer` on the user's

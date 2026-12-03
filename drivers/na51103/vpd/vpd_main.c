@@ -25,6 +25,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
+#include <linux/soc/nvt/nvtmem.h>
 #include <linux/vmalloc.h>
 #include <comm/util/info.h>
 #include <kwrap/cpu.h>
@@ -128,6 +129,13 @@ static int open_count;
 #define SYS_INFO_AU_GRAB	0	/* in rest[]: 10 x 80 bytes, id in bits 9:0 */
 #define SYS_INFO_AU_RENDER	800	/* in rest[]: 10 x 76 bytes, id in bits 9:0 */
 
+static void lcd_set_unused(vpd_lcd_sys_info_t *l)
+{
+	/* lcdid (3:0) and type (23:16) */
+	l->word[0] = (l->word[0] & 0xff00fff0) | 0x00ff000f;
+	l->word[1] |= 0xf0;
+}
+
 static void sys_info_set_unused(vpd_sys_info_t *si)
 {
 	u16 *id;
@@ -137,17 +145,136 @@ static void sys_info_set_unused(vpd_sys_info_t *si)
 		si->cap_info[i].word[0] |= 0x1ff;	/* vcapch */
 		si->cap_info[i].word[1] |= 0x1ff;	/* ch */
 	}
-	for (i = 0; i < VPD_MAX_LCD_NUM; i++) {
-		/* lcdid (3:0) and chipid (23:16) */
-		si->lcd_info[i].word[0] = (si->lcd_info[i].word[0] & 0xff00fff0) | 0x00ff000f;
-		si->lcd_info[i].word[1] |= 0xf0;
-	}
+	for (i = 0; i < VPD_MAX_LCD_NUM; i++)
+		lcd_set_unused(&si->lcd_info[i]);
 	for (i = 0; i < 10; i++) {
 		id = (u16 *)(si->rest + SYS_INFO_AU_GRAB + 80 * i);
 		*id |= 0x3ff;
 		id = (u16 *)(si->rest + SYS_INFO_AU_RENDER + 76 * i);
 		*id |= 0x3ff;
 	}
+}
+
+/*
+ * The displays' entries, as the vendor's slvsys_init(): from the lines of
+ * the LCD drivers' /proc/.../vg_info ("lcd summary information(new)",
+ * videoout/vg_lcdinfo.h), each into the first unused lcd_info[]. libhdal
+ * takes the desk and window sizes from there (clear window, syscaps).
+ */
+static const char *const lcd_vg_info[] = {
+	"/proc/flcd300_cmn/vg_info", "/proc/flcd200_cmn/vg_info",
+};
+
+/* the vendor's mapping of the LCD input format to vpd's format code */
+static unsigned int lcd_fmt_code(int infmt)
+{
+	switch (infmt) {
+	case 0:		return 0x20;	/* YUV422 */
+	case 3:		return 0x10;	/* YUV420 */
+	case 5:		return 0x11;	/* YUV420 SCE */
+	case 10:	return 0x33;	/* RGB565 */
+	case 12:	return 0x31;	/* ARGB1555 */
+	default:	return 0;
+	}
+}
+
+static void sys_info_lcd_line(vpd_sys_info_t *si, char *line)
+{
+	vpd_lcd_sys_info_t l;
+	int id, type, chip, fps, fmt, mppb, i;
+	char fb[24], *c;
+	unsigned long fb_addr;
+
+	memset(&l, 0, sizeof(l));
+	for (c = line; *c; c++)
+		if (*c == '{' || *c == '}')
+			*c = ' ';
+	if (sscanf(line, "%d %d %x %d %u %u %u %47s %u %u %u %47s %u %u %23s %d %d",
+		   &id, &type, &chip, &fps, &l.fb0_win.width, &l.fb0_win.height,
+		   &l.desk_res.id, l.desk_res.name, &l.desk_res.width, &l.desk_res.height,
+		   &l.output_type.id, l.output_type.name, &l.output_type.width,
+		   &l.output_type.height, fb, &fmt, &mppb) != 17)
+		return;
+	for (i = 0; i < VPD_MAX_LCD_NUM; i++)
+		if ((si->lcd_info[i].word[0] & 0xf) == 0xf)
+			break;
+	if (i == VPD_MAX_LCD_NUM) {
+		vpd_err("no free lcd_info for lcd %d type %#x\n", id, type);
+		return;
+	}
+	/* lcdid 3:0, chip 5:4, fps 15:7, type 23:16 */
+	l.word[0] = (id & 0xf) | (chip & 3) << 4 | (fps & 0x1ff) << 7 | (type & 0xff) << 16;
+	if (!kstrtoul(fb, 16, &fb_addr))
+		l.fb_vaddr = fb_addr;
+	l.active = 1;
+	l.lcd_fmt = lcd_fmt_code(fmt);
+	l.max_pixel_per_bits = mppb;
+	si->lcd_info[i] = l;
+}
+
+static void sys_info_read_lcds(vpd_sys_info_t *si, const char *path)
+{
+	struct file *f = filp_open(path, O_RDONLY, 0);
+	char *buf, *line, *next;
+	loff_t pos = 0;
+	ssize_t n;
+
+	if (IS_ERR(f))
+		return;		/* the driver is not loaded */
+	buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	n = buf ? kernel_read(f, buf, PAGE_SIZE - 1, &pos) : -ENOMEM;
+	filp_close(f, NULL);
+	if (n > 0) {
+		buf[n] = 0;
+		for (line = buf; line; line = next) {
+			next = strchr(line, '\n');
+			if (next)
+				*next++ = 0;
+			if (*line && *line != '#')
+				sys_info_lcd_line(si, line);
+		}
+	}
+	kfree(buf);
+}
+
+/*
+ * The chip part, as the vendor's slvsys_init(): one chip (libhdal's
+ * videoproc refuses every path while this count is 0: "get videoproc
+ * minor(-1) failed") and chip 0's DDR id range from nvtmem.
+ */
+#define SYS_INFO_CHIP_NUM	(0x2066 - 6652)	/* in rest[]: a byte */
+
+static void sys_info_set_chips(vpd_sys_info_t *si)
+{
+	nvtmem_ddrinfo_t info;
+	int i, lo = 10000, hi = -1;
+
+	si->rest[SYS_INFO_CHIP_NUM] = 1;
+	memset(&info, 0, sizeof(info));
+	nvtmem_get_ddrinfo(&info);
+	for (i = 0; i < info.nr_banks && i < MAX_DDR_NR; i++) {
+		if (info.bank[i].chip)
+			continue;
+		lo = min_t(int, lo, info.bank[i].ddrid);
+		hi = max_t(int, hi, info.bank[i].ddrid);
+	}
+	if (lo > 9999 || hi < 0)
+		return;
+	/* present (1:0), lowest (9:2) and highest (17:10) DDR id */
+	si->chip_info[0].word[0] = (si->chip_info[0].word[0] & ~0x3ffffu) | 1 |
+				   (lo & 0xff) << 2 | (hi & 0xff) << 10;
+}
+
+static void sys_info_update_lcds(vpd_sys_info_t *si)
+{
+	int i;
+
+	for (i = 0; i < VPD_MAX_LCD_NUM; i++) {
+		memset(&si->lcd_info[i], 0, sizeof(si->lcd_info[i]));
+		lcd_set_unused(&si->lcd_info[i]);
+	}
+	for (i = 0; i < ARRAY_SIZE(lcd_vg_info); i++)
+		sys_info_read_lcds(si, lcd_vg_info[i]);
 }
 
 static const vpd_enc_qp_ratio_t default_h26x_qp_ratio[QP_RATIO_TABLE_NU] = {
@@ -483,10 +610,15 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 		return copy_from_user(sys_info, arg, sizeof(*sys_info)) ? -1 : 0;
 	case VPD_ENV_UPDATE:
 		/*
-		 * The vendor rebuilds the capture/audio parts from the capture
-		 * and audio drivers' /proc vg_info files (keeping the display
-		 * part); not done here: the stored information stays.
+		 * The vendor rebuilds the platform info from nvtmem and the
+		 * drivers' /proc vg_info files; the chips' and the displays'
+		 * parts are done here, the capture and audio parts stay as
+		 * stored.
 		 */
+		mutex_lock(&vpd_lock);
+		sys_info_set_chips(sys_info);
+		sys_info_update_lcds(sys_info);
+		mutex_unlock(&vpd_lock);
 		return 0;
 	case VPD_GET_PLATFORM_VERSION:
 		return copy_to_user(arg, &version, sizeof(version)) ? -1 : 0;
@@ -760,6 +892,8 @@ static int __init vpd_init(void)
 		goto fail_mem;
 	}
 	sys_info_set_unused(sys_info);
+	sys_info_set_chips(sys_info);
+	sys_info_update_lcds(sys_info);
 	ret = vpd_graph_init();
 	if (ret)
 		goto fail_mem;
