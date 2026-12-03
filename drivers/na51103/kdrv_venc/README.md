@@ -92,14 +92,18 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   the vendor's per-chip reference pool, which libhdal's
   `hd_common_mem_init()` fills through `/dev/videoenc` before any channel
   exists, one buffer per channel the App will open, sized for it.
-  Recorded by `chip_id` (up to 4) and `buf_id` (up to 64). As the vendor's
+  Recorded by `chip_id` (up to 4) and `buf_id` (0..255, as the vendor's
+  `h26xenc_insert_buffer_to_mem_pool`; the AHB80N16T-LM-V2's libhdal of
+  Nov 2021 numbers its 16th buffer 64). As the vendor's
   channels take their frame buffers from this pool
   (`allocate_buffer_from_mem_pool`), a channel's SET_INIT without its own
   `buf_addr` takes the smallest free buffer of chip 0 that holds its whole
   working memory and gives it back at close; only when none is large
   enough does it allocate (coherent DMA memory, which the NVR's kernels
   have little of: without the pool, half of an 8-stream App's channels
-  failed with "out of DMA memory"). `info` lists the buffers and which
+  failed with "out of DMA memory"). A channel's TMNR buffer comes from
+  the pool the same way (cleared through a mapping), its own DMA memory
+  only when no free buffer fits. `info` lists the buffers and which
   are in use. A buffer in use stays as it is until its channel closes:
   releasing or replacing it is refused (-1, so EIO), and the release of
   the whole pool keeps such buffers (and fails), so no second channel

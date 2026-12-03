@@ -553,12 +553,19 @@ INT32 kdrv_videoenc_open(UINT32 chip, UINT32 engine)
 }
 EXPORT_SYMBOL(kdrv_videoenc_open);
 
+static int ref_pool_grab(struct venc_chn *ch, u32 need, u8 *id, u32 *pa, u32 *size);
+static void ref_pool_drop(struct venc_chn *ch, u8 id);
+
 static void tmnr_free(struct venc_chn *ch)
 {
-	if (ch->tmnr_va)
+	if (ch->pool_tmnr)
+		ref_pool_drop(ch, ch->tmnr_id);
+	else if (ch->tmnr_va)
 		dma_free_coherent(venc_eng->dev, ch->tmnr_size, ch->tmnr_va,
 				  ch->tmnr_pa);
+	ch->pool_tmnr = false;
 	ch->tmnr_va = NULL;
+	ch->tmnr_pa = 0;
 	ch->tmnr_size = 0;
 	ch->tmnr.mot = ch->tmnr.y = ch->tmnr.c = 0;
 }
@@ -578,12 +585,34 @@ static int tmnr_buffer(struct venc_chn *ch)
 		return 0;
 	}
 	need = venc_tmnr_size(c->codec, c->width, c->height, 0, c->gray);
-	if (ch->tmnr_va && ch->tmnr_size != need)
+	if (ch->tmnr_pa && ch->tmnr_size != need)
 		tmnr_free(ch);
-	if (!ch->tmnr_va) {
+	if (!ch->tmnr_pa) {
+		u32 pa, size;
+
+		/*
+		 * As the vendor's (allocate_buffer_from_mem_pool for TMNR):
+		 * from libhdal's reference pool first, HDAL memory outside
+		 * Linux, cleared through a mapping; 36 channels' TMNR buffers
+		 * do not fit the NVRs' coherent DMA memory.
+		 */
+		if (!ref_pool_grab(ch, need, &ch->tmnr_id, &pa, &size)) {
+			void *va = memremap(pa, need, MEMREMAP_WC);
+
+			if (va) {
+				memset(va, 0, need);
+				memunmap(va);
+			}
+			ch->pool_tmnr = true;
+			ch->tmnr_pa = pa;
+			ch->tmnr_size = need;
+		}
+	}
+	if (!ch->tmnr_pa) {
 		ch->tmnr_va = dma_alloc_coherent(venc_eng->dev, need, &ch->tmnr_pa,
-						 GFP_KERNEL);
+						 GFP_KERNEL | __GFP_NOWARN);
 		if (!ch->tmnr_va) {
+			ch->tmnr_pa = 0;
 			venc_err("channel %u: no memory for TMNR (%zu bytes), TMNR off\n",
 				 ch->id, need);
 			ch->tmnr.enable = 0;
@@ -1282,7 +1311,13 @@ KDRV_VDOENC_INFO_BUF_INFO venc_info_buf;
  * channel), by buf_id; channels set up without their own buf_addr take
  * their working memory from it (ref_pool_take).
  */
-#define VENC_REF_BUF_MAX	64
+/*
+ * buf_id 0..255: h26xenc_insert_buffer_to_mem_pool() refuses only > 255
+ * (NA51068 h26xenc.ko, NA51103 kdrv_venc.ko). The AHB80N16T-LM-V2's
+ * libhdal (Nov 2021) numbers its 16th buffer 64; with a 64-entry pool
+ * hd_common_mem_init() failed there and the HDAL never came up.
+ */
+#define VENC_REF_BUF_MAX	256
 #define VENC_REF_CHIPS		4	/* per chip_id; h26x_enc_max_chip is 1 on these boards */
 static KDRV_VDOENC_REF_BUF_INFO venc_ref_buf[VENC_REF_CHIPS][VENC_REF_BUF_MAX];
 /* the channel using a buffer as its working memory (ref_pool_take), id + 1 */
@@ -1346,7 +1381,7 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 		return -1;
 	}
 	if (pid == VDOENC_SET_REF_BUF)
-		venc_dbg("chip %u reference buffer %u: 0x%x+%u (kept; channels use their own memory)\n",
+		venc_dbg("chip %u reference buffer %u: 0x%x+%u\n",
 			 b->chip_id, b->buf_id, b->addr_pa, b->size);
 	return 0;
 }
@@ -1357,12 +1392,12 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
  * sizes the pool for the channels the App will open, one buffer each. A
  * channel here takes the smallest free buffer that holds its whole working
  * memory (so a sub stream does not take a main stream's), else allocates
- * its own.
+ * its own. Its TMNR buffer the same way (tmnr_buffer).
  */
-static int ref_pool_take(struct venc_chn *ch, u32 need)
+static int ref_pool_grab(struct venc_chn *ch, u32 need, u8 *id, u32 *pa, u32 *size)
 {
 	unsigned long flags;
-	int i, best = -1, ret = -1;
+	int i, best = -1;
 
 	spin_lock_irqsave(&venc_ref_lock, flags);
 	for (i = 0; i < VENC_REF_BUF_MAX; i++) {
@@ -1373,23 +1408,42 @@ static int ref_pool_take(struct venc_chn *ch, u32 need)
 			best = i;
 	}
 	if (best >= 0) {
-		i = best;
-		venc_ref_owner[0][i] = ch->id + 1;
-		ch->pool_work = true;
-		ch->pool_chip = 0;
-		ch->pool_id = i;
-		ch->work_pa = venc_ref_buf[0][i].addr_pa;
-		ch->work_size = venc_ref_buf[0][i].size;
-		ret = 0;
+		venc_ref_owner[0][best] = ch->id + 1;
+		*id = best;
+		*pa = venc_ref_buf[0][best].addr_pa;
+		*size = venc_ref_buf[0][best].size;
 	}
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
-	if (ret)
+	if (best < 0)
 		venc_dbg("channel %u: no free reference pool buffer of %u bytes, allocating\n",
 			 ch->id, need);
 	else
 		venc_dbg("channel %u: reference pool buffer %d (0x%x+%u) for %u bytes\n",
-			 ch->id, i, ch->work_pa, ch->work_size, need);
-	return ret;
+			 ch->id, best, *pa, *size, need);
+	return best < 0 ? -1 : 0;
+}
+
+static void ref_pool_drop(struct venc_chn *ch, u8 id)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&venc_ref_lock, flags);
+	if (venc_ref_owner[0][id] == ch->id + 1)
+		venc_ref_owner[0][id] = 0;
+	spin_unlock_irqrestore(&venc_ref_lock, flags);
+}
+
+static int ref_pool_take(struct venc_chn *ch, u32 need)
+{
+	u32 pa, size;
+
+	if (ref_pool_grab(ch, need, &ch->pool_id, &pa, &size))
+		return -1;
+	ch->pool_work = true;
+	ch->pool_chip = 0;
+	ch->work_pa = pa;
+	ch->work_size = size;
+	return 0;
 }
 
 void venc_ref_pool_show(struct seq_file *m)
@@ -1408,14 +1462,9 @@ void venc_ref_pool_show(struct seq_file *m)
 
 static void ref_pool_put(struct venc_chn *ch)
 {
-	unsigned long flags;
-
 	if (!ch->pool_work)
 		return;
-	spin_lock_irqsave(&venc_ref_lock, flags);
-	if (venc_ref_owner[ch->pool_chip][ch->pool_id] == ch->id + 1)
-		venc_ref_owner[ch->pool_chip][ch->pool_id] = 0;
-	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	ref_pool_drop(ch, ch->pool_id);
 	ch->pool_work = false;
 }
 

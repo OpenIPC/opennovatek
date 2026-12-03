@@ -63,6 +63,25 @@ static long fd_open_close(void __user *arg, int open)
 	return r < 0 ? -EIO : 0;
 }
 
+#ifdef CHIP_NA51068
+/*
+ * NA51068's (kflow_videoenc.ko of the AHB80N16T-LM-V2's
+ * firmware, 0xcc bytes, the SDK's KFLOW_VIDEOENC_HW_SPEC_INFO): H.264 and
+ * H.265 320x240..4096x4096, 16x8 aligned (32x8 compressed); H.26x input
+ * types 16 and 17, buffers 4 / bitstreams 8 aligned, QP map unit 16, 10
+ * ROI and 8 OSG windows, 8 palettes, 3 motion buffers; JPEG input type 18,
+ * 64x64..4096x4096, 16x16 aligned. libhdal checks a path's size against
+ * these: with NA51103's a 960x1080 (1080N) channel was refused.
+ */
+static const u32 venc_hw_spec[0xcc / 4] = {
+	[0] = 320, 240, 4096, 4096, 16, 8, 32, 8,
+	[8] = 320, 240, 4096, 4096, 16, 8, 32, 8,
+	[16] = 0x30000,
+	[21] = 4, 8, 16, 10, 8, 8, 3,
+	[28] = 0x40000,
+	[33] = 64, 64, 4096, 4096, 16, 16,
+};
+#else
 /*
  * The vendor's KFLOW_VIDEOENC_IOC_GET_HW_SPEC_INFO answer, word for word
  * (0x104 bytes, kflow_videoenc.ko of the AHB80N04R-MH-V3 firmware): H.264
@@ -84,6 +103,7 @@ static const u32 venc_hw_spec[0x104 / 4] = {
 	[39] = 16, 16, 0xfff0, 0xfff0, 16, 8,
 	[49] = 2, 2, 2, 2, 4,
 };
+#endif
 
 static long get_hw_spec(void __user *arg, unsigned int size)
 {

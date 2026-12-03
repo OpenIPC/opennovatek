@@ -321,14 +321,40 @@ static void sys_info_cap_line(vpd_sys_info_t *si, const char *line)
 	c->engine_minor = fd;
 }
 
+/*
+ * The scaler limits, as the vendor's slvsys_parsing_cap_ability(): the
+ * Scaler_* lines of /proc/vcap316/vcap0/ability into every entry's
+ * ability words (H / V down-scale ratio and quantity 4:0 each, the
+ * horizontal size limit).
+ */
+static int cap_ability_value(const char *buf, const char *key)
+{
+	const char *p = buf ? strstr(buf, key) : NULL;
+	int v = 0;
+
+	if (p && (p = strchr(p, ':')) && sscanf(p + 1, "%d", &v) != 1)
+		v = 0;
+	return v;
+}
+
 static void sys_info_update_caps(vpd_sys_info_t *si)
 {
 	char *buf = read_proc_text("/proc/vcap316/vcap0/vg_info"), *line, *next;
+	char *ab = read_proc_text("/proc/vcap316/vcap0/ability");
+	unsigned int ability0, ability1;
 	int i;
 
+	ability0 = (cap_ability_value(ab, "Scaler_H_SD_Ratio_Max") & 0x1f) |
+		   (cap_ability_value(ab, "Scaler_V_SD_Ratio_Max") & 0x1f) << 5 |
+		   (cap_ability_value(ab, "Scaler_H_SD_Ratio_QTY_Max") & 0x1f) << 10 |
+		   (cap_ability_value(ab, "Scaler_V_SD_Ratio_QTY_Max") & 0x1f) << 15;
+	ability1 = cap_ability_value(ab, "Scaler_H_Size_Max") & 0xffff;
+	kfree(ab);
 	for (i = 0; i < VPD_MAX_CAPTURE_CHANNEL_NUM; i++) {
 		si->cap_info[i].word[0] |= 0x1ff;	/* vcapch */
 		si->cap_info[i].word[1] |= 0x1ff;	/* ch */
+		si->cap_info[i].ability[0] = ability0;
+		si->cap_info[i].ability[1] = ability1;
 	}
 	for (line = buf; line; line = next) {
 		next = strchr(line, '\n');

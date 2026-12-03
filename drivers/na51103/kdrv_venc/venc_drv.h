@@ -34,6 +34,8 @@ struct venc_chn {
 	bool used, inited, closing;
 	bool pool_work;			/* work memory is a reference pool buffer */
 	u8 pool_chip, pool_id;
+	bool pool_tmnr;			/* the TMNR buffer is one, chip 0's tmnr_id */
+	u8 tmnr_id;
 	struct mutex lock;		/* set/get/init against the worker */
 	KDRV_VDOENC_CALLBACK_FUNC cb;
 	KDRV_VDOENC_INIT init;
