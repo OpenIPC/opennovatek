@@ -349,6 +349,9 @@ static int pip_apply(void)
 	if (pip.iq_set)
 		lcd200_hw_set_iq(&pip.iq);
 	pip.running = true;
+#ifdef LCD200_CVBS_DAC_AT_INIT
+	lcd200_hw_cvbs_dac(1);		/* NA51068's pip_post_init() */
+#endif
 
 	/* the encoder behind it */
 	codec = lcd200_otype_codec(pip.otype);
@@ -384,6 +387,10 @@ static void pip_shutdown(void)
 		codec_pip_remove_device(0, &pip.codec, LCDC_210);
 	pip.codec_on = false;
 	lcd200_hw_enable(0);
+#ifdef LCD200_CVBS_DAC_AT_INIT
+	if (pip.running)
+		lcd200_hw_cvbs_dac(0);	/* NA51068's pip_post_cleanup() */
+#endif
 	pip.running = false;
 }
 
@@ -862,6 +869,7 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 
 		COPY_IN(on);
 		lcd200_hw_enable(on && pip.running);
+		lcd200_hw_cvbs_dac(on == 1);	/* the vendor's clock gate */
 		return 0;
 	}
 	case LCD200_IOC_GET_IQ:

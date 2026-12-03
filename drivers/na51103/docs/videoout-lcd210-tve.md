@@ -125,10 +125,17 @@ U-Boot, kernel, `flcd200-pip.ko`, `nvt_tve100.ko` and Sofia) with
   Sofia.
 - After a sub picture window change `pip_set_window()` writes 0x308 again:
   with bit 27 set, through a masked write that drops it -- the same value.
-- Both chips' `flcd200-common.ko` power the CVBS DAC (0x44 [1:0]) in
-  `dev_set_par()` through `platform_pmu_clock_gate()`: on for a TV
-  output, off for any other and on its error path. open_flcd200-drv does
-  this in `lcd200_hw_set_mode()`, and powers it off when it unloads.
+- `flcd200-common.ko`'s `platform_pmu_clock_gate()` (platform200_cb +
+  48) switches the CVBS DAC (0x44 [1:0]; on only for 1). `flcd200-pip`
+  calls it on `LCD200_IOC_SET_CHIPSTATE` (both chips), on NA51068 also
+  in `pip_post_init()` (on) and `pip_post_cleanup()` (off); NA51103's
+  `pip_post_init()` only on its error path (off). `dev_set_par()` calls
+  +44, `platform_pmu_calculate_clk()` (pixel clock; VGA DACs), not this.
+  Ours: `lcd200_hw_cvbs_dac()` at the same places (NA51068's build
+  defines `LCD200_CVBS_DAC_AT_INIT`).
+- Colour management after each mode (`dev_reset()`): 0x2000 (0x208d for
+  PAL), 0x2000, 0x422008, 0x40000, masks 0x3fff, 0x7fff, 0xffffff,
+  0x1f1fff.
 - NA51068's `nvt_tve100.ko` also powers the CVBS DAC in its TV setting
   when LCD210 is the source (`vdac_setting()`); NA51103's only with plug
   detection. open_nvt_tve100 does the same per chip

@@ -84,15 +84,17 @@ static void pp_update(void)
 }
 
 /*
- * The CVBS DAC follows the output, as the vendor's flcd200-common
- * (platform_pmu_clock_gate(), called from dev_set_par() on both chips):
- * powered for the TV encoder, down otherwise and when the driver goes.
+ * The CVBS DAC on or off: the vendor's flcd200-common
+ * platform_pmu_clock_gate() (platform200_cb + 48), which flcd200-pip
+ * calls on LCD200_IOC_SET_CHIPSTATE (both chips) and, on NA51068, in
+ * pip_post_init() (on) and pip_post_cleanup() (off).
  */
-static void cvbs_dac_power(int on)
+void lcd200_hw_cvbs_dac(int on)
 {
 	platform_video_dac_config(TVE_DAC_CVBS_PDA, !on);
 	platform_video_dac_config(TVE_DAC_CVBS_PDD, !on);
 }
+EXPORT_SYMBOL(lcd200_hw_cvbs_dac);
 
 int lcd200_hw_present(void)
 {
@@ -141,7 +143,6 @@ int lcd200_hw_set_mode(int otype)
 	if (lcd->clk && clk_set_rate(lcd->clk, t->pixclk_khz * 1000UL))
 		dev_warn(lcd->dev, "pixel clock %u kHz not set\n", t->pixclk_khz);
 
-	cvbs_dac_power(t->tv);
 	spin_lock_irqsave(&lcd->lock, flags);
 	wr(LCD200_FEATURE, rd(LCD200_FEATURE) & ~(LCD200_FEAT_EN | LCD200_FEAT_SCALER));
 	if (t->tv) {
@@ -502,7 +503,6 @@ static int lcd200_remove(struct platform_device *pdev)
 
 	del_timer_sync(&l->tick);
 	wr(LCD200_INT_MASK, 0);
-	cvbs_dac_power(0);
 	if (l->irq > 0)
 		devm_free_irq(&pdev->dev, l->irq, l);
 	lcd = NULL;
