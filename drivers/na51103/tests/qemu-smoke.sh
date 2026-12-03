@@ -46,6 +46,34 @@ if [ -f h26xdec_selftest.ko ]; then
 	x insmod h26xdec_selftest.ko; dmesg | grep "h26xdec_selftest:"
 	dmesg | grep -q "h26xdec_selftest: PASS" || { echo "h26xdec_selftest failed"; fails=$((fails + 1)); }
 fi
+# video process, OSG and 2D engines, in Load_NT98331's order
+x insmod open_kdrv_vpe.ko
+x insmod open_kflow_vpe.ko mod_init=1 max_chip_num=1 max_eng_num=1 max_minor_num=255 max_total_cam_ch=18 sw_bal_mode=1
+# kdrv_dei/kflow_dei: DVR (AHB) board only
+if [ -d /sys/bus/platform/devices/f0610000.dei ]; then
+x insmod open_kdrv_dei.ko sw_bal_mode=1
+x insmod open_kflow_dei.ko max_chip_num=1 max_eng_num=1 max_minor_num=255 max_total_cam_ch=2
+fi
+x insmod open_kdrv_osg.ko
+x insmod open_kflow_osg.ko max_pattern_width=1280 max_pattern_width=48 max_win=4
+x insmod open_kdrv_ssca.ko
+x insmod open_kdrv_age.ko
+x insmod open_kflow_gfx.ko
+x cat /proc/kdrv_osg/info
+x cat /proc/videograph/kflow_osg/dump_info
+x cat /proc/videograph/kflow_gfx/ver
+x bin/vpe_ioctl
+x bin/osg_test
+x bin/gfx_test all
+x bin/gfx_test pixels
+[ -d /sys/bus/platform/devices/f0610000.dei ] && x bin/dei_ioctl
+for s in vpe osg dei; do
+	[ -f ${s}_selftest.ko ] || continue
+	[ $s = dei ] && [ ! -d /sys/bus/platform/devices/f0610000.dei ] && continue
+	a=; [ $s = vpe ] && a=model_columns=1	# qemu-bench's column model checks a 2-column scale
+	x insmod ${s}_selftest.ko $a && dmesg | grep "${s}_selftest:"
+	x rmmod ${s}_selftest
+done
 x insmod open_ddr_arb.ko
 w "w dy_pri 5 1 0" /proc/nvt_drv_sys/dram_info
 x cat /proc/nvt_drv_sys/dram_info
@@ -57,7 +85,7 @@ x insmod open_XmLT8612C.ko
 x insmod open_mtprealloc.ko
 x insmod open_XmDs18b20.ko
 cat /proc/modules
-ls -l /dev | grep -E "nvt_vos|log_vg|dma_util|usr_proc| em$| ms$|xm_|at24|XmDs|pse|lt86"
+ls -l /dev | grep -E "kdrv_|kflow_|nvt_vos|log_vg|dma_util|usr_proc| em$| ms$|xm_|at24|XmDs|pse|lt86"
 ls /proc/videograph /proc/hdal /proc/nvt_vos /proc/kdrv_hwcopy 2>&1
 x cat /proc/hdal/version
 x cat /proc/videograph/em/entity
@@ -146,6 +174,8 @@ x cat /proc/videograph/kflow_videoenc/h26x_job
 for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
 [ -f h26xdec_selftest.ko ] && x rmmod h26xdec_selftest
 for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
+grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
+for m in kflow_gfx kdrv_age kdrv_ssca kflow_osg kdrv_osg kflow_vpe kdrv_vpe; do x rmmod open_$m; done
 for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do x rmmod open_$m; done
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)

@@ -1,0 +1,533 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * osg_selftest.ko: on-target test of open_kdrv_osg and open_kflow_osg in
+ * qemu-bench's nt98331, whose nvt-osg engine runs every job of a list (or
+ * a single fire), draws masks on raster targets and raises the done
+ * interrupt. Load after open_kdrv_osg, open_kflow_osg, open_em and
+ * open_usr_proc. Checks:
+ *
+ *  - kdrv_osg_get(HW_INFO): one chip, one engine;
+ *  - osg_drv_ctl_put_job(): a mask, a mosaic and a graphic job on one
+ *    head complete with their status DONE, through the interrupt; the
+ *    engine's registers then hold the last job's values and the mask is
+ *    in the picture; a rotated graphic; masks drawn as programmed (solid,
+ *    half transparent, hollow; pixels of a 4:2:0 picture); a job the
+ *    engine cannot take fails alone; bad heads are refused without a
+ *    callback;
+ *  - the kdrv_osg_* handle interface: nodes, trigger, done callback;
+ *  - kflow_osg through em: windows set with osg_module_set(), jobs from
+ *    usr_trigger_osg() (synchronous and with a callback) draw them; a
+ *    channel without windows finishes at once; a too small picture fails.
+ *
+ * With single=1 (load open_kdrv_osg with fire_mode=0 first) it runs only
+ * the mask pixel checks, by single fire.
+ *
+ * Uses the HDAL test memory from 0x09600000 (physical, not kernel RAM):
+ * targets and graphic addresses; the mask checks read the pictures back.
+ * insmod fails (-EINVAL) if a check does not hold.
+ */
+#include <linux/completion.h>
+#include <linux/io.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <kdrv_videoosg/osg_drv_ctl.h>
+#include <kflow_videoosg/osg_ioctl.h>
+#include <kflow_common/em.h>
+#include <kflow_common/usr.h>
+
+#define OSG_REGS	0xf0300000
+#define TGT_PA		0x09600000
+#define GRAPH_PA	0x09700000
+#define TGT_W		1920
+#define TGT_H		1080
+
+static int failures, checks;
+
+#define ST_CHECK(cond) do { \
+	checks++; \
+	if (!(cond)) { \
+		failures++; \
+		pr_err("osg_selftest: line %d: %s FAILED\n", __LINE__, #cond); \
+	} \
+} while (0)
+#define ST_EQ(a, b) do { \
+	long long _a = (long long)(a), _b = (long long)(b); \
+	checks++; \
+	if (_a != _b) { \
+		failures++; \
+		pr_err("osg_selftest: line %d: %s = %lld (%#llx), expected %lld (%#llx)\n", \
+		       __LINE__, #a, _a, _a, _b, _b); \
+	} \
+} while (0)
+
+static void __iomem *regs;
+static int single;
+module_param(single, int, 0444);
+MODULE_PARM_DESC(single, "1: open_kdrv_osg runs fire_mode=0");
+
+static u32 reg(u32 off)
+{
+	return readl(regs + off);
+}
+
+/* one byte of physical memory (the HDAL test area, not kernel RAM) */
+static int pix(phys_addr_t pa)
+{
+	void __iomem *m = ioremap(pa & PAGE_MASK, PAGE_SIZE);
+	int v;
+
+	if (!m)
+		return -1;
+	v = readb(m + (pa & ~PAGE_MASK));
+	iounmap(m);
+	return v;
+}
+
+/* ---- direct engine jobs ---- */
+
+struct st_head {
+	struct osg_drv_job_head head;
+	struct osg_drv_job_cfg cfg[4];
+	struct completion done;
+	int calls;
+};
+
+static void st_head_done(struct osg_drv_job_head *h)
+{
+	struct st_head *s = container_of(h, struct st_head, head);
+
+	s->calls++;
+	complete(&s->done);
+}
+
+static void st_target(struct osg_drv_job_cfg *c)
+{
+	c->dst_img.addr = TGT_PA;
+	c->dst_img.w = TGT_W;
+	c->dst_img.h = TGT_H;
+	c->dst_img.fmt = OSG_DST_YUV420_SEM_P;
+}
+
+static void st_head_init(struct st_head *s, int n)
+{
+	int i;
+
+	memset(s, 0, sizeof(*s));
+	init_completion(&s->done);
+	INIT_LIST_HEAD(&s->head.job_list_root);
+	for (i = 0; i < n; i++)
+		list_add_tail(&s->cfg[i].list, &s->head.job_list_root);
+	s->head.num = n;
+	s->head.id = 0x5100 + n;
+	s->head.callback = st_head_done;
+}
+
+static void test_put_job(void)
+{
+	struct osg_drv_hw_info hw = { 0 };
+	struct st_head *s = kzalloc(sizeof(*s), GFP_KERNEL);
+	struct osg_drv_job_cfg *c;
+	int i;
+
+	if (!s) {
+		ST_CHECK(0);
+		return;
+	}
+	ST_EQ(kdrv_osg_get(0, OSG_KDRV_PARAM_HW_INFO, &hw), 0);
+	ST_EQ(hw.chip_num, 1);
+	ST_EQ(hw.eng_num, 1);
+
+	st_head_init(s, 3);
+	c = &s->cfg[0];
+	st_target(c);
+	c->op = OSG_DRV_MASK;
+	c->mask.disp_x = 100;
+	c->mask.disp_y = 50;
+	c->mask.img_w = 200;
+	c->mask.img_h = 100;
+	c->mask.y0 = 0x10;
+	c->mask.y1 = 0x11;
+	c->mask.cb = 0x80;
+	c->mask.cr = 0x81;
+	c->mask.fg_alpha = 7;
+	c = &s->cfg[1];
+	st_target(c);
+	c->op = OSG_DRV_MOSAIC;
+	c->mosaic.disp_x = 300;
+	c->mosaic.disp_y = 200;
+	c->mosaic.img_w = 3 * 512;	/* one strip with 8x8 blocks */
+	c->mosaic.img_h = 64;
+	c->mosaic.fg_alpha = 7;
+	c = &s->cfg[2];
+	st_target(c);
+	c->op = OSG_DRV_GRAPH;
+	c->graph.img_addr = GRAPH_PA;
+	c->graph.img_w = 48;
+	c->graph.img_h = 32;
+	c->graph.disp_x = 1000;
+	c->graph.disp_y = 600;
+	c->graph.src_fmt = OSG_SRC_ARGB1555;
+	c->graph.fg_alpha = 7;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s->done, 3 * HZ));
+	ST_EQ(s->calls, 1);
+	for (i = 0; i < 3; i++)
+		ST_EQ(s->cfg[i].sts, OSG_DRV_STS_DONE);
+	/* the engine ran the whole list: its registers hold the last job (the graphic) */
+	ST_EQ(reg(0x000), 0x00050003u | (1u << 13));
+	ST_EQ(reg(0x010), TGT_PA);
+	ST_EQ(reg(0x00c), TGT_H);
+	ST_EQ(reg(0x014), TGT_W);
+	ST_EQ(reg(0x018), GRAPH_PA);
+	ST_EQ(reg(0x01c), 48 | (32u << 16));
+	ST_EQ(reg(0x020), 1000 | (600u << 16));
+	ST_EQ(reg(0x028), 0x11811080u);		/* the mask's colour, not rewritten */
+	ST_EQ(reg(0x024), 7u << 4);
+	/* the opaque mask is in the picture: Y0 on even columns, Y1 on odd ones */
+	ST_EQ(pix(TGT_PA + 50 * TGT_W + 100), 0x10);
+	ST_EQ(pix(TGT_PA + 50 * TGT_W + 101), 0x11);
+	ST_EQ(pix(TGT_PA + 149 * TGT_W + 299), 0x11);
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 25 * TGT_W + 100), 0x80);	/* Cb */
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 25 * TGT_W + 101), 0x81);	/* Cr */
+	ST_EQ(reg(0x030), 0);		/* fire bits cleared by the engine */
+	ST_EQ(reg(0x070), 0);		/* status written back */
+	pr_info("osg_selftest: put_job: 3 jobs done, engine registers as programmed\n");
+
+	/* a rotated graphic on a macroblock target: rotation buffer, two fires */
+	st_head_init(s, 1);
+	c = &s->cfg[0];
+	st_target(c);
+	c->dst_img.fmt = OSG_DST_YUV420_MB;
+	c->dst_img.h = 1088;
+	c->op = OSG_DRV_GRAPH;
+	c->graph.img_addr = GRAPH_PA;
+	c->graph.img_w = 48;
+	c->graph.img_h = 32;
+	c->graph.disp_x = 64;
+	c->graph.disp_y = 32;
+	c->graph.src_fmt = OSG_SRC_ARGB8888;
+	c->graph.rot_mode = OSG_DRV_ROT_90;
+	c->graph.rot_addr = GRAPH_PA + 0x100000;
+	c->graph.rot_size = osg_drv_uti_cal_rot_buf_size(OSG_SRC_ARGB8888, 48, 32);
+	c->graph.fg_alpha = 7;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s->done, 3 * HZ));
+	ST_EQ(s->cfg[0].sts, OSG_DRV_STS_DONE);
+	ST_EQ(reg(0x050), GRAPH_PA + 0x100000);
+	ST_EQ(reg(0x000) >> 14 & 3, 3);		/* MB, 90 degrees */
+	ST_EQ(reg(0x000) >> 26 & 7, OSG_SRC_ARGB8888);
+
+	/* one job outside the picture: it alone fails */
+	st_head_init(s, 2);
+	st_target(&s->cfg[0]);
+	s->cfg[0].op = OSG_DRV_MASK;
+	s->cfg[0].mask.disp_x = 1900;
+	s->cfg[0].mask.img_w = 40;
+	s->cfg[0].mask.img_h = 40;
+	st_target(&s->cfg[1]);
+	s->cfg[1].op = OSG_DRV_MASK;
+	s->cfg[1].mask.img_w = 40;
+	s->cfg[1].mask.img_h = 40;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s->done, 3 * HZ));
+	ST_EQ(s->cfg[0].sts, OSG_DRV_STS_ERROR);
+	ST_EQ(s->cfg[1].sts, OSG_DRV_STS_DONE);
+	ST_EQ(s->calls, 1);
+
+	/* every job bad: the head still completes, no engine run */
+	st_head_init(s, 1);
+	st_target(&s->cfg[0]);
+	s->cfg[0].op = 7;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s->done, 3 * HZ));
+	ST_EQ(s->cfg[0].sts, OSG_DRV_STS_ERROR);
+
+	/* refused heads: no callback */
+	ST_EQ(osg_drv_ctl_put_job(NULL), OSG_DRV_STS_ERROR);
+	st_head_init(s, 2);
+	s->head.num = 3;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_ERROR);
+	s->head.num = 2;
+	s->head.eng = 1;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_ERROR);
+	s->head.eng = 0;
+	s->head.callback = NULL;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_ERROR);
+	ST_EQ(s->calls, 0);
+
+	ST_EQ(osg_drv_uti_cal_rot_buf_size(OSG_SRC_ARGB8888, 32, 32), 4 * 1024);
+	kfree(s);
+}
+
+/* ---- handle interface ---- */
+
+static DECLARE_COMPLETION(st_trig_done);
+static u32 st_trig_id, st_trig_p0;
+
+static void st_trig_cb(UINT32 id, UINT32 p0, UINT32 p1)
+{
+	st_trig_id = id;
+	st_trig_p0 = p0;
+	complete(&st_trig_done);
+}
+
+static void test_handles(void)
+{
+	struct osg_drv_dst_img dst = { TGT_PA, 0, TGT_W, TGT_H, OSG_DST_YUV420_SEM_P };
+	struct osg_drv_mask_cfg m = { 0 };
+	struct osg_drv_trig_sts ts;
+	INT32 h, id;
+
+	ST_EQ(kdrv_osg_open(0, 1), -1);
+	h = kdrv_osg_open(0, 0);
+	ST_EQ(h, 0);
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_GEN_NODE, NULL), -1);	/* no cfg yet */
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_DST_IMG, &dst), 0);
+	m.disp_x = 8;
+	m.disp_y = 8;
+	m.img_w = 64;
+	m.img_h = 32;
+	m.fg_alpha = 4;
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_MASK_CFG, &m), 0);
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_GEN_NODE, NULL), 0);
+	m.disp_x = 200;
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_MASK_CFG, &m), 0);
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_GEN_NODE, NULL), 0);
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_DONE_CB, (void *)st_trig_cb), 0);
+	id = kdrv_osg_trigger(h, NULL);
+	ST_CHECK(id > 0);
+	ST_CHECK(wait_for_completion_timeout(&st_trig_done, 3 * HZ));
+	ST_EQ(st_trig_id, id);
+	ST_EQ(st_trig_p0, 0);
+	ST_EQ(kdrv_osg_get(h, OSG_KDRV_PARAM_TRIG_STS, &ts), 0);
+	ST_EQ(ts.ser_num, id);
+	ST_EQ(ts.sts, 0);
+	ST_EQ(kdrv_osg_trigger(h, NULL), -1);	/* nothing collected */
+	ST_EQ(kdrv_osg_close(h), 0);
+	ST_EQ(kdrv_osg_set(h, OSG_KDRV_PARAM_DST_IMG, &dst), -1);	/* closed */
+}
+
+/* ---- kflow_osg through em ---- */
+
+static DECLARE_COMPLETION(st_usr_done);
+static int st_usr_status = -100;
+
+static int st_usr_cb(void *cb_info, void *user_data)
+{
+	usr_osg_cb_info *ci = cb_info;
+
+	st_usr_status = ci->status;
+	complete(&st_usr_done);
+	return 0;
+}
+
+static void test_flow(void)
+{
+	struct osg_mask_mosaic_win_t mw[2];
+	struct osg_window_info_t gw[1];
+	struct multi_osg_mask_mosaic_win_info_t mi;
+	struct multi_osg_window_info_t gi;
+	struct osg_mask_palette_table_t *mp = kzalloc(sizeof(*mp), GFP_KERNEL);
+	usr_buffer_info_t buf = { .ddr_id = 0, .addr_pa = TGT_PA, .size = TGT_W * TGT_H * 3 / 2 };
+	usr_video_frame_info_t info = { 0 };
+	usr_osg_param_t prm = { 0 };
+	usr_callback_func_t cb = { .callback = st_usr_cb };
+	unsigned int fd, fd2;
+
+	if (!mp) {
+		ST_CHECK(0);
+		return;
+	}
+	fd = usr_alloc_fd(USR_ENTITY_TYPE_OSG, 0, 0, 1);
+	fd2 = usr_alloc_fd(USR_ENTITY_TYPE_OSG, 0, 0, 2);
+	ST_EQ(fd, EM_FD(TYPE_OSG, 0, 0, 1));
+	ST_EQ(fd2, EM_FD(TYPE_OSG, 0, 0, 2));
+
+	mp->tbl[2] = (osg_color_ycbcr_t){ 0x20, 0x21, 0x90, 0x91 };
+	ST_EQ(osg_module_set(IOCTL_OSG_SET_MASK_PALETTE_TABLE, (unsigned long)mp), 0);
+	memset(mw, 0, sizeof(mw));
+	mw[0].enable = 1;
+	mw[0].mask_idx = 1;
+	mw[0].st_pos[0] = (struct osg_mask_mosaic_win_pos_t){ 64, 32 };
+	mw[0].st_pos[2] = (struct osg_mask_mosaic_win_pos_t){ 128, 64 };
+	mw[0].align_type = OSG_ALIGN_BOTTOM_RIGHT;
+	mw[0].alpha = 255;
+	mw[0].pal_sel = 2;
+	mw[1] = mw[0];
+	mw[1].mask_idx = 3;
+	mw[1].mosaic_en = 1;
+	mw[1].mosaic_blk_sz = (struct osg_mosaic_blk_size_t){ 16, 16 };
+	mi = (struct multi_osg_mask_mosaic_win_info_t){ fd, 2, mw };
+	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_MASK, (unsigned long)&mi), 0);
+	memset(gw, 0, sizeof(gw));
+	gw[0].enable = 1;
+	gw[0].osg_idx = 0;
+	gw[0].st_grap.type = OSG_SRC_ARGB1555;
+	gw[0].st_grap.width = 48;
+	gw[0].st_grap.height = 32;
+	gw[0].st_grap.pa_addr = GRAPH_PA;
+	gw[0].st_disp.pos_x = 32;
+	gw[0].st_disp.pos_y = 16;
+	gw[0].st_disp.fg_alpha = 7;
+	gi = (struct multi_osg_window_info_t){ fd, 1, gw };
+	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), 0);
+	gw[0].osg_idx = 9999;		/* refused whole */
+	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), -1);
+	gw[0].osg_idx = 0;
+	memset(gw, 0, sizeof(gw));
+	ST_EQ(osg_module_get(IOCTL_OSG_GET_MULTI_WINDOW, (unsigned long)&gi), 0);
+	ST_EQ(gw[0].st_grap.pa_addr, GRAPH_PA);	/* the stored set, not the refused one */
+
+	info.type = VPD_BUFTYPE_YUV420_SP;
+	info.dim.w = TGT_W;
+	info.dim.h = TGT_H;
+	ST_EQ(usr_trigger_osg(fd, &buf, &info, &prm, NULL, NULL), 0);
+	/* last engine job: the graphic (masks and mosaics go first) */
+	ST_EQ(reg(0x020), 32 | (16u << 16));
+	ST_EQ(reg(0x01c), 48 | (32u << 16));
+	ST_EQ(reg(0x018), GRAPH_PA);
+	ST_EQ(reg(0x000) >> 7 & 3, OSG_DRV_GRAPH);
+	ST_EQ(reg(0x028), 0x21912090u);	/* the mask's cb y0 cr y1 */
+	/* the mask, bottom-right aligned, from mask palette entry 2 */
+	ST_EQ(pix(TGT_PA + (TGT_H - 64) * TGT_W + TGT_W - 128), 0x20);
+	ST_EQ(pix(TGT_PA + (TGT_H - 33) * TGT_W + TGT_W - 65), 0x21);
+
+	/* nothing set on fd2: done at once */
+	ST_EQ(usr_trigger_osg(fd2, &buf, &info, &prm, NULL, NULL), 0);
+	/* a picture larger than its buffer */
+	buf.size = 1000;
+	ST_EQ(usr_trigger_osg(fd, &buf, &info, &prm, NULL, NULL), -2);
+	buf.size = TGT_W * TGT_H * 3 / 2;
+	/* with a callback */
+	ST_EQ(usr_trigger_osg(fd, &buf, &info, &prm, &cb, NULL), 0);
+	ST_CHECK(wait_for_completion_timeout(&st_usr_done, 3 * HZ));
+	ST_EQ(st_usr_status, JOB_STATUS_FINISH);
+
+	usr_free_fd(fd);
+	usr_free_fd(fd2);
+	kfree(mp);
+}
+
+/*
+ * Masks on a small 4:2:0 picture (64 x 32 at SM_PA, Y = 0x10, UV = 0x80):
+ * opaque, half transparent and hollow (2-pixel border), in one list (or
+ * as three single fires).
+ */
+#define SM_PA	0x09a00000
+#define SM_W	64
+#define SM_H	32
+
+static int sm_y(u32 x, u32 y)
+{
+	return pix(SM_PA + y * SM_W + x);
+}
+
+static int sm_uv(u32 x, u32 y)
+{
+	return pix(SM_PA + SM_W * SM_H + (y / 2) * SM_W + x);
+}
+
+static void sm_mask(struct osg_drv_job_cfg *c, u32 x, u32 y, u32 w, u32 h, u32 alpha,
+		    u32 hollow)
+{
+	c->dst_img.addr = SM_PA;
+	c->dst_img.w = SM_W;
+	c->dst_img.h = SM_H;
+	c->dst_img.fmt = OSG_DST_YUV420_SEM_P;
+	c->op = OSG_DRV_MASK;
+	c->mask.disp_x = x;
+	c->mask.disp_y = y;
+	c->mask.img_w = w;
+	c->mask.img_h = h;
+	c->mask.y0 = 0xf0;
+	c->mask.y1 = 0xf0;
+	c->mask.cb = 0x20;
+	c->mask.cr = 0xe0;
+	c->mask.fg_alpha = alpha;
+	c->mask.hollow_en = hollow;
+	c->mask.hollow_bd_size = OSG_HOLLOW_BD_2PIX;
+}
+
+static void test_mask_pixels(void)
+{
+	struct st_head *s = kzalloc(sizeof(*s), GFP_KERNEL);
+	void __iomem *m = ioremap(SM_PA, PAGE_SIZE);
+	int i;
+
+	if (!s || !m) {
+		ST_CHECK(0);
+		goto out;
+	}
+	memset_io(m, 0x10, SM_W * SM_H);
+	memset_io(m + SM_W * SM_H, 0x80, SM_W * SM_H / 2);
+	st_head_init(s, 3);
+	sm_mask(&s->cfg[0], 8, 4, 16, 8, 7, 0);		/* opaque */
+	sm_mask(&s->cfg[1], 32, 4, 16, 8, 4, 0);	/* 4/8 */
+	sm_mask(&s->cfg[2], 8, 16, 24, 12, 7, 1);	/* hollow */
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s->done, 3 * HZ));
+	for (i = 0; i < 3; i++)
+		ST_EQ(s->cfg[i].sts, OSG_DRV_STS_DONE);
+	/* opaque */
+	ST_EQ(sm_y(8, 4), 0xf0);
+	ST_EQ(sm_y(23, 11), 0xf0);
+	ST_EQ(sm_y(7, 4), 0x10);
+	ST_EQ(sm_y(24, 4), 0x10);
+	ST_EQ(sm_y(8, 12), 0x10);
+	ST_EQ(sm_uv(8, 4), 0x20);
+	ST_EQ(sm_uv(9, 4), 0xe0);
+	ST_EQ(sm_uv(6, 4), 0x80);
+	/* half: (0xf0 + 0x10) / 2 */
+	ST_EQ(sm_y(32, 4), 0x80);
+	ST_EQ(sm_uv(32, 4), 0x50);
+	ST_EQ(sm_y(31, 4), 0x10);
+	/* hollow, 2-pixel border */
+	ST_EQ(sm_y(8, 16), 0xf0);
+	ST_EQ(sm_y(9, 22), 0xf0);
+	ST_EQ(sm_y(10, 22), 0x10);
+	ST_EQ(sm_y(20, 22), 0x10);
+	ST_EQ(sm_y(30, 22), 0xf0);
+	ST_EQ(sm_y(20, 26), 0xf0);
+	ST_EQ(sm_y(20, 27), 0xf0);
+	ST_EQ(sm_y(20, 28), 0x10);
+	/* the last job's registers */
+	ST_EQ(reg(0x020), 8 | (16u << 16));
+	ST_EQ(reg(0x01c), 24 | (12u << 16));
+	ST_EQ(reg(0x024) >> 16 & 1, 1);
+	pr_info("osg_selftest: masks drawn as programmed\n");
+out:
+	if (m)
+		iounmap(m);
+	kfree(s);
+}
+
+static int __init st_init(void)
+{
+	regs = ioremap(OSG_REGS, 0x1000);
+	if (!regs)
+		return -ENOMEM;
+	if (single) {
+		test_mask_pixels();
+		iounmap(regs);
+		pr_info("osg_selftest: single fire: %d checks, %d failed\n", checks, failures);
+		return failures ? -EINVAL : 0;
+	}
+	test_put_job();
+	test_mask_pixels();
+	test_handles();
+	test_flow();
+	iounmap(regs);
+	pr_info("osg_selftest: %d checks, %d failed\n", checks, failures);
+	return failures ? -EINVAL : 0;
+}
+
+static void __exit st_exit(void)
+{
+}
+
+module_init(st_init);
+module_exit(st_exit);
+MODULE_DESCRIPTION("open_kdrv_osg / open_kflow_osg on-target test");
+MODULE_LICENSE("GPL");

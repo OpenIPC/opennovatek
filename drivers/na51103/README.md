@@ -32,7 +32,9 @@ manager and memory service: entities, jobs, properties, object caches), [board p
 LT8619C + NVP6201, IP808AR/TME7628R PSE), [HDAL core](docs/hdal-core.md) (timer
 block, DDR arbiter priorities, hwcopy engine), [H.26x encoder](docs/h26x-enc.md)
 (register map, link lists, report, picture sequence), [JPEG codec](docs/jpeg.md)
-(register map, tables, start/finish).
+(register map, tables, start/finish), [VPE](docs/vpe.md), [DEI](docs/dei.md),
+[OSG](docs/osg.md) and [2D engines](docs/gfx2d.md) (SSCA, AGE, `/dev/kflow_gfx`): registers,
+link lists, job flows, ioctls.
 The capture block has its own pair: [VCAP316 hardware](docs/vcap316-hw.md)
 (registers, LLI commands, interrupt, bring-up) and
 [vcap316 software interface](docs/vcap316-sw.md) (exports, em entity,
@@ -43,7 +45,7 @@ ioctls, `/proc`).
     make KERNELDIR=/path/to/linux-5.10 CROSS_COMPILE=arm-openipc-linux-musleabihf-
     make test     # host unit tests
     make tools    # static exercisers for the character devices
-    make selftest # tests/em_selftest/em_selftest.ko, for the qemu smoke test
+    make selftest # tests/*_selftest/*.ko, for the qemu smoke test
 
 `KERNELDIR` is a built 5.10 tree for NA51103 AArch32: the NS02501 SDK's
 `BSP/linux-kernel` (5.10.168) until OpenIPC/linux has a `novatek-na51103`
@@ -87,6 +89,16 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   through usr_proc (synchronous and with a callback), and gs-style jobs
   with parameters, pre/postprocess hooks, buffer reservation,
   notifications and stop.
+  The video process, OSG and 2D modules load with the vendor parameters;
+  qemu-bench's `nvt-engine` models run their link lists and raise the
+  done interrupts, so `vpe_selftest.ko`, `osg_selftest.ko`,
+  `dei_selftest.ko` and the `vpe_ioctl`, `osg_test`, `dei_ioctl` and
+  `gfx_test` tools exercise the ioctls and the job paths end to end; the
+  VPE model also scales and fills, and its output pixels are checked.
+  The OSG model draws masks and the SSCA model scales, which
+  `osg_selftest.ko` and `gfx_test pixels` check. These need qemu-bench's
+  NA51103 media-model fixes (branch `na51103-media-models`): with older
+  builds the OSG list checks and AGE jobs (status read as busy) fail.
 - The stock modules above em/ms (vcap316, kflow_videoenc, ...) cannot be
   tried against open_em/open_ms: they are 4.19.148 builds and 5.10
   refuses them (version magic); the smoke test shows that, uncounted, for
@@ -151,6 +163,15 @@ from the vendor module.
 | `hdal/kdrv_videodec/h26xdec.ko` | [`open_h26xdec.ko`](h26xdec/) | H.264 / H.265 Main decoder hardware, [registers](docs/h26xdec.md) | both |
 | `hdal/kflow_videodec/kflow_videodec.ko` | [`open_kflow_videodec.ko`](kflow_videodec/) | decoder entity (em), `/dev/vdodec_ioctl` | both |
 | `hdal/kdrv_videojpeg/decoder_lib/kdrv_jpgdec.ko` | [`open_kdrv_jpgdec.ko`](kdrv_jpgdec/) | JPEG software decoder for kdrv_jpg (NS02501 SDK port, IJG libjpeg) | both |
+| `hdal/kdrv_videoprocess/vpe/kdrv_vpe.ko` | [`open_kdrv_vpe.ko`](kdrv_vpe/) | VPE scaler engine: link-list jobs for kflow_vpe | both |
+| `hdal/kflow_videoprocess/vpe/kflow_vpe.ko` | [`open_kflow_vpe.ko`](kflow_vpe/) | em scaler entity (`TYPE_VPE`), `/dev/kflow_vpe` (`VPE_IOC_*`) | both |
+| `hdal/kdrv_videoprocess/dei/kdrv_dei.ko` | [`open_kdrv_dei.ko`](kdrv_dei/) | DEI engine: deinterlace/TMNR link lists | AHB |
+| `hdal/kflow_videoprocess/dei/kflow_dei.ko` | [`open_kflow_dei.ko`](kflow_dei/) | em entity `TYPE_DI`, `/dev/kflow_dei` (`DI_IOC_*`) | AHB |
+| `hdal/kdrv_videoosg/kdrv_osg.ko` | [`open_kdrv_osg.ko`](kdrv_osg/) | OSG engine: graphics/mask/mosaic link lists | both |
+| `hdal/kflow_videoosg/kflow_osg.ko` | [`open_kflow_osg.ko`](kflow_osg/) | em entity `TYPE_OSG`, `/dev/kflow_osg` windows and tables | both |
+| `hdal/kdrv_gfx2d/ssca/kdrv_ssca.ko` | [`open_kdrv_ssca.ko`](kdrv_ssca/) | SSCA 2D scaler: stripes, link lists | both |
+| `hdal/kdrv_gfx2d/age/kdrv_age.ko` | [`open_kdrv_age.ko`](kdrv_age/) | AGE 2D engine: copy/rotate/fill jobs (format registers not yet) | both |
+| `hdal/kflow_gfx/kflow_gfx.ko` | [`open_kflow_gfx.ko`](kflow_gfx/) | `/dev/kflow_gfx`: `hd_gfx_*` ioctls into SSCA/AGE jobs | both |
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.

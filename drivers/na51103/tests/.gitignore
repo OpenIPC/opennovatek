@@ -6,6 +6,9 @@
 !*.sh
 !em_selftest/
 !vcap_selftest/
+!vpe_selftest/
+!osg_selftest/
+!dei_selftest/
 !Kbuild
 *.mod.c
 !venc_e2e/

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_kdrv_vpe.o
+open_kdrv_vpe-y := vpe_drv_main.o
+ccflags-y += -I$(src)/../include -Werror
