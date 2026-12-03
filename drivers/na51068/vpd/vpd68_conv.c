@@ -859,3 +859,97 @@ void vpd68_from_pull(const vpd_pull_t *s, vpd68_pull_t *d)
 	vpd68_from_get_copy_dout(&g103, &g);
 	memcpy(&d->dout, &g, sizeof(g));
 }
+
+/* ---- the platform info's audio part, from /proc/audio/au_info ---- */
+
+static void au68_put32(unsigned char *p, unsigned int v)
+{
+	p[0] = v;
+	p[1] = v >> 8;
+	p[2] = v >> 16;
+	p[3] = v >> 24;
+}
+
+/*
+ * As the vendor's slvsys_init(): every entry cleared and marked unused
+ * (ch -1), then slvsys_parsing_AuGrabInfoParam() /
+ * slvsys_parsing_AuRenderInfoParam() over the table's rows ("In/Out vch#
+ * chip# ssp# Group SampleRate SampleSize Channels EncType Description",
+ * after the dashed line): a record row (In/Out 0) fills au_grab_info[vch],
+ * a playback row (1) au_render_info[vch]: ch and chipid, 2048 frame
+ * samples, the rate, size, channel and encoder bitmaps, the SSP, the group
+ * (counting changes of SSP down the table), for a record row its index
+ * within its SSP's run, and the description. The text is modified.
+ */
+void vpd68_au_info_build(unsigned char *si, char *text)
+{
+	unsigned char *e;
+	char *line = text, *next, *d;
+	int i, dashed = 0, g_ssp = -1, g_grp = -1, g_run = 0, r_ssp = -1, r_grp = -1;
+
+	for (i = 0; i < VPD68_AU_GRAB_NUM; i++) {
+		e = si + VPD68_AU_GRAB_OFF + VPD68_AU_ENTRY * i;
+		memset(e, 0, VPD68_AU_ENTRY);
+		au68_put32(e, 0x3ff);
+	}
+	for (i = 0; i < VPD68_AU_RENDER_NUM; i++) {
+		e = si + VPD68_AU_RENDER_OFF + VPD68_AU_ENTRY * i;
+		memset(e, 0, VPD68_AU_ENTRY);
+		au68_put32(e, 0x3ff);
+	}
+	for (; line; line = next) {
+		int io, vch, chip, ssp, grp, rate, size, chans, enc, n;
+		char desc[64];
+
+		next = strchr(line, '\n');
+		if (next)
+			*next++ = 0;
+		if (*line == '|') {
+			dashed = 0;
+			continue;
+		}
+		if (*line == '-') {
+			dashed = 1;
+			continue;
+		}
+		/* the rows follow the dashed line (the vendor also reads an older
+		 * eight-column table before one; open_kflow_audio prints the new) */
+		if (!dashed)
+			continue;
+		n = sscanf(line, " %d %d %d %d %d 0x%x 0x%x 0x%x 0x%x %63s", &io, &vch, &chip,
+			   &ssp, &grp, &rate, &size, &chans, &enc, desc);
+		if (n != 10 || vch < 0)
+			continue;
+		if (io == 0 && vch < VPD68_AU_GRAB_NUM) {
+			e = si + VPD68_AU_GRAB_OFF + VPD68_AU_ENTRY * vch;
+			if (ssp != g_ssp) {
+				g_grp++;
+				g_run = 0;
+			}
+			au68_put32(e + 68, g_run++);		/* idx_for_ssp */
+			au68_put32(e + 28, g_grp);		/* group */
+			g_ssp = ssp;
+		} else if (io == 1 && vch < VPD68_AU_RENDER_NUM) {
+			e = si + VPD68_AU_RENDER_OFF + VPD68_AU_ENTRY * vch;
+			if (ssp != r_ssp)
+				r_grp++;
+			au68_put32(e + 28, r_grp);
+			r_ssp = ssp;
+		} else {
+			continue;
+		}
+		au68_put32(e, (vch & 0x3ff) | (chip & 3) << 10);
+		au68_put32(e + 4, 2048);			/* frame samples */
+		au68_put32(e + 8, rate & 0x7f);
+		au68_put32(e + 12, size & 3);
+		au68_put32(e + 16, chans & 3);
+		au68_put32(e + 20, enc & 0x1f);
+		au68_put32(e + 24, ssp);
+		/* the rest of the line from the description on, 30 characters */
+		d = strstr(line, desc);
+		if (d) {
+			strncpy((char *)e + 32, d, 30);
+			e[62] = 0;
+		}
+	}
+}

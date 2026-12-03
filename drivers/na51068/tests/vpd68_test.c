@@ -418,6 +418,55 @@ static void test_pools_dout(void)
 	CHECK_EQ(d68.din_buf.bs.fail_job_count, 2);
 }
 
+static unsigned int au_le32(const unsigned char *p)
+{
+	return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
+}
+
+/* /proc/audio/au_info into the platform info's audio part, as the vendor */
+static void test_au_info(void)
+{
+	static unsigned char si[VPD68_SYS_INFO_SIZE];
+	char text[] =
+		"|[Description]\n"
+		"|  sample rate bit[6:0]: 8k/16k/22.05k/32k/44.1k/48k\n"
+		"|  sample size bit[1:0]: 8bit/16bit\n"
+		"|  channels bit[1:0]: mono/stereo\n"
+		"|\n"
+		"|In/Out vch# chip# ssp# Group SampleRate SampleSize Channels EncType Description\n"
+		"-----------------------------------------------------------------------\n"
+		"      0    0     0     0     0       0x04       0x02     0x01    0x07 Record\n"
+		"      0    1     0     0     0       0x04       0x02     0x01    0x07 Record\n"
+		"      0    2     0     4     0       0x40       0x02     0x02    0x07 ADDA301\n"
+		"      1    0     0     0     0       0x04       0x02     0x01    0x07 Front-End DAC\n"
+		"      1    1     1     7     0       0x40       0x02     0x02    0x27 HDMI\n"
+		"\n";
+	const unsigned char *g = si + VPD68_AU_GRAB_OFF, *r = si + VPD68_AU_RENDER_OFF;
+
+	memset(si, 0x55, sizeof(si));
+	vpd68_au_info_build(si, text);
+	CHECK(au_le32(g) == 0 && au_le32(g + 4) == 2048 && au_le32(g + 8) == 4);
+	CHECK(au_le32(g + 12) == 2 && au_le32(g + 16) == 1 && au_le32(g + 20) == 7);
+	CHECK(au_le32(g + 24) == 0 && au_le32(g + 28) == 0 && au_le32(g + 68) == 0);
+	CHECK(!strcmp((const char *)g + 32, "Record"));
+	CHECK(au_le32(g + 84) == 1 && au_le32(g + 84 + 68) == 1);
+	/* a new SSP: the next group, its index from 0 */
+	g += 2 * 84;
+	CHECK(au_le32(g) == 2 && au_le32(g + 24) == 4 && au_le32(g + 28) == 1 &&
+	      au_le32(g + 68) == 0 && au_le32(g + 16) == 2);
+	CHECK((au_le32(si + VPD68_AU_GRAB_OFF + 3 * 84) & 0x3ff) == 0x3ff);
+	CHECK(au_le32(si + VPD68_AU_GRAB_OFF + 3 * 84 + 4) == 0);
+	CHECK(au_le32(r) == 0 && au_le32(r + 8) == 4 && !strcmp((const char *)r + 32, "Front-End DAC"));
+	CHECK(au_le32(r + 84) == (1 | 1 << 10) && au_le32(r + 84 + 24) == 7 &&
+	      au_le32(r + 84 + 28) == 1 && au_le32(r + 84 + 20) == 7);
+	CHECK((au_le32(r + 2 * 84) & 0x3ff) == 0x3ff);
+	CHECK((au_le32(si + VPD68_AU_RENDER_OFF + 31 * 84) & 0x3ff) == 0x3ff);
+	/* nothing there: all unused */
+	text[0] = 0;
+	vpd68_au_info_build(si, text);
+	CHECK((au_le32(si + VPD68_AU_GRAB_OFF) & 0x3ff) == 0x3ff && au_le32(si + VPD68_AU_GRAB_OFF + 4) == 0);
+}
+
 int main(void)
 {
 	test_sizes();
@@ -426,5 +475,6 @@ int main(void)
 	test_triggers();
 	test_graph();
 	test_pools_dout();
+	test_au_info();
 	TEST_DONE();
 }

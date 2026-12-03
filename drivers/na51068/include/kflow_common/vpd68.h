@@ -565,6 +565,19 @@ int vpd68_to_graph(const void *in, unsigned int len, void *out, unsigned int out
 void vpd68_to_pool_info(const vpd68_pool_size_info_t *s, vpd_pool_size_info_t *d);
 void vpd68_from_pool_info(const vpd_pool_size_info_t *s, vpd68_pool_size_info_t *d);
 void vpd68_from_spec_info(const vpd_sys_spec_info_t *s, vpd68_sys_spec_info_t *d);
+
+/*
+ * The audio part of the platform info (vpd_sys_info_t of the SDK): 40
+ * au_grab_info and 32 au_render_info entries of 84 bytes, the first word
+ * ch [9:0] (-1: unused), chipid [11:10]. The vendor's vpd builds them
+ * from /proc/audio/au_info (open_kflow_audio).
+ */
+#define VPD68_AU_GRAB_OFF	6652
+#define VPD68_AU_GRAB_NUM	40
+#define VPD68_AU_RENDER_OFF	10012
+#define VPD68_AU_RENDER_NUM	32
+#define VPD68_AU_ENTRY		84
+void vpd68_au_info_build(unsigned char *sys_info, char *au_info);
 void vpd68_to_poll_obj(const vpd68_poll_obj_t *s, vpd_poll_obj_t *d);
 void vpd68_from_poll_obj(const vpd_poll_obj_t *s, vpd68_poll_obj_t *d);
 void vpd68_from_dout_bs(const vpd_dout_bs_t *s, vpd68_dout_bs_t *d);

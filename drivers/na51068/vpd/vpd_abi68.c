@@ -274,6 +274,31 @@ out:
 static DEFINE_MUTEX(info_lock);
 static unsigned char *sys_info68;	/* the whole NA51068 block, as last set */
 
+/*
+ * The audio part from open_kflow_audio's /proc/audio/au_info, as the
+ * vendor's slvsys_init() at load and on VPD_ENV_UPDATE (the HDAL's
+ * pif_env_update()): libhdal's audio capture and output count their
+ * ports there ("audiocap port is not enough" with the part left zero).
+ */
+static void sys_info68_audio(void)
+{
+	struct file *f = filp_open("/proc/audio/au_info", O_RDONLY, 0);
+	loff_t pos = 0;
+	ssize_t n = -ENOENT;
+	char *buf;
+
+	buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	if (buf && !IS_ERR(f))
+		n = kernel_read(f, buf, PAGE_SIZE - 1, &pos);
+	if (!IS_ERR(f))
+		filp_close(f, NULL);
+	if (buf) {
+		buf[n > 0 ? n : 0] = 0;
+		vpd68_au_info_build(sys_info68, buf);	/* all unused without the file */
+	}
+	kfree(buf);
+}
+
 static long platform_info(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	vpd_sys_info_t *k;
@@ -284,8 +309,11 @@ static long platform_info(struct file *f, unsigned int cmd, unsigned long arg)
 		return -ENOMEM;
 	mutex_lock(&info_lock);
 	r = -ENOMEM;
-	if (!sys_info68)
+	if (!sys_info68) {
 		sys_info68 = vzalloc(VPD68_SYS_INFO_SIZE);
+		if (sys_info68)
+			sys_info68_audio();
+	}
 	if (!sys_info68)
 		goto out;
 	if (cmd == VPD68_UPDATE_PLATFORM_INFO) {
@@ -304,6 +332,19 @@ static long platform_info(struct file *f, unsigned int cmd, unsigned long arg)
 out:
 	mutex_unlock(&info_lock);
 	vfree(k);
+	return r;
+}
+
+static long env_update(struct file *f, unsigned long arg)
+{
+	long r = vpd103_ioctl(f, VPD_ENV_UPDATE, arg);	/* the chip and display parts */
+
+	mutex_lock(&info_lock);
+	if (!sys_info68)
+		sys_info68 = vzalloc(VPD68_SYS_INFO_SIZE);
+	if (sys_info68)
+		sys_info68_audio();
+	mutex_unlock(&info_lock);
 	return r;
 }
 
@@ -570,6 +611,7 @@ long vpd68_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	case VPD68_GET_PLATFORM_INFO:
 	case VPD68_UPDATE_PLATFORM_INFO:	return platform_info(f, cmd, arg);
 	case VPD68_GET_SYS_SPEC_INFO:		return sys_spec(f, arg);
+	case VPD_ENV_UPDATE:			return env_update(f, arg);
 	case VPD68_SET_MEM_INIT:		return set_mem_init68(f, arg);
 	case VPD68_GET_POOL_INFO:		return pool_info(f, arg);
 	case VPD68_CLEAR_ALL_BLK:		return vpd103_ioctl(f, VPD_CLEAR_ALL_BLK, arg);

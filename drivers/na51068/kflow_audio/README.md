@@ -25,7 +25,11 @@ layout helpers are NA51103's (`../../na51103/kflow_audio/kflow_logic.h`).
   gets the record channels and SSPs, as the vendor), `au_audio_vg_init`,
   `au_audio_vg_exit`; parameter `au_vg_dal_mode`;
 - `/proc/videograph/audio/info` (device state, em job counters, codecs),
-  `dbglevel`.
+  `dbglevel`;
+- `/proc/audio/au_info`, the vendor's table of record channels and
+  playback devices (vch, chip, SSP, rate/size/channel/encoder bitmaps,
+  description) that open_vpd builds the platform info's audio entries
+  from; libhdal's audio capture counts its ports there.
 
 Not implemented: codec types other than PCM (no codec module ships), the
 vendor's job-level live sound and resampling, its

@@ -36,7 +36,7 @@ NA51103 numbers keep working where they differ.
 | `USR_PROC_RECV_DATA_OSG` | same number, other order | | no `addr_pa` |
 | `VPD_SET_GRAPH` | same number | | entities re-laid with NA51103's data sizes (decoder 44 -> 52, datain 24 -> 40 with `dim` = `buf_dim`, MJPEG 64 -> 68 with the SDK's rate control turned into NA51103's, H.26x 716 -> 732); entity chain, header and line links re-pointed; the graph id written back |
 | `VPD_UPDATE_ENTITY_SETTING` | same number | | the entity data converted as above |
-| `VPD_GET/UPDATE_PLATFORM_INFO` | `0xB2105634` / `0x72105635`, 12816 bytes | 8328 | the capture and display part (6652 bytes) shared; the NA51068 tail (audio, codec, spec, buffer formats) kept as the App last set it |
+| `VPD_GET/UPDATE_PLATFORM_INFO` | `0xB2105634` / `0x72105635`, 12816 bytes | 8328 | the capture and display part (6652 bytes) shared; the NA51068 tail (audio, codec, spec, buffer formats) kept as the App last set it, except the audio grab/render entries, built from `/proc/audio/au_info` at first use and on `VPD_ENV_UPDATE` as the vendor |
 | `VPD_GET_SYS_SPEC_INFO` | 120 | 280 | the JPEG table's first 20 entries |
 | `VPD_SET_MEM_INIT` / `VPD_GET_POOL_INFO` | 4096 / 32 per pool (one shared pool: the boards' Sofia; the SDK's headers say 5632 / 44) | 6784 / 52 | `attr` 0, shared pools 2..5 `VPD_END_POOL`, no DDR table |
 | `VPD_CLEAR_ALL_BLK` | `('V', 78, int)` | `('V', 85)` | renumbered |

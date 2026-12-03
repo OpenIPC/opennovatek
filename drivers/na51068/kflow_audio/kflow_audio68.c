@@ -37,7 +37,7 @@ static struct {
 	struct au68_dev_state st;
 	int up;
 	unsigned int reads, writes, failed;
-	struct proc_dir_entry *proc;
+	struct proc_dir_entry *proc, *au_proc;
 	int dbglevel;
 } fl;
 
@@ -164,6 +164,84 @@ static int info_show(struct seq_file *m, void *v)
 	return 0;
 }
 
+/*
+ * /proc/audio/au_info, the vendor's audio_proc_vg_info_show() table that
+ * open_vpd builds the platform info's audio part from: a row per record
+ * channel (In/Out 0, the device a channel belongs to by the devices'
+ * channel counts), then one per playback device (1); chip 1 from an SSP
+ * id of 7 up on (sticky), group 0, the rate and channel bitmaps, sample
+ * size 2 (16 bit), encoder types the registered codecs' bits and PCM;
+ * described as the vendor's: a record SSP 4 "ADDA301", else "Record",
+ * playback SSP 5 "ADDA301", 6 "HDMI", else "Front-End DAC".
+ */
+static unsigned int au_rate_bmp(int rate)
+{
+	switch (rate) {
+	case 8000:	return 0x01;
+	case 11025:	return 0x02;
+	case 16000:	return 0x04;
+	case 22050:	return 0x08;
+	case 32000:	return 0x10;
+	case 44100:	return 0x20;
+	case 48000:	return 0x40;
+	}
+	return 0;
+}
+
+static unsigned int au_chan_bmp(int stereo)
+{
+	return stereo == 0 ? 1 : stereo == 1 ? 2 : 0;
+}
+
+#define AU_INFO_ROW "    %3d  %3d   %3d   %3d   %3d       0x%02x       0x%02x     0x%02x    0x%02x %s\n"
+
+static int au_info_show(struct seq_file *m, void *v)
+{
+	int ssp[AU68_SSP_PORTS], chan[AU68_SSP_PORTS], pb[AU68_SSP_PORTS];
+	int rate[AU68_SSP_PORTS], stereo[AU68_SSP_PORTS];
+	int used = au68_get(AU68_PARM_SSP_USED), rec = au68_get(AU68_PARM_MAXREC_CH);
+	int i, d = 0, lim, chip = 0, n = 0;
+	unsigned int enc = codec_en | 1;
+
+	au68_get_arr(AU68_ARR_SSP_IDX, ssp);
+	au68_get_arr(AU68_ARR_SSP_CHAN, chan);
+	au68_get_arr(AU68_ARR_PB_EN, pb);
+	au68_get_arr(AU68_ARR_SAMPLE_RATE, rate);
+	au68_get_arr(AU68_ARR_IS_STEREO, stereo);
+	used = clamp(used, 0, AU68_SSP_PORTS);
+	seq_puts(m, "|[Description]\n");
+	seq_puts(m, "|  sample rate bit[6:0]: 8k/16k/22.05k/32k/44.1k/48k\n");
+	seq_puts(m, "|  sample size bit[1:0]: 8bit/16bit\n");
+	seq_puts(m, "|  channels bit[1:0]: mono/stereo\n");
+	seq_puts(m, "|\n");
+	seq_puts(m, "|In/Out vch# chip# ssp# Group SampleRate SampleSize Channels EncType Description\n");
+	seq_puts(m, "-----------------------------------------------------------------------\n");
+	lim = chan[0];
+	for (i = 0; used && i < rec; i++) {
+		if (lim <= i && d < AU68_SSP_PORTS - 1) {
+			d++;
+			lim += chan[d];
+		}
+		d = min(d, used - 1);
+		if (ssp[d] >= 7)
+			chip = 1;
+		seq_printf(m, AU_INFO_ROW, 0, i, chip, ssp[d], 0, au_rate_bmp(rate[d]), 2,
+			   au_chan_bmp(stereo[d]), enc, ssp[d] == 4 ? "ADDA301" : "Record");
+	}
+	chip = 0;
+	for (d = 0; d < used; d++) {
+		if (!pb[d])
+			continue;
+		if (ssp[d] >= 7)
+			chip = 1;
+		seq_printf(m, AU_INFO_ROW, 1, n++, chip, ssp[d], 0, au_rate_bmp(rate[d]), 2,
+			   au_chan_bmp(stereo[d]), enc,
+			   ssp[d] == 5 ? "ADDA301" : ssp[d] == 6 ? "HDMI" : "Front-End DAC");
+	}
+	seq_puts(m, "\n");
+	return 0;
+}
+
 static int dbglevel_show(struct seq_file *m, void *v)
 {
 	seq_printf(m, "%d\n", fl.dbglevel);
@@ -222,6 +300,10 @@ int au_audio_vg_init(void)
 	} else {
 		pr_warn("auflow: no /proc/videograph (load open_log first)\n");
 	}
+	/* /proc/audio/au_info: open_vpd's audio platform info */
+	fl.au_proc = proc_mkdir("audio", NULL);
+	if (fl.au_proc)
+		proc_create_single("au_info", 0444, fl.au_proc, au_info_show);
 	fl.dbglevel = 1;
 	fl.up = 1;
 	mutex_unlock(&fl.lock);
@@ -239,6 +321,8 @@ void au_audio_vg_exit(void)
 		fl.st.inited = 0;
 		proc_remove(fl.proc);
 		fl.proc = NULL;
+		proc_remove(fl.au_proc);
+		fl.au_proc = NULL;
 		misc_deregister(&nvt_audev_misc);
 		fl.up = 0;
 	}
