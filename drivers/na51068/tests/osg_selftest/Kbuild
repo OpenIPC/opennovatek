@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: not one of the open_*.ko replacements (see NA51103's osg_selftest.c).
+include $(src)/../../chip.mk
+obj-m += osg_selftest.o

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: the same OSG job set on the vendor's or the open stack (see osg68_probe.c).
+include $(src)/../../chip.mk
+obj-m += osg68_probe.o

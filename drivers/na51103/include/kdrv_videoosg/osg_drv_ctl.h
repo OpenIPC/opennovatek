@@ -17,6 +17,29 @@
 
 #include <kwrap/nvt_type.h>
 
+/*
+ * NA51068 builds this header with OSG_DRV_NO_DDR_ID (its own
+ * include/kdrv_videoosg/osg_drv_ctl.h): the NA51068 SDK's layout has no
+ * DDR ids, so struct osg_drv_job_cfg is 136 bytes there (sts at 124).
+ * OSG_SET_DDR_ID() sets a DDR id where the layout has one.
+ */
+#ifdef OSG_DRV_NO_DDR_ID
+#define OSG_DDR_ID(name)
+#define OSG_SET_DDR_ID(lval, v)	((void)(v))
+#else
+#define OSG_DDR_ID(name)	UINT32 name;
+#define OSG_SET_DDR_ID(lval, v)	((lval) = (v))
+#endif
+
+/*
+ * NA51068 (OSG_MB_GRAPH_NEEDS_WORK 1): a graphic on a macroblock target
+ * always takes the rotation pass, through the work buffer at rot_addr,
+ * rotated or not; NA51103 only when rotated.
+ */
+#ifndef OSG_MB_GRAPH_NEEDS_WORK
+#define OSG_MB_GRAPH_NEEDS_WORK	0
+#endif
+
 #ifdef __KERNEL__
 #include <linux/list.h>
 #define osg_list_head list_head
@@ -102,7 +125,7 @@ struct osg_palette_info {	/* one register's byte order */
 
 struct osg_drv_graph_cfg {		/* at cfg + 0x14 */
 	UINT32 img_addr;		/* 0x14 graphic physical address */
-	UINT32 img_ddr_id;		/* 0x18 */
+	OSG_DDR_ID(img_ddr_id)		/* 0x18 */
 	UINT16 disp_x;			/* 0x1c */
 	UINT16 disp_y;			/* 0x1e */
 	UINT16 img_w;			/* 0x20 */
@@ -111,7 +134,7 @@ struct osg_drv_graph_cfg {		/* at cfg + 0x14 */
 	UINT32 rot_mode;		/* 0x28 enum osg_drv_rotate_mode */
 	UINT32 rot_addr;		/* 0x2c rotation work buffer (rot_mode != 0) */
 	UINT32 rot_size;		/* 0x30 */
-	UINT32 rot_ddr_id;		/* 0x34 */
+	OSG_DDR_ID(rot_ddr_id)		/* 0x34 */
 	UINT32 fg_alpha;		/* 0x38 0..7 */
 	UINT32 bg_alpha;		/* 0x3c 0..7 */
 	UINT8 color_key_en;		/* 0x40 */
@@ -145,7 +168,7 @@ struct osg_drv_mosaic_cfg {		/* at cfg + 0x14 */
 
 struct osg_drv_dst_img {		/* at cfg + 0x04 */
 	UINT32 addr;			/* 0x04 physical address */
-	UINT32 ddr_id;			/* 0x08 */
+	OSG_DDR_ID(ddr_id)		/* 0x08 */
 	UINT16 w;			/* 0x0c */
 	UINT16 h;			/* 0x0e */
 	UINT32 fmt;			/* 0x10 enum osg_dst_img_fmt */
