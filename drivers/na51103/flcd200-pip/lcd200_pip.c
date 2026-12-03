@@ -1139,9 +1139,10 @@ static int __init pip_init(void)
 	spin_lock_init(&pip.jlock);
 	pip.indim = desk_res;
 	pip.otype = output_type;
+	/* 0x314 = 0xd8 as the vendor's at load: sub picture 1 over 2 over 0 */
 	pip.layer[0] = 0;
-	pip.layer[1] = 1;
-	pip.layer[2] = 2;
+	pip.layer[1] = 2;
+	pip.layer[2] = 1;
 	/* the vendor's 0x300 at load: sub picture 1 (low) opaque, 2 (high) not */
 	pip.blend_h = 0;
 	pip.blend_l = 255;

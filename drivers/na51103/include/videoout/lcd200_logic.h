@@ -23,7 +23,10 @@
 #define  LCD200_FEAT_CURSOR	(1u << 12)
 #define  LCD200_FEAT_CCIR	(1u << 13)
 #define  LCD200_FEAT_PATGEN	(1u << 14)
+#define  LCD200_FEAT_AXI	(1u << 17)	/* dev.h's AXI_En; the vendor keeps it set */
 #define LCD200_PANEL_PARAM	0x004		/* [10:9] fifo setting, [11] ... */
+#define  LCD200_PP_BPP16	4u		/* [2:0] 16 bits a pixel, as the vendor sets it */
+#define  LCD200_PP_UPDATE	(1u << 19)	/* the vendor sets and clears it after a change */
 #define LCD200_INT_MASK		0x008
 #define LCD200_INT_CLEAR	0x00c
 #define LCD200_INT_STATUS	0x010
@@ -50,9 +53,10 @@
 #define LCD200_PIP_POS(n)	(0x304 + 8 * ((n) - 1))	/* sub picture 1/2: x << 16 | y */
 #define LCD200_PIP_DIM(n)	(0x308 + 8 * ((n) - 1))	/* w << 16 | h */
 #define LCD200_PIP_PRI		0x314		/* layer order */
+#define  LCD200_PIP_PRI_LOAD	0xd8		/* the vendor's at load: 0, then 2, 1 (and 3) */
 #define LCD200_IMG_FMT		0x318		/* plane formats, below */
 #define LCD200_COLOR_KEY	0x320
-#define LCD200_COLOR_KEY2	0x324
+#define LCD200_COLOR_KEY2	0x324		/* bit 24 on, black at load (the vendor's) */
 #define LCD200_COLOR_MP(n)	(0x400 + 4 * (n))	/* colour management 0..3 */
 #define LCD200_PALETTE		0xa00		/* 0xa00..0xbfc, two RGB565 a word */
 #define LCD200_CURSOR_POS	0x1200

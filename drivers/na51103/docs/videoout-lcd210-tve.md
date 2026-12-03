@@ -106,7 +106,7 @@ Mode sequence (open_flcd200-drv `lcd200_hw_set_mode`): pixel clock
 clear and unmask the frame interrupt. The TV encoder is set up separately
 by open_nvt_tve100 when the pip hands the mode to lcd_codec.
 
-## What the vendor stack writes that ours does not
+## What the traced vendor stack writes (ours now too)
 
 Recorded in qemu-bench from NBD80N32RA-KL's flash (NA51068: the vendor
 U-Boot, kernel, `flcd200-pip.ko`, `nvt_tve100.ko` and Sofia) with
@@ -116,17 +116,23 @@ U-Boot, kernel, `flcd200-pip.ko`, `nvt_tve100.ko` and Sofia) with
   as ours, PANEL_PARAM 0x84, FB0 0x1e800000, no 0x318, FEATURE 0x26001
   (enable, BT.656, bit 14 colour bars, bit 17); TVE100 NTSC, CVBS DAC
   0x44 = 0xf0c (powered, trim 0xf0).
-- FEATURE bit 17 (dev.h's `AXI_En`, "Double_En") is always set; ours
-  leaves it clear.
-- PANEL_PARAM [2:0] = 4 (16 bits a pixel) besides 0x318's formats, and
-  bit 19 set and cleared again around each change (an update strobe);
-  ours leaves [2:0] as it finds it.
-- 0x314 = 0xd8 and 0x324 (the second colour key) = 0x01000000 at load;
-  0x300 = 0x00ff at load, 0xffff from Sofia; ours: 0x314 = 0x24, no 0x324.
-- Sub picture windows: 0x308 written again with bit 27 set after a change.
-- NA51068's `nvt_tve100.ko` powers the CVBS DAC on (0x44 [1:0] = 0) in
-  its TV setting whenever LCD210 is the source, and off when the display
-  goes; NA51103's (and ours) only with plug detection or `TV_DEV_SET_EN`.
+- FEATURE bit 17 (dev.h's `AXI_En`, "Double_En") is always set.
+- PANEL_PARAM [2:0] = 4 (16 bits a pixel) besides 0x318's formats, bit 7
+  clear, and bit 19 set and cleared again after a window or pip-mode
+  change (an update strobe).
+- 0x314 = 0xd8 (sub picture 1 over 2 over image 0) and 0x324 (the second
+  colour key) = 0x01000000 at load; 0x300 = 0x00ff at load, 0xffff from
+  Sofia.
+- After a sub picture window change `pip_set_window()` writes 0x308 again:
+  with bit 27 set, through a masked write that drops it -- the same value.
+- Both chips' `flcd200-common.ko` power the CVBS DAC (0x44 [1:0]) in
+  `dev_set_par()` through `platform_pmu_clock_gate()`: on for a TV
+  output, off for any other and on its error path. open_flcd200-drv does
+  this in `lcd200_hw_set_mode()`, and powers it off when it unloads.
+- NA51068's `nvt_tve100.ko` also powers the CVBS DAC in its TV setting
+  when LCD210 is the source (`vdac_setting()`); NA51103's only with plug
+  detection. open_nvt_tve100 does the same per chip
+  (`TVE_CVBS_DAC_ON_SETTING` in NA51068's build).
 - Sofia's CVBS output (its initSD0) is LCD210 image 0 alone (YUV422, no
   sub pictures) at one buffer of the HDAL pool (0x154c4000 in that run),
   written once: 0x018 does not change per frame, so the picture is

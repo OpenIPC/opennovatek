@@ -26,6 +26,7 @@
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <videoout/lcd200_hw.h>
+#include <videoout/tve100.h>
 
 static unsigned int show_l2_reg_write;
 module_param(show_l2_reg_write, uint, 0644);
@@ -73,6 +74,26 @@ static void wr_mask(unsigned int ofs, u32 v, u32 mask)
 	wr(ofs, (rd(ofs) & ~mask) | (v & mask));
 }
 
+/* PANEL_PARAM bit 19 set and cleared, as the vendor does after a change */
+static void pp_update(void)
+{
+	u32 pp = rd(LCD200_PANEL_PARAM) & ~LCD200_PP_UPDATE;
+
+	wr(LCD200_PANEL_PARAM, pp | LCD200_PP_UPDATE);
+	wr(LCD200_PANEL_PARAM, pp);
+}
+
+/*
+ * The CVBS DAC follows the output, as the vendor's flcd200-common
+ * (platform_pmu_clock_gate(), called from dev_set_par() on both chips):
+ * powered for the TV encoder, down otherwise and when the driver goes.
+ */
+static void cvbs_dac_power(int on)
+{
+	platform_video_dac_config(TVE_DAC_CVBS_PDA, !on);
+	platform_video_dac_config(TVE_DAC_CVBS_PDD, !on);
+}
+
 int lcd200_hw_present(void)
 {
 	return lcd ? 0 : -ENODEV;
@@ -114,6 +135,7 @@ int lcd200_hw_set_mode(int otype)
 	if (lcd->clk && clk_set_rate(lcd->clk, t->pixclk_khz * 1000UL))
 		dev_warn(lcd->dev, "pixel clock %u kHz not set\n", t->pixclk_khz);
 
+	cvbs_dac_power(t->tv);
 	spin_lock_irqsave(&lcd->lock, flags);
 	wr(LCD200_FEATURE, rd(LCD200_FEATURE) & ~(LCD200_FEAT_EN | LCD200_FEAT_SCALER));
 	if (t->tv) {
@@ -128,7 +150,8 @@ int lcd200_hw_set_mode(int otype)
 		wr(LCD200_CCIR_HACT, r.hact);
 	}
 	lcd200_cm_defaults(otype);
-	pp = rd(LCD200_PANEL_PARAM) & ~0x870u;
+	/* the vendor's: [2:0] 16 bits a pixel, bit 7 clear */
+	pp = (rd(LCD200_PANEL_PARAM) & ~0x8f7u) | LCD200_PP_BPP16;
 	if (!t->tv)
 		pp |= 0x800;
 	wr(LCD200_PANEL_PARAM, pp);
@@ -142,7 +165,7 @@ int lcd200_hw_set_mode(int otype)
 		wr(LCD200_SPANEL_PARAM, r.spanel);
 	wr(LCD200_IMG_FMT, lcd->img_fmt);
 	wr(LCD200_FEATURE, (rd(LCD200_FEATURE) & ~LCD200_FEAT_CCIR) |
-	   (t->tv ? LCD200_FEAT_CCIR : LCD200_FEAT_ON) | LCD200_FEAT_EN);
+	   (t->tv ? LCD200_FEAT_CCIR : LCD200_FEAT_ON) | LCD200_FEAT_AXI | LCD200_FEAT_EN);
 	wr(LCD200_INT_CLEAR, 0xf);
 	wr(LCD200_INT_MASK, LCD200_INT_VSTATUS);
 	lcd->otype = otype;
@@ -160,7 +183,7 @@ void lcd200_hw_enable(int on)
 		return;
 	spin_lock_irqsave(&lcd->lock, flags);
 	if (on && lcd->otype >= 0)
-		wr(LCD200_FEATURE, rd(LCD200_FEATURE) | LCD200_FEAT_EN);
+		wr(LCD200_FEATURE, rd(LCD200_FEATURE) | LCD200_FEAT_AXI | LCD200_FEAT_EN);
 	else
 		wr(LCD200_FEATURE, rd(LCD200_FEATURE) & ~LCD200_FEAT_EN);
 	lcd->enabled = on && lcd->otype >= 0;
@@ -223,6 +246,7 @@ void lcd200_hw_set_pip_mode(unsigned int mode)
 	/* PIP_En and Blend_En follow the number of sub pictures */
 	wr_mask(LCD200_FEATURE, mode << LCD200_FEAT_PIP_SHIFT | mode << LCD200_FEAT_BLEND_SHIFT,
 		3u << LCD200_FEAT_PIP_SHIFT | 3u << LCD200_FEAT_BLEND_SHIFT);
+	pp_update();
 }
 EXPORT_SYMBOL(lcd200_hw_set_pip_mode);
 
@@ -234,6 +258,13 @@ void lcd200_hw_set_window(int plane, unsigned int x, unsigned int y, unsigned in
 	/* x and the width in the high half (the vendor's pip_set_window) */
 	wr(LCD200_PIP_POS(plane), (x & 0x7ff) << 16 | (y & 0x7ff));
 	wr(LCD200_PIP_DIM(plane), (w & 0x7ff) << 16 | (h & 0x7ff));
+	/*
+	 * the vendor's pip_set_window() then writes sub picture 1's size
+	 * again (its bit 27 masked off: the same value) and strobes
+	 * PANEL_PARAM bit 19
+	 */
+	wr(LCD200_PIP_DIM(1), rd(LCD200_PIP_DIM(1)));
+	pp_update();
 }
 EXPORT_SYMBOL(lcd200_hw_set_window);
 
@@ -438,6 +469,9 @@ static int lcd200_probe(struct platform_device *pdev)
 	/* whatever the boot loader left: off, interrupts masked */
 	wr(LCD200_INT_MASK, 0);
 	wr(LCD200_INT_CLEAR, 0xf);
+	/* the vendor's load-time priorities and second colour key */
+	wr(LCD200_PIP_PRI, LCD200_PIP_PRI_LOAD);
+	wr(LCD200_COLOR_KEY2, 1u << 24);
 	l->img_fmt = rd(LCD200_IMG_FMT);
 
 	l->irq = platform_get_irq_optional(pdev, 0);
@@ -462,6 +496,7 @@ static int lcd200_remove(struct platform_device *pdev)
 
 	del_timer_sync(&l->tick);
 	wr(LCD200_INT_MASK, 0);
+	cvbs_dac_power(0);
 	if (l->irq > 0)
 		devm_free_irq(&pdev->dev, l->irq, l);
 	lcd = NULL;
