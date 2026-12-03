@@ -253,6 +253,9 @@ struct venc_tmnr {
 	/* dithering (gEncTmnrDitheringCfg) */
 	u8 dith_en, dith_y, dith_cb, dith_cr;
 	u32 dith_seed[2];
+#ifdef VENC_TMNR_CHIP_FIELDS	/* another chip's TMNR block (VENC_CHIP_HDR) */
+	VENC_TMNR_CHIP_FIELDS
+#endif
 };
 
 /* bytes of TMNR buffers (h26xEnc_queryTmnrPaBufSize) */

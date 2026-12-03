@@ -1500,6 +1500,11 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 		break;
 	}
 	case VDOENC_SET_TMNR_EN:
+		if (!VENC_HAS_TMNR) {
+			once("TMNR");
+			ret = -1;
+			break;
+		}
 		/* h26xenc_set_tmnr_enable: applied at the next picture */
 		ch->tmnr.enable = !!*(UINT32 *)param;
 		ch->tmnr.given = 1;
@@ -1507,6 +1512,11 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 		ret = tmnr_buffer(ch);
 		break;
 	case VDOENC_SET_TMNR_PARAM:
+		if (!VENC_HAS_TMNR) {
+			once("TMNR");
+			ret = -1;
+			break;
+		}
 		tmnr_from_kdrv(&ch->tmnr, param);
 		ch->tmnr.given = 1;
 		ch->tmnr.cnt = 0;
@@ -1759,6 +1769,10 @@ static int venc_probe(struct platform_device *pdev)
 	e->base = devm_ioremap_resource(&pdev->dev, res);
 	if (IS_ERR(e->base))
 		return PTR_ERR(e->base);
+#ifdef VENC_CHIP_INIT
+	VENC_CHIP_INIT(e->base);	/* the chip's wrapper around the codec */
+#endif
+	e->base += VENC_REG_OFS;
 	e->base_pa = res->start;
 	e->irq = platform_get_irq(pdev, 0);
 	if (e->irq < 0)
@@ -1773,6 +1787,9 @@ static int venc_probe(struct platform_device *pdev)
 
 	/* the vendor's clock: "<base>.venc", h26xe_clk in MHz */
 	snprintf(name, sizeof(name), "%08lx.venc", (unsigned long)res->start);
+#ifdef VENC_CHIP_CLOCKS
+	VENC_CHIP_CLOCKS(e, name);	/* the chip's own clocks */
+#endif
 	e->clk = clk_get(&pdev->dev, name);
 	if (IS_ERR(e->clk))
 		e->clk = clk_get(NULL, name);
@@ -1819,6 +1836,9 @@ err:
 	hw_clk(false);
 	if (e->clk)
 		clk_put(e->clk);
+#ifdef VENC_CHIP_CLOCKS_PUT
+	VENC_CHIP_CLOCKS_PUT();
+#endif
 	venc_eng = NULL;
 	return ret;
 }
@@ -1840,6 +1860,9 @@ static int venc_remove(struct platform_device *pdev)
 	hw_clk(false);
 	if (e->clk)
 		clk_put(e->clk);
+#ifdef VENC_CHIP_CLOCKS_PUT
+	VENC_CHIP_CLOCKS_PUT();
+#endif
 	kfree(venc_chns);
 	venc_chns = NULL;
 	venc_eng = NULL;
@@ -1847,7 +1870,7 @@ static int venc_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id venc_of_match[] = {
-	{ .compatible = "nvt,venc" },
+	{ .compatible = VENC_OF_COMPAT },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, venc_of_match);
@@ -1856,7 +1879,7 @@ static struct platform_driver venc_driver = {
 	.probe = venc_probe,
 	.remove = venc_remove,
 	.driver = {
-		.name = "kdrv_venc",
+		.name = VENC_DRV_NAME,
 		.of_match_table = venc_of_match,
 	},
 };
@@ -1883,6 +1906,9 @@ static void __exit venc_exit(void)
 module_init(venc_init);
 module_exit(venc_exit);
 
-MODULE_DESCRIPTION("NA51103 H.264/H.265 encoder (open replacement for kdrv_venc)");
+#ifndef VENC_MOD_DESC
+#define VENC_MOD_DESC "NA51103 H.264/H.265 encoder (open replacement for kdrv_venc)"
+#endif
+MODULE_DESCRIPTION(VENC_MOD_DESC);
 MODULE_AUTHOR("OpenIPC");
 MODULE_LICENSE("GPL");

@@ -737,9 +737,9 @@ static void img_seq(const struct venc_ctx *c, u32 *img)
 	venc_setf(img, VENC_RRC0, 1, 0, 1);	/* row rate control statistics */
 
 	if (s->codec == VENC_CODEC_H264) {
-		range = s->width <= 2176;
+		range = s->width <= VENC_H264_WIDE_MAX;
 		venc_setf(img, VENC_FUNC0, 1, 0, 1);		/* H.264 */
-		venc_setf(img, VENC_FUNC0, 1, 26, 1);
+		venc_setf(img, VENC_FUNC0, VENC_H264_FUNC0_B26, 26, 1);
 		venc_setf(img, VENC_FUNC1, range, 22, 2);	/* search range */
 		venc_setf(img, VENC_FUNC1, range, 24, 2);
 		venc_setf(img, VENC_FUNC1, s->cabac, 28, 1);
@@ -1015,6 +1015,10 @@ static void img_aq(const struct venc_ctx *c, u32 *img, u32 intra)
 
 /* ---- TMNR ---- */
 
+#ifdef VENC_TMNR_IMPL	/* another chip's TMNR layout (VENC_CHIP_HDR) */
+#include VENC_TMNR_IMPL
+#else
+
 /* h26xEnc_qureyTmnrFrmSize: the luma plane (ycc: compressed reference) */
 static u32 tmnr_frm(u32 codec, u32 w, u32 h, u32 ycc)
 {
@@ -1213,6 +1217,7 @@ static void img_tmnr(const struct venc_ctx *c, u32 *img)
 	*venc_img_reg(img, 0x1128) = t->dith_seed[0];
 	*venc_img_reg(img, 0x112C) = t->dith_seed[1];
 }
+#endif	/* VENC_TMNR_IMPL */
 
 int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 		 u32 qp, struct venc_picinfo *pi)
@@ -1331,7 +1336,7 @@ int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 	    ((cfg->svc == 2 && cnt == 4) ||
 	     (c->ord.lt_refresh && cfg->ltr_pre_ref && c->ord.lt_refresh == cnt)))
 		first = 1;
-	venc_setf(img, VENC_PIC, first, 9, 1);
+	venc_setf(img, VENC_PIC, VENC_PIC_FIRST && first, 9, 1);
 	venc_setf(img, VENC_PIC, nsl > 1 ? srows : 0, 16, 16);	/* slice rows */
 	venc_setf(img, VENC_QP0, qp, 0, 6);
 	venc_setf(img, VENC_QP1, qmin, 0, 6);
@@ -1366,10 +1371,7 @@ int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 /* ---- link list ---- */
 
 /* the image's parts the vendor's h26xEnc_wrapLLCmd sends: offset, words */
-static const struct { u16 off, cnt; } ll_parts[] = {
-	{ 0x020, 140 }, { 0x400, 81 }, { 0x550, 32 }, { 0x600, 255 },
-	{ 0x9FC, 54 }, { 0x1000, 143 },
-};
+static const struct { u16 off, cnt; } ll_parts[] = { VENC_LL_PARTS };
 
 u32 venc_ll_build(u32 *ll, const u32 *img, u32 job, u32 report_pa, u32 next_pa)
 {

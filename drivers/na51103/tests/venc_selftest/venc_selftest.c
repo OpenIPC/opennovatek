@@ -515,6 +515,13 @@ out:
  * GET_TMNR_MEM_SIZE, pictures coded with it on (the qemu model does not
  * filter: this checks the driver side and that the engine finishes).
  */
+/* the vendor's TMNR defaults: NA51103's; another chip's through ccflags */
+#ifndef VENC_ST_TMNR_Y3D
+#define VENC_ST_TMNR_Y3D	8
+#define VENC_ST_TMNR_C2D	20
+#define VENC_ST_TMNR_YBASE	256
+#endif
+
 static void run_tmnr(void)
 {
 	struct st_buf src = { 0 }, bs = { 0 };
@@ -550,8 +557,8 @@ static void run_tmnr(void)
 	ret = kdrv_videoenc_set(id, VDOENC_SET_CB_FUN, &cb);
 	ret |= kdrv_videoenc_set(id, VDOENC_SET_INIT, &init);
 	ret |= kdrv_videoenc_get(id, VDOENC_GET_TMNR_PARAM, &tp);
-	check(!ret && tp.luma_dn_en == 1 && tp.nr_str_y_3d == 8 && tp.nr_str_c_2d == 20 &&
-	      tp.y_base[0] == 256 && tp.lut_y_3d_2_th[0] == 40 && tp.ref_cmpr_en == 1,
+	check(!ret && tp.luma_dn_en == 1 && tp.nr_str_y_3d == VENC_ST_TMNR_Y3D &&
+	      tp.nr_str_c_2d == VENC_ST_TMNR_C2D && tp.y_base[0] == VENC_ST_TMNR_YBASE && tp.lut_y_3d_2_th[0] == 40 && tp.ref_cmpr_en == 1,
 	      "TMNR vendor defaults read back", ret, tp.nr_str_y_3d);
 	tp.nr_str_y_3d = 10;
 	tp.y_std[7] = 99;

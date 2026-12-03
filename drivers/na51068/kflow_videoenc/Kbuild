@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_kflow_videoenc.o
+open_kflow_videoenc-y := venc_main.o venc_flow.o venc_h26x.o venc_jpeg.o venc_proc.o venc_map.o
+ccflags-y += -DVENC_JPEG_NO_RC

@@ -8,6 +8,15 @@
 #ifndef _VENC_REG_H_
 #define _VENC_REG_H_
 
+/*
+ * Another chip with this engine (NA51068's h26xenc) compiles these
+ * sources with -DVENC_CHIP_HDR='"<its header>"', which sets the values
+ * below that differ before their NA51103 defaults apply.
+ */
+#ifdef VENC_CHIP_HDR
+#include VENC_CHIP_HDR
+#endif
+
 /* control */
 #define VENC_CTRL		0x000
 #define  CTRL_SWRST		(1u << 4)
@@ -42,11 +51,17 @@
 
 /* the register image: what the driver builds a picture in, 0x020.. */
 #define VENC_IMG_START		0x020
+#ifndef VENC_IMG_END
 #define VENC_IMG_END		0x445C		/* the vendor's direct load copies up to here */
+#endif
 #define VENC_IMG_WORDS		((VENC_IMG_END - VENC_IMG_START) / 4)
 #define VENC_INT_EN		0x020		/* image word 0 */
+#ifndef INT_EN_OPEN
 #define  INT_EN_OPEN		0x12101101u	/* h26x_open */
+#endif
+#ifndef INT_EN_JOB
 #define  INT_EN_JOB		0x10101701u	/* every picture's image */
+#endif
 #define VENC_SRC_Y		0x024
 #define VENC_SRC_C		0x028
 #define VENC_REC_Y		0x02C
@@ -110,7 +125,9 @@
 #define VENC_DBG_SEL		0xD00		/* [15:8] debug select */
 #define VENC_DBG2		0xD08		/* select 0: bitstream pointer */
 #define VENC_REPORT		0xD14		/* 85 words, see venc_codec.h */
+#ifndef VENC_REPORT_WORDS
 #define VENC_REPORT_WORDS	85
+#endif
 
 /* link-list commands: op [31:28], job [27:20], offset / 4 [19:8], count [7:0] */
 #define LL_CMD(op, job, off, cnt) \
@@ -120,5 +137,48 @@
 #define LL_OP_WRITE		0x1
 #define LL_OP_DUMP		0x2
 #define LL_OP_END		0xF
+
+/*
+ * What differs on other chips (see VENC_CHIP_HDR), NA51103's values:
+ * the image's parts a link list sends (h26xEnc_wrapLLCmd: offset, words),
+ * the codec registers' offset in the device's window, H.264's FUNC_CFG0
+ * bit 26, PIC_CFG bit 9 ("first pictures"), the widest picture that
+ * takes H.264's wide search range, TMNR, the clocks, names.
+ */
+#ifndef VENC_LL_PARTS
+#define VENC_LL_PARTS \
+	{ 0x020, 140 }, { 0x400, 81 }, { 0x550, 32 }, { 0x600, 255 }, \
+	{ 0x9FC, 54 }, { 0x1000, 143 }
+#endif
+#ifndef VENC_REG_OFS
+#define VENC_REG_OFS		0
+#endif
+#ifndef VENC_H264_FUNC0_B26
+#define VENC_H264_FUNC0_B26	1
+#endif
+#ifndef VENC_PIC_FIRST
+#define VENC_PIC_FIRST		1
+#endif
+#ifndef VENC_H264_WIDE_MAX
+#define VENC_H264_WIDE_MAX	2176
+#endif
+#ifndef VENC_HAS_TMNR
+#define VENC_HAS_TMNR		1
+#endif
+#ifndef VENC_OF_COMPAT
+#define VENC_OF_COMPAT		"nvt,venc"
+#endif
+#ifndef VENC_PROC_DIR
+#define VENC_PROC_DIR		"kdrv_venc"
+#endif
+#ifndef VENC_DRV_NAME
+#define VENC_DRV_NAME		"kdrv_venc"
+#endif
+#ifndef VENC_MOD_NAME
+#define VENC_MOD_NAME		"open_kdrv_venc"
+#endif
+#ifndef VENC_PROC_TITLE
+#define VENC_PROC_TITLE		"open_kdrv_venc: NA51103 H.264/H.265 encoder"
+#endif
 
 #endif
