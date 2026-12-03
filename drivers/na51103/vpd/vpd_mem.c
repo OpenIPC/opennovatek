@@ -81,6 +81,9 @@ static int create_pool(const vpd_pool_size_info_t *p)
 			snprintf(slot[i]->name, POOL_NAME_LEN, "%s_ddr%u", vpd_pool_name(types[i]),
 				 p->ddr_id);
 			hybrid_id[types[i]] = hid;
+		} else if (vpd_user_pool_name(types[i])) {
+			snprintf(slot[i]->name, POOL_NAME_LEN, "%s_ddr%u",
+				 vpd_user_pool_name(types[i]), p->ddr_id);
 		} else {
 			snprintf(slot[i]->name, POOL_NAME_LEN, "Pool_type_%u_ddr%u", types[i], p->ddr_id);
 		}

@@ -103,6 +103,7 @@ int vpd_group_priority(vpd_entity_t *e);
 /* ---- pools ---- */
 
 const char *vpd_pool_name(unsigned int type);
+const char *vpd_user_pool_name(unsigned int type);
 int vpd_pool_is_variable(unsigned int type);
 /* option and flag of a pool member for gs_create_hybrid_buffer_pool */
 void vpd_pool_option(unsigned int type, int quiet, int *option, int *flag);

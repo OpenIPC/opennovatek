@@ -145,7 +145,8 @@ Each `VPD_SET_MEM_INIT` entry (13 words: ddr, type, an XM word printed as
 list ends at size 0, entries with add_to_ms 0 are skipped) becomes one
 `gs_create_hybrid_buffer_pool` with the pool and its shared pools as members
 (only the first has the size), named `<type name>_ddr<n>` (user types
-`Pool_type_<t>_ddr<n>`), variable for types 18..24 and 29, with per-type
+`Pool_type_<t>_ddr<n>`, except 103 `osg` and 106 `cnn`, the names libhdal
+itself looks up for those types), variable for types 18..24 and 29, with per-type
 option/flag values (table in `vpd_lib.c`, `vpd_pool_option`). Each member
 gets a layout; at apply the layouts are rebuilt from the entity pools.
 

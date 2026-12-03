@@ -776,6 +776,21 @@ const char *vpd_pool_name(unsigned int type)
 	return type < VPD_POOL_TYPE_COUNT ? pool_names[type] : "user";
 }
 
+/*
+ * The user pool types libhdal names itself (get_pool_name_by_type in the
+ * AHB80N04R-MH-V3 App: 103 "osg", 106 "cnn", any other "Pool_type_<t>")
+ * and then looks up as "<name>_ddr<n>" when it takes a block: the OSG
+ * stamps' pool is HD_COMMON_MEM_OSG_POOL, 103.
+ */
+const char *vpd_user_pool_name(unsigned int type)
+{
+	switch (type) {
+	case 103:	return "osg";
+	case 106:	return "cnn";
+	}
+	return NULL;
+}
+
 int vpd_pool_is_variable(unsigned int t)
 {
 	return (t >= 18 && t <= 23) || t == 24 || t == 29;
