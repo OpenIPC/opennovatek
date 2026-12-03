@@ -29,6 +29,8 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <kflow_common/em.h>
+#include <videoout/vg_lcdinfo.h>
 #include "flcd300_pip.h"
 
 int suspend_state = 1;
@@ -415,6 +417,45 @@ static const struct proc_ops pip_proc_ops = {
 	.proc_release	= single_release,
 };
 
+/*
+ * The line of /proc/flcd300_cmn/vg_info (open_vpd's lcd_info[]), as the
+ * vendor's lcdvg_summary_callback(): once the HDAL set the mode (or the
+ * module started its own).
+ */
+static int pip_lcdinfo(int idx, struct vg_lcdinfo *i)
+{
+	struct pip *p = &pip0;
+	const struct l3_timing *t = NULL;
+	unsigned int w, h;
+	int ret = -ENODEV;
+
+	if (idx)
+		return -ENODEV;
+	mutex_lock(&p->lock);
+	if ((p->mp_init_done || p->plane[1].own) && p->otype >= 0)
+		t = l3_otype_timing(p->otype, NULL);
+	if (t && l3_indim_size(p->indim, &w, &h)) {
+		i->lcd_id = 0;
+		i->type = TYPE_DISPLAY0;
+		i->fps = t->fps;
+		i->fb0_w = p->plane[0].dst_w ? : w;
+		i->fb0_h = p->plane[0].dst_h ? : h;
+		i->desk_id = p->indim;
+		snprintf(i->desk_name, sizeof(i->desk_name), "%ux%u", w, h);
+		i->desk_w = w;
+		i->desk_h = h;
+		i->out_id = p->otype;
+		snprintf(i->out_name, sizeof(i->out_name), "%ux%u@%u", t->w, t->h, t->fps);
+		i->out_w = t->w;
+		i->out_h = t->h;
+		i->fb_addr = p->plane[0].pa;
+		i->lcd_fmt = p->plane[0].infmt;
+		ret = 0;
+	}
+	mutex_unlock(&p->lock);
+	return ret;
+}
+
 /* suspend_state=0: start without the HDAL, with our own GUI memory */
 static int pip_go(struct pip *p)
 {
@@ -490,6 +531,7 @@ static int __init pip_init(void)
 		goto err_fb;
 	if (flcd300_proc_root(0))
 		pip_proc = proc_create("pip", 0444, flcd300_proc_root(0), &pip_proc_ops);
+	flcd300_register_lcdinfo(0, pip_lcdinfo);
 
 	if (!suspend_state && p->lcd) {
 		mutex_lock(&p->lock);
@@ -514,6 +556,7 @@ static void __exit pip_exit(void)
 	struct pip *p = &pip0;
 	int n;
 
+	flcd300_register_lcdinfo(0, NULL);
 	proc_remove(pip_proc);
 	pip_vg_exit(p);
 	mutex_lock(&p->lock);

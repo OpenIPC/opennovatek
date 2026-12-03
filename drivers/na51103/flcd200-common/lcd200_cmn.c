@@ -19,6 +19,7 @@
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <videoout/lcd200_hw.h>
+#include <videoout/vg_lcdinfo.h>
 
 static int debug200_print;
 module_param(debug200_print, int, 0644);
@@ -500,6 +501,49 @@ EXPORT_SYMBOL(ffb200_info);
 /* ---- /proc ---- */
 
 static struct proc_dir_entry *proc_root, *proc_cmn;
+static DEFINE_MUTEX(lcdinfo_lock);
+static vg_lcdinfo_cb lcdinfo_cb[VG_LCDINFO_MAX];
+
+int flcd200_register_lcdinfo(int idx, vg_lcdinfo_cb cb)
+{
+	if (idx < 0 || idx >= VG_LCDINFO_MAX)
+		return -EINVAL;
+	mutex_lock(&lcdinfo_lock);
+	lcdinfo_cb[idx] = cb;
+	mutex_unlock(&lcdinfo_lock);
+	return 0;
+}
+EXPORT_SYMBOL(flcd200_register_lcdinfo);
+
+/* the displays' summary open_vpd reads, as the vendor's */
+static int vg_info_show(struct seq_file *m, void *v)
+{
+	struct vg_lcdinfo info;
+	int i;
+
+	seq_puts(m, VG_LCDINFO_HEADER);
+	mutex_lock(&lcdinfo_lock);
+	for (i = 0; i < VG_LCDINFO_MAX; i++) {
+		memset(&info, 0, sizeof(info));
+		if (lcdinfo_cb[i] && !lcdinfo_cb[i](i, &info))
+			seq_printf(m, VG_LCDINFO_FMT, VG_LCDINFO_ARGS(&info));
+	}
+	mutex_unlock(&lcdinfo_lock);
+	return 0;
+}
+
+static int vg_info_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, vg_info_show, NULL);
+}
+
+/* read_iter: open_vpd reads it with kernel_read() */
+static const struct proc_ops vg_info_ops = {
+	.proc_open	= vg_info_open,
+	.proc_read_iter	= seq_read_iter,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
 
 struct proc_dir_entry *flcd200_proc_root(void)
 {
@@ -540,8 +584,10 @@ static int __init lcd200_cmn_init(void)
 {
 	proc_root = proc_mkdir("flcd200", NULL);
 	proc_cmn = proc_mkdir("flcd200_cmn", NULL);
-	if (proc_cmn)
+	if (proc_cmn) {
 		proc_create("gui_info", 0444, proc_cmn, &gui_info_ops);
+		proc_create("vg_info", 0444, proc_cmn, &vg_info_ops);
+	}
 	return 0;
 }
 

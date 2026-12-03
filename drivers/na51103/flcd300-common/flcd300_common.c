@@ -2,7 +2,8 @@
 /*
  * open_flcd300-common: what the LCD310 drivers share. The timing, format
  * and register logic is lcd310_logic.h (header only); this module holds
- * the pixel clocks and the /proc/flcd300 directories the other two fill.
+ * the pixel clocks, the /proc/flcd300 directories the other two fill and
+ * /proc/flcd300_cmn/vg_info (the displays' summary open_vpd reads).
  * (The VGA DAC is open_nvt_tve100's: open_flcd300-pip reaches it through
  * lcd_codec, as the HDMI transmitter.)
  */
@@ -12,7 +13,9 @@
 #include <linux/module.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/mutex.h>
 #include <videoout/lcd310.h>
+#include <videoout/vg_lcdinfo.h>
 #include "lcd310_logic.h"
 
 /* the vendor's parameters; the load scripts pass vga_dac_bootlogo=1 */
@@ -38,7 +41,49 @@ module_param(debug_dmesg, int, 0644);
 MODULE_PARM_DESC(debug_dmesg, "accepted (the vendor's trace switch)");
 
 static const char *const clk_name[LCD310_MAX_DEV] = { "f0800000.lcd3", "f0810000.lcd3" };
-static struct proc_dir_entry *proc_root[LCD310_MAX_DEV];
+static struct proc_dir_entry *proc_root[LCD310_MAX_DEV], *proc_cmn;
+static DEFINE_MUTEX(lcdinfo_lock);
+static vg_lcdinfo_cb lcdinfo_cb[VG_LCDINFO_MAX];
+
+int flcd300_register_lcdinfo(int idx, vg_lcdinfo_cb cb)
+{
+	if (idx < 0 || idx >= VG_LCDINFO_MAX)
+		return -EINVAL;
+	mutex_lock(&lcdinfo_lock);
+	lcdinfo_cb[idx] = cb;
+	mutex_unlock(&lcdinfo_lock);
+	return 0;
+}
+EXPORT_SYMBOL(flcd300_register_lcdinfo);
+
+static int vg_info_show(struct seq_file *m, void *v)
+{
+	struct vg_lcdinfo info;
+	int i;
+
+	seq_puts(m, VG_LCDINFO_HEADER);
+	mutex_lock(&lcdinfo_lock);
+	for (i = 0; i < VG_LCDINFO_MAX; i++) {
+		memset(&info, 0, sizeof(info));
+		if (lcdinfo_cb[i] && !lcdinfo_cb[i](i, &info))
+			seq_printf(m, VG_LCDINFO_FMT, VG_LCDINFO_ARGS(&info));
+	}
+	mutex_unlock(&lcdinfo_lock);
+	return 0;
+}
+
+static int vg_info_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, vg_info_show, NULL);
+}
+
+/* read_iter: open_vpd reads it with kernel_read() */
+static const struct proc_ops vg_info_ops = {
+	.proc_open	= vg_info_open,
+	.proc_read_iter	= seq_read_iter,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
 
 struct proc_dir_entry *flcd300_proc_root(int idx)
 {
@@ -120,11 +165,15 @@ static int __init flcd300_common_init(void)
 		return -ENOMEM;
 	}
 	proc_create("summary", 0444, proc_root[0], &summary_ops);
+	proc_cmn = proc_mkdir("flcd300_cmn", NULL);
+	if (proc_cmn)
+		proc_create("vg_info", 0444, proc_cmn, &vg_info_ops);
 	return 0;
 }
 
 static void __exit flcd300_common_exit(void)
 {
+	proc_remove(proc_cmn);
 	proc_remove(proc_root[1]);
 	proc_remove(proc_root[0]);
 }

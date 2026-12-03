@@ -12,12 +12,15 @@ and [docs/videoout-lcd210-tve.md](../docs/videoout-lcd210-tve.md)):
   write-combined `mmap`, the pip's LCD200_IOC_* ioctls. On a kernel
   without `CONFIG_FB` (the SDK's NA51103 config has none) the planes work
   without `/dev/fbN`.
-- `/proc/flcd200/` (the other modules add their files) and
-  `/proc/flcd200_cmn/gui_info`.
+- `/proc/flcd200/` (the other modules add their files),
+  `/proc/flcd200_cmn/gui_info` and `/proc/flcd200_cmn/vg_info`: the
+  vendor's "lcd summary information(new)" line per display, filled by the
+  pip through `flcd200_register_lcdinfo()` ([`vg_lcdinfo.h`](../include/videoout/vg_lcdinfo.h));
+  open_vpd reads it into the platform info on `VPD_ENV_UPDATE`.
 
 Parameters: `debug200_print`, `debug_dmesg`, `ext_pinctrl_dts`,
 `ext_pinmux` (accepted; the LCD210 outputs need no pinmux on these boards).
 
 Not kept from the vendor (no users outside the LCD210 modules): `ffb200_*`
 under the vendor's signatures, `dbg200_*`, `platform200_*`,
-`proc200_register_lcdinfo`, `flcd200_cmn_proc`.
+`proc200_register_lcdinfo` (as `flcd200_register_lcdinfo`), `flcd200_cmn_proc`.

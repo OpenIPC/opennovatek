@@ -37,6 +37,7 @@
 #include <kflow_common/em.h>
 #include <videoout/lcd_codec.h>
 #include <videoout/lcd200_hw.h>
+#include <videoout/vg_lcdinfo.h>
 
 /* ---- module parameters, as the vendor's ---- */
 
@@ -1037,6 +1038,40 @@ static void pip_proc_remove(void)
 		proc_remove(pip.proc[i]);
 }
 
+/* the line of /proc/flcd200_cmn/vg_info (open_vpd's lcd_info[]), once the mode is set */
+static int pip_lcdinfo(int idx, struct vg_lcdinfo *i)
+{
+	const struct lcd200_timing *t;
+	unsigned int w, h;
+	int ret = -ENODEV;
+
+	if (idx)
+		return -ENODEV;
+	mutex_lock(&pip.lock);
+	t = pip.running ? lcd200_timing_of(pip.otype) : NULL;
+	if (t && !lcd200_indim_size(pip.indim, &w, &h)) {
+		i->lcd_id = 0;
+		i->type = TYPE_DISPLAY2;
+		i->fps = t->fps;
+		i->fb0_w = pip.plane[0].win_w ? : w;
+		i->fb0_h = pip.plane[0].win_h ? : h;
+		i->desk_id = pip.indim;
+		snprintf(i->desk_name, sizeof(i->desk_name), "%ux%u", w, h);
+		i->desk_w = w;
+		i->desk_h = h;
+		i->out_id = pip.otype;
+		snprintf(i->out_name, sizeof(i->out_name), "%ux%u@%u", t->xres, t->yres, t->fps);
+		i->out_w = t->xres;
+		i->out_h = t->yres;
+		if (pip.plane[0].fb)
+			i->fb_addr = ffb200_cfg(pip.plane[0].fb)->paddr;
+		i->lcd_fmt = lcd200_vim_infmt(pip.plane[0].vim);
+		ret = 0;
+	}
+	mutex_unlock(&pip.lock);
+	return ret;
+}
+
 /* ---- load ---- */
 
 static void pip_destroy_fbs(void)
@@ -1132,6 +1167,7 @@ static int __init pip_init(void)
 	if (ret)
 		goto err_misc;
 	pip_proc_init();
+	flcd200_register_lcdinfo(0, pip_lcdinfo);
 
 	if (!suspend_state) {
 		mutex_lock(&pip.lock);
@@ -1159,6 +1195,7 @@ err_fb:
 
 static void __exit pip_exit(void)
 {
+	flcd200_register_lcdinfo(0, NULL);
 	pip_proc_remove();
 	pip_entity_deregister();
 	lcd200_hw_set_vsync_cb(NULL, NULL);
