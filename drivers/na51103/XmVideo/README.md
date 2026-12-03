@@ -77,4 +77,7 @@ each field is used, `chip_addr` is the 8-bit address).
   command once; reads of an absent chip must give 0xFF, unknown command
   and bad pointer must fail). In qemu-bench's `nt98331` (empty I2C buses)
   the selftest passes and the module loads, unloads and reloads without
-  warnings; the clocks are found there. Real chips are not modelled.
+  warnings; the clocks are found there. With `-M nt98331,ahd=nvp6158c`
+  (the default with the AHB80N04R-MH-V3 tree) an NVP6158C answers at
+  0x60 and the stock App detects it through this module
+  ([docs/xmvideo.md](../docs/xmvideo.md#what-the-app-does-with-it)).
