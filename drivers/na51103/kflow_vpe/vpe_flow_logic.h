@@ -503,6 +503,30 @@ static inline int vpe_pattern_apply(const pat_img_sel_info_t *ps, const pat_img_
 }
 
 /*
+ * Bytes of a whole bg_w x bg_h picture in a raster format (the engine
+ * addresses chroma from the frame size), 0 for the compressed ones (SCE,
+ * Y-SCE, 420HEVC), whose length the flow does not know.
+ */
+static inline unsigned long long vpe_fmt_bytes(enum vpe_drv_fmt f, unsigned int w, unsigned int h)
+{
+	switch (f) {
+	case VPE_DRV_YUV422:		return (unsigned long long)w * h * 2;
+	case VPE_DRV_YUV420_SP:
+	case VPE_DRV_YUV420_16X2:	return (unsigned long long)w * h * 3 / 2;
+	default:			return 0;
+	}
+}
+
+/* a picture at addr fits the buffer of size bytes (and below 4 GiB) */
+static inline int vpe_buf_fits(enum vpe_drv_fmt f, unsigned int w, unsigned int h,
+			       unsigned int addr, unsigned int size)
+{
+	unsigned long long n = vpe_fmt_bytes(f, w, h);
+
+	return !n || (n <= size && (unsigned long long)addr + n <= 0x100000000ull);
+}
+
+/*
  * Builds the kdrv job of one em job. in/out: the job's buffer 0 (and
  * in1: buffer 1, the decoder's sub picture); fd state may be NULL.
  * Returns 0, or -1 with msg.
@@ -515,7 +539,7 @@ static inline int vpe_flow_build(const struct vpe_flow_job *j, const struct vide
 	struct vpe_drv_in_info *in = &c->in;
 	struct vpe_drv_out_info *o = &c->out[0];
 	const pat_img_info_t *pattern;
-	unsigned int dfmt_t, keep, sw, sh;
+	unsigned int dfmt_t, keep, sw, sh, in_size = 0;
 	int fmt, i, hi, vi;
 
 	memset(c, 0, sizeof(*c));
@@ -530,6 +554,7 @@ static inline int vpe_flow_build(const struct vpe_flow_job *j, const struct vide
 	if (in->fmt != VPE_DRV_FMT_NONE) {
 		in->ddr_id = in0->ddr_id;
 		in->y_addr = in0->addr_pa;
+		in_size = in0->size;
 		in->bg.w = j->src_bg_w;
 		in->bg.h = j->src_bg_h;
 		in->crop.x = j->src_x;
@@ -547,6 +572,7 @@ static inline int vpe_flow_build(const struct vpe_flow_job *j, const struct vide
 			in->fmt = (enum vpe_drv_fmt)sfmt;
 			in->ddr_id = in1->ddr_id;
 			in->y_addr = in1->addr_pa;
+			in_size = in1->size;
 			in->bg.w = j->sub_bg_w ? j->sub_bg_w : vpe_scale_dim(j->src_bg_w, j->sub_ratio, 2);
 			in->bg.h = j->sub_bg_h ? j->sub_bg_h : vpe_scale_dim(j->src_bg_h, j->sub_ratio, 2);
 			in->crop.x = vpe_scale_dim(in->crop.x, j->sub_ratio, 2);
@@ -616,6 +642,24 @@ static inline int vpe_flow_build(const struct vpe_flow_job *j, const struct vide
 	pattern = vpe_pattern(st, g);
 	if (pattern && vpe_pattern_apply(&st->pat_sel, pattern, c, msg, len))
 		return -1;
+	if (pattern)
+		in_size = pattern->buf_size;
+
+	/*
+	 * The engine reads and writes whole frames' planes: they fit their
+	 * buffers (a pattern image set without its size is taken as it is).
+	 */
+	if (in->fmt != VPE_DRV_FMT_NONE && !(pattern && !in_size) &&
+	    !vpe_buf_fits(in->fmt, in->bg.w, in->bg.h, in->y_addr, in_size)) {
+		snprintf(msg, len, "source %ux%u fmt %d past its buffer 0x%x+%u", in->bg.w,
+			 in->bg.h, in->fmt, in->y_addr, in_size);
+		return -1;
+	}
+	if (!vpe_buf_fits(o->fmt, o->bg.w, o->bg.h, o->y_addr, out0->size)) {
+		snprintf(msg, len, "frame %ux%u fmt %d past its buffer 0x%x+%u", o->bg.w,
+			 o->bg.h, o->fmt, o->y_addr, out0->size);
+		return -1;
+	}
 
 	/* scaler filters from the ratio */
 	sw = in->rot ? in->crop.h : in->crop.w;

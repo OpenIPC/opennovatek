@@ -4,6 +4,7 @@
  * wrappers of the kdrv API (docs/vcap316-sw.md section 4). Every structure
  * starts with the version 0x301; failures are -EFAULT, as the vendor's.
  */
+#include <linux/capability.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -120,6 +121,9 @@ static long dispatch(unsigned int cmd, void *buf)
 	case VCAP_IOC_MD_SET_MB_LEVEL:
 		return vcap_kdrv_set_md_mb_level(c, v, vi, ch, buf);
 	case VCAP_IOC_MD_BUFFER_ASSIGN:
+		/* physical memory of the caller's choosing, cleared and DMA'd: as /dev/mem */
+		if (!capable(CAP_SYS_RAWIO))
+			return -EPERM;
 		return vcap_kdrv_md_buffer_assign(c, v, vi, ch, buf);
 	case VCAP_IOC_MD_BUFFER_RELEASE:
 		return vcap_kdrv_md_buffer_release(c, v, vi, ch);

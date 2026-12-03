@@ -184,6 +184,7 @@ int pip_plane_apply(struct pip *p, int n)
 	struct pip_plane *pl = &p->plane[n];
 	struct l3_plane hw;
 	unsigned int bpp, dw, dh;
+	u64 ext;
 	int fmt;
 
 	if (!p->lcd || p->otype < 0 || lcdc_freeze || (n == 0 && p->vg_active))
@@ -194,6 +195,13 @@ int pip_plane_apply(struct pip *p, int n)
 		return fmt;
 	l3_indim_size(p->indim, &dw, &dh);
 	hw.enable = pl->state && pl->pa && pl->src_w && pl->src_h;
+	/* the scanout (from the pan offset on) stays inside the plane's buffer */
+	ext = ((u64)pl->yoffset + pl->src_h) * pl->src_w * bpp / 8;
+	if (hw.enable && (ext > pl->len || pl->pa + ext > 0x100000000ull)) {
+		pr_err_ratelimited("flcd300: plane %d: %ux%u (y offset %u) past its buffer 0x%x+%u: off\n",
+				   n, pl->src_w, pl->src_h, pl->yoffset, pl->pa, pl->len);
+		hw.enable = 0;
+	}
 	hw.fmt = fmt;
 	hw.bpp = bpp;
 	hw.bg_w = pl->src_w;
@@ -225,8 +233,17 @@ int pip_plane_apply(struct pip *p, int n)
 
 int pip_mp_init(struct pip *p, const struct lcd300_mp *mp)
 {
+	unsigned int dw, dh;
+	enum l3_out out;
 	int n, ret;
 
+	/* the mode first: a refused one leaves the planes (and their memory) alone */
+	if (!p->lcd)
+		return -ENODEV;
+	if (!l3_otype_timing(mp->otype, &out) || !l3_indim_size(mp->indim, &dw, &dh)) {
+		pr_err("flcd300: mp_init: indim %d otype %d: %d\n", mp->indim, mp->otype, -EINVAL);
+		return -EINVAL;
+	}
 	for (n = 0; n < LCD300_PLANES; n++) {
 		struct pip_plane *pl = &p->plane[n];
 
@@ -248,6 +265,9 @@ int pip_mp_init(struct pip *p, const struct lcd300_mp *mp)
 	ret = pip_set_mode(p, mp->indim, mp->otype);
 	if (ret) {
 		pr_err("flcd300: mp_init: indim %d otype %d: %d\n", mp->indim, mp->otype, ret);
+		/* the planes changed: the framebuffers follow (no mapping of freed memory) */
+		for (n = 0; n < LCD300_PLANES; n++)
+			pip_fb_update(p, n);
 		return ret;
 	}
 	p->mp_init_done = 1;

@@ -90,7 +90,8 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
 - `VDOENC_SET_REF_BUF`, `SET_RELEASE_REF_BUF`, `GET_REF_BUF` (id = chip):
   the vendor's per-chip reference pool, which libhdal's
   `hd_common_mem_init()` fills through `/dev/videoenc` before any channel
-  exists. Recorded by `buf_id` (up to 64) and counted in `info`, not used
+  exists. Recorded by `chip_id` (up to 4) and `buf_id` (up to 64) and
+  counted in `info`, not used
   (each channel keeps its references in its own working memory).
 - `VDOENC_GET_MEM_SIZE`, `GET_DESC` (the parameter sets), `GET_ISIFRAME`,
   `GET_GOPNUM`, `GET_RC/CBR/VBR/EVBR/FIXQP`, `GET_SPEC_INFO`,

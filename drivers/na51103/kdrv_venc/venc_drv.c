@@ -724,8 +724,15 @@ INT32 kdrv_videoenc_close(UINT32 id)
 
 	if (!ch)
 		return -1;
+	/*
+	 * closing is set (and inited cleared) under the queue lock too:
+	 * kdrv_videoenc_trigger() checks them and queues under it, so every
+	 * picture it accepted is in the queue before the drain below.
+	 */
 	mutex_lock(&ch->lock);
+	spin_lock_irqsave(&venc_eng->lock, flags);
 	ch->closing = true;
+	spin_unlock_irqrestore(&venc_eng->lock, flags);
 	mutex_unlock(&ch->lock);
 	if (current_work() != &venc_eng->work) {
 		/*
@@ -755,7 +762,9 @@ INT32 kdrv_videoenc_close(UINT32 id)
 	}
 	mutex_lock(&ch->lock);
 	chn_free_mem(ch);
+	spin_lock_irqsave(&venc_eng->lock, flags);
 	ch->inited = false;
+	spin_unlock_irqrestore(&venc_eng->lock, flags);
 	ch->used = false;
 	mutex_unlock(&ch->lock);
 	return 0;
@@ -796,6 +805,13 @@ INT32 kdrv_videoenc_trigger(UINT32 id, void *param)
 	job->chn = id;
 	job->frame = f;
 	spin_lock_irqsave(&venc_eng->lock, flags);
+	if (!ch->inited || ch->closing) {
+		/* closed meanwhile: kdrv_videoenc_close() may have drained the queue already */
+		spin_unlock_irqrestore(&venc_eng->lock, flags);
+		kfree(job);
+		venc_err("channel %u: closed\n", id);
+		return -1;
+	}
 	ch->queued++;
 	list_add_tail(&job->node, &venc_eng->queue);
 	venc_eng->queue_len++;
@@ -1255,34 +1271,63 @@ KDRV_VDOENC_INFO_BUF_INFO venc_info_buf;
  * memory, so the buffers are only recorded, by buf_id.
  */
 #define VENC_REF_BUF_MAX	64
-static KDRV_VDOENC_REF_BUF_INFO venc_ref_buf[VENC_REF_BUF_MAX];
+#define VENC_REF_CHIPS		4	/* per chip_id; h26x_enc_max_chip is 1 on these boards */
+static KDRV_VDOENC_REF_BUF_INFO venc_ref_buf[VENC_REF_CHIPS][VENC_REF_BUF_MAX];
 unsigned int venc_ref_buf_num;
+static DEFINE_SPINLOCK(venc_ref_lock);
+
+static int ref_chip_ok(UINT32 chip)
+{
+	return chip < h26x_enc_max_chip && chip < VENC_REF_CHIPS;
+}
 
 static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b)
 {
 	KDRV_VDOENC_REF_BUF_INFO *e;
+	unsigned long flags;
 
 	if (pid == VDOENC_SET_RELEASE_REF_BUF && !b) {
+		spin_lock_irqsave(&venc_ref_lock, flags);
 		memset(venc_ref_buf, 0, sizeof(venc_ref_buf));
 		venc_ref_buf_num = 0;
+		spin_unlock_irqrestore(&venc_ref_lock, flags);
 		return 0;
 	}
-	if (!b || b->buf_id >= VENC_REF_BUF_MAX || b->chip_id >= h26x_enc_max_chip)
+	if (!b || b->buf_id >= VENC_REF_BUF_MAX || !ref_chip_ok(b->chip_id))
 		return -1;
-	e = &venc_ref_buf[b->buf_id];
+	if (pid == VDOENC_SET_REF_BUF && (!b->addr_pa || !b->size))
+		return -1;
+	spin_lock_irqsave(&venc_ref_lock, flags);
+	e = &venc_ref_buf[b->chip_id][b->buf_id];
 	if (pid == VDOENC_SET_REF_BUF) {
-		if (!b->addr_pa || !b->size)
-			return -1;
 		if (!e->size)
 			venc_ref_buf_num++;
 		*e = *b;
-		venc_dbg("reference buffer %u: 0x%x+%u (kept; channels use their own memory)\n",
-			 b->buf_id, b->addr_pa, b->size);
 	} else if (e->size) {
 		memset(e, 0, sizeof(*e));
 		venc_ref_buf_num--;
 	}
+	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	if (pid == VDOENC_SET_REF_BUF)
+		venc_dbg("chip %u reference buffer %u: 0x%x+%u (kept; channels use their own memory)\n",
+			 b->chip_id, b->buf_id, b->addr_pa, b->size);
 	return 0;
+}
+
+static int ref_buf_get(KDRV_VDOENC_REF_BUF_INFO *b)
+{
+	unsigned long flags;
+	int ret = -1;
+
+	if (b->buf_id >= VENC_REF_BUF_MAX || !ref_chip_ok(b->chip_id))
+		return -1;
+	spin_lock_irqsave(&venc_ref_lock, flags);
+	if (venc_ref_buf[b->chip_id][b->buf_id].size) {
+		*b = venc_ref_buf[b->chip_id][b->buf_id];
+		ret = 0;
+	}
+	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	return ret;
 }
 
 INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
@@ -1491,14 +1536,8 @@ INT32 kdrv_videoenc_get(UINT32 id, KDRV_VDOENC_GET_PARAM_ID pid, VOID *param)
 		return -1;
 	/* channel-less queries */
 	switch (pid) {
-	case VDOENC_GET_REF_BUF: {
-		KDRV_VDOENC_REF_BUF_INFO *b = param;
-
-		if (b->buf_id >= VENC_REF_BUF_MAX || !venc_ref_buf[b->buf_id].size)
-			return -1;
-		*b = venc_ref_buf[b->buf_id];
-		return 0;
-	}
+	case VDOENC_GET_REF_BUF:
+		return ref_buf_get(param);
 	case VDOENC_GET_MEM_SIZE: {
 		KDRV_VDOENC_MEM_INFO *m = param;
 

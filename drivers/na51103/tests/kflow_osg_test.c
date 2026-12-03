@@ -46,6 +46,8 @@ static void test_parse(void)
 	CHECK_EQ(t.rot, 0);
 	prop(&p[1], OSG_PROP_SRC_BG_DIM, (1920u << 16) | 1080, 1);	/* other channel */
 	CHECK(osg_parse_job(&props, &buf, &t) != NULL);
+	prop(&p[1], OSG_PROP_SRC_BG_DIM, (8192u << 16) | 1080, 0);	/* past TAR2's 13 bits */
+	CHECK(osg_parse_job(&props, &buf, &t) != NULL);
 	prop(&p[1], 0, 0, 0);				/* list ends before the dim */
 	prop(&p[2], OSG_PROP_SRC_BG_DIM, (64u << 16) | 64, 0);
 	CHECK(osg_parse_job(&props, &buf, &t) != NULL);
@@ -71,6 +73,8 @@ static void test_sizes(void)
 	CHECK_EQ(osg_buf_size(OSG_DST_YUV422_SCE, 1920, 1080), 60 * 1080 * 48);
 	CHECK_EQ(osg_buf_size(OSG_DST_YUV420_SCE, 1920, 1080), 90 * 1080 * 24);
 	CHECK_EQ(osg_buf_size(6, 64, 64), 0);
+	/* no 32-bit wrap: 65528 x 65534 x 2 is past 4 GiB */
+	CHECK_EQ(osg_buf_size(OSG_DST_YUV422_PACK, 65528, 65534), 65528ull * 65534 * 2);
 	CHECK_EQ(osg_alpha8(0), 0);
 	CHECK_EQ(osg_alpha8(32), 0);
 	CHECK_EQ(osg_alpha8(33), 1);

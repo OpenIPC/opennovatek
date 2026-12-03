@@ -78,6 +78,7 @@ static void test_job(void)
 	memset(&out0, 0, sizeof(out0));
 	in0.addr_pa = 0x09600000;
 	out0.addr_pa = 0x09a00000;
+	in0.size = out0.size = 1920 * 1088 * 2;
 
 	memset(props, 0, sizeof(props));
 	n = add(n, VPE_PROP_SRC_FMT, 0x10);
@@ -443,6 +444,7 @@ static void test_iq_jobs(void)
 	memset(&out0, 0, sizeof(out0));
 	in0.addr_pa = 0x09600000;
 	out0.addr_pa = 0x09a00000;
+	in0.size = out0.size = 1920 * 1088 * 2;
 	memset(&j, 0, sizeof(j));
 	j.src_fmt = 0x10;
 	j.src_bg_w = 1920;
@@ -507,6 +509,17 @@ static void test_iq_jobs(void)
 	st.mosaic.mosaic_blkh = 16;
 	st.mask_win[2].enable = 1;		/* all points 0: not a quadrilateral */
 	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
+	/* frames past their buffers (whole planes: 1920x1088 4:2:0 in, 1920x1080 out) */
+	in0.size = 1920 * 1088 * 3 / 2 - 1;
+	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), -1);
+	in0.size = 1920 * 1088 * 3 / 2;
+	out0.size = 1920 * 1080 * 3 / 2 - 1;
+	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), -1);
+	out0.size = 1920 * 1080 * 3 / 2;
+	out0.addr_pa = 0xfff00000u;
+	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), -1);
+	out0.addr_pa = 0x09a00000;
+	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
 	CHECK_EQ(c.mask.win[1].en, 1);
 	CHECK_EQ(c.mask.win[1].alpha, 200);
 	CHECK_EQ(c.mask.win[1].pal_sel, 4);
@@ -544,6 +557,10 @@ static void test_iq_jobs(void)
 	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
 	CHECK_EQ(c.in.crop.x, 64);
 	CHECK_EQ(c.in.crop.w, 320);
+	g.pat_img[2].buf_size = 640 * 360 * 3 / 2 - 1;	/* a size given: checked */
+	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), -1);
+	g.pat_img[2].buf_size = 640 * 360 * 3 / 2;
+	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
 	st.pat_sel.h = 3;			/* 32 lines: too small */
 	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), -1);
 	g.pat_img[2].buf_addr = 0;		/* no image: the job as it is */
