@@ -10,6 +10,11 @@
 # through two test entities and usr_proc; vendor .ko's found under vendor/
 # are tried last, not counted (4.19 builds: expected to be refused).
 # Exits non-zero if a step fails or the kernel log shows a warning.
+# The media steps need qemu-bench's NA51103 models (branch na51103-hdal-models)
+# and, for h26xdec_selftest's H.265 checks, -global nvt-h26xdec.hevc-16x2=on.
+# Order constraints: em_selftest's test capture/JPEG entities hold their types,
+# so capture and the encoders come after it is removed; jpg_selftest and
+# venc_selftest run before open_kflow_videoenc (kdrv_jpg's callback is global).
 cd "${1:-/mods}" || exit 1
 export LD_LIBRARY_PATH=/lib:/usr/lib
 fails=0

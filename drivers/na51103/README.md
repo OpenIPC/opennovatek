@@ -49,7 +49,7 @@ ioctls, `/proc`).
     make KERNELDIR=/path/to/linux-5.10 CROSS_COMPILE=arm-openipc-linux-musleabihf-
     make test     # host unit tests
     make tools    # static exercisers for the character devices
-    make selftest # tests/*_selftest/*.ko, for the qemu smoke test
+    make selftest # the test modules under tests/ (SELFTESTS), for the qemu smoke test
 
 `KERNELDIR` is a built 5.10 tree for NA51103 AArch32: the NS02501 SDK's
 `BSP/linux-kernel` (5.10.168) until OpenIPC/linux has a `novatek-na51103`
@@ -103,7 +103,7 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   VPE model also scales and fills, and its output pixels are checked.
   The OSG model draws masks and the SSCA model scales, which
   `osg_selftest.ko` and `gfx_test pixels` check. These need qemu-bench's
-  NA51103 media-model fixes (branch `na51103-media-models`): with older
+  NA51103 media-model fixes (qemu-bench branch `na51103-hdal-models`): with older
   builds the OSG list checks and AGE jobs (status read as busy) fail.
   The display, audio and video-input modules: `tools/flcd300`,
   `tools/flcd200`, `tools/kflow_audioio`, `tools/xm_video` exercise their
@@ -165,10 +165,10 @@ from the vendor module.
 | `hdal/comm/hwcopy/kdrv_hwcopy.ko` | [`open_kdrv_hwcopy.ko`](kdrv_hwcopy/) | hwcopy DMA engine | both |
 | `hdal/comm/nvt_dmasys/nvt_dmasys.ko` | [`open_nvt_dmasys.ko`](nvt_dmasys/) | `nvtmem_dma_memcpy/memset`, `/dev/dma_util` | both |
 | `hdal/comm/util/log.ko` | [`open_log.ko`](log/) | `printm`/`damnit`, `/dev/log_vg`, `/proc/videograph`, `/proc/hdal` | both |
-| `hdal/kflow_common/ms/ms.ko` | [`open_ms.ko`](ms/) | object caches (buffer pools not yet) | both |
+| `hdal/kflow_common/ms/ms.ko` | [`open_ms.ko`](ms/) | object caches and buffer pools (fixed, hybrid, variable-length) | both |
 | `hdal/kflow_common/em/em.ko` | [`open_em.ko`](em/) | entity manager: entities, fds, jobs, properties | both |
 | `hdal/kflow_common/gs/gs.ko` | [`open_gs.ko`](gs/) | graph service: graph versions, frame buffers, jobs to entities ([docs](docs/gs.md)) | both |
-| `hdal/kflow_common/vpd/vpd.ko` | [`open_vpd.ko`](vpd/) | `/dev/vpd`: HDAL graphs, pools, user triggers ([docs](docs/vpd.md)); bitstream transfer not yet | both |
+| `hdal/kflow_common/vpd/vpd.ko` | [`open_vpd.ko`](vpd/) | `/dev/vpd`: HDAL graphs, pools, user triggers, bitstream transfer ([docs](docs/vpd.md)) | both |
 | `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
 | `hdal/kflow_videocapture/vcap316/vcap316_common.ko`, `vcap316_host0.ko` | [`open_vcap316_common.ko`, `open_vcap316_host0.ko`](vcap316/) | video capture: em entity `vcap0`, `/dev/vcap0`, LLI engine | AHB |
 | `hdal/kdrv_videojpeg/kdrv_jpg.ko` | [`open_kdrv_jpg.ko`](kdrv_jpg/) | JPEG encoder (+ rate control), decode channels via kdrv_jpgdec | both |
@@ -185,7 +185,7 @@ from the vendor module.
 | `hdal/kdrv_videoosg/kdrv_osg.ko` | [`open_kdrv_osg.ko`](kdrv_osg/) | OSG engine: graphics/mask/mosaic link lists | both |
 | `hdal/kflow_videoosg/kflow_osg.ko` | [`open_kflow_osg.ko`](kflow_osg/) | em entity `TYPE_OSG`, `/dev/kflow_osg` windows and tables | both |
 | `hdal/kdrv_gfx2d/ssca/kdrv_ssca.ko` | [`open_kdrv_ssca.ko`](kdrv_ssca/) | SSCA 2D scaler: stripes, link lists | both |
-| `hdal/kdrv_gfx2d/age/kdrv_age.ko` | [`open_kdrv_age.ko`](kdrv_age/) | AGE 2D engine: copy/rotate/fill jobs (format registers not yet) | both |
+| `hdal/kdrv_gfx2d/age/kdrv_age.ko` | [`open_kdrv_age.ko`](kdrv_age/) | AGE 2D engine: copy/rotate/fill/blend jobs, formats and colour conversion | both |
 | `hdal/kflow_gfx/kflow_gfx.ko` | [`open_kflow_gfx.ko`](kflow_gfx/) | `/dev/kflow_gfx`: `hd_gfx_*` ioctls into SSCA/AGE jobs | both |
 | `hdal/kdrv_videoout/lcd_codec/lcd_codec.ko` | [`open_lcd_codec.ko`](lcd_codec/) | display-to-encoder registry (HDMI, VGA, CVBS codecs) | both |
 | `hdal/kdrv_videoout/tve100/nvt_tve100.ko` | [`open_nvt_tve100.ko`](nvt_tve100/) | TV encoder + CVBS/VGA DACs, `/dev/tve100` | both |
@@ -199,9 +199,9 @@ from the vendor module.
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.
-`vpd.ko` and `gs.ko` (kflow_common) are not replaced yet; ms's buffer
-pools, which only they use, are implemented and host-tested
-(see [ms/README.md](ms/README.md)).
+`Load_NT98331` loads `gs.ko`, `usr_proc.ko` and `vpd.ko` last, after every
+entity driver; `open_gs` and `open_vpd` take the same place (the smoke test
+loads them earlier, over em_selftest's test entities).
 
 The encoders load as `Load_NT98331` orders them: `open_kdrv_jpg`,
 `open_kdrv_venc`, `open_nvt_vencrc`, `open_kflow_videoenc`. qemu-bench's

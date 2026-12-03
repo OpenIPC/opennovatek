@@ -125,7 +125,7 @@ The vendor's `h26xd_dbg_mode`, `h26xd_dbgpos`, `local_buf_param`,
   H.264 IPBBPB stream, an x265 IDR + 5 P stream and an x265 B-pyramid
   stream (H.265 output read as 16x2 tiles). It needs qemu-bench's
   `nvt-h26xdec` with per-job output, replays for held pictures, the
-  whole bitstream block and `hevc-16x2` (branch `na51103-dec-model`):
+  whole bitstream block and `hevc-16x2` (qemu-bench branch `na51103-hdal-models`):
   `-M nt98332,aarch32=on -global nvt-h26xdec.hevc-16x2=on`. There all
   pass. What qemu still does not check: the sequence/picture words,
   POCs, reference tables, lists and scaling matrices (libavcodec decodes

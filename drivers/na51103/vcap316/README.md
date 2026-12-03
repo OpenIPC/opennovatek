@@ -220,7 +220,7 @@ proc_ops` on 5.10), the 13 `vcap_input_*` functions with the 0.4.3
   (device at probe) to read `status` and `diagnostic/channel`, and with
   `vi_dup=1` for `vcap_selftest.ko dup=1`.
 
-In qemu-bench (branch `na51103-vcap316`, `qemu/hw/misc/nvt-vcap316.c`,
+In qemu-bench (branch `na51103-hdal-models`, `qemu/hw/misc/nvt-vcap316.c`,
 test `qemu/tests/test-nvt-vcap316.py`) on `-M nt98331,aarch32=on`, all of
 it passes and frames reach em. Not testable there: real video input
 (sync, measure, VI errors, interlaced fields from a decoder), the scaler

@@ -176,7 +176,7 @@ static void test_mode(void)
 	CHECK_EQ(regs[L3_SDO_SRC / 4], 720u << 16 | 1280);
 	CHECK_EQ(regs[L3_SDO_DST / 4], 1080u << 16 | 1920);
 	/* the vendor's YUV-to-RGB coefficients, packed in pairs */
-	CHECK_EQ(regs[L3_VTC_CSC / 4], (unsigned int)((-2048 & 0xFFFF) << 16 | (-256 & 0xFFFF)));
+	CHECK_EQ(regs[L3_VTC_CSC / 4], (unsigned int)(-2048 & 0xFFFF) << 16 | (unsigned int)(-256 & 0xFFFF));
 	CHECK_EQ(regs[L3_VTC_CSC_EN / 4], 1);
 	/* the desktop equal to the screen: bypass */
 	CHECK_EQ(l3_write_mode(&io, t, 1920, 1080), 0);
