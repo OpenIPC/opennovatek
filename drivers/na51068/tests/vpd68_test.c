@@ -105,8 +105,8 @@ static void test_sizes(void)
 	CHECK_EQ(VPD68_GET_SYS_SPEC_INFO, 0x8078563D);
 	CHECK_EQ(VPD68_GET_VG_BUFFER, 0xC0E05616);
 	CHECK_EQ(VPD68_RELEASE_OUT_BUFFER, 0xC0E05619);
-	CHECK_EQ(VPD68_SET_MEM_INIT, 0x5600564A);
-	CHECK_EQ(VPD68_GET_POOL_INFO, 0xC02C564C);
+	CHECK_EQ(VPD68_SET_MEM_INIT, 0x5000564A);	/* as the boards' Sofia issues them */
+	CHECK_EQ(VPD68_GET_POOL_INFO, 0xC020564C);
 	CHECK_EQ(VPD68_CLEAR_ALL_BLK, 0xC004564E);
 	CHECK_EQ(USR68_MS_ALLOC_BUFFER, 0xC0404D01);
 	CHECK_EQ(GS68_IOC_GET_LEFT_FRAMES, 0xC0104701);
@@ -347,7 +347,7 @@ static void test_graph(void)
 static void test_pools_dout(void)
 {
 	vpd68_pool_size_info_t p68 = { 1, VPD_ENC_OUT_POOL, 0x100000, 0x8000000, 0x1000, 256,
-				       { 29, 30, VPD_END_POOL, VPD_END_POOL }, 1 }, r68;
+				       { 29 }, 1 }, r68;
 	vpd_pool_size_info_t p;
 	vpd_dout_bs_t bs;
 	vpd68_dout_bs_t bs68;
@@ -359,7 +359,8 @@ static void test_pools_dout(void)
 	vpd68_to_pool_info(&p68, &p);
 	CHECK_EQ(p.attr, 0);
 	CHECK_EQ(p.size, 0x100000);
-	CHECK_EQ(p.shared_pool[1], 30);
+	CHECK_EQ(p.shared_pool[0], 29);
+	CHECK_EQ(p.shared_pool[1], VPD_END_POOL);
 	CHECK_EQ(p.shared_pool[4], VPD_END_POOL);
 	CHECK_EQ(p.add_to_ms, 1);
 	memset(&r68, 0, sizeof(r68));

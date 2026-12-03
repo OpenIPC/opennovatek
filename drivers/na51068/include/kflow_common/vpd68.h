@@ -306,8 +306,14 @@ typedef struct {			/* 64 bytes (NA51103: 68) */
 /* the capture and display parts, laid out alike, end here */
 #define VPD68_SYS_INFO_SHARED	offsetof(vpd_sys_info_t, rest)
 
-#define VPD68_SHARED_POOL_NUM	4
-typedef struct {			/* 44 bytes (NA51103: 52) */
+/*
+ * One shared pool: the boards' Sofia (its static HDAL) fills 32-byte
+ * entries, 4096 bytes for VPD_SET_MEM_INIT (0x5000564a) and 32 for
+ * VPD_GET_POOL_INFO (0xc020564c); the NT9832x SDK v1.02.024's headers have
+ * four (44 / 5632), which the App does not use.
+ */
+#define VPD68_SHARED_POOL_NUM	1
+typedef struct {			/* 32 bytes (NA51103: 52) */
 	unsigned int ddr_id;
 	unsigned int type;
 	unsigned int size;
@@ -320,7 +326,7 @@ typedef struct {			/* 44 bytes (NA51103: 52) */
 
 typedef struct {
 	vpd68_pool_size_info_t pool_info[VPD_MAX_POOL_NUM];
-} vpd68_mem_init_t;			/* 5632 */
+} vpd68_mem_init_t;			/* 4096 */
 
 #define VPD68_JPG_QP_RATIO_TABLE_NU	20
 typedef struct {
