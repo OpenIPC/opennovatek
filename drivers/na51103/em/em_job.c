@@ -558,6 +558,7 @@ int em_callback(void *p)
 	struct video_entity_job_t *job = p;
 	struct video_entity_t *e;
 	unsigned long flags;
+	bool tasklet;
 
 	if (!job || !job->entity || !job->container) {
 		em_err("invalid em_callback job %p\n", job);
@@ -570,10 +571,16 @@ int em_callback(void *p)
 	}
 	job->internal_flags = 0;
 	em_log(1, "em_cbk %s fd 0x%x jid(%u) st(%d)\n", e->name, job->fd, job->id, job->status);
+	/*
+	 * Decide before queueing: once the job is on cb_list the callback
+	 * thread may complete and free its chain at any moment (it also wakes
+	 * on its own every second), so the job must not be touched after.
+	 */
+	tasklet = e->realtime == REALTIME_TASKLET && !chain_has_post(job);
 	spin_lock_irqsave(&cb_lock, flags);
 	list_add_tail(job_cb_link(job), &cb_list);
 	spin_unlock_irqrestore(&cb_lock, flags);
-	if (e->realtime == REALTIME_TASKLET && !chain_has_post(job))
+	if (tasklet)
 		tasklet_schedule(&cb_tasklet);
 	else
 		wake_up(&cb_wait);
