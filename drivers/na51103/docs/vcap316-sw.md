@@ -860,7 +860,7 @@ frame OK). Write `"%d %d"` = `bit 0|1` (64), bit < 8.
 **`vg_info`** (`vcap_drv_host_proc_vg_info_*`): read table VCH#, CHIP#,
 VCAP_ID# (0), VCAP_CH# (0..15), #Path (4 or 8), FD_Start (`0x10000000 |
 chip<<20 | vcap_ch<<12`), Resolution (after down-sample, H scaling, crop),
-VLOS, FPS, P/I, Data_Src, for active channels (twin VIs only when the
+VLOS (Yes / No; vpd parses the table), FPS, P/I, Data_Src, for active channels (twin VIs only when the
 show-all flag is set). Write `"%d"` (8): < 2 sets the show-all flag.
 
 ### 5.5 Device files `/proc/vcap316/vcap0/vcap0.0/`
