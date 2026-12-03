@@ -44,6 +44,10 @@ callbacks, this module's code, have run (as NA51103's kflow_vpe).
   trips, `GET_HW_SPEC_INFO` for every format pair, which returns 1 as the
   vendor's) were compared with the stock module (`tools/vpe68_ioctl`):
   identical. `GET_SCA_WK_BUF` is -EPERM until a buffer is set (vendor).
+  Setting physical addresses through `/dev/kflow_vpe` (`SET_PATTERN_IMAGE`,
+  `SET_TMNR_MTN_BUF`, `SET_SCA_WK_BUF`, non-zero) needs `CAP_SYS_RAWIO`,
+  as `/dev/mem` (EPERM otherwise); `SET_MASK_PARAM_INFO` takes an alpha
+  of 0..256 only (EINVAL).
 - `/proc/kflow_vpe/ver`, `/proc/kflow_vpe/dump_info`; the vendor's per-block
   tuning directories are not provided.
 - Parameters as the vendor's (`mod_init`, `max_chip_num`, `max_eng_num`,
@@ -72,21 +76,25 @@ random masks, TMNR, a pattern image, and a hole with a second picture;
   or its crop, not turned), scaled into the selected percent of the
   window (aligned as a result region, flush right / bottom at 100 %,
   64x32 at least), the rest in the selection's background colour; no
-  TMNR for it.
+  TMNR for it. A job with a pattern whose `buf_size` is short of its
+  picture (uncompressed) is refused.
 - TMNR (`SET_TMNR_ENABLE`, `_INFO`, `_MAP_INDEX`, `_MTN_BUF`): the fd's
   parameters; the reference is the fd's previous source of the same
   size, or the source itself ("reference as source", status 3, no
   strengths); the two motion buffers take turns. The vendor's turn
   follows its em buffer reservation, which fails at times on the
   selftest's synthetic jobs: 13 recorded jobs have the buffers the other
-  way round (`kflow_vpe68_test` counts them apart).
+  way round (`kflow_vpe68_test` counts them apart). A chain the engine
+  does not take leaves no reference behind (its sources may be reused):
+  the fd's next job starts from its own source again.
 - Picture in picture (a hole, `0x301/0x302`, with a second destination,
   `0x104/0x105`, and optionally a second part of the source,
   `0x005/0x006`): output 0 the job's crop into the window minus the hole,
   output 1 the second part into the second window of the same frame;
   the engine reads the source from its origin to the farther corner of
   the two parts. A turned job with a second part keeps only that
-  output. A hole without a second destination is refused (vendor).
+  output. A hole without a second destination is refused (vendor), and
+  so is one not inside the window.
 
 ## Not implemented
 

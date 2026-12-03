@@ -11,6 +11,7 @@
  * ../../na51103/kflow_vpe/vpe_flow_main.c (same project); see README.md.
  */
 #include <linux/atomic.h>
+#include <linux/capability.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/miscdevice.h>
@@ -198,6 +199,11 @@ static int vpe_putjob(void *data)
 			return 0;
 		vpe_err("fd %#x: vpe321_drv refused the list\n", root->fd);
 	}
+	/* the built jobs' sources are not TMNR references */
+	spin_lock_irqsave(&vpe_lock, flags);
+	for (i = 0; i < n; i++)
+		vpe68_unref(vpe68_ctx_fd(&vpe_ctx, r->jobs[i]->fd), &r->cfg[i]);
+	spin_unlock_irqrestore(&vpe_lock, flags);
 	/* complete as failed, outside em's putjob lock */
 	queue_work(vpe_wq, &r->fail_work);
 	return 0;
@@ -328,6 +334,11 @@ static long vpe_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 	if (nr == 217) {
 		ret = vpe_module_init(buf) ? -EINVAL : 0;
+		goto out;
+	}
+	if (VPE68_IOC_IS_SET(cmd) && vpe68_ioc_phys(nr, buf) && !capable(CAP_SYS_RAWIO)) {
+		vpe_err("cmd %#x: physical addresses need CAP_SYS_RAWIO\n", cmd);
+		ret = -EPERM;
 		goto out;
 	}
 	ret = vpe_ctl_locked(cmd, buf);

@@ -236,6 +236,134 @@ static int run_refs(const struct vpe68_global *g)
 	return bad != 0;
 }
 
+/*
+ * A plain job: src_w x src_h 4:2:2 whole into a dst_w x dst_h 4:2:2 frame
+ * at its origin, plus props (0-terminated id / value pairs)
+ */
+static void mkjob(struct st_job *s, unsigned int src_w, unsigned int src_h,
+		  unsigned int dst_w, unsigned int dst_h, unsigned int win_w,
+		  unsigned int win_h, const u32 *props)
+{
+	int k = 0;
+
+	memset(s, 0, sizeof(*s));
+	s->job.fd = EM_FD(TYPE_VPE, 0, 0, 0);
+#define P(i, v) do { s->in[k].id = (i); s->in[k].value = (v); k++; } while (0)
+	P(0x001, 0x20);
+	P(0x004, src_w << 16 | src_h);
+	P(0x002, 0);
+	P(0x003, src_w << 16 | src_h);
+	P(0x100, 0x20);
+	P(0x103, dst_w << 16 | dst_h);
+	P(0x101, 0);
+	P(0x102, win_w << 16 | win_h);
+	for (; props && props[0]; props += 2)
+		P(props[0], props[1]);
+#undef P
+	s->np = k;
+	s->job.in_buf.buf[0].addr_pa = SRC_PA;
+	s->job.in_buf.buf[0].size = src_w * src_h * 2;
+	s->job.out_buf.buf[0].btype = 0x20;
+	s->job.out_buf.buf[0].addr_pa = DST_PA;
+	s->job.out_buf.buf[0].size = dst_w * dst_h * 2;
+}
+
+/* refusals and settings the vendor recordings do not cover */
+static void test_checks(void)
+{
+	static struct vpe321_config_s c;
+	static struct st_job s;
+	char msg[128];
+	int fd = EM_FD(TYPE_VPE, 0, 0, 0);
+	struct vpe68_fd *f;
+
+	ctx_reset();
+	f = vpe68_ctx_fd(&hx, fd);
+
+	/* picture in picture: the hole in the window, the second window in the frame */
+	{
+		static const u32 ok[] = { 0x301, 64 << 16 | 32, 0x302, 64 << 16 | 32,
+					  0x104, 64 << 16 | 32, 0x105, 64 << 16 | 32, 0 };
+		static const u32 left[] = { 0x301, 0, 0x302, 64 << 16 | 32,
+					    0x104, 0, 0x105, 64 << 16 | 32, 0x101, 64 << 16 | 32, 0 };
+		static const u32 out[] = { 0x301, 64 << 16 | 32, 0x302, 64 << 16 | 32,
+					   0x104, 320 << 16 | 32, 0x105, 64 << 16 | 32, 0 };
+		static const u32 out2[] = { 0x301, 64 << 16 | 32, 0x302, 64 << 16 | 32,
+					    0x104, 64 << 16 | 32, 0x105, 64 << 16 | 32,
+					    0x005, 256 << 16, 0x006, 128 << 16 | 64, 0 };
+
+		mkjob(&s, 320, 240, 320, 240, 320, 240, ok);
+		CHECK_EQ(build(&s, &hx.g, &c, msg, sizeof(msg)), 0);
+		mkjob(&s, 320, 240, 384, 272, 320, 240, left);
+		CHECK_EQ(build(&s, &hx.g, &c, msg, sizeof(msg)), 1);
+		CHECK(strstr(msg, "outside the window") != NULL);
+		/* vpe321_drv's checks refuse what is outside the frames */
+		mkjob(&s, 320, 240, 320, 240, 320, 240, out);
+		CHECK(build(&s, &hx.g, &c, msg, sizeof(msg)) != 0);
+		mkjob(&s, 320, 240, 320, 240, 320, 240, out2);
+		CHECK(build(&s, &hx.g, &c, msg, sizeof(msg)) != 0);
+	}
+
+	/* a pattern image: its buffer holds it; not turned, so not checked turned */
+	{
+		static const u32 rot[] = { 0x403, 1, 0 };
+		pat_img_info_t pi = { .index = 0, .type = 0x20, .buf_addr = FEAT_PAT,
+				      .buf_size = 1024 * 64 * 2 - 1, .width = 1024, .height = 64 };
+		pat_img_sel_info_t ps = { .fd = fd, .index = 0, .x = 0, .y = 0, .w = 100, .h = 100 };
+
+		CHECK(vpe68_ioc_phys(VPE68_IOC_NR(VPE_IOC_SET_PATTERN_IMAGE), &pi));
+		CHECK_EQ(host_ioc(VPE_IOC_SET_PATTERN_IMAGE, &pi), 0);
+		CHECK_EQ(host_ioc(VPE_IOC_SET_PATTERN_SEL, &ps), 0);
+		mkjob(&s, 320, 240, 1024, 64, 1024, 64, rot);
+		CHECK_EQ(build(&s, &hx.g, &c, msg, sizeof(msg)), 1);
+		CHECK(strstr(msg, "bytes") != NULL);
+		pi.buf_size++;
+		CHECK_EQ(host_ioc(VPE_IOC_SET_PATTERN_IMAGE, &pi), 0);
+		CHECK_EQ(build(&s, &hx.g, &c, msg, sizeof(msg)), 0);
+		CHECK_EQ(c.glb_img_info.rotation, ROTATION_ROT_BYPASS);
+		pi.buf_addr = 0;
+		CHECK(!vpe68_ioc_phys(VPE68_IOC_NR(VPE_IOC_SET_PATTERN_IMAGE), &pi));
+		ps.index = VPE_PATTERN_SEL_DISABLE;
+		CHECK_EQ(host_ioc(VPE_IOC_SET_PATTERN_SEL, &ps), 0);
+	}
+
+	/* TMNR: a source the engine did not take is no reference */
+	{
+		fd_tmnr_buf_info_t b = { .fd = fd, .pbuf_addr = { FEAT_MTN_R, FEAT_MTN_W },
+					 .pbuf_size = 0x80000 };
+		fd_en_info_t e = { fd, 1 };
+		fd_sca_buf_info_t wb = { .fd = fd };
+
+		CHECK(vpe68_ioc_phys(VPE68_IOC_NR(VPE_IOC_SET_TMNR_MTN_BUF), &b));
+		CHECK(!vpe68_ioc_phys(VPE68_IOC_NR(VPE_IOC_SET_SCA_WK_BUF), &wb));
+		wb.pbuf_addr = 0x07e00000;
+		CHECK(vpe68_ioc_phys(VPE68_IOC_NR(VPE_IOC_SET_SCA_WK_BUF), &wb));
+		CHECK_EQ(host_ioc(VPE_IOC_SET_TMNR_MTN_BUF, &b), 0);
+		CHECK_EQ(host_ioc(VPE_IOC_SET_TMNR_ENABLE, &e), 0);
+		mkjob(&s, 320, 240, 320, 240, 320, 240, NULL);
+		CHECK_EQ(build(&s, &hx.g, &c, msg, sizeof(msg)), 0);
+		CHECK(c.func_mode & FUNC_TMNR_EN);
+		CHECK_EQ(f->ref_pa, SRC_PA);
+		vpe68_unref(f, &c);
+		CHECK_EQ(f->ref_pa, 0);
+		e.enable = 0;
+		CHECK_EQ(host_ioc(VPE_IOC_SET_TMNR_ENABLE, &e), 0);
+	}
+
+	/* mask alpha: 0..256 */
+	{
+		mask_param_t p = { .fd = fd, .mask_idx = 1, .alpha = 257 };
+
+		CHECK_EQ(host_ioc(VPE_IOC_SET_MASK_PARAM_INFO, &p), -EINVAL);
+		p.alpha = -1;
+		CHECK_EQ(host_ioc(VPE_IOC_SET_MASK_PARAM_INFO, &p), -EINVAL);
+		p.alpha = 256;
+		CHECK_EQ(host_ioc(VPE_IOC_SET_MASK_PARAM_INFO, &p), 0);
+		CHECK_EQ(f->mask_param[1].alpha, 256);
+	}
+	ctx_reset();
+}
+
 int main(int argc, char **argv)
 {
 	static u32 vend[4][0x744 / 4];
@@ -247,6 +375,7 @@ int main(int argc, char **argv)
 	ctx_reset();
 	verbose = getenv("V") ? atoi(getenv("V")) : 0;
 	if (argc < 2) {
+		test_checks();
 		return run_refs(&hx.g) || test_failures;
 	}
 	f = fopen(argv[1], "r");

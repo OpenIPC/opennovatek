@@ -533,6 +533,15 @@ static inline unsigned int vpe68_ne_step(unsigned int w, unsigned int h)
 
 typedef int (*vpe68_get_fn)(u32 handle, u32 parm, struct col_info_get_s *q);
 
+/* the bytes of a w x h picture of source type t, uncompressed (an SCE one's bound) */
+static inline unsigned long long vpe68_src_bytes(int t, unsigned int w, unsigned int h)
+{
+	unsigned long long n = (unsigned long long)w * h;
+
+	return t == SRC_TYPE_YUV422 || t == SRC_TYPE_YUV422_MB || t == SRC_TYPE_SCE_YUV422 ?
+	       n * 2 : n * 3 / 2;
+}
+
 /*
  * One em job to one VPE321 job (one output, one copy). st: the fd's
  * settings (NULL: the defaults). Returns 0, or -1 with msg.
@@ -603,6 +612,12 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 	pat = st->pat_sel.index < MAX_VPE_PATTERN_COUNT ? &g->pat_img[st->pat_sel.index] : NULL;
 	if (pat && (!pat->buf_addr || !pat->width || !pat->height || vpe68_src_type(pat->type) < 0))
 		pat = NULL;
+	if (pat && pat->buf_size < vpe68_src_bytes(vpe68_src_type(pat->type), pat->width,
+						   pat->height)) {
+		snprintf(msg, len, "pattern %u: %ux%u in %u bytes", st->pat_sel.index,
+			 pat->width, pat->height, pat->buf_size);
+		return -1;
+	}
 	/*
 	 * vendor: TMNR's turn of the motion buffers is taken before the
 	 * scaler's checks (a job they refuse takes it too); a pattern image
@@ -700,7 +715,8 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 	 * done here (refused, as the vendor does without a working buffer)
 	 */
 	{
-		unsigned int sw = j->rot ? gi->src_in_h : gi->src_in_w, sh = j->rot ? gi->src_in_w : gi->src_in_h;
+		int rot = j->rot && !pat;	/* as the engine turns it: a pattern is not */
+		unsigned int sw = rot ? gi->src_in_h : gi->src_in_w, sh = rot ? gi->src_in_w : gi->src_in_h;
 
 		if (sw * 8 < rlt_w || sh * 8 < rlt_h || rlt_w * 8 < sw || rlt_h * 8 < sh) {
 			snprintf(msg, len, "scaling %ux%u to %ux%u is over 8x", sw, sh, rlt_w, rlt_h);
@@ -812,6 +828,15 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 		m->sca_crop_w = j->src_w;
 		m->sca_crop_h = j->src_h;
 		if (j->hole_w && j->hole_h) {
+			/* the hole is a part of the window (where the second picture goes) */
+			if (j->hole_x < j->dst_x || j->hole_y < j->dst_y ||
+			    j->hole_x + j->hole_w > j->dst_x + j->dst_w ||
+			    j->hole_y + j->hole_h > j->dst_y + j->dst_h) {
+				snprintf(msg, len, "hole %ux%u@%u,%u outside the window %ux%u@%u,%u",
+					 j->hole_w, j->hole_h, j->hole_x, j->hole_y,
+					 j->dst_w, j->dst_h, j->dst_x, j->dst_y);
+				return -1;
+			}
 			m->hole_x = j->hole_x - j->dst_x;
 			m->hole_y = j->hole_y - j->dst_y;
 			m->hole_w = j->hole_w;
@@ -1158,6 +1183,37 @@ static inline unsigned int vpe68_ioc_size(unsigned int nr)
 }
 
 /*
+ * A set command that hands kflow_vpe physical addresses for the engine to
+ * read or write (a pattern image, TMNR's motion buffers, the scaler's
+ * working buffer): /dev/kflow_vpe takes it only with CAP_SYS_RAWIO, as
+ * /dev/mem; clearing them (0) is free.
+ */
+static inline int vpe68_ioc_phys(unsigned int nr, const void *arg)
+{
+	switch (nr) {
+	case 126: {
+		const fd_tmnr_buf_info_t *p = arg;
+
+		return p->pbuf_addr[0] || p->pbuf_addr[1];
+	}
+	case 180: return ((const fd_sca_buf_info_t *)arg)->pbuf_addr != 0;
+	case 207: return ((const pat_img_info_t *)arg)->buf_addr != 0;
+	default: return 0;
+	}
+}
+
+/*
+ * A built job the engine did not take: its source is not TMNR's reference
+ * for the fd's next job (that one starts again from its own source, as
+ * after TMNR is turned on). The motion buffers' turn stays taken (vendor).
+ */
+static inline void vpe68_unref(struct vpe68_fd *f, const struct vpe321_config_s *c)
+{
+	if (f && (c->func_mode & FUNC_TMNR_EN) && f->ref_pa == c->glb_img_info.src_addr)
+		f->ref_pa = 0;
+}
+
+/*
  * One command on arg (a kernel copy of vpe68_ioc_size() bytes; a get fills
  * it in). 0 or a negative errno; INIT / UNINIT are the module's.
  */
@@ -1363,6 +1419,9 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 		} else {
 			if (get)
 				*(mask_param_t *)arg = s->mask_param[i];
+			else if (((mask_param_t *)arg)->alpha < 0 ||
+				 ((mask_param_t *)arg)->alpha > 256)
+				return -EINVAL;	/* the engine takes 256 - alpha */
 			else
 				s->mask_param[i] = *(mask_param_t *)arg;
 		}

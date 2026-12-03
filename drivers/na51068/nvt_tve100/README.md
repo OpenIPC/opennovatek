@@ -20,7 +20,10 @@ Tested: loads, registers the TV and VGA codecs, `/dev/tve100` and
 standard it sets decides the CVBS console's size, and the smoke test's
 screen check needs it right.
 
-The vendor module also powers the CVBS DAC on (0x44 [1:0] = 0) in its TV
-setting whenever LCD210 is the source, and off again when the display
-goes; ours does that only with plug detection or `TV_DEV_SET_EN`, as
-NA51103's. Recorded, not copied: the DAC is on after reset.
+As the vendor module (its `vdac_setting()`), this build powers the CVBS
+DAC on (0x44 [1:0] = 0) in the TV setting whenever LCD210 is the source,
+whatever plug detection says (`TVE_CVBS_DAC_ON_SETTING`, defined in
+`tve100.c` here); NA51103's does that only with plug detection or
+`TV_DEV_SET_EN`. The power-off when the display goes is open_flcd200-drv's
+(the vendor's flcd200-common `platform_pmu_clock_gate()`), not this
+module's: the vendor's `vdac_remove()` is empty.
