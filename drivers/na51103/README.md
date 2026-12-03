@@ -73,8 +73,8 @@ export to each other resolve. Notes from building that tree:
   (the raw value is in the errno range), so the clock jumps from
   0xFFFFFFF6 to 0 and the App reboots ("CTimerManager::Check() MSCount
   Overflowed", "CTime::getCurrentMicroSecond OverFlow!"). OpenIPC/linux's
-  `novatek-na51103` branch (and `novatek-nt9832x` for NA51068) still has
-  the stock `-300*HZ`.
+  `novatek-na51103` and `novatek-nt9832x` branches have it (e6f1731,
+  2296a13); a stock-SDK kernel needs the same change.
 
 The modules build without warnings against the config OpenIPC's NA51103
 kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
