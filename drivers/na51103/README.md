@@ -220,8 +220,10 @@ The encoders load as `Load_NT98331` orders them: `open_kdrv_jpg`,
 `open_kdrv_venc`, `open_nvt_vencrc`, `open_kflow_videoenc`. qemu-bench's
 `nt98331` machine models both engines, so `tests/venc_selftest`,
 `tests/jpg_selftest` and `tests/venc_e2e` (usr_proc → em → kflow → kdrv)
-run there; without x264/x265 in the qemu build the H.26x slice data is a
-filler NAL, the driver's parameter sets and slice headers are real.
+run there; with x264/x265 in the qemu build the H.26x slices are coded
+under the driver's parameter sets and slice headers (`tests/venc_psnr.py`
+decodes the selftests' logged pictures against their source), without
+them the slice data is a filler NAL.
 
 `hdal/kdrv_ai/kdrv_ai.ko` and `hdal/kflow_ai/kflow_ai.ko` (the NPU) are not
 replaced: see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB

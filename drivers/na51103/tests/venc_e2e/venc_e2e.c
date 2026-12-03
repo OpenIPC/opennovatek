@@ -10,6 +10,8 @@
  * picture I), Annex-B start codes, the parameter set NAL units on the
  * IDR, JPEG SOI/EOI. Every check is logged ("venc_e2e: ... PASS/FAIL");
  * insmod fails (-EINVAL) if one does not hold. Test only.
+ * With dump_bs=1 (the default) the H.264 / H.265 pictures also go to the
+ * log for venc_psnr.py, which decodes them on the host (../venc_bs_dump.h).
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -21,6 +23,7 @@
 #include <kwrap/cpu.h>
 #include <kflow_common/em.h>
 #include <kflow_common/usr.h>
+#include "../venc_bs_dump.h"
 
 #define W		320
 #define H		240
@@ -28,6 +31,9 @@
 #define BS_SZ		(256 * 1024)
 
 static int checks, failures;
+static int dump_bs = 1;
+module_param(dump_bs, int, 0444);
+MODULE_PARM_DESC(dump_bs, "log the H.26x bitstreams for venc_psnr.py (default 1)");
 
 #define E2E_CHECK(cond, fmt, ...) do { \
 	checks++; \
@@ -139,6 +145,11 @@ static void test_h26x(int h265)
 			E2E_CHECK(t == sps || (h265 && t == 32), "%s: IDR starts with NAL %d", name, t);
 		pr_info("venc_e2e: %s picture %u: %d bytes, slice type %d, first NAL %d: %*ph\n",
 			name, i, res.out_bs_length, res.slice_type, t, 16, bs);
+		if (dump_bs && res.out_bs_length > 0 && res.out_bs_length <= BS_SZ) {
+			vos_cpu_dcache_sync((VOS_ADDR)bs, res.out_bs_length, VOS_DMA_FROM_DEVICE);
+			venc_bs_dump("venc_e2e", h265 ? "e2e265" : "e2e264", h265, "diag", W, H,
+				     i, bs, res.out_bs_length);
+		}
 	}
 
 	/* with a callback */
@@ -158,6 +169,11 @@ static void test_h26x(int h265)
 			  name, i, cw.info.status, cw.info.bs_len);
 		pr_info("venc_e2e: %s async %u: %u bytes, slice type %u, qp %u, status %d\n", name, i,
 			cw.info.bs_len, cw.info.slice_type, cw.info.qp, cw.info.status);
+		if (dump_bs && cw.info.bs_len <= BS_SZ) {
+			vos_cpu_dcache_sync((VOS_ADDR)bs, cw.info.bs_len, VOS_DMA_FROM_DEVICE);
+			venc_bs_dump("venc_e2e", h265 ? "e2e265" : "e2e264", h265, "diag", W, H,
+				     5 + i, bs, cw.info.bs_len);
+		}
 	}
 	usr_stop_fd(fd);
 	usr_free_fd(fd);
