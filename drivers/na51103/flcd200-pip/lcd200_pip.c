@@ -103,6 +103,7 @@ struct pip {
 	int layer[3];
 	unsigned int blend_h, blend_l;
 	lcd200_drv_iq_t iq;
+	bool iq_set;			/* set through the IQ calls: kept over a mode change */
 	int alpha[3][2];
 	lcd200_drv_mp_t mp;
 	int mp_init_done;
@@ -340,7 +341,13 @@ static int pip_apply(void)
 	ret = lcd200_hw_set_mode(pip.otype);
 	if (ret)
 		return ret;
-	lcd200_hw_set_iq(&pip.iq);
+	/*
+	 * the mode leaves colour management at the vendor's defaults
+	 * (0x2000, 0x2000, 0x422008, 0x40000); only what the HDAL or a
+	 * user set through the IQ calls goes back on top
+	 */
+	if (pip.iq_set)
+		lcd200_hw_set_iq(&pip.iq);
 	pip.running = true;
 
 	/* the encoder behind it */
@@ -691,6 +698,7 @@ static int op_set_iq(int chip, lcd200_drv_iq_t *iq)
 	    iq->sharpness.threshold1 > 255)
 		return -EINVAL;
 	pip.iq = *iq;
+	pip.iq_set = true;
 	lcd200_hw_set_iq(iq);
 	return 0;
 }
