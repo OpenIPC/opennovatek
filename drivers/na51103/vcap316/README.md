@@ -256,3 +256,8 @@ SCE compression, the clocks' real rates, group jobs (HDAL's gs sets
   channels (the vendor read an uninitialised value).
 - At unload, jobs still queued are failed back to em before the entity
   is deregistered.
+- `VCAP_IOC_MD_BUFFER_ASSIGN` (physical addresses the driver clears and
+  hands to the MD DMA) needs `CAP_SYS_RAWIO`; sizes and MB rectangles
+  (`MD_SET_MB_LEVEL`) are checked without 32-bit wrap.
+- A job's buffer-size property (0x405) can only narrow the job's buffer,
+  not widen it.

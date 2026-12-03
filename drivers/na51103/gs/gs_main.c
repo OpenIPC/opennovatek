@@ -114,6 +114,19 @@ void gsp_wake_notify(void)
 		schedule_work(&notify_work);
 }
 
+/*
+ * Every job handed to em holds a reference, dropped when em calls back:
+ * rmmod refuses (EBUSY) while jobs are at entities, whose callbacks would
+ * run in freed code on freed jobs.
+ */
+void gsp_module_hold(int get)
+{
+	if (get)
+		__module_get(THIS_MODULE);
+	else
+		module_put(THIS_MODULE);
+}
+
 void gsp_service_later(void)
 {
 	if (gs_running)
@@ -655,7 +668,7 @@ static void __exit gs_module_exit(void)
 		if (gs.clk[i].used && gs.clk[i].registered)
 			em_register_clock((int)gs.clk[i].fd, NULL);
 	gsp_lock(&flags);
-	if (gs.jobs_live)
+	if (gs.jobs_live)	/* only with rmmod -f: each job holds a module reference */
 		pr_warn("gs: %u job(s) still at entities at unload\n", gs.jobs_live);
 	gsp_unlock(flags);
 	mutex_lock(&gs_mutex);

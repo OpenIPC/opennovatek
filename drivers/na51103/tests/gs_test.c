@@ -79,6 +79,14 @@ void gsp_wake_notify(void)
 	notify_wakes++;
 }
 
+static int module_refs;
+
+void gsp_module_hold(int get)
+{
+	module_refs += get ? 1 : -1;
+	CHECK(module_refs >= 0);
+}
+
 void gsp_service_later(void)
 {
 	service_requests++;
@@ -978,6 +986,7 @@ static void test_switch(void)
 	gs_deliver_notifications();
 	CHECK_EQ(note_id, id2);
 	CHECK_EQ(gs.jobs_live, 0);
+	CHECK_EQ(module_refs, 0);	/* every job's module reference went with it */
 	CHECK_EQ(gs.rbs_live, 0);
 	CHECK_EQ(bufs_used(ms), 0);
 	CHECK_EQ(gs_del_graph_version(id2), GS_OK);
@@ -1265,6 +1274,7 @@ int main(int argc, char **argv)
 	test_onsite();
 	test_putjob_fail_and_reset();
 	test_show();
+	CHECK_EQ(module_refs, (int)gs.jobs_live);
 	gs_core_exit();
 	CHECK_EQ(live_allocs, 0);
 	CHECK_EQ(lock_errors, 0);

@@ -64,20 +64,25 @@ static inline u32 osg_alpha8(u32 a)
 
 /*
  * Bytes a target picture needs. The vendor rounds the sizes down before
- * multiplying (lenient), and so does this.
+ * multiplying (lenient), and so does this; 64-bit, so nothing wraps.
  */
-static inline u32 osg_buf_size(u32 fmt, u32 w, u32 h)
+static inline unsigned long long osg_buf_size(u32 fmt, u32 w, u32 h)
 {
+	unsigned long long w8 = w & ~7u, w16 = w & ~15u, w32 = w >> 5;
+
 	switch (fmt) {
-	case OSG_DST_YUV422_PACK:	return (w & ~7u) * (h & ~1u) * 2;
-	case OSG_DST_YUV420_SEM_P:	return (w & ~15u) * (h & ~1u) * 3 / 2;
-	case OSG_DST_YUV422_MB:		return (w & ~15u) * (h & ~15u) * 2;
-	case OSG_DST_YUV420_MB:		return (w & ~15u) * (h & ~15u) * 3 / 2;
-	case OSG_DST_YUV422_SCE:	return (w >> 5) * (h & ~1u) * 48;
-	case OSG_DST_YUV420_SCE:	return (((w >> 5) * 3 + 1) / 2) * (h & ~1u) * 48 / 2;
+	case OSG_DST_YUV422_PACK:	return w8 * (h & ~1u) * 2;
+	case OSG_DST_YUV420_SEM_P:	return w16 * (h & ~1u) * 3 / 2;
+	case OSG_DST_YUV422_MB:		return w16 * (h & ~15u) * 2;
+	case OSG_DST_YUV420_MB:		return w16 * (h & ~15u) * 3 / 2;
+	case OSG_DST_YUV422_SCE:	return w32 * (h & ~1u) * 48;
+	case OSG_DST_YUV420_SCE:	return ((w32 * 3 + 1) / 2) * (h & ~1u) * 48 / 2;
 	}
 	return 0;
 }
+
+/* the engine's target width and height registers (TAR0/TAR2) are 13 bits */
+#define OSG_TAR_DIM_MAX		8191
 
 /* the picture a job draws on */
 struct osg_target {
@@ -122,13 +127,16 @@ static inline const char *osg_parse_job(const struct video_properties_t *props,
 	}
 	if (!t->w || !t->h)
 		return "no src_bg_dim";
+	if (t->w > OSG_TAR_DIM_MAX || t->h > OSG_TAR_DIM_MAX)
+		return "src_bg_dim past the engine's target registers";
 	t->pa = buf->addr_pa;
 	t->va = buf->addr_va;
 	t->size = buf->size;
 	t->ddr_id = buf->ddr_id;
 	if (!t->pa)
 		return "no buffer";
-	if (t->size < osg_buf_size(t->fmt, t->w, t->h))
+	if (t->size < osg_buf_size(t->fmt, t->w, t->h) ||
+	    (unsigned long long)t->pa + osg_buf_size(t->fmt, t->w, t->h) > 0x100000000ull)
 		return "buffer smaller than the picture";
 	return NULL;
 }

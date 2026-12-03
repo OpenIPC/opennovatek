@@ -193,7 +193,16 @@ static void vpe_tmnr_job(struct video_entity_job_t *j, struct vpe_drv_job_cfg *c
 	h = video_reserve_buffer(j, 0);
 	spin_lock_irqsave(&vpe_ctx_lock, flags);
 	st = vpe_ctx_fd(&vpe_ctx, j->fd);
-	if (st) {
+	if (st && !h) {
+		/*
+		 * The source could not be kept: it is no reference for the next
+		 * job (which filters without one). The current reference, which
+		 * this job reads, goes when the job is done.
+		 */
+		*free_h = st->ref_handle;
+		st->ref_handle = NULL;
+		st->ref_pa = 0;
+	} else if (st) {
 		*free_h = st->ref_handle;
 		st->ref_handle = h;
 		st->ref_pa = c->in.y_addr;

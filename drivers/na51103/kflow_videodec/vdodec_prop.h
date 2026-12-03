@@ -42,6 +42,7 @@
 #define VDODEC_ERR_CODEC	-5
 #define VDODEC_ERR_SIZE		-6	/* zero picture size */
 #define VDODEC_ERR_SPLIT_BS	-7	/* bitstream longer than in bufs 0 and 1 */
+#define VDODEC_ERR_OUT_SIZE	-8	/* frame + MB info past the end of out buf 0 */
 
 /* engine argument of the kdrv open for a codec, or 0 */
 unsigned int vdodec_codec_engine(int codec);

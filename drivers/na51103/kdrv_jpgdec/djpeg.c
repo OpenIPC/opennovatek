@@ -763,28 +763,42 @@ int jpeg_sw_decode(JpgSWDec *dec_param)
 	if (1) {
 		int sfacH = (jpgDec.flags & JPG_ATRIB_SFACTOR_H) >> 4;
 		int sfacV = (jpgDec.flags & JPG_ATRIB_SFACTOR_V) >> 6;
-		int tmpBufW = JD_CEIL(jpgDec.widthImg, 8 * sfacH) * (8 * sfacH);
-		int tmpBufH = JD_CEIL(jpgDec.heightImg, 8 * sfacV) * (8 * sfacV);
-		int tmpBufSize = 0, decBufSize;
+		unsigned long long tmpBufW = (unsigned long long)JD_CEIL(jpgDec.widthImg, 8 * sfacH) * (8 * sfacH);
+		unsigned long long tmpBufH = (unsigned long long)JD_CEIL(jpgDec.heightImg, 8 * sfacV) * (8 * sfacV);
+		unsigned long long tmpBufSize = 0, decBufSize;
+
+		/*
+		 * JPEG dimensions go up to 65535: the sizes are 64-bit, and the
+		 * output (64x16-aligned 4:2:0) must fit raw_size before anything
+		 * is written.
+		 */
+		decBufSize = (unsigned long long)JD_CEIL(jpgDec.widthImg, 64) * 64 *
+			     JD_CEIL(jpgDec.heightImg, 16) * 16 * 3 / 2;
+		if (!jpgDec.widthImg || !jpgDec.heightImg || decBufSize > dec_param->raw_size) {
+			printk("sw decode out buffer is not enough, need size %llu, buffer size %u (%d x %d)\n",
+			       decBufSize, dec_param->raw_size, jpgDec.widthImg, jpgDec.heightImg);
+			dec_param->error_type = -1;
+			goto exit;
+		}
 		if (jpgDec.flags & JPG_ATRIB_PROGRESS) {
-			tmpBufSize = JD_CEIL(jpgDec.widthImg, (8 * sfacH)) * JD_CEIL(jpgDec.heightImg, (8 * sfacV)) * 128 * (2 + sfacH * sfacV);
+			tmpBufSize = (unsigned long long)JD_CEIL(jpgDec.widthImg, (8 * sfacH)) *
+				     JD_CEIL(jpgDec.heightImg, (8 * sfacV)) * 128 * (2 + sfacH * sfacV);
 			tmpBufSize -= tmpBufW * tmpBufH;
+			if (tmpBufSize > 0x7fffffffull) {
+				printk("sw decode: %d x %d progressive picture too large\n",
+				       jpgDec.widthImg, jpgDec.heightImg);
+				dec_param->error_type = -1;
+				goto exit;
+			}
 
 			//pSWTmpBuf = (unsigned char *)jpeg_kmalloc(sizeof(unsigned char) * tmpBufSize, "sw_dec");
-			pSWTmpBuf = (unsigned char *)vmalloc(sizeof(unsigned char) * tmpBufSize);
+			pSWTmpBuf = (unsigned char *)vmalloc((unsigned long)tmpBufSize);
 			if (NULL == pSWTmpBuf) {
 				printk("allocate sw decode tmp buffer fail!!\n");
 				dec_param->error_type = -1;
 				goto exit;
 			}
 			//DBG_FLOW("sw dec allocate tmp buffer 0x%lx, size %d\n", (unsigned long)pSWTmpBuf, tmpBufSize);
-		}
-		decBufSize = JD_CEIL(jpgDec.widthImg, 64) * 64 * JD_CEIL(jpgDec.heightImg, 16) * 16 * 3 / 2;
-		if (decBufSize > dec_param->raw_size) {
-			printk("sw decode out buffer is not enough, need size %d, buffer size %d (%d x %d)\n",
-			       decBufSize, dec_param->raw_size, jpgDec.widthImg, jpgDec.heightImg);
-			dec_param->error_type = -1;
-			goto exit;
 		}
 		dec_param->img_width = jpgDec.widthImg;
 		dec_param->img_height = jpgDec.heightImg;

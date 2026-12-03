@@ -154,6 +154,24 @@ static void test_job(void)
 	vcap_job_parse(props, 16, &jp);
 	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 1920 * 1080 * 3 / 2), VCAP_JOB_OK);
 	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 1920 * 1080), VCAP_JOB_ERR_SIZE);
+	/* a buffer-size property narrows the buffer, it cannot widen it */
+	jp.buf_size = 1920 * 1080 * 3;
+	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 1920 * 1080), VCAP_JOB_ERR_SIZE);
+	jp.buf_size = 1920 * 1080;
+	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 1920 * 1080 * 3 / 2), VCAP_JOB_ERR_SIZE);
+	jp.buf_size = 0;
+	/* an offset past the buffer, an address + offset that wraps */
+	jp.buf_offset = 1920 * 1080 * 3 / 2;
+	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 1920 * 1080 * 3 / 2), VCAP_JOB_ERR_SIZE);
+	jp.buf_offset = 0xfe000000u;
+	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 0), VCAP_JOB_ERR_ADDR);
+	jp.buf_offset = 0;
+	/* 65535-wide backgrounds: sizes past 32 bits are not wrapped */
+	set_props(VCAP_FMT_YUV422, 64, 64, 0xfff8, 0xfff8);
+	vcap_job_parse(props, 16, &jp);
+	jp.dst_y = 0xff00;
+	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 0x10000), VCAP_JOB_ERR_SIZE);
+	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 0), VCAP_JOB_ERR_ADDR);
 	set_props(VCAP_FMT_YUV422_MB, 320, 240, 320, 240);
 	vcap_job_parse(props, 16, &jp);
 	CHECK_EQ(vcap_job_check(&jp, 0x2000000, 0), VCAP_JOB_ERR_FMT);
@@ -460,6 +478,13 @@ static void test_md(void)
 	CHECK_EQ(vcap_md_reg_start(&r), 8 | 5 << 16);
 	CHECK_EQ(vcap_md_gau_size(128, 128), 524304);
 	CHECK_EQ(vcap_md_evt_size(128), 8192);
+	/* sizes and MB rectangles that would wrap 32 bits */
+	CHECK(vcap_md_gau_size(0x10000, 0x10000) > 0xffffffffull);
+	CHECK(vcap_md_span_ok(0, 128, 128));
+	CHECK(vcap_md_span_ok(127, 1, 128));
+	CHECK(!vcap_md_span_ok(127, 2, 128));
+	CHECK(!vcap_md_span_ok(0, 0x04000001u, 128));	/* (0 + n) * 64 wraps to 64 */
+	CHECK(!vcap_md_span_ok(0xffffffffu, 2, 128));
 
 	/* step 17 defaults, read back through the parameter ids */
 	memset(ch, 0, sizeof(ch));

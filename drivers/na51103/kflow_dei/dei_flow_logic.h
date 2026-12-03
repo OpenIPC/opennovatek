@@ -263,6 +263,35 @@ struct dei_job_bufs {
 };
 
 /*
+ * The job's buffers hold what the engine reads and writes: the source's two
+ * fields (interleaved: 2 * bg_h lines of bg_w 4:2:2 pixels; one after the
+ * other: at least bg_w * bg_h bytes each, the second field's offset) and,
+ * per enabled channel, a whole destination picture (the vendor's
+ * dei_uti_get_dst_buf_sz). NULL, or what does not fit.
+ */
+static inline const char *dei_bufs_check(const struct dei_vg_param *p,
+					 const struct dei_job_bufs *b, unsigned int src_size,
+					 const unsigned int dst_size[2])
+{
+	int st = dei_src_type(p->src_fmt, p->interlace), dt = dei_dst_type(p->dst_fmt), i;
+	unsigned long long need;
+
+	/* the engine's 13-bit sizes (dei_chk_bound): the products below cannot wrap */
+	if (p->src.bg_w > 0x1fff || p->src.bg_h > 0x1fff ||
+	    p->dst.bg_w > 0x1fff || p->dst.bg_h > 0x1fff)
+		return "picture past 8191 x 8191";
+	need = (unsigned long long)p->src.bg_w * p->src.bg_h *
+	       (st == DEI_DRV_SRC_YUV422_INTER ? 4 : 2);
+	if (need > src_size || b->src_pa + need > 0x100000000ull)
+		return "source past its buffer";
+	need = dei_dst_buf_size(p->dst.bg_w, p->dst.bg_h, dt);
+	for (i = 0; i < 2; i++)
+		if (b->dst_pa[i] && (need > dst_size[i] || b->dst_pa[i] + need > 0x100000000ull))
+			return "destination past its buffer";
+	return NULL;
+}
+
+/*
  * The engine configuration of stripe i (the vendor's roi, tmnr, gmm and
  * dif data_transform steps). p was checked by dei_check_param().
  */

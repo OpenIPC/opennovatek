@@ -327,8 +327,9 @@ int vcap_md_mb_level(struct vcap_host *h, int ch, const struct vcap_ioc_md_mb_le
 	if (!d || p->level > 3)
 		goto out;
 	c = &d->ch[ch];
-	if (!c->md_lvl.va || p->x_start + p->x_num > 256 ||
-	    (p->y_start + p->y_num) * VCAP_MD_ROW_BYTES > c->md_lvl.size)
+	/* LVL: 256 MBs (64 bytes) per row, as many rows as the buffer holds */
+	if (!c->md_lvl.va || !vcap_md_span_ok(p->x_start, p->x_num, 256) ||
+	    !vcap_md_span_ok(p->y_start, p->y_num, c->md_lvl.size / VCAP_MD_ROW_BYTES))
 		goto out;
 	for (y = p->y_start; y < p->y_start + p->y_num; y++)
 		for (x = p->x_start; x < p->x_start + p->x_num; x++)
@@ -357,6 +358,10 @@ int vcap_md_buf_assign(struct vcap_host *h, int ch, const struct vcap_ioc_md_buf
 	if (p->sta.size < vcap_md_gau_size(p->mb_x_num_max, p->mb_y_num_max) ||
 	    p->event.size < vcap_md_evt_size(p->mb_y_num_max) ||
 	    p->level.size < vcap_md_evt_size(p->mb_y_num_max))
+		goto out;
+	if ((u64)p->sta.paddr + p->sta.size > 0x100000000ull ||
+	    (u64)p->event.paddr + p->event.size > 0x100000000ull ||
+	    (u64)p->level.paddr + p->level.size > 0x100000000ull)
 		goto out;
 	g = (struct vcap_md_buf){ p->sta.paddr, p->sta.size, p->sta.ddr_id };
 	e = (struct vcap_md_buf){ p->event.paddr, p->event.size, p->event.ddr_id };

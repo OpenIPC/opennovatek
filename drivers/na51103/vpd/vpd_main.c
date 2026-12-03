@@ -19,6 +19,7 @@
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/poll.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
@@ -718,18 +719,68 @@ static __poll_t vpd_poll(struct file *file, poll_table *wait)
 }
 
 /*
+ * [pa, pa + len) inside one of the device tree's HDAL media regions
+ * (/hdal-memory/<name> reg = <ddr addr size>, the memory the pools are
+ * carved from).
+ */
+static bool in_hdal_memory(u64 pa, u64 len)
+{
+	struct device_node *np = of_find_node_by_path("/hdal-memory"), *c;
+	u32 ac = 2, sc = 1, reg[8];
+	bool ok = false;
+	int n, i;
+
+	if (!np)
+		return false;
+	of_property_read_u32(np, "#address-cells", &ac);
+	of_property_read_u32(np, "#size-cells", &sc);
+	for_each_child_of_node(np, c) {
+		n = of_property_count_u32_elems(c, "reg");
+		if (ac < 1 || sc < 1 || ac + sc > ARRAY_SIZE(reg) || n <= 0)
+			continue;
+		for (i = 0; !ok && i + (int)(ac + sc) <= n; i += ac + sc) {
+			u64 start, size;
+
+			if (of_property_read_u32_index(c, "reg", i + ac - 1, &reg[0]) ||
+			    of_property_read_u32_index(c, "reg", i + ac + sc - 1, &reg[1]))
+				break;
+			start = reg[0];		/* the last cell of each (32-bit addresses) */
+			size = reg[1];
+			ok = pa >= start && pa + len <= start + size;
+		}
+		if (ok) {
+			of_node_put(c);
+			break;
+		}
+	}
+	of_node_put(np);
+	return ok;
+}
+
+/*
  * Maps the physical memory at the page offset (pool memory for libhdal);
- * NONCACHE_FLAG in the offset makes the mapping uncached.
+ * NONCACHE_FLAG in the offset makes the mapping uncached. The vendor maps
+ * any address; here the range has to lie in the HDAL media memory, unless
+ * the caller has CAP_SYS_RAWIO (as for /dev/mem): libhdal maps only pool
+ * memory, and runs as root on these boards.
  */
 static int vpd_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	unsigned long pgoff = vma->vm_pgoff;
+	u64 pa, len;
 
 	if (vma->vm_end < vma->vm_start)
 		return -EINVAL;
-	vma->vm_flags |= VM_IO | VM_DONTEXPAND | VM_DONTDUMP;
-	if (pgoff & (NONCACHE_FLAG >> PAGE_SHIFT)) {
+	if (pgoff & (NONCACHE_FLAG >> PAGE_SHIFT))
 		pgoff &= ~(NONCACHE_FLAG >> PAGE_SHIFT);
+	pa = (u64)pgoff << PAGE_SHIFT;
+	len = vma->vm_end - vma->vm_start;
+	if (!in_hdal_memory(pa, len) && !capable(CAP_SYS_RAWIO)) {
+		printm("VP", "mmap %#llx+%#llx: not in the HDAL memory\n", pa, len);
+		return -EPERM;
+	}
+	vma->vm_flags |= VM_IO | VM_DONTEXPAND | VM_DONTDUMP;
+	if (pgoff != vma->vm_pgoff) {
 		vma->vm_pgoff = pgoff;
 		vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
 	}

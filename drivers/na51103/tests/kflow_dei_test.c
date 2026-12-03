@@ -181,6 +181,19 @@ static void test_build(void)
 	set_props(1920, 544, 0x10, 1, 0x20);
 	CHECK_EQ(dei_parse_props(&plist, &p), 0);
 	CHECK_EQ(dei_check_param(&p), 0);
+	/* buffers: two interleaved 4:2:2 fields in, a 1920x1088 NV12 frame out */
+	{
+		unsigned int dsz[2] = { 1920 * 1088 * 3 / 2, 0 };
+
+		CHECK(dei_bufs_check(&p, &b, 1920 * 544 * 4, dsz) == NULL);
+		CHECK(dei_bufs_check(&p, &b, 1920 * 544 * 4 - 1, dsz) != NULL);
+		dsz[0]--;
+		CHECK(dei_bufs_check(&p, &b, 1920 * 544 * 4, dsz) != NULL);
+		dsz[0]++;
+		b.dst_pa[0] = 0xfff00000u;
+		CHECK(dei_bufs_check(&p, &b, 1920 * 544 * 4, dsz) != NULL);
+		b.dst_pa[0] = 0x09700000;
+	}
 
 	dei_build_cfg(&c, &p, &b, &q, &cb, &refs, 1);
 	CHECK_EQ(c.src.fmt, DEI_DRV_SRC_YUV422_INTER);

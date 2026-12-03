@@ -222,14 +222,20 @@ struct vcap_md_region {
 	u32 x_start, y_start, x_num, y_num, size;
 };
 
-static inline u32 vcap_md_gau_size(u32 x_max, u32 y_max)
+static inline unsigned long long vcap_md_gau_size(u32 x_max, u32 y_max)
 {
-	return x_max * y_max * 32 + 16;
+	return (unsigned long long)x_max * y_max * 32 + 16;
 }
 
-static inline u32 vcap_md_evt_size(u32 y_max)
+static inline unsigned long long vcap_md_evt_size(u32 y_max)
 {
-	return y_max * VCAP_MD_ROW_BYTES;
+	return (unsigned long long)y_max * VCAP_MD_ROW_BYTES;
+}
+
+/* MB rectangle [start, start + num) inside 0..max (no wrap) */
+static inline int vcap_md_span_ok(u32 start, u32 num, u32 max)
+{
+	return start <= max && num <= max - start;
 }
 
 void vcap_md_region_auto(u32 w, u32 h, u32 user_size, u32 hw_tdm, int sub, u32 x_max,

@@ -163,8 +163,9 @@ first pool) or -2 (none in one of two).
   `ms_cache_free_with_key()` refuses objects of another cache.
 - Pools: the vendor's overlap check misses a new range that contains an
   old one; open_ms checks real overlap. Destroying a pool with buffers in
-  use detaches them (freeing them later is safe) instead of leaving
-  dangling handles; layouts live until their last buffer is freed (the
+  use detaches them (freeing them later is safe: they keep the pool's
+  mapping until then, and the release paths and `/dev/ms`'s free find
+  them by address) instead of leaving dangling handles; layouts live until their last buffer is freed (the
   vendor frees the old-old layout under held buffers).
 - Bad arguments, double frees, an uncompleted slot and the like are
   logged and fail; the vendor panics (`damnit`).

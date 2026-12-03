@@ -356,6 +356,7 @@ unsigned int gsp_jiffies(void);			/* ms-based tick count */
 unsigned long long gsp_now_ms(void);
 void gsp_wake_notify(void);			/* deliver graph notifications soon */
 void gsp_service_later(void);			/* call gs_service() in GS_RETRY_MS */
+void gsp_module_hold(int get);			/* a module reference: jobs at entities */
 void gsp_log(int level, const char *fmt, ...);	/* 0 errors, 1 flow, 2 detail */
 
 /* ---- gs_graph.c ---- */

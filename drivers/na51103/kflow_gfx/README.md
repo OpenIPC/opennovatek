@@ -49,6 +49,10 @@ ms caches (in `/proc/videograph/ms/cache`): `SSCA_flow_job_head`,
 
 ## Differences from the vendor module
 
+- The SSCA and AGE job ioctls take physical addresses of the caller's
+  choosing (as the vendor's) and need `CAP_SYS_RAWIO`, as `/dev/mem` does
+  (-EPERM otherwise); libhdal's users run as root.
+
 - After a callback timeout the vendor freed the job while the driver
   could still hold it; here the job is marked abandoned and freed by its
   callback (the drivers always call back, at the latest after their own

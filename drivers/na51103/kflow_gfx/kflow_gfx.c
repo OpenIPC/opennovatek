@@ -8,6 +8,7 @@
  * up to 3 s for the job's callback. ioctls and structures:
  * include/kflow_gfx/gfx_ioctl.h, docs/gfx2d.md.
  */
+#include <linux/capability.h>
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
@@ -235,6 +236,19 @@ static void *gfx_copy_array(u32 uptr, u32 n, size_t size, int *err)
 	return k;
 }
 
+/*
+ * The jobs read and write physical addresses of the caller's choosing (as
+ * the vendor's: libhdal passes its buffers' addresses): CAP_SYS_RAWIO, as
+ * for /dev/mem. libhdal's users run as root.
+ */
+static int gfx_may_dma(void)
+{
+	if (capable(CAP_SYS_RAWIO))
+		return 1;
+	gfx_err("graphics jobs need CAP_SYS_RAWIO (physical addresses)\n");
+	return 0;
+}
+
 static int ioctl_ssca_do_scaling(unsigned long arg)
 {
 	struct gfx_ssca_ioc ioc;
@@ -244,6 +258,8 @@ static int ioctl_ssca_do_scaling(unsigned long arg)
 	int ret = 0, r;
 	u32 i;
 
+	if (!gfx_may_dma())
+		return -EPERM;
 	if (copy_from_user(&ioc, (void __user *)arg, sizeof(ioc)))
 		return -14;
 	if (!ioc.job_num || ioc.job_num > GFX_MAX_JOB_NUM) {
@@ -301,6 +317,8 @@ static int ioctl_age_do(unsigned int cmd, unsigned long arg)
 	int ret = 0, r;
 	u32 i;
 
+	if (!gfx_may_dma())
+		return -EPERM;
 	if (copy_from_user(&ioc, (void __user *)arg, sizeof(ioc)))
 		return -14;
 	if (!ioc.job_num || ioc.job_num > GFX_MAX_JOB_NUM) {

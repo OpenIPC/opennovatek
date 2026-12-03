@@ -413,6 +413,7 @@ static struct gs_job *job_new(struct gs_enode *e, struct gs_rb *in, struct gs_rb
 	e->cnt.putjob++;
 	gs_list_add_tail(&j->link, &gs.jobs);
 	gs.jobs_live++;
+	gsp_module_hold(1);	/* em calls gs_job_callback() for it: no unload until then */
 	return j;
 }
 
@@ -476,6 +477,7 @@ static void job_done_locked(struct gs_job *j)
 	}
 	gs_list_del(&j->link);
 	gs.jobs_live--;
+	gsp_module_hold(0);
 	j->magic = 0;
 	GS_FREE(j);
 	if (v->state != VS_RUNNING)
@@ -490,6 +492,7 @@ int gs_job_callback(void *p)
 
 	if (!root)
 		return -1;
+	gsp_module_hold(1);	/* the jobs' references go below: keep the module to the end */
 	gsp_lock(&flags);
 	for (; root; root = n) {
 		struct gs_job *j = job_of_locked(root);
@@ -504,6 +507,7 @@ int gs_job_callback(void *p)
 	gsp_unlock(flags);
 	gs_kick();
 	gsp_wake_notify();
+	gsp_module_hold(0);
 	return 0;
 }
 

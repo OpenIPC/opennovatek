@@ -223,12 +223,18 @@ static int fmt_supported(u32 fmt)
 	       fmt == VCAP_FMT_YUV422 || fmt == VCAP_FMT_YUV422_SCE;
 }
 
+/*
+ * buf_size: out buf 0's size, 0 if unknown. A buffer-size property (0x405)
+ * only narrows it. 64-bit sums: dimensions are 16-bit, the offset 32.
+ */
 int vcap_job_check(const struct vcap_job_prm *jp, u32 addr_pa, u32 buf_size)
 {
-	u32 method = jp->cap_feature & 0xf, w, h, d, need, size;
+	u32 method = jp->cap_feature & 0xf, w, h, d;
+	unsigned long long need, size = ~0ull;
 	int yuv420 = (jp->fmt & 0xf0) == 0x10;
 
-	if (!addr_pa || addr_pa == 0xffffffff)
+	if (!addr_pa || addr_pa == 0xffffffff ||
+	    (unsigned long long)addr_pa + jp->buf_offset > 0xffffffffull)
 		return VCAP_JOB_ERR_ADDR;
 	if (!fmt_supported(jp->fmt))
 		return VCAP_JOB_ERR_FMT;
@@ -243,16 +249,23 @@ int vcap_job_check(const struct vcap_job_prm *jp, u32 addr_pa, u32 buf_size)
 	    jp->dst_y + h / d > jp->bg_h)
 		return VCAP_JOB_ERR_DIM;
 	if (yuv420)
-		need = jp->bg_w * jp->bg_h + jp->bg_w * ((jp->dst_y + h / d + 1) / 2);
+		need = (unsigned long long)jp->bg_w * jp->bg_h +
+		       (unsigned long long)jp->bg_w * ((jp->dst_y + h / d + 1) / 2);
 	else
-		need = (jp->bg_w * (jp->dst_y + h / d - 1) + jp->dst_x + w) * 2;
+		need = ((unsigned long long)jp->bg_w * (jp->dst_y + h / d - 1) + jp->dst_x + w) * 2;
 	if (jp->fmt & 1)
 		need = need * 3 / 4;
-	size = jp->buf_size ? jp->buf_size : (buf_size > jp->buf_offset ? buf_size - jp->buf_offset : 0);
-	if (d == 2)
+	if (buf_size)
+		size = buf_size > jp->buf_offset ? buf_size - jp->buf_offset : 0;
+	if (jp->buf_size && jp->buf_size < size)
+		size = jp->buf_size;
+	if (size != ~0ull && d == 2)
 		size /= 2;
-	if ((jp->buf_size || buf_size) && need > size)
+	if (size != ~0ull && need > size)
 		return VCAP_JOB_ERR_SIZE;
+	/* the whole picture (both fields) below 4 GiB */
+	if ((unsigned long long)addr_pa + jp->buf_offset + need * d > 0x100000000ull)
+		return VCAP_JOB_ERR_ADDR;
 	return VCAP_JOB_OK;
 }
 

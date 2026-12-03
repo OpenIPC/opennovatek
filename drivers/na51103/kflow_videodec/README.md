@@ -66,6 +66,11 @@ module of the stock firmware imports it.
 
 ## Differences from the vendor module
 
+- An H.26x job whose output buffer (out buf 0) is smaller than the frame
+  of `DST_BG_DIM` plus the MB info the decoder writes after it fails
+  (the vendor passed a size computed from the dimensions, not the
+  buffer's).
+
 - Where the vendor panics (`damnit`) on a channel index past its table, on
   an H.26x result with a sub-copy ratio it has no fraction for (8, 16) or
   with a zero sub size, the job fails instead; in the second case the
