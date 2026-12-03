@@ -320,8 +320,15 @@ static long platform_info(struct file *f, unsigned int cmd, unsigned long arg)
 		r = -EFAULT;
 		if (copy_from_user(sys_info68, UARG(arg), VPD68_SYS_INFO_SIZE))
 			goto out;
-		/* the shared part as is; NA51103's opaque tail from what follows */
-		memcpy(k, sys_info68, sizeof(*k));
+		/*
+		 * the shared part as is; NA51103's own tail (its audio records,
+		 * smaller than NA51068's) stays as it is: NA51068's are kept
+		 * here, in sys_info68
+		 */
+		r = kcall(f, VPD_GET_PLATFORM_INFO, k);
+		if (r)
+			goto out;
+		memcpy(k, sys_info68, VPD68_SYS_INFO_SHARED);
 		r = kcall(f, VPD_UPDATE_PLATFORM_INFO, k);
 	} else {
 		r = kcall(f, VPD_GET_PLATFORM_INFO, k);

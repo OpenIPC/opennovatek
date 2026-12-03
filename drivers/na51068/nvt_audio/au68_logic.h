@@ -68,10 +68,16 @@ static inline void au68_dt_out_row(struct au68_conf *c, int slot, const unsigned
 	c->a[AU68_ARR_PB_CHMAP][slot] = (int)r[2];
 }
 
+/*
+ * The highest record and playback rate taken (the vendor checked none):
+ * up to 40 KiB periods, the shift and the ring sizes stay small.
+ */
+#define AU68_RATE_MAX		96000
+
 /* bytes in one period of a channel's ring: 40 ms of 16-bit mono at 8 kHz, doubling */
 static inline int au68_period_bytes(int rate)
 {
-	return rate > 0 ? 640 << (rate / 16000) : 640;
+	return rate > 0 && rate <= AU68_RATE_MAX ? 640 << (rate / 16000) : 640;
 }
 
 /*
@@ -102,14 +108,16 @@ static inline int au68_slot_check(const struct au68_conf *c, int s)
 	if (sz != 8 && sz != 16 && sz != 32)
 		return -1;
 	if (c->a[AU68_ARR_SAMPLE_RATE][s] <= 0 || c->a[AU68_ARR_SSP_CLK][s] <= 0 ||
-	    c->a[AU68_ARR_BIT_CLK][s] <= 0)
+	    c->a[AU68_ARR_BIT_CLK][s] <= 0 || c->a[AU68_ARR_SAMPLE_RATE][s] > AU68_RATE_MAX)
 		return -2;
 	if (c->a[AU68_ARR_REC_EN][s] == 1 && (ch < 1 || ch > AU68_TDM_MAX))
 		return -3;
 	/* stereo record data only from a single (stereo) channel */
 	if (c->a[AU68_ARR_REC_EN][s] == 1 && c->a[AU68_ARR_IS_STEREO][s] == 1 && ch != 1)
 		return -4;
-	if (c->a[AU68_ARR_PB_EN][s] == 1 && c->a[AU68_ARR_RESAMPLE_RATIO][s] < 1)
+	/* the playback rate, record rate x ratio, as the record rate */
+	if (c->a[AU68_ARR_PB_EN][s] == 1 && (c->a[AU68_ARR_RESAMPLE_RATIO][s] < 1 ||
+	    c->a[AU68_ARR_RESAMPLE_RATIO][s] > AU68_RATE_MAX / c->a[AU68_ARR_SAMPLE_RATE][s]))
 		return -5;
 	return 0;
 }

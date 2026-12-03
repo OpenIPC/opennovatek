@@ -33,6 +33,10 @@ loop, when a writer stops), linear ×ratio up-sampling for HDMI, volume 50
 FTDMAC030 channels from 7 down (the kernel's dmaengine uses 0..4, the
 tree's `nvt,dma-channel-mask`; the vendor took 0 and 1).
 
+Unlike the vendor's: rates above 96 kHz, record or playback (rate ×
+ratio), are refused at open; `kdrv_audioio_close()` waits for the
+transfers under way (woken, they return) before it frees the rings.
+
 Not implemented: live sound in the engine, noise reduction, 8/32-bit
 samples, stereo record, the vendor's FIR resampler. The vendor's other
 exports (`au_set/get_param(_array)`, `dsp_gm_read/write`, ...) had no users

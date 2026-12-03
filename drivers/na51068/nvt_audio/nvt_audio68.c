@@ -28,6 +28,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
+#include <linux/rwsem.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -115,6 +116,9 @@ static int *const arr[AU68_ARR_MAX] = {
 	[AU68_ARR_GM_LOG_BASE] = gm_log_base,
 	[AU68_ARR_PB_VOLUME] = pb_volume,
 };
+
+/* transfers (read) against kdrv_audioio_close() freeing the rings (write) */
+static DECLARE_RWSEM(au_xfer);
 
 static struct {
 	struct mutex lock;
@@ -241,8 +245,14 @@ void kdrv_audioio_close(void)
 	int s;
 
 	mutex_lock(&au.lock);
-	if (au.open)
+	if (au.open) {
+		/* no new transfer; those under way return, then the rings go */
+		au.open = 0;
+		au68_engine_halt();
+		down_write(&au_xfer);
 		au68_engine_stop();
+		up_write(&au_xfer);
+	}
 	for (s = 0; s < AU68_SSP_PORTS; s++)
 		if (au.clk[s]) {
 			clk_disable_unprepare(au.clk[s]);
@@ -387,15 +397,11 @@ int kdrv_audioio_get(int type, struct au68_cfg *cfg)
 }
 EXPORT_SYMBOL(kdrv_audioio_get);
 
-int kdrv_audioio_trigger(int type, struct au68_trigger *t)
+static int au68_trigger(int type, struct au68_trigger *t)
 {
 	struct au68_xfer *x;
 	int nonblock, ret;
 
-	if (!t || !t->ctrl)
-		return -EINVAL;
-	if (!au.open)
-		return -ENODEV;
 	x = t->ctrl;
 	nonblock = !!(t->f_flags & O_NONBLOCK);
 	if (type == AU68_TRIGGER_RX)
@@ -419,6 +425,20 @@ int kdrv_audioio_trigger(int type, struct au68_trigger *t)
 	}
 	au.refused++;
 	return -EINVAL;
+}
+
+/* a transfer holds au_xfer (read) throughout: close waits for it */
+int kdrv_audioio_trigger(int type, struct au68_trigger *t)
+{
+	int ret = -ENODEV;
+
+	if (!t || !t->ctrl)
+		return -EINVAL;
+	down_read(&au_xfer);
+	if (au.open)
+		ret = au68_trigger(type, t);
+	up_read(&au_xfer);
+	return ret;
 }
 EXPORT_SYMBOL(kdrv_audioio_trigger);
 

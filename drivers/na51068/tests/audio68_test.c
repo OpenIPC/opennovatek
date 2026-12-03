@@ -95,6 +95,21 @@ int main(void)
 	c.a[AU68_ARR_IS_STEREO][0] = 0;
 	c.a[AU68_ARR_SSP_CHAN][0] = 17;
 	CHECK_EQ(au68_layout(&c, 0, &l), -3);
+	c.a[AU68_ARR_SSP_CHAN][0] = 16;
+	/* rates past 96 kHz, playback ones too (period shift, ring sizes) */
+	c.a[AU68_ARR_SAMPLE_RATE][0] = 0x7fffffff;
+	CHECK_EQ(au68_layout(&c, 0, &l), -2);
+	CHECK_EQ(au68_period_bytes(0x7fffffff), 640);
+	CHECK_EQ(au68_period_bytes(96000), 40960);
+	c.a[AU68_ARR_SAMPLE_RATE][0] = 8000;
+	CHECK_EQ(au68_layout(&c, 0, &l), 0);
+	c.a[AU68_ARR_RESAMPLE_RATIO][1] = 13;		/* 8 kHz x 13 */
+	CHECK_EQ(au68_layout(&c, 0, &l), -5);
+	c.a[AU68_ARR_RESAMPLE_RATIO][1] = 0x7fffffff;
+	CHECK_EQ(au68_layout(&c, 0, &l), -5);
+	c.a[AU68_ARR_RESAMPLE_RATIO][1] = 12;
+	CHECK_EQ(au68_layout(&c, 0, &l), 0);
+	c.a[AU68_ARR_RESAMPLE_RATIO][1] = 6;
 
 	/* the register values the vendor writes on AHB80N16T-LM-V2 (traced in
 	 * qemu-bench): SSP1 16-slot slave record, SSP6 master mono at 48 kHz */

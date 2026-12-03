@@ -56,6 +56,7 @@ extern struct au68_engine au68e;
 void au68_engine_init(void);
 void au68_engine_exit(void);
 int au68_engine_start(struct device *dev, const struct au68_conf *c, const struct au68_layout *l);
+void au68_engine_halt(void);
 void au68_engine_stop(void);
 bool au68e_rx_any(const struct au68_xfer *x);
 int au68_engine_read(struct au68_xfer *x, int timeout_ms, int nonblock);

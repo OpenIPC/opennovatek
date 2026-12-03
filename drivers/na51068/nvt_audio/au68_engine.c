@@ -346,14 +346,21 @@ int au68_engine_start(struct device *dev, const struct au68_conf *c, const struc
 	return 0;
 }
 
-void au68_engine_stop(void)
+/* the poll stopped, waiting transfers woken (they return); nothing freed */
+void au68_engine_halt(void)
 {
-	int i;
-
 	if (au68e.running) {
 		au68e.running = 0;
 		del_timer_sync(&au68e.timer);
 	}
+	wake_up_all(&au68e.wq);
+}
+
+void au68_engine_stop(void)
+{
+	int i;
+
+	au68_engine_halt();
 	for (i = 0; i < AU68_SSP_PORTS; i++) {
 		void __iomem *ssp = ssp_base(au68e.slot_ssp[i]);
 
