@@ -86,7 +86,7 @@ structures in [include/kflow_videoenc/kflow_videoenc_h26x.h](../include/kflow_vi
 |---|---|---|
 | 100 | `KFLOW_VIDEOENC_IOC_FD_OPEN` | open the kdrv channel of `h26x_fd` / `jpeg_fd` (0: none) |
 | 101 | `KFLOW_VIDEOENC_IOC_FD_CLOSE` | close them (waits up to 2 s for a running job) |
-| 102 | `KFLOW_VIDEOENC_IOC_GET_HW_SPEC_INFO` | size limits and alignments; copies the caller's size (NA51103's structure is 0x104 bytes, the SDK's leading part filled) |
+| 102 | `KFLOW_VIDEOENC_IOC_GET_HW_SPEC_INFO` | the vendor's 0x104-byte answer word for word (sizes, alignments, the input buffer types the H.26x and JPEG engines take, window counts); copies the caller's size |
 | 104 | `KFLOW_VIDEOENC_IOC_GET_H26X_PARAM` | one block of the parameter set in use |
 | 110, 111 | `H26X_ENC_IOC_SET/GET_TMNR_ENABLE`, `..._TMNR_PARAM` | kept a channel, passed to kdrv |
 | 120..122 | `..._MASK_WIN`, `..._MASK_PAL`, `..._MASK_MOSAIC_SIZE` | as above |
