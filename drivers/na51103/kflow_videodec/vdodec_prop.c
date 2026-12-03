@@ -91,6 +91,7 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	const struct video_buf_t *in = &job->in_buf.buf[0];
 	const struct video_buf_t *out = &job->out_buf.buf[0];
 	unsigned int w = 0, h = 0, area, sub_pack = 0;
+	unsigned long long frame, mb_off, mb_size;
 	int i, n = prop_limit(props, MAX_HUGE_PROPERTIES), err = 0, sub = 0;
 
 	*seen = 0;
@@ -147,7 +148,19 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	if (err)
 		return err;
 
-	area = ALIGN_UP(w, 64) * ALIGN_UP(h, 64);
+	/*
+	 * The frame (64-aligned background, 4:2:0) and then, 16-aligned, the
+	 * MB info the decoder writes for it: both must fit in out buf 0. w and
+	 * h are below 64 Ki and 64-aligned; the sums are 64-bit.
+	 */
+	frame = (unsigned long long)w * h * 3 / 2;
+	mb_off = ALIGN_UP((unsigned long long)out->addr_pa + frame, 16) - out->addr_pa;
+	mb_size = ((unsigned long long)w * h * (codec == VDODEC_CODEC_H264 ? 5 : 1)) >> 4;
+	if (!w || !h)
+		return VDODEC_ERR_SIZE;
+	if (mb_off + mb_size > out->size || (unsigned long long)out->addr_pa + mb_off + mb_size > 0x100000000ull)
+		return VDODEC_ERR_OUT_SIZE;
+	area = w * h;
 	prm->in_bs_buffer.ddr_id = (int)in->ddr_id;
 	prm->in_bs_buffer.addr_pa = (int)in->addr_pa;
 	prm->in_bs_buffer.addr_va = (int)in->addr_va;

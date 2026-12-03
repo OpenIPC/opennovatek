@@ -247,6 +247,26 @@ static bool enc_id_ok(u32 id, u32 *chn)
 	return true;
 }
 
+/*
+ * [va, va + size) is mapped, page by page, onto [pa, pa + size): the
+ * second bitstream segment is copied from its whole length.
+ */
+static bool jpg_va_maps(uintptr_t va, u32 pa, u32 size)
+{
+	uintptr_t off = 0;
+
+	if (!size || (u64)pa + size > 0x100000000ull || va + size - 1 < va)
+		return false;
+	for (;;) {
+		if (vos_cpu_get_phy_addr(va + off) != pa + off)
+			return false;
+		off = ((va + off) | (PAGE_SIZE - 1)) + 1 - va;	/* the next page */
+		if (off >= size)
+			break;
+	}
+	return vos_cpu_get_phy_addr(va + size - 1) == pa + size - 1;
+}
+
 static bool dec_id_ok(u32 id, u32 *chn)
 {
 	if (KDRV_DEV_ID_ENGINE(id) != JPG_DEC_ENGINE || KDRV_DEV_ID_CHIP(id) != 0 ||
@@ -1002,7 +1022,7 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 
 		seg1_va = jpg_seg1_va(p->bs_addr_va, p->bs_addr[0], p->bs_size[0], p->bs_addr[1],
 				      p->bs_size[1]);
-		if (!seg1_va || vos_cpu_get_phy_addr(seg1_va) != p->bs_addr[1]) {
+		if (!seg1_va || !jpg_va_maps(seg1_va, p->bs_addr[1], p->bs_size[1])) {
 			jpg_err("job %u: second bitstream segment 0x%x+0x%x is not in segment 0's mapping\n",
 				p->job_id, p->bs_addr[1], p->bs_size[1]);
 			return -1;

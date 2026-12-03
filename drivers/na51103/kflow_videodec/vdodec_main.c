@@ -391,6 +391,10 @@ static int start_h26x(struct vdodec_item *it, struct vdodec_chn *c, struct video
 	else if (ret == VDODEC_ERR_SPLIT_BS)
 		vd_err("bitstream (%u) longer than its buffers (%u + %u)\n",
 		       prm->bs_size, job->in_buf.buf[0].size, job->in_buf.buf[1].size);
+	else if (ret == VDODEC_ERR_OUT_SIZE)
+		vd_err("output buffer 0x%x+%u too small for DST_BG_DIM %ux%u and its MB info\n",
+		       job->out_buf.buf[0].addr_pa, job->out_buf.buf[0].size,
+		       prm->hdal_rec_bg_dim >> 16, prm->hdal_rec_bg_dim & 0xffff);
 	else if (ret)
 		vd_err("Error job property is null (id:%u)\n", job->id);
 	if (ret) {

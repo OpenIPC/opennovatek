@@ -144,6 +144,39 @@ int main(void)
 	CHECK_EQ(d.error_type, -1);
 	free(out);
 
+	/*
+	 * dimensions whose padded output size wraps 32 bits: 65344 x 43824 is
+	 * 4295215104 bytes, 485888 in 32-bit int arithmetic, which a buffer
+	 * of that size would have passed. Refused before anything is written
+	 * (the real buffer here is RAW bytes: ASan would see the writes).
+	 */
+	{
+		static unsigned char big[sizeof(jd_prog_jpg) > sizeof(jd_base_jpg) ?
+					 sizeof(jd_prog_jpg) : sizeof(jd_base_jpg)];
+		const unsigned char *src[2] = { jd_base_jpg, jd_prog_jpg };
+		size_t len[2] = { sizeof(jd_base_jpg), sizeof(jd_prog_jpg) };
+		size_t i;
+		int k, sof;
+
+		for (k = 0; k < 2; k++) {
+			memcpy(big, src[k], len[k]);
+			sof = 0;
+			for (i = 2; i + 8 < len[k]; i++)
+				if (big[i] == 0xff && (big[i + 1] == 0xc0 || big[i + 1] == 0xc2)) {
+					big[i + 5] = 43824 >> 8;	/* height */
+					big[i + 6] = 43824 & 0xff;
+					big[i + 7] = 65344 >> 8;	/* width */
+					big[i + 8] = 65344 & 0xff;
+					sof = 1;
+					break;
+				}
+			CHECK(sof);
+			out = decode(big, len[k], 0, 485888, &d);
+			CHECK_EQ(d.error_type, -1);
+			free(out);
+		}
+	}
+
 	/* not a JPEG */
 	memset(junk, 0x5a, sizeof(junk));
 	out = decode(junk, sizeof(junk), 0, RAW, &d);

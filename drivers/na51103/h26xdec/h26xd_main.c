@@ -401,13 +401,23 @@ int kdrv_videodec_h26x_set(unsigned int handle, KDRV_VDODEC_H26X_PARAM_ID id, vo
 			return -1;
 		cb_ops = *(KDRV_VDODEC_H26X_CB_OPS *)param;
 		return 0;
-	case H265D_SET_CABAC_BUF:
-		if (!param)
+	case H265D_SET_CABAC_BUF: {
+		const KDRV_VDODEC_H265_CABAC_BUF *cb = param;
+
+		if (!cb)
 			return -1;
+		/* a range in the 32-bit address space (user space passes it through ioctl) */
+		if (cb->cabac_buffer.size < 0 ||
+		    (u64)(u32)cb->cabac_buffer.addr_pa + (u32)cb->cabac_buffer.size > 0x100000000ull) {
+			pr_err(DRV_NAME ": CABAC buffer 0x%x+%d out of range\n",
+			       cb->cabac_buffer.addr_pa, cb->cabac_buffer.size);
+			return -1;
+		}
 		mutex_lock(&h26xd_hw_mutex);
-		cabac = *(KDRV_VDODEC_H265_CABAC_BUF *)param;
+		cabac = *cb;
 		mutex_unlock(&h26xd_hw_mutex);
 		return 0;
+	}
 	case H265D_RELEASE_CABAC_BUF:
 		mutex_lock(&h26xd_hw_mutex);
 		memset(&cabac, 0, sizeof(cabac));
@@ -650,7 +660,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	bg_w = p->hdal_rec_bg_dim >> 16;
 	bg_h = p->hdal_rec_bg_dim & 0xffff;
 	if (cw > h26xd_max_width || ch > h26xd_max_height || cw > bg_w || ch > bg_h ||
-	    (u32)p->out_frame_buffer.size < bg_w * bg_h * 3 / 2 || !p->out_frame_buffer.addr_pa) {
+	    (u64)(u32)p->out_frame_buffer.size < (u64)bg_w * bg_h * 3 / 2 || !p->out_frame_buffer.addr_pa) {
 		pr_err_ratelimited(DRV_NAME ": job %u: %ux%u does not fit (buffer %ux%u, %d bytes, max %ux%u)\n",
 				   p->frame_id, cw, ch, bg_w, bg_h, p->out_frame_buffer.size,
 				   h26xd_max_width, h26xd_max_height);
@@ -934,22 +944,30 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	bg_h = p->hdal_rec_bg_dim & 0xffff;
 	if (sps->width > h26xd_max_width || sps->height > h26xd_max_height ||
 	    ALIGN(sps->width, 64) > bg_w || ALIGN(sps->height, 64) > bg_h ||
-	    (u32)p->out_frame_buffer.size < bg_w * bg_h * 3 / 2 || !p->out_frame_buffer.addr_pa) {
+	    (u64)(u32)p->out_frame_buffer.size < (u64)bg_w * bg_h * 3 / 2 || !p->out_frame_buffer.addr_pa) {
 		pr_err_ratelimited(DRV_NAME ": job %u: %ux%u does not fit (buffer %ux%u)\n",
 				   p->frame_id, sps->width, sps->height, bg_w, bg_h);
 		goto out;
 	}
-	/* the CABAC buffer: the AD -> BIN command area, then the bin data */
+	/*
+	 * The CABAC buffer: the AD -> BIN command area, then the bin data,
+	 * all inside the buffer (64-bit sums: nothing wraps).
+	 */
 	x = (ALIGN(sps->height, 64) >> 4) * 160 + 4;
-	cfg.cmd_pa = ALIGN((u32)cabac.cabac_buffer.addr_pa, 64);
-	cfg.bin_pa = ALIGN(cfg.cmd_pa + x, 128);
-	if (!cabac.cabac_buffer.addr_pa ||
-	    (u32)cabac.cabac_buffer.addr_pa + (u32)cabac.cabac_buffer.size < cfg.bin_pa + x + 0x1000) {
-		pr_err_ratelimited(DRV_NAME ": job %u: no (or too small) H.265 CABAC buffer\n",
-				   p->frame_id);
-		goto out;
+	{
+		u64 start = (u32)cabac.cabac_buffer.addr_pa;
+		u64 end = start + (u32)cabac.cabac_buffer.size;
+		u64 cmd = ALIGN(start, 64), bin = ALIGN(cmd + x, 128);
+
+		if (!start || end > 0x100000000ull || bin + x + 0x1000 > end) {
+			pr_err_ratelimited(DRV_NAME ": job %u: no (or too small) H.265 CABAC buffer\n",
+					   p->frame_id);
+			goto out;
+		}
+		cfg.cmd_pa = (u32)cmd;
+		cfg.bin_pa = (u32)bin;
+		cfg.bin_size = (u32)(end - bin - x);
 	}
-	cfg.bin_size = (u32)cabac.cabac_buffer.addr_pa + (u32)cabac.cabac_buffer.size - cfg.bin_pa - x;
 
 	poc = h265_poc(&c->hst, sps, sh);
 	if (norasl)
