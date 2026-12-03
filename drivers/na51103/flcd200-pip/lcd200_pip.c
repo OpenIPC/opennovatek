@@ -1142,8 +1142,9 @@ static int __init pip_init(void)
 	pip.layer[0] = 0;
 	pip.layer[1] = 1;
 	pip.layer[2] = 2;
-	pip.blend_h = 255;
-	pip.blend_l = 0;
+	/* the vendor's 0x300 at load: sub picture 1 (low) opaque, 2 (high) not */
+	pip.blend_h = 0;
+	pip.blend_l = 255;
 	pip.iq.contrast.contrast = 16;
 	pip.iq.hue.cos_val = 32;
 	for (i = 0; i < LCD200_PLANES; i++)
