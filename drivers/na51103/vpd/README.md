@@ -232,11 +232,12 @@ frame request upstream).
 - Time alignment of datain timestamps to the frame rate.
 - `VPD_ENV_UPDATE` rebuilds only part of the platform info: the chip
   part (one chip, the byte at 0x2066 libhdal's videoproc needs, chip 0's
-  DDR ids from nvtmem) and the displays' `lcd_info[]` from
-  `/proc/flcd300_cmn/vg_info` and `/proc/flcd200_cmn/vg_info`, as the
-  vendor; its capture and audio parts (`/proc/vcap316/vcap0/vg_info`,
-  `/proc/videograph/kflow_audioio/vg_info`, `vpe308`) stay as user space
-  last wrote them. Unused entries are -1, as the vendor's.
+  DDR ids from nvtmem), the displays' `lcd_info[]` from
+  `/proc/flcd300_cmn/vg_info` and `/proc/flcd200_cmn/vg_info` and the
+  audio grab and render entries from `/proc/videograph/kflow_audioio/vg_info`
+  (also at load), as the vendor; its capture part
+  (`/proc/vcap316/vcap0/vg_info`, `vpe308`) stays as user space last wrote
+  it. Unused entries are -1, as the vendor's.
 - Entity features `VPD_FLAG_REFERENCE_CLOCK` and `VPD_FLAG_SYNC_TUNING`
   (they need that platform info).
 - The user-trigger buffer checks (`ms_reserve_buffer` on the user's

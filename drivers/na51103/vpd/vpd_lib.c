@@ -10,6 +10,8 @@
 #include <linux/string.h>
 #else
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 #endif
 #include "vpd_lib.h"
 
@@ -1466,4 +1468,108 @@ void vpd_vgbuf_fill(const struct vpd_vgbuf *b, vpd_vg_buffer_t *o)
 	fi.reserved1[0] = b->extra;
 	memcpy((char *)o + offsetof(vpd_vg_buffer_t, frame_info), &fi, sizeof(fi));
 	memcpy((char *)o + offsetof(vpd_vg_buffer_t, enc_info), &b->enc, sizeof(b->enc));
+}
+
+/* ---- the platform info's audio part ---- */
+
+static void au_put32(unsigned char *p, unsigned int v)
+{
+	p[0] = v;
+	p[1] = v >> 8;
+	p[2] = v >> 16;
+	p[3] = v >> 24;
+}
+
+/* the next line of text at *p into buf (cut to size), 0 at the end */
+static int au_line(const char **p, char *buf, size_t size)
+{
+	const char *nl;
+	size_t n;
+
+	if (!**p)
+		return 0;
+	nl = strchr(*p, '\n');
+	n = nl ? (size_t)(nl - *p) : strlen(*p);
+	if (n >= size)
+		n = size - 1;
+	memcpy(buf, *p, n);
+	buf[n] = 0;
+	*p = nl ? nl + 1 : *p + strlen(*p);
+	return 1;
+}
+
+/*
+ * As the vendor's slvsys_parsing_AuRxInfoParam() and AuTxInfoParam() over
+ * kflow_audioio's vg_info: every entry cleared and unused (id -1), then
+ * the RX rows, then the LB (TX loopback) rows into the grab entries and
+ * the TX rows into the render entries, in their order. An entry: id
+ * [9:0], chip [13:10], dev [17:14]; the kdrv engine; for a grab entry the
+ * looped-back TX engine; rate, bit width, channels (stereo 2, mono 1),
+ * the channel number; a description (render entries; loopback grab
+ * entries "TX(engine) Loopback").
+ */
+void vpd_au_info_build(unsigned char *au, const char *text)
+{
+	unsigned char *e;
+	int i, ng = 0, nr = 0, pass;
+
+	for (i = 0; i < VPD_AU_GRAB_NUM; i++) {
+		e = au + VPD_AU_GRAB_OFF + VPD_AU_GRAB_SIZE * i;
+		memset(e, 0, VPD_AU_GRAB_SIZE);
+		au_put32(e, 0x3ff);
+	}
+	for (i = 0; i < VPD_AU_RENDER_NUM; i++) {
+		e = au + VPD_AU_RENDER_OFF + VPD_AU_RENDER_SIZE * i;
+		memset(e, 0, VPD_AU_RENDER_SIZE);
+		au_put32(e, 0x3ff);
+	}
+	for (pass = 0; pass < 2; pass++) {
+		const char *p = text;
+		char line[200];
+
+		while (au_line(&p, line, sizeof(line))) {
+			char t0, t1, op[16], desc[32];
+			unsigned int chip, dev, eng, rate, width, stereo, chnum, ratio, txeng = 0;
+			int queue, n, lb;
+
+			if (line[0] == '#')
+				continue;
+			desc[0] = 0;
+			n = sscanf(line, " %c%c %u %u: 0x%x %u %u %u, %u %u %d %15s %31s", &t0, &t1,
+				   &chip, &dev, &eng, &rate, &width, &stereo, &chnum, &ratio, &queue,
+				   op, desc);
+			if (n < 9)
+				continue;
+			lb = t0 == 'L' && t1 == 'B';
+			if (pass == 0 && t0 == 'T' && t1 == 'X' && nr < VPD_AU_RENDER_NUM) {
+				e = au + VPD_AU_RENDER_OFF + VPD_AU_RENDER_SIZE * nr;
+				au_put32(e, (nr++ & 0x3ff) | (chip & 0xf) << 10 | (dev & 0xf) << 14);
+				au_put32(e + 4, eng);
+				au_put32(e + 8, rate);
+				au_put32(e + 12, width);
+				au_put32(e + 16, stereo ? 2 : 1);
+				au_put32(e + 20, chnum);
+				if (n == 13)
+					strncpy((char *)e + 24, desc, 31);
+				continue;
+			}
+			if (!(pass == 0 && t0 == 'R' && t1 == 'X') && !(pass == 1 && lb))
+				continue;
+			if (ng >= VPD_AU_GRAB_NUM)
+				continue;
+			e = au + VPD_AU_GRAB_OFF + VPD_AU_GRAB_SIZE * ng;
+			au_put32(e, (ng++ & 0x3ff) | (chip & 0xf) << 10 | (dev & 0xf) << 14);
+			au_put32(e + 4, eng);
+			au_put32(e + 12, rate);
+			au_put32(e + 16, width);
+			au_put32(e + 20, stereo ? 2 : 1);
+			au_put32(e + 24, chnum);
+			if (lb) {
+				if (n == 13)
+					sscanf(desc, "tx(%x)", &txeng);
+				au_put32(e + 8, txeng);
+				snprintf((char *)e + 28, VPD_AU_GRAB_SIZE - 28, "TX(%#x) Loopback", txeng);
+			}
+		}
+	}
 }

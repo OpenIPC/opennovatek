@@ -927,6 +927,44 @@ static void test_em_sizes(void)
 	CHECK_EQ(sizeof(struct video_data_di_t), 11 * 4);
 }
 
+static unsigned int le32(const unsigned char *p)
+{
+	return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
+}
+
+/* kflow_audioio's vg_info into the audio entries, as the vendor's vpd */
+static void test_au_info(void)
+{
+	static unsigned char rest[1600];
+	const char *vg =
+		"#type  chip dev_no: kdrv_engine  sample_rate   bit_width   type,  channel_num  bitclk_ratio  queue  op_mode Description\n"
+		"   RX     0      0: 0x00006000         16000          16      1,            2            32      8   master\n"
+		"   LB     0      1: 0x00006011         48000          16      0,            1            32      8    slave tx(0x7001)\n"
+		"   TX     0      0: 0x00007000          8000          16      0,            1            32      8    slave \n"
+		"   TX     0      4: 0x00007004         48000          16      1,            2            64      8   master HDMI\n"
+		"#  type: 0(mono) 1(stereo)\n";
+	const unsigned char *g = rest + VPD_AU_GRAB_OFF, *r = rest + VPD_AU_RENDER_OFF;
+
+	memset(rest, 0x55, sizeof(rest));
+	vpd_au_info_build(rest, "");
+	CHECK((le32(g) & 0x3ff) == 0x3ff && (le32(g + 9 * 80) & 0x3ff) == 0x3ff);
+	CHECK((le32(r) & 0x3ff) == 0x3ff && (le32(r + 9 * 76) & 0x3ff) == 0x3ff);
+	CHECK(le32(g + 4) == 0 && le32(r + 4) == 0);
+	vpd_au_info_build(rest, vg);
+	/* RX dev 0: id 0, chip 0, dev 0; engine, rate, width, stereo -> 2, chnum */
+	CHECK(le32(g) == 0 && le32(g + 4) == 0x6000 && le32(g + 8) == 0);
+	CHECK(le32(g + 12) == 16000 && le32(g + 16) == 16 && le32(g + 20) == 2 && le32(g + 24) == 2);
+	/* the loopback after the RX rows */
+	CHECK(le32(g + 80) == (1 | 1 << 14) && le32(g + 84) == 0x6011 && le32(g + 88) == 0x7001);
+	CHECK(le32(g + 100) == 1 && !strcmp((const char *)g + 108, "TX(0x7001) Loopback"));
+	CHECK((le32(g + 160) & 0x3ff) == 0x3ff);
+	CHECK(le32(r) == 0 && le32(r + 4) == 0x7000 && le32(r + 8) == 8000 && le32(r + 16) == 1);
+	CHECK(r[24] == 0);
+	CHECK(le32(r + 76) == (1 | 4 << 14) && le32(r + 80) == 0x7004 && le32(r + 92) == 2 &&
+	      le32(r + 96) == 2 && !strcmp((const char *)r + 100, "HDMI"));
+	CHECK((le32(r + 152) & 0x3ff) == 0x3ff);
+}
+
 int main(void)
 {
 	test_em_sizes();
@@ -943,5 +981,6 @@ int main(void)
 	test_notify();
 	test_time();
 	test_usr();
+	test_au_info();
 	TEST_DONE();
 }

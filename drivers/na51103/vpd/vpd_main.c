@@ -127,9 +127,6 @@ static int open_count;
  * for each, ~6.8 KB into its 5120-byte malloc()ed buffer, corrupting the
  * App's heap.
  */
-#define SYS_INFO_AU_GRAB	0	/* in rest[]: 10 x 80 bytes, id in bits 9:0 */
-#define SYS_INFO_AU_RENDER	800	/* in rest[]: 10 x 76 bytes, id in bits 9:0 */
-
 static void lcd_set_unused(vpd_lcd_sys_info_t *l)
 {
 	/* lcdid (3:0) and type (23:16) */
@@ -139,7 +136,6 @@ static void lcd_set_unused(vpd_lcd_sys_info_t *l)
 
 static void sys_info_set_unused(vpd_sys_info_t *si)
 {
-	u16 *id;
 	int i;
 
 	for (i = 0; i < VPD_MAX_CAPTURE_CHANNEL_NUM; i++) {
@@ -148,12 +144,7 @@ static void sys_info_set_unused(vpd_sys_info_t *si)
 	}
 	for (i = 0; i < VPD_MAX_LCD_NUM; i++)
 		lcd_set_unused(&si->lcd_info[i]);
-	for (i = 0; i < 10; i++) {
-		id = (u16 *)(si->rest + SYS_INFO_AU_GRAB + 80 * i);
-		*id |= 0x3ff;
-		id = (u16 *)(si->rest + SYS_INFO_AU_RENDER + 76 * i);
-		*id |= 0x3ff;
-	}
+	vpd_au_info_build(si->rest, "");	/* the audio entries */
 }
 
 /*
@@ -213,20 +204,32 @@ static void sys_info_lcd_line(vpd_sys_info_t *si, char *line)
 	si->lcd_info[i] = l;
 }
 
-static void sys_info_read_lcds(vpd_sys_info_t *si, const char *path)
+/* a driver's /proc text file, NUL-terminated (a page at most), or NULL */
+static char *read_proc_text(const char *path)
 {
 	struct file *f = filp_open(path, O_RDONLY, 0);
-	char *buf, *line, *next;
 	loff_t pos = 0;
 	ssize_t n;
+	char *buf;
 
 	if (IS_ERR(f))
-		return;		/* the driver is not loaded */
+		return NULL;	/* the driver is not loaded */
 	buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
 	n = buf ? kernel_read(f, buf, PAGE_SIZE - 1, &pos) : -ENOMEM;
 	filp_close(f, NULL);
-	if (n > 0) {
-		buf[n] = 0;
+	if (n < 0) {
+		kfree(buf);
+		return NULL;
+	}
+	buf[n] = 0;
+	return buf;
+}
+
+static void sys_info_read_lcds(vpd_sys_info_t *si, const char *path)
+{
+	char *buf = read_proc_text(path), *line, *next;
+
+	if (buf) {
 		for (line = buf; line; line = next) {
 			next = strchr(line, '\n');
 			if (next)
@@ -264,6 +267,20 @@ static void sys_info_set_chips(vpd_sys_info_t *si)
 	/* present (1:0), lowest (9:2) and highest (17:10) DDR id */
 	si->chip_info[0].word[0] = (si->chip_info[0].word[0] & ~0x3ffffu) | 1 |
 				   (lo & 0xff) << 2 | (hi & 0xff) << 10;
+}
+
+/*
+ * The audio entries from kflow_audioio's vg_info, as the vendor's
+ * slvsys_parsing_AuRxInfoParam() / AuTxInfoParam(): libhdal's audio
+ * capture and output take their devices from there ("no audio device"
+ * with every entry unused).
+ */
+static void sys_info_update_audio(vpd_sys_info_t *si)
+{
+	char *buf = read_proc_text("/proc/videograph/kflow_audioio/vg_info");
+
+	vpd_au_info_build(si->rest, buf ? buf : "");
+	kfree(buf);
 }
 
 static void sys_info_update_lcds(vpd_sys_info_t *si)
@@ -612,13 +629,14 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 	case VPD_ENV_UPDATE:
 		/*
 		 * The vendor rebuilds the platform info from nvtmem and the
-		 * drivers' /proc vg_info files; the chips' and the displays'
-		 * parts are done here, the capture and audio parts stay as
+		 * drivers' /proc vg_info files; the chips', the displays' and
+		 * the audio parts are done here, the capture part stays as
 		 * stored.
 		 */
 		mutex_lock(&vpd_lock);
 		sys_info_set_chips(sys_info);
 		sys_info_update_lcds(sys_info);
+		sys_info_update_audio(sys_info);
 		mutex_unlock(&vpd_lock);
 		return 0;
 	case VPD_GET_PLATFORM_VERSION:
@@ -950,6 +968,7 @@ static int __init vpd_init(void)
 	sys_info_set_unused(sys_info);
 	sys_info_set_chips(sys_info);
 	sys_info_update_lcds(sys_info);
+	sys_info_update_audio(sys_info);
 	ret = vpd_graph_init();
 	if (ret)
 		goto fail_mem;
