@@ -304,6 +304,14 @@ static int ffb_blank(int blank, struct fb_info *info)
 #endif
 
 #if IS_ENABLED(CONFIG_FB)
+static void ffb_release(struct fb_info *info);
+
+/* the last reference: unregistered and no file open any more */
+static void ffb_destroy(struct fb_info *info)
+{
+	ffb_release(info);
+}
+
 static const struct fb_ops ffb_ops = {
 	.owner		= THIS_MODULE,
 	.fb_check_var	= ffb_check_var,
@@ -313,6 +321,7 @@ static const struct fb_ops ffb_ops = {
 	.fb_ioctl	= ffb_ioctl,
 	.fb_mmap	= ffb_mmap,
 	.fb_blank	= ffb_blank,
+	.fb_destroy	= ffb_destroy,
 #if IS_ENABLED(CONFIG_FB_CFB_FILLRECT) && IS_ENABLED(CONFIG_FB_CFB_COPYAREA) && \
 	IS_ENABLED(CONFIG_FB_CFB_IMAGEBLIT)
 	/* only for an in-kernel console: these come with a driver that selects them */
@@ -348,10 +357,13 @@ static int ffb_register(struct ffb200 *fb)
 	return ret;
 }
 
-static void ffb_unregister(struct ffb200 *fb)
+/* true: fb_destroy() releases the fb_info, maybe later (a file still open) */
+static bool ffb_unregister(struct ffb200 *fb)
 {
-	if (fb->registered)
-		unregister_framebuffer(fb->info);
+	if (!fb->registered)
+		return false;
+	unregister_framebuffer(fb->info);
+	return true;
 }
 #else
 /*
@@ -380,8 +392,9 @@ static int ffb_register(struct ffb200 *fb)
 	return 0;
 }
 
-static void ffb_unregister(struct ffb200 *fb)
+static bool ffb_unregister(struct ffb200 *fb)
 {
+	return false;
 }
 #endif
 
@@ -424,8 +437,8 @@ void ffb200_destroy(struct ffb200 *fb)
 	mutex_lock(&ffb_lock);
 	list_del(&fb->node);
 	mutex_unlock(&ffb_lock);
-	ffb_unregister(fb);
-	ffb_release(info);
+	if (!ffb_unregister(fb))
+		ffb_release(info);
 }
 EXPORT_SYMBOL(ffb200_destroy);
 

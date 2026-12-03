@@ -7,9 +7,11 @@ ABI header: [`include/videoout/lcd200.h`](../include/videoout/lcd200.h).
 
 ## Framebuffers
 
-Three, one a plane, registered at load in plane order (`fix.id` `flcd`,
-`flcd1`, `flcd2`); open_flcd300-pip loads first, so on the boards they
-come after the LCD310's. Default formats YUV422 (plane 0, also the video
+Three, one a plane, in plane order (`fix.id` `flcd`, `flcd1`, `flcd2`);
+as the vendor's, registered at load only with `suspend_state=0`, else by
+the HDAL's SET_MP_INIT and gone again with SET_MP_UNINIT (libhdal refuses
+`HD_VIDEOOUT_PARAM_DEV_CONFIG` while `/dev/fb3` exists). The App sets
+LCD310 up first, so they come after the LCD310's. Default formats YUV422 (plane 0, also the video
 plane), ARGB1555, ARGB1555; `fb_max_wh` (720x576) sized buffers until the
 HDAL's SET_MP_INIT gives sizes and, optionally, its own buffers
 (`buf_paddr`). `fbN_num` buffers each for y panning (`fb1_pan_display` for

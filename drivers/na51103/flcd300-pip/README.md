@@ -11,8 +11,11 @@ LCD310 #0 as user space sees it. Load after `open_flcd300-drv.ko`, with
   Numbering, as the vendor's: the HDAL in App takes `/dev/fb0` as LCD310's
   first plane and `/dev/fb3` as LCD210's (its strings "/dev/fb0",
   "/dev/fb3", "/dev/fb%d" for the plane offset), and the XM GUI draws into
-  `/dev/fb1`. LCD310's pip registers fb0..fb2 and LCD210's fb3..fb5 because
-  `flcd300-pip` loads first, as in `Load_NT98331`.
+  `/dev/fb1`. As the vendor's, with `suspend_state=1` the framebuffers
+  come with `LCD300_IOC_SET_MP_INIT` and go with `SET_MP_UNINIT` (with 0:
+  at load): libhdal's `HD_VIDEOOUT_PARAM_DEV_CONFIG` refuses ("already")
+  while `/dev/fb0` exists, and waits for it after the mode. The App sets
+  LCD310 up first, so they are fb0..fb2 and LCD210's fb3..fb5.
 - the em display entity `lcd0vg` (type 0x60, one chip/engine/minor): the
   HDAL's video frames on plane 0.
 - the outputs: the HDMI and VGA codecs through `open_lcd_codec`.

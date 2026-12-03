@@ -12,9 +12,13 @@
  *   (open_nvt_hdmi20 registers the HDMI codec) and open_flcd300-common.
  *
  * suspend_state=1 (what the load scripts pass): nothing is touched until
- * the HDAL sets the mode, so U-Boot's boot logo stays up. suspend_state=0:
- * the module starts output_type at desk_res with its own memory for the
- * GUI plane (fb1), a plain framebuffer without the HDAL.
+ * the HDAL sets the mode, so U-Boot's boot logo stays up, and, as the
+ * vendor's module (its platform driver, and so the framebuffers, only come
+ * with lcd300_intf_mp_init()), /dev/fb0..2 appear with SET_MP_INIT and go
+ * with SET_MP_UNINIT: libhdal's HD_VIDEOOUT_PARAM_DEV_CONFIG refuses
+ * ("already") while /dev/fb0 exists. suspend_state=0: the module starts
+ * output_type at desk_res with its own memory for the GUI plane (fb1), a
+ * plain framebuffer without the HDAL, registered at load.
  */
 #include <linux/dma-mapping.h>
 #include <linux/fs.h>
@@ -336,11 +340,16 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (ret)
 			return -EFAULT;		/* the vendor's error for any failure */
 		suspend_state = 1;
+		/* outside p->lock: registering may call set_par */
+		ret = pip_fb_init(p);
+		if (ret)
+			pr_warn("flcd300-pip: framebuffers: %d\n", ret);
 		return 0;
 	case LCD300_IOC_SET_MP_UNINIT:
 		mutex_lock(&p->lock);
 		pip_mp_uninit(p);
 		mutex_unlock(&p->lock);
+		pip_fb_exit(p);
 		suspend_state = 0;
 		return 0;
 	case LCD300_IOC_GET_MP:
@@ -471,9 +480,11 @@ static int __init pip_init(void)
 	pip_dev->coherent_dma_mask = DMA_BIT_MASK(32);
 	pip_dev->dma_mask = &pip_dev->coherent_dma_mask;
 
-	ret = pip_fb_init(p);
-	if (ret)
-		goto err_misc;
+	if (!suspend_state) {
+		ret = pip_fb_init(p);
+		if (ret)
+			goto err_misc;
+	}
 	ret = pip_vg_init(p);
 	if (ret)
 		goto err_fb;

@@ -4,8 +4,11 @@
  * user space and to the HDAL flow (vendor kflow_videoout/lcd210/
  * flcd200-pip.ko).
  *
- * - Three framebuffers, one a plane (/dev/fbN, registered at load, in
- *   order: plane 0, 1, 2), with the vendor's LCD200_IOC_* ioctls.
+ * - Three framebuffers, one a plane (/dev/fbN, in order: plane 0, 1, 2),
+ *   with the vendor's LCD200_IOC_* ioctls. As the vendor's, registered at
+ *   load only with suspend_state=0; else by SET_MP_INIT, and gone again
+ *   with SET_MP_UNINIT (libhdal's HD_VIDEOOUT_PARAM_DEV_CONFIG refuses
+ *   while /dev/fb3 exists).
  * - /dev/hdal_lcd200_0: the HDAL's module set-up (SET_MP_INIT: desk size,
  *   output, plane sizes and memory), its undo, and their read-back.
  * - The em entity "lcd200vg" (TYPE_DISPLAY2): a video job's frame goes to
@@ -141,7 +144,8 @@ static void job_finish(struct video_entity_job_t *job, int status)
 static void pip_plane0(u32 addr)
 {
 	pip.video_addr = addr;
-	lcd200_hw_set_plane_addr(0, addr ? addr : ffb200_scanout(pip.plane[0].fb));
+	if (addr || pip.plane[0].fb)
+		lcd200_hw_set_plane_addr(0, addr ? addr : ffb200_scanout(pip.plane[0].fb));
 }
 
 /* every frame: the newest waiting frame goes up, what it replaces finishes */
@@ -420,6 +424,9 @@ static int pip_setup_planes(const lcd200_drv_mp_t *mp)
 	return 0;
 }
 
+static int pip_create_fbs(void);
+static void pip_destroy_fbs(void);
+
 static int pip_mp_init(int chip, lcd200_drv_mp_t *mp, int len)
 {
 	int ret;
@@ -430,7 +437,9 @@ static int pip_mp_init(int chip, lcd200_drv_mp_t *mp, int len)
 	pip_shutdown();
 	pip.indim = mp->indim;
 	pip.otype = mp->otype;
-	ret = pip_setup_planes(mp);
+	ret = pip_create_fbs();
+	if (!ret)
+		ret = pip_setup_planes(mp);
 	if (!ret)
 		ret = pip_apply();
 	if (!ret) {
@@ -450,6 +459,7 @@ static int pip_mp_uninit(int chip)
 	mutex_lock(&pip.lock);
 	pip_shutdown();
 	pip.mp_init_done = 0;
+	pip_destroy_fbs();
 	mutex_unlock(&pip.lock);
 	return 0;
 }
@@ -507,6 +517,8 @@ static int op_get_plane_paddr(int chip, int plane, phys_addr_t *paddr, u32 *vadd
 
 	if (plane < 0 || plane >= LCD200_PLANES)
 		return -EINVAL;
+	if (!pip.plane[plane].fb)
+		return -ENODEV;
 	c = ffb200_cfg(pip.plane[plane].fb);
 	*paddr = c->paddr;
 	if (vaddr)
@@ -528,7 +540,7 @@ static int op_set_infmt(int chip, int plane, lcd200_drv_infmt_t infmt)
 	if (plane < 0 || plane >= LCD200_PLANES || vim < 0)
 		return -EINVAL;
 	mutex_lock(&pip.lock);
-	ret = ffb200_set_vim(pip.plane[plane].fb, vim);
+	ret = pip.plane[plane].fb ? ffb200_set_vim(pip.plane[plane].fb, vim) : 0;
 	if (!ret) {
 		pip.plane[plane].vim = vim;
 		ret = lcd200_hw_set_plane_fmt(plane, vim);
@@ -1038,11 +1050,48 @@ static void pip_destroy_fbs(void)
 	}
 }
 
+static const int def_vim[LCD200_PLANES] = {
+	LCD200_VIM_YUV422, LCD200_VIM_ARGB1555, LCD200_VIM_ARGB1555,
+};
+
+/* the framebuffers, in plane order, with a minimal placeholder memory */
+static int pip_create_fbs(void)
+{
+	unsigned int i;
+	int ret;
+
+	if (pip.plane[0].fb)
+		return 0;
+	for (i = 0; i < LCD200_PLANES; i++) {
+		struct ffb200_cfg c = {
+			.lcd_idx = 0, .plane = i, .xres = 16, .yres = 16, .buffers = 1,
+			.vim = pip.plane[i].vim, .ioctl = pip_fb_ioctl, .pan = pip_fb_pan,
+		};
+		phys_addr_t pa;
+		void *va;
+
+		strscpy(c.id, plane_id[i], sizeof(c.id));
+		c.size = PAGE_SIZE;
+		ret = plane_get_mem(&pip.plane[i], 0, c.size, &pa, &va);
+		if (ret)
+			goto err;
+		c.paddr = pa;
+		c.vaddr = va;
+		pip.plane[i].fb = ffb200_create(&c);
+		if (IS_ERR(pip.plane[i].fb)) {
+			ret = PTR_ERR(pip.plane[i].fb);
+			pip.plane[i].fb = NULL;
+			goto err;
+		}
+	}
+	return 0;
+err:
+	pip_destroy_fbs();
+	return ret;
+}
+
 static int __init pip_init(void)
 {
-	static const int def_vim[LCD200_PLANES] = {
-		LCD200_VIM_YUV422, LCD200_VIM_ARGB1555, LCD200_VIM_ARGB1555,
-	};
 	unsigned int i;
 	int ret;
 
@@ -1062,35 +1111,17 @@ static int __init pip_init(void)
 	pip.blend_l = 0;
 	pip.iq.contrast.contrast = 16;
 	pip.iq.hue.cos_val = 32;
-
-	/* the framebuffers, in plane order, with a minimal placeholder memory */
-	for (i = 0; i < LCD200_PLANES; i++) {
-		struct ffb200_cfg c = {
-			.lcd_idx = 0, .plane = i, .xres = 16, .yres = 16, .buffers = 1,
-			.vim = def_vim[i], .ioctl = pip_fb_ioctl, .pan = pip_fb_pan,
-		};
-		phys_addr_t pa;
-		void *va;
-
+	for (i = 0; i < LCD200_PLANES; i++)
 		pip.plane[i].vim = def_vim[i];
-		strscpy(c.id, plane_id[i], sizeof(c.id));
-		c.size = PAGE_SIZE;
-		ret = plane_get_mem(&pip.plane[i], 0, c.size, &pa, &va);
+
+	if (!suspend_state) {
+		ret = pip_create_fbs();
+		/* full-size buffers from fb_max_wh until the HDAL hands in its own */
+		if (!ret)
+			ret = pip_setup_planes(NULL);
 		if (ret)
 			goto err_fb;
-		c.paddr = pa;
-		c.vaddr = va;
-		pip.plane[i].fb = ffb200_create(&c);
-		if (IS_ERR(pip.plane[i].fb)) {
-			ret = PTR_ERR(pip.plane[i].fb);
-			pip.plane[i].fb = NULL;
-			goto err_fb;
-		}
 	}
-	/* full-size buffers from fb_max_wh until the HDAL hands in its own */
-	ret = pip_setup_planes(NULL);
-	if (ret)
-		goto err_fb;
 
 	ret = misc_register(&hdal_misc);
 	if (ret)
@@ -1110,9 +1141,11 @@ static int __init pip_init(void)
 			pr_warn("flcd200-pip: desk_res %u / output_type %u not started (%d)\n",
 				desk_res, output_type, ret);
 	}
-	pr_info("flcd200-pip: fb%d..fb%d, %s\n", ffb200_info(pip.plane[0].fb)->node,
-		ffb200_info(pip.plane[LCD200_PLANES - 1].fb)->node,
-		suspend_state ? "waiting for the HDAL set-up" : "running");
+	if (pip.plane[0].fb)
+		pr_info("flcd200-pip: fb%d..fb%d, running\n", ffb200_info(pip.plane[0].fb)->node,
+			ffb200_info(pip.plane[LCD200_PLANES - 1].fb)->node);
+	else
+		pr_info("flcd200-pip: waiting for the HDAL set-up\n");
 	return 0;
 
 err_misc:

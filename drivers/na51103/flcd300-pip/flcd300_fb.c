@@ -379,6 +379,16 @@ static int pip_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)
 	return vm_iomap_memory(vma, info->fix.smem_start, info->fix.smem_len);
 }
 
+/* the last reference (unregistered, no file open any more) */
+static void pip_fb_destroy(struct fb_info *info)
+{
+	struct pip_fb *f = info->par;
+
+	if (f->map)
+		memunmap(f->map);
+	framebuffer_release(info);
+}
+
 static const struct fb_ops pip_fb_ops = {
 	.owner		= THIS_MODULE,
 	.fb_check_var	= pip_fb_check_var,
@@ -388,6 +398,7 @@ static const struct fb_ops pip_fb_ops = {
 	.fb_pan_display	= pip_fb_pan,
 	.fb_ioctl	= pip_fb_ioctl,
 	.fb_mmap	= pip_fb_mmap,
+	.fb_destroy	= pip_fb_destroy,
 };
 
 /* the fb's description from the plane: after a mode, MP_INIT or format change */
@@ -431,6 +442,8 @@ int pip_fb_init(struct pip *p)
 {
 	int n, ret;
 
+	if (p->plane[0].fb)
+		return 0;		/* registered already */
 	for (n = 0; n < LCD300_PLANES; n++) {
 		struct fb_info *info = framebuffer_alloc(sizeof(struct pip_fb), NULL);
 		struct pip_fb *f;
@@ -450,12 +463,16 @@ int pip_fb_init(struct pip *p)
 		info->fix.ypanstep = 1;
 		info->var.activate = FB_ACTIVATE_NOW;
 		info->var.height = info->var.width = -1;
+		mutex_lock(&p->lock);
 		p->plane[n].fb = info;
 		pip_fb_update(p, n);
+		mutex_unlock(&p->lock);
 		ret = register_framebuffer(info);
 		if (ret) {
+			mutex_lock(&p->lock);
 			p->plane[n].fb = NULL;
-			framebuffer_release(info);
+			mutex_unlock(&p->lock);
+			pip_fb_destroy(info);
 			goto err;
 		}
 	}
@@ -465,23 +482,21 @@ err:
 	return ret;
 }
 
+/* fb_destroy frees each one when its last file is closed */
 void pip_fb_exit(struct pip *p)
 {
+	struct fb_info *info[LCD300_PLANES];
 	int n;
 
+	mutex_lock(&p->lock);	/* pip_fb_update() no longer sees them */
 	for (n = 0; n < LCD300_PLANES; n++) {
-		struct fb_info *info = p->plane[n].fb;
-		struct pip_fb *f;
-
-		if (!info)
-			continue;
-		unregister_framebuffer(info);
-		f = info->par;
-		if (f->map)
-			memunmap(f->map);
-		framebuffer_release(info);
+		info[n] = p->plane[n].fb;
 		p->plane[n].fb = NULL;
 	}
+	mutex_unlock(&p->lock);
+	for (n = 0; n < LCD300_PLANES; n++)
+		if (info[n])
+			unregister_framebuffer(info[n]);
 }
 
 #else /* !CONFIG_FB */
