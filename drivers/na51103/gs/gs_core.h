@@ -1,0 +1,418 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * open_gs core: graphs, versions, entity and buffer nodes, pools and
+ * layouts, apply lists (gs_graph.c), run buffers, jobs and the scheduler
+ * (gs_sched.c), text output (gs_show.c). These files build in the kernel
+ * and on the host (tests/gs_test.c); gs_main.c adds the kernel services
+ * (locks, timers, work, /dev/gs, /proc) and the module.
+ *
+ * The core calls em and ms through their exported API (em_putjob,
+ * em_stopjob, ms_fixed_buf_alloc, ...); the host test provides fakes of
+ * those functions. Kernel services the core needs are the gsp_* hooks.
+ *
+ * Locking: gs_api_lock (a mutex) serialises the graph-building API (vpd,
+ * process context); gs_lock (a spinlock, interrupts off) protects the run
+ * state: what the scheduler and the em callbacks touch. Graph versions are
+ * only seen by the scheduler once applied, and are switched under both.
+ * em_putjob/em_stopjob are called with neither lock held (gs_drain()).
+ */
+#ifndef GS_CORE_H
+#define GS_CORE_H
+
+#ifndef HOST_TEST
+#include <linux/types.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/kernel.h>
+#define GS_ZALLOC(sz)		kzalloc(sz, GFP_ATOMIC)
+#define GS_ZALLOC_SLEEP(sz)	kzalloc(sz, GFP_KERNEL)
+#define GS_FREE(p)		kfree(p)
+#else
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+void *gs_host_zalloc(size_t sz);
+void gs_host_free(void *p);
+#define GS_ZALLOC(sz)		gs_host_zalloc(sz)
+#define GS_ZALLOC_SLEEP(sz)	gs_host_zalloc(sz)
+#define GS_FREE(p)		gs_host_free(p)
+#ifndef __KERNEL__
+#define __KERNEL__		/* the em/ms/gs prototypes */
+#endif
+#endif
+
+#include <kflow_common/em.h>
+#include <kflow_common/ms.h>
+#include <kflow_common/gs.h>
+#include <kflow_common/gs_ioctl.h>
+
+/* ---- lists ---- */
+
+struct gs_list {
+	struct gs_list *next, *prev;
+};
+
+static inline void gs_list_init(struct gs_list *l)
+{
+	l->next = l;
+	l->prev = l;
+}
+
+static inline int gs_list_empty(const struct gs_list *h)
+{
+	return h->next == h;
+}
+
+static inline void gs_list_add_tail(struct gs_list *l, struct gs_list *h)
+{
+	l->prev = h->prev;
+	l->next = h;
+	h->prev->next = l;
+	h->prev = l;
+}
+
+static inline void gs_list_del(struct gs_list *l)
+{
+	l->prev->next = l->next;
+	l->next->prev = l->prev;
+	gs_list_init(l);
+}
+
+#define gs_entry(ptr, type, member) \
+	((type *)((char *)(ptr) - offsetof(type, member)))
+#define gs_for_each(pos, head) \
+	for (pos = (head)->next; pos != (head); pos = pos->next)
+#define gs_for_each_safe(pos, n, head) \
+	for (pos = (head)->next, n = pos->next; pos != (head); pos = n, n = pos->next)
+
+/* ---- limits, magics ---- */
+
+#define GS_NAME_LEN		(GS_MAX_NAME_LEN + 1)
+#define GS_MAX_PARALLEL		64	/* src/dst entity nodes of one buffer node */
+#define GS_LAYOUT_ITEMS		96	/* the XM build's MAX_LAYOUT_ITEM_COUNT */
+#define GS_DEF_BUF_COUNT	4	/* run buffers of a buffer node, unless set */
+#define GS_PROPS		MAX_PROCESS_PROPERTIES
+#define GS_VER_FINISH_MS	3500	/* the vendor's TEST_VER_FINISH_DURATION */
+#define GS_JOB_STUCK_MS		3000
+#define GS_RETRY_MS		10	/* service period while something waits */
+#define GS_MAX_CLOCKS		8	/* the vendor's MAX_REF_CLOCK_CNT */
+#define GS_MAX_NO_STOP		64
+
+#define GS_GRAPH_MAGIC		0x9A8F91E5	/* the vendor's values */
+#define GS_VER_MAGIC		0xBB3BAE59
+#define GS_POOL_MAGIC		0x583DE109
+#define GS_LAYOUT_MAGIC		0x5DE6B333
+#define GS_APL_MAGIC		0x7332A9B7
+#define GS_CLK_MAGIC		0x21D55551
+#define GS_RB_MAGIC		0x6C11B6D3
+#define GS_JOB_MAGIC		0x4D63405B
+
+/* entity node flags (gs_set_entity_mode and friends) */
+#define EN_FLOW_BY_TICK		(1 << 0)
+#define EN_ACCEPT_DIFF_VER	(1 << 1)
+#define EN_NOT_CARE_CB_FAIL	(1 << 2)
+#define EN_NON_BLOCKING		(1 << 3)
+#define EN_STOP_WHEN_APPLY	(1 << 4)
+#define EN_NEED_INBUF		(1 << 5)
+#define EN_HIGH_PRIO		(1 << 6)
+#define EN_TICK_ONE_JOB		(1 << 7)
+#define EN_LOW_FRAMERATE	(1 << 8)
+#define EN_SEQ_FIRST		(1 << 9)
+#define EN_SEQ_LAST		(1 << 10)
+#define EN_NEED_TWO_JOB		(1 << 11)
+#define EN_TIMESTAMP_FILLER	(1 << 12)	/* gs_set_flow_ratio(METHOD_BY_TIMESTAMP) on the head */
+#define EN_REF_CLOCK		(1 << 13)	/* gs_set_reference_clock */
+#define EN_GROUP		(1 << 14)	/* gs_set_entity_group_action */
+#define EN_ONSITE		(1 << 15)	/* in and out buffer node are the same */
+
+/* graph version states */
+#define VS_IDLE			0	/* built, not applied */
+#define VS_RUNNING		1	/* the graph's current version */
+#define VS_STOPPING		2	/* replaced; waiting for its jobs */
+#define VS_FINISHED		3	/* replaced and done */
+
+/* run buffer states */
+#define RB_OUT_WAIT		0	/* allocated, the producer's job runs */
+#define RB_READY		1	/* produced, waiting for consumers */
+
+/* ---- structures ---- */
+
+struct gs_graph;
+struct gs_ver;
+struct gs_enode;
+struct gs_bnode;
+struct gs_apl;
+
+struct gs_layout {
+	unsigned int magic;
+	int type;			/* POOL_FIXED_SIZE, POOL_VAR_SIZE */
+	int hybridid;			/* 0: alone; 1..6: changed with its hybrid group */
+	struct {
+		int valid;
+		unsigned int size;
+		unsigned int count_or_id;	/* fixed: count; var: slot (entity fd) */
+		unsigned int win_size;
+	} item[GS_LAYOUT_ITEMS];
+	struct gs_pool *pool;
+};
+
+struct gs_pool {
+	unsigned int magic;
+	struct gs_list link;		/* gs.pools */
+	char name[GS_NAME_LEN];
+	int type;			/* POOL_FIXED_SIZE, POOL_VAR_SIZE */
+	unsigned int size;
+	unsigned int ddr;
+	int option;
+	int flag;
+	void *ms_pool;
+	struct gs_pool *agent;		/* first pool of its hybrid group */
+	int hybrid_count;		/* pools of the group (on the agent) */
+	struct gs_layout *layout;
+	int layout_modified;
+	int last_notify_ver;
+	int users;			/* buffer nodes using it */
+};
+
+struct gs_rb {				/* a run buffer: one frame of a buffer node */
+	unsigned int magic;
+	struct gs_list link;		/* bn->rbs, or gs.orphans */
+	struct gs_bnode *bn;
+	struct gs_ver *ver;
+	unsigned int id;
+	unsigned int seq;		/* order of production in bn */
+	int state;			/* RB_* */
+	unsigned long long pending;	/* consumers (dst index bits) still to take it */
+	int users;			/* jobs holding it as input, and display keeps */
+	int tagged;			/* sch_set_reserve_tag */
+	int var;			/* from a variable-size pool */
+	ENTITY_FD producer;
+	int producer_onsite;
+	struct gs_rb *dup_of;		/* on-site entity: the input it works on */
+	unsigned long long frame_time;	/* ms */
+	void *hdr[EM_MAX_BUF_COUNT];	/* ms buffer headers */
+	struct video_bufinfo_t info;
+	struct video_property_t prop[GS_PROPS];
+};
+
+struct gs_job {
+	struct video_entity_job_t em;	/* first: em hands this pointer back */
+	unsigned int magic;
+	struct gs_list link;		/* gs.jobs */
+	struct gs_enode *en;
+	struct gs_rb *in, *out;
+	unsigned int jiffies;
+	int repeat;
+	struct video_property_t in_p[GS_PROPS];
+	struct video_property_t out_p[GS_PROPS];
+};
+
+struct gs_clk {				/* a reference clock (gs_set_reference_clock) */
+	unsigned int magic;
+	int used;
+	ENTITY_FD fd;
+	struct gs_ver *ver;
+	int fps;
+	int sim;			/* em_register_clock failed: gs ticks it */
+	int registered;
+	unsigned long long time_ms;	/* tick time */
+	unsigned long long next_ms;	/* sim: next tick */
+	unsigned int ticks;
+};
+
+struct gs_counters {
+	unsigned int putjob, cb_succ, cb_fail, dircb, skip, repeat, nobuf, pj_fail;
+};
+
+struct gs_enode {
+	struct gs_list link;		/* ver->enodes */
+	struct gs_ver *ver;
+	ENTITY_FD fd;
+	char name[GS_NAME_LEN];
+	struct gs_bnode *in, *out;
+	int dst_idx;			/* index among in->dst */
+	int src_idx;			/* index among out->src */
+	int ratio_in, ratio_out, ratio_acc;
+	unsigned int flags;		/* EN_* */
+	int status;			/* ENODE_* */
+	unsigned int group_id;
+	int group_prio;
+	int clk_fps;			/* gs_set_reference_clock */
+	struct gs_clk *clk;		/* the clock that ticks this node */
+	int jobs;			/* put to the entity, not called back */
+	int blocked;			/* waits for a buffer */
+	int pj_error;			/* em refused a job: wait for the service tick */
+	int tick_due;			/* a tick arrived for this node */
+	unsigned int oldest_jiffies;
+	struct gs_rb *keep;		/* flow-by-tick: last frame, repeated */
+	struct gs_counters cnt;
+};
+
+struct gs_bnode {
+	struct gs_list link;		/* ver->bnodes */
+	struct gs_ver *ver;
+	char name[GS_NAME_LEN];
+	struct video_bufinfo_t info;	/* template from gs_add_link */
+	struct gs_pool *pool[EM_MAX_BUF_COUNT];
+	int max_cnt, min_cnt, real_cnt;	/* gs_set_buffer_count */
+	struct gs_enode *src[GS_MAX_PARALLEL];
+	int nsrc;
+	struct gs_enode *dst[GS_MAX_PARALLEL];
+	int ndst;
+	unsigned long long onsite_mask;	/* dst indices of on-site entity nodes */
+	struct gs_list rbs;		/* alive run buffers, in production order */
+	int nrb;
+	unsigned int seq;
+};
+
+struct gs_ver {
+	unsigned int magic;
+	struct gs_list link;		/* graph->vers */
+	struct gs_list all;		/* gs.vers */
+	int id;
+	int ver_no;
+	char name[GS_NAME_LEN];
+	struct gs_graph *graph;
+	struct gs_list enodes, bnodes;
+	int nenode;
+	struct gs_apl *apl;
+	int state;			/* VS_* */
+	int jobs;			/* jobs at entities */
+	int rbs;			/* alive run buffers */
+	int notify_pending;
+	unsigned int stop_jiffies;
+	unsigned int apply_id;
+};
+
+struct gs_graph {
+	unsigned int magic;
+	struct gs_list link;		/* gs.graphs */
+	char name[GS_NAME_LEN];
+	fn_graph_notify_t notify;
+	void *priv;
+	struct gs_list vers;
+	struct gs_ver *curr, *prev;
+};
+
+struct gs_apl {
+	unsigned int magic;
+	struct gs_list link;		/* gs.apls */
+	int nver;
+	struct gs_ver *ver[64];
+	int applying;
+};
+
+/* an em buffer reservation (buffer_reserve_func) not freed yet */
+struct gs_resv {
+	struct gs_list link;
+	unsigned int pa;
+	unsigned int ddr;
+	void *hdr;
+	unsigned int tag;
+	int count;
+};
+
+/* deferred actions, run by gs_drain() without locks */
+#define ACT_PUTJOB		1
+#define ACT_STOP		2
+#define ACT_CLOCK		3	/* register (or clear) a clock */
+struct gs_action {
+	struct gs_list link;
+	int type;
+	ENTITY_FD fd;
+	struct gs_job *job;
+	struct gs_clk *clk;
+};
+
+struct gs_state {
+	int inited;
+	struct gs_list graphs, vers, pools, apls, jobs, orphans, actions, resvs;
+	int next_ver_id;
+	unsigned int next_job_id, next_rb_id, apply_id;
+	int draining;
+	struct gs_clk clk[GS_MAX_CLOCKS];
+	struct {
+		ENTITY_FD fd;
+		unsigned int enable;
+	} no_stop[GS_MAX_NO_STOP];
+	gs_preset_frame_t preset;
+	/* config (/proc/videograph/gs/config) */
+	int group_timer_delay, waitbuf_timeout, timesync_adjust;
+	int apply_timeout_ms;
+	/* totals */
+	unsigned int jobs_live, rbs_live, alloc_fail, putjob_fail, notified, forced;
+};
+
+extern struct gs_state gs;
+
+/* ---- kernel services (gs_main.c, or the host test) ---- */
+
+void gsp_lock(unsigned long *flags);
+void gsp_unlock(unsigned long flags);
+void gsp_api_lock(void);
+void gsp_api_unlock(void);
+unsigned int gsp_jiffies(void);			/* ms-based tick count */
+unsigned long long gsp_now_ms(void);
+void gsp_wake_notify(void);			/* deliver graph notifications soon */
+void gsp_service_later(void);			/* call gs_service() in GS_RETRY_MS */
+void gsp_log(int level, const char *fmt, ...);	/* 0 errors, 1 flow, 2 detail */
+
+/* ---- gs_graph.c ---- */
+
+struct gs_ver *gs_ver_by_id(int id);
+struct gs_enode *gs_find_enode(struct gs_ver *v, ENTITY_FD fd);
+struct gs_bnode *gs_find_bnode(struct gs_ver *v, const char *name);
+struct gs_enode *gs_find_running_enode(ENTITY_FD fd);
+int gs_pool_valid(struct gs_pool *p);
+int gs_change_layouts(struct gs_pool *pools[], int n, int ver);
+void gs_core_init(void);
+void gs_core_exit(void);
+
+/* ---- gs_sched.c ---- */
+
+void gs_kick(void);				/* schedule and run the actions */
+void gs_drain(void);
+void gs_sched_locked(void);
+void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv);
+void gs_ver_check_finished_locked(struct gs_ver *v);
+void gs_deliver_notifications(void);
+void gs_service(void);				/* retries, sim clocks, apply timeouts */
+int gs_job_callback(void *job);			/* the jobs' src_callback */
+int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job);
+int gs_buf_reserve(void *job, int index, int dir, unsigned int bitmap);
+int gs_buf_free(void *binfo, int index, unsigned int bitmap);
+int gs_buf_alloc(void *job, int dir, void *binfo);
+int gs_buf_realloc(void *binfo, int job_id);
+int gs_buf_complete(void *binfo, int used_size);
+void *gs_va_to_pa(void *va);
+struct gs_clk *gs_clk_get_locked(ENTITY_FD fd, struct gs_ver *v, int fps);
+void gs_clk_put_locked(struct gs_clk *c);
+int gs_no_stop(ENTITY_FD fd);
+void gs_queue_action_locked(int type, ENTITY_FD fd, struct gs_job *job, struct gs_clk *clk);
+
+/* ---- gs_show.c ---- */
+
+struct gs_out {
+	void (*put)(struct gs_out *o, const char *s);
+	void *priv;
+};
+/* gs_show_graph() modes besides MODE_*: echo pool/ratio/group/info > /proc/videograph/graph */
+#define GRAPH_INFO_POOL_MODE	10
+#define GRAPH_INFO_RATIO_MODE	11
+#define GRAPH_INFO_GROUP_MODE	12
+#define GRAPH_INFO_INFO_MODE	13
+
+void gs_printf(struct gs_out *o, const char *fmt, ...);
+void gs_show_graph(struct gs_out *o, int mode);
+void gs_show_sch(struct gs_out *o);
+void gs_show_stat(struct gs_out *o);
+void gs_show_left_frames(struct gs_out *o, const char *entity_name);
+
+/* the scheduler exports (XM build prototypes; also in gs.h) */
+#ifndef HOST_TEST
+/* gs_main.c: registers gs's em buffer operations while the module runs */
+void gs_em_ops_attach(void);
+#endif
+
+#endif /* GS_CORE_H */

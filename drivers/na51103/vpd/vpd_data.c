@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_vpd: bitstreams between user space and the datain/dataout entities.
+ *
+ *	VPD_POLL		which datain/dataout channels have a job waiting
+ *	VPD_GET_COPY_MULTI_DOUT	copy bitstreams out of dataout jobs (and finish them)
+ *	VPD_PUT_COPY_MULTI_DIN	copy bitstreams into datain jobs (and finish them)
+ *	VPD_FREE_DATAOUT_JOB_BY_TIME	drop a dataout's older bitstreams
+ *
+ * A channel is the (graph id, line) of a datain/dataout entity, as user
+ * space knows it from the graph it set; the em fd found is written back
+ * in channel_fd.gs_ver_id, as the vendor does.
+ */
+#include <linux/kernel.h>
+#include <linux/sched.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/vmalloc.h>
+#include <linux/wait.h>
+#include <kwrap/cpu.h>
+#include <nvt_drv_sys.h>
+#include "vpd_int.h"
+
+#define VPD_MAX_MULTI	256
+#define VPD_DEFAULT_WAIT_MS	8000	/* timeout_ms -1 */
+
+static long wait_ms_of(int timeout_ms)
+{
+	return timeout_ms < 0 ? VPD_DEFAULT_WAIT_MS : timeout_ms;
+}
+
+/* ---- VPD_POLL ---- */
+
+static int poll_scan(vpd_poll_obj_t *o, unsigned int n)
+{
+	unsigned int i;
+	int ready = 0;
+
+	for (i = 0; i < n; i++) {
+		int bs, extra, key;
+		unsigned int fd;
+
+		memset(&o[i].revent, 0, sizeof(o[i].revent));
+		fd = vpd_channel_fd(o[i].channel_fd.id, o[i].channel_fd.line_idx,
+				    o[i].event == VPD_POLL_WRITE);
+		o[i].channel_fd.gs_ver_id = fd;
+		if (!fd || !dt_acquire(fd))
+			continue;
+		if (dt_next_win_size(fd, &bs, &extra, &key) == (unsigned int)-1)
+			continue;
+		o[i].revent.event = o[i].event;
+		o[i].revent.bs_len = bs;
+		o[i].revent.extra_len = extra;
+		o[i].revent.keyframe = key;
+		ready++;
+	}
+	return ready;
+}
+
+/* 0 when some channel is ready, -4 after timeout_ms without one */
+static long do_poll(void __user *arg)
+{
+	vpd_poll_t p;
+	vpd_poll_obj_t *o;
+	size_t size;
+	long ret;
+	int ready;
+
+	if (copy_from_user(&p, arg, sizeof(p)))
+		return -1;
+	if (!p.nr_poll || p.nr_poll > VPD_MAX_MULTI)
+		return -1;
+	size = p.nr_poll * sizeof(*o);
+	o = kmalloc(size, GFP_KERNEL);
+	if (!o)
+		return -1;
+	if (copy_from_user(o, (void __user *)(unsigned long)p.poll_objs, size)) {
+		kfree(o);
+		return -1;
+	}
+	{
+		unsigned long deadline = jiffies + msecs_to_jiffies(wait_ms_of(p.timeout_ms));
+
+		for (;;) {
+			unsigned int gen = atomic_read(&vpd_dt_gen);
+			long left;
+
+			mutex_lock(&vpd_lock);
+			ready = poll_scan(o, p.nr_poll);
+			mutex_unlock(&vpd_lock);
+			left = (long)(deadline - jiffies);
+			if (ready || !p.timeout_ms || left <= 0)
+				break;
+			/* woken when a job arrives */
+			if (wait_event_interruptible_timeout(vpd_dt_wait,
+							     atomic_read(&vpd_dt_gen) != gen,
+							     left) < 0)
+				break;
+		}
+	}
+	ret = copy_to_user((void __user *)(unsigned long)p.poll_objs, o, size) ? -1 : 0;
+	kfree(o);
+	if (!ret && !ready)
+		ret = -4;
+	return ret;
+}
+
+/* ---- VPD_GET_COPY_MULTI_DOUT ---- */
+
+static int copy_part(unsigned int user, unsigned int kva, unsigned int len, unsigned int pa)
+{
+	if (!len)
+		return 0;
+	if (!kva)
+		return -1;
+	vos_cpu_dcache_sync(kva, len, VOS_DMA_FROM_DEVICE);
+	return copy_to_user((void __user *)(unsigned long)user, (void *)(unsigned long)kva, len) ?
+	       -1 : 0;
+}
+
+/* one entry: its retval */
+static int get_one(vpd_get_copy_dout_t *d)
+{
+	unsigned int fd;
+	int bs, extra, key;
+
+	fd = vpd_channel_fd(d->channel_fd.id, d->channel_fd.line_idx, 0);
+	d->channel_fd.gs_ver_id = fd;
+	if (!fd) {
+		d->bs.bs_len = d->bs.bs2_len = d->bs.extra_len = 0;
+		return -1;
+	}
+	if (dt_next_win_size(fd, &bs, &extra, &key) == (unsigned int)-1 || !bs)
+		return -4;
+	if (d->bs_buf_len && d->bs_buf_len < (unsigned int)bs)
+		return -2;
+	if (d->extra_buf_len && d->extra_buf_len < (unsigned int)extra)
+		return -3;
+	if (dt_get(fd, &d->bs))
+		return -4;
+	if (d->bs_buf_len) {
+		if (copy_part(d->bs_buf, d->bs.bs_va, d->bs.bs_len, d->bs.bs_pa) ||
+		    copy_part(d->bs_buf + d->bs.bs_len, d->bs.bs2_va, d->bs.bs2_len, d->bs.bs2_pa))
+			vpd_err("dataout fd %#x: copy to user failed\n", fd);
+	} else {
+		d->bs.bs_len = 0;
+	}
+	if (d->extra_buf_len && d->bs.extra_len) {
+		if (copy_part(d->extra_buf, d->bs.extra_va, d->bs.extra_len, 0))
+			vpd_err("dataout fd %#x: copy of extra data failed\n", fd);
+	} else {
+		d->bs.extra_len = 0;
+	}
+	dt_put(fd, &d->bs, 1);
+	/* no kernel addresses to user space */
+	d->bs.bs_va = d->bs.bs2_va = d->bs.extra_va = 0;
+	return 0;
+}
+
+/* the number of bitstreams copied */
+static long do_getcp(void __user *arg)
+{
+	vpd_get_copy_multi_bs_t g;
+	vpd_multi_dout_t *m;
+	size_t size;
+	unsigned int i;
+	long n = 0;
+
+	if (copy_from_user(&g, arg, sizeof(g)))
+		return -1;
+	if (!g.nr_bs || g.nr_bs > VPD_MAX_MULTI)
+		return -1;
+	size = g.nr_bs * sizeof(*m);
+	m = vmalloc(size);
+	if (!m)
+		return -1;
+	if (copy_from_user(m, (void __user *)(unsigned long)g.multi_bs, size)) {
+		vfree(m);
+		return -1;
+	}
+	mutex_lock(&vpd_lock);
+	for (i = 0; i < g.nr_bs; i++) {
+		vpd_get_copy_dout_t *d = &m[i].dout;
+
+		if (!d->channel_fd.id)
+			continue;
+		d->retval = get_one(d);
+		if (!d->retval)
+			n++;
+	}
+	mutex_unlock(&vpd_lock);
+	if (copy_to_user((void __user *)(unsigned long)g.multi_bs, m, size))
+		n = -1;
+	vfree(m);
+	return n;
+}
+
+/* ---- VPD_PUT_COPY_MULTI_DIN ---- */
+
+/* 1 when put, 0 not yet (no datain job), < 0 failed (counts as done) */
+static int put_one(vpd_put_copy_din_t *d)
+{
+	vpd_din_buf_t *b = &d->din_buf;
+	unsigned int fd, first;
+
+	fd = vpd_channel_fd(d->channel_fd.id, d->channel_fd.line_idx, 1);
+	d->channel_fd.gs_ver_id = fd;
+	if (!fd)
+		return -1;
+	if (!dt_acquire(fd))
+		return 0;
+	if (dt_get(fd, b))
+		return 0;
+	if (d->bs_len > b->total) {
+		vpd_err("datain fd %#x: %u bytes for a %u byte buffer\n", fd, d->bs_len, b->total);
+		dt_put(fd, b, -1);
+		return -2;
+	}
+	first = min(d->bs_len, b->size);
+	if ((first && copy_from_user((void *)(unsigned long)b->va,
+				     (void __user *)(unsigned long)d->bs_buf, first)) ||
+	    (d->bs_len > first && copy_from_user((void *)(unsigned long)b->va2,
+				(void __user *)(unsigned long)d->bs_buf + first, d->bs_len - first))) {
+		dt_put(fd, b, -1);
+		return -3;
+	}
+	if (first)
+		vos_cpu_dcache_sync(b->va, first, VOS_DMA_TO_DEVICE);
+	if (d->bs_len > first)
+		vos_cpu_dcache_sync(b->va2, d->bs_len - first, VOS_DMA_TO_DEVICE);
+	b->used_size = d->bs_len;
+	/*
+	 * Timestamp: the user's with time_align_by_user 2; otherwise now (the
+	 * vendor aligns it to the graph's measured frame rate; not done).
+	 */
+	b->timestamp = d->time_align_by_user == 2 ? b->ap_timestamp : get_nvt_jiffies_u64() * 1000;
+	dt_put(fd, b, 0);
+	b->fail_job_count = em_get_entity_fail_count(vpd_channel_fd(d->channel_fd.id,
+								    d->channel_fd.line_idx, 2));
+	b->va = b->va2 = 0;
+	return 1;
+}
+
+/*
+ * Puts every entry with a graph id and a length, waiting up to timeout_ms
+ * for datain jobs; 0 when all were put, -4 on timeout. fail_job_count and
+ * time_ofs of each entry are written back.
+ */
+static long do_putcp(void __user *arg)
+{
+	vpd_put_copy_multi_bs_t p;
+	vpd_multi_din_t *m;
+	unsigned char *done;
+	unsigned long deadline;
+	size_t size;
+	unsigned int i, want = 0, got = 0;
+	long ret = 0;
+
+	if (copy_from_user(&p, arg, sizeof(p)))
+		return -1;
+	if (!p.nr_bs || p.nr_bs > VPD_MAX_MULTI)
+		return -1;
+	size = p.nr_bs * sizeof(*m);
+	m = vmalloc(size);
+	done = kzalloc(p.nr_bs, GFP_KERNEL);
+	if (!m || !done || copy_from_user(m, (void __user *)(unsigned long)p.multi_bs, size)) {
+		vfree(m);
+		kfree(done);
+		return -1;
+	}
+	for (i = 0; i < p.nr_bs; i++) {
+		if (m[i].din.channel_fd.id && m[i].din.bs_len)
+			want++;
+		else
+			done[i] = 1;
+		m[i].din.din_buf.fail_job_count = 0;
+		m[i].din.din_buf.time_ofs = 0;
+	}
+	deadline = jiffies + msecs_to_jiffies(wait_ms_of(p.timeout_ms));
+	for (;;) {
+		unsigned int gen = atomic_read(&vpd_dt_gen);
+
+		mutex_lock(&vpd_lock);
+		for (i = 0; i < p.nr_bs; i++) {
+			int r;
+
+			if (done[i])
+				continue;
+			r = put_one(&m[i].din);
+			if (r) {
+				done[i] = 1;
+				got++;
+			}
+		}
+		mutex_unlock(&vpd_lock);
+		if (got >= want)
+			break;
+		if (time_after(jiffies, deadline)) {
+			ret = -4;
+			break;
+		}
+		if (wait_event_interruptible_timeout(vpd_dt_wait, atomic_read(&vpd_dt_gen) != gen,
+						     msecs_to_jiffies(10)) < 0) {
+			ret = -4;
+			break;
+		}
+	}
+	for (i = 0; i < p.nr_bs; i++) {
+		vpd_multi_din_t __user *u = (vpd_multi_din_t __user *)(unsigned long)p.multi_bs + i;
+
+		if (put_user(m[i].din.din_buf.fail_job_count, &u->din.din_buf.fail_job_count) ||
+		    put_user(m[i].din.din_buf.time_ofs, &u->din.din_buf.time_ofs)) {
+			ret = -EFAULT;
+			break;
+		}
+	}
+	vfree(m);
+	kfree(done);
+	return ret;
+}
+
+/* ---- VPD_FREE_DATAOUT_JOB_BY_TIME ---- */
+
+static long do_free_by_time(void __user *arg)
+{
+	vpd_free_dout_by_time_t f;
+
+	if (copy_from_user(&f, arg, sizeof(f)))
+		return -1;
+	if (EM_FD_TYPE(f.fd) != TYPE_DATAOUT)
+		return -1;
+	return vpd_dt_free_by_time(f.fd, f.timestamp);
+}
+
+long vpd_ioctl_data(unsigned int cmd, void __user *arg)
+{
+	switch (cmd) {
+	case VPD_POLL:				return do_poll(arg);
+	case VPD_GET_COPY_MULTI_DOUT:		return do_getcp(arg);
+	case VPD_PUT_COPY_MULTI_DIN:		return do_putcp(arg);
+	case VPD_FREE_DATAOUT_JOB_BY_TIME:	return do_free_by_time(arg);
+	}
+	return -ENOTTY;
+}

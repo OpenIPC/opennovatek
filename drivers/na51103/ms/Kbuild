@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += open_ms.o
-open_ms-y := ms_main.o ms_cache.o ms_pool.o
+open_ms-y := ms_main.o ms_cache.o ms_pool.o ms_pool_core.o
 ccflags-y += -I$(src)/../include -Werror

@@ -1,0 +1,1691 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_gs scheduler: run buffers (frames of a buffer node, allocated from
+ * its ms pools), jobs to the entities through em, their completion, flow
+ * ratios, reference-clock ticks, group actions, graph version switches and
+ * their notifications, the buffer operations em calls, and the sch_*
+ * exports. Builds in the kernel and on the host (tests/gs_test.c).
+ *
+ * The flow, per running graph version:
+ *  - a head entity node (no input buffer node) gets jobs while its output
+ *    buffer node has fewer run buffers than its count (gs_set_buffer_count
+ *    MAX, else REAL, else 4) and ms gives a buffer; with MODE_FLOW_BY_TICK
+ *    and a reference clock, one job per tick;
+ *  - a finished job's output buffer becomes READY for every destination
+ *    node of its buffer node; each takes it once (by its flow ratio, or the
+ *    newest one per tick for flow-by-tick nodes, repeating the last frame
+ *    when nothing new came); a buffer is freed when every destination took
+ *    it and no job uses it;
+ *  - nodes of one group (gs_set_entity_group_action) that take the same
+ *    buffer in one pass are put to em as one chain.
+ */
+#include "gs_core.h"
+
+#ifndef HOST_TEST
+#include <linux/module.h>
+#define GS_EXPORT(sym)	EXPORT_SYMBOL(sym)
+#else
+#define GS_EXPORT(sym)
+#endif
+
+#define BIT64(i)	(1ULL << (i))
+
+static int need_service;
+static unsigned int rb_frees;	/* counts rb_free() calls */
+
+/* ---- actions ---- */
+
+static void job_done_locked(struct gs_job *j);
+
+void gs_queue_action_locked(int type, ENTITY_FD fd, struct gs_job *job, struct gs_clk *clk)
+{
+	struct gs_action *a = GS_ZALLOC(sizeof(*a));
+
+	if (!a) {
+		gsp_log(0, "gs: out of memory for an action (%d)\n", type);
+		if (job) {
+			struct gs_job *j, *n;
+
+			for (j = job; j; j = n) {
+				n = (struct gs_job *)j->em.next_job;
+				j->em.status = JOB_STATUS_FAIL;
+				job_done_locked(j);
+			}
+		}
+		return;
+	}
+	a->type = type;
+	a->fd = fd;
+	a->job = job;
+	a->clk = clk;
+	gs_list_add_tail(&a->link, &gs.actions);
+}
+
+static void run_action(struct gs_action *a)
+{
+	unsigned long flags;
+	int r;
+
+	switch (a->type) {
+	case ACT_PUTJOB:
+		r = em_putjob(&a->job->em);
+		if (r < 0) {
+			struct gs_job *j, *n;
+
+			if (a->job->en->cnt.pj_fail < 3)
+				gsp_log(0, "em_putjob fd %x jid %u refused (%d)\n", a->job->em.fd,
+					a->job->em.id, r);
+			gsp_lock(&flags);
+			gs.putjob_fail++;
+			for (j = a->job; j; j = n) {
+				n = (struct gs_job *)j->em.next_job;
+				j->en->pj_error = 1;
+				j->en->cnt.pj_fail++;
+				j->em.status = JOB_STATUS_FAIL;
+				job_done_locked(j);
+			}
+			need_service = 1;
+			gsp_unlock(flags);
+		}
+		break;
+	case ACT_STOP:
+		gsp_log(1, "em_stopjob fd %x\n", a->fd);
+		em_stopjob((int)a->fd);
+		break;
+	case ACT_CLOCK:
+		r = em_register_clock((int)a->fd, a->clk);
+		if (a->clk && r < 0) {
+			gsp_lock(&flags);
+			if (a->clk->used && a->clk->fd == a->fd && a->clk->fps > 0) {
+				/* the entity has no clock: tick it ourselves (the vendor's sim clock) */
+				a->clk->sim = 1;
+				a->clk->next_ms = gsp_now_ms() + 1000 / a->clk->fps;
+				need_service = 1;
+			}
+			gsp_unlock(flags);
+			gsp_log(1, "clock of fd %x: em_register_clock %d, %s\n", a->fd, r,
+				a->clk->fps > 0 ? "simulated" : "none");
+		} else if (a->clk) {
+			a->clk->registered = 1;
+		}
+		break;
+	}
+}
+
+void gs_drain(void)
+{
+	unsigned long flags;
+
+	gsp_lock(&flags);
+	if (gs.draining) {
+		gsp_unlock(flags);
+		return;
+	}
+	gs.draining = 1;
+	while (!gs_list_empty(&gs.actions)) {
+		struct gs_action *a = gs_entry(gs.actions.next, struct gs_action, link);
+
+		gs_list_del(&a->link);
+		gsp_unlock(flags);
+		run_action(a);
+		GS_FREE(a);
+		gsp_lock(&flags);
+	}
+	gs.draining = 0;
+	gsp_unlock(flags);
+}
+
+/* ---- run buffers ---- */
+
+static int bn_limit(struct gs_bnode *b)
+{
+	if (b->max_cnt > 0)
+		return b->max_cnt;
+	if (b->real_cnt > 0)
+		return b->real_cnt;
+	return GS_DEF_BUF_COUNT;
+}
+
+static void rb_link(struct gs_rb *rb, struct gs_bnode *b)
+{
+	rb->magic = GS_RB_MAGIC;
+	rb->id = gs.next_rb_id++;
+	rb->bn = b;
+	rb->ver = b->ver;
+	rb->state = RB_OUT_WAIT;
+	gs_list_add_tail(&rb->link, &b->rbs);
+	b->nrb++;
+	b->ver->rbs++;
+	gs.rbs_live++;
+}
+
+static void rb_free(struct gs_rb *rb);
+
+static void rb_maybe_free(struct gs_rb *rb)
+{
+	if (rb->state == RB_READY && !rb->pending && rb->users <= 0 && !rb->tagged)
+		rb_free(rb);
+}
+
+static void rb_put(struct gs_rb *rb)
+{
+	rb->users--;
+	rb_maybe_free(rb);
+}
+
+static void rb_free(struct gs_rb *rb)
+{
+	struct gs_rb *parent = rb->dup_of;
+	int i;
+
+	for (i = 0; i < EM_MAX_BUF_COUNT; i++)
+		if (rb->hdr[i] && ms_buf_free(rb->hdr[i], MS_GS))
+			gsp_log(0, "ms_buf_free(%p) of %s failed\n", rb->hdr[i],
+				rb->bn ? rb->bn->name : "orphan");
+	gs_list_del(&rb->link);
+	if (rb->bn) {
+		rb->bn->nrb--;
+		rb->ver->rbs--;
+	}
+	gs.rbs_live--;
+	rb_frees++;
+	rb->magic = 0;
+	GS_FREE(rb);
+	if (parent)
+		rb_put(parent);
+}
+
+/*
+ * A new output buffer for e. NULL with *nobuf 0: the node has its count
+ * of buffers; with *nobuf 1: ms (or memory) had none.
+ */
+static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
+{
+	struct gs_bnode *b = e->out;
+	struct gs_rb *rb;
+	int i, count;
+
+	*nobuf = 0;
+	if (b->nrb >= bn_limit(b))
+		return NULL;
+	rb = GS_ZALLOC(sizeof(*rb));
+	if (!rb) {
+		*nobuf = 1;
+		return NULL;
+	}
+	memcpy(&rb->info, &b->info, sizeof(rb->info));
+	count = b->info.count;
+	if (count < 1)
+		count = 1;
+	if (count > EM_MAX_BUF_COUNT)
+		count = EM_MAX_BUF_COUNT;
+	rb->info.count = count;
+	for (i = 0; i < count; i++) {
+		struct gs_pool *p = b->pool[i] ? b->pool[i] : b->pool[0];
+		struct video_buf_t *vb = &rb->info.buf[i];
+		user_token_t token = MS_USER_TOKEN(gs.next_rb_id, i);
+		void *hdr;
+
+		if (p->type == POOL_FIXED_SIZE) {
+			hdr = ms_fixed_buf_alloc(p->ms_pool, vb->size, token, b->name, MS_GS, e->fd);
+		} else {
+			/* 0 would only probe (ms sets it to 1 and allocates nothing) */
+			unsigned char realloc = 1;
+
+			hdr = ms_varlen_buf_alloc(p->ms_pool, e->fd,
+						  vb->vari_win_size ? vb->vari_win_size : vb->size,
+						  &realloc, token, 0, MS_GS);
+			vb->need_realloc_val = realloc;
+			rb->var = 1;
+		}
+		if (!hdr) {
+			while (i--)
+				ms_buf_free(rb->hdr[i], MS_GS);
+			GS_FREE(rb);
+			gs.alloc_fail++;
+			*nobuf = 1;
+			return NULL;
+		}
+		rb->hdr[i] = hdr;
+		vb->addr_pa = ms_get_buf_pa(hdr);
+		vb->addr_va = ms_get_buf_va(hdr);
+		vb->ddr_id = ms_get_ddr_id(hdr);
+		vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
+		vb->buf_prop.max_p_num = 0;
+		vb->buf_prop.p = NULL;
+	}
+	rb->info.buf[0].buf_prop.max_p_num = GS_PROPS;
+	rb->info.buf[0].buf_prop.p = rb->prop;
+	rb->producer = e->fd;
+	rb_link(rb, b);
+	return rb;
+}
+
+/* on-site node: its output is its input buffer, carried on in a run buffer of its own */
+static struct gs_rb *rb_dup(struct gs_enode *e, struct gs_rb *in)
+{
+	struct gs_rb *rb = GS_ZALLOC(sizeof(*rb));
+
+	if (!rb)
+		return NULL;
+	memcpy(&rb->info, &in->info, sizeof(rb->info));
+	memcpy(rb->prop, in->prop, sizeof(rb->prop));
+	rb->info.buf[0].buf_prop.max_p_num = GS_PROPS;
+	rb->info.buf[0].buf_prop.p = rb->prop;
+	rb->dup_of = in;
+	in->users++;
+	rb->var = in->var;
+	rb->producer = e->fd;
+	rb->producer_onsite = 1;
+	rb->frame_time = in->frame_time;
+	rb_link(rb, e->out);
+	return rb;
+}
+
+/* the ms header of buffer i of rb (an on-site copy has its original's) */
+static void *rb_hdr(struct gs_rb *rb, int i)
+{
+	while (rb && rb->dup_of)
+		rb = rb->dup_of;
+	return rb ? rb->hdr[i] : NULL;
+}
+
+/* who takes a buffer produced into b */
+static unsigned long long consumers(struct gs_bnode *b, struct gs_rb *rb)
+{
+	unsigned long long m = 0;
+	int i;
+
+	for (i = 0; i < b->ndst; i++) {
+		struct gs_enode *d = b->dst[i];
+		int onsite = (b->onsite_mask & BIT64(i)) != 0;
+
+		if (d->fd == rb->producer)
+			continue;
+		/* with an on-site node in b, the others only see what it produced */
+		if (b->onsite_mask && !rb->producer_onsite && !onsite)
+			continue;
+		if (rb->producer_onsite && onsite)
+			continue;
+		m |= BIT64(i);
+	}
+	return m;
+}
+
+static void consume(struct gs_rb *rb, struct gs_enode *e)
+{
+	rb->pending &= ~BIT64(e->dst_idx);
+	rb_maybe_free(rb);
+}
+
+/* ---- jobs ---- */
+
+#define MAX_CHAINS	64
+static struct gs_job *chains[MAX_CHAINS];
+static int nchains;
+
+static void flush_chains(void)
+{
+	int i;
+
+	for (i = 0; i < nchains; i++)
+		gs_queue_action_locked(ACT_PUTJOB, chains[i]->em.fd, chains[i], NULL);
+	nchains = 0;
+}
+
+static void add_chain(struct gs_job *j)
+{
+	struct gs_enode *e = j->en;
+	int i;
+
+	if ((e->flags & EN_GROUP) && e->group_id) {
+		for (i = 0; i < nchains; i++) {
+			struct gs_job *r = chains[i], *t;
+
+			/* a chain goes to its root's entity: one entity type per chain */
+			if (r->en->group_id != e->group_id || r->en->ver != e->ver ||
+			    r->in != j->in || EM_FD_TYPE(r->en->fd) != EM_FD_TYPE(e->fd))
+				continue;
+			/* higher group priority first */
+			if (e->group_prio > r->en->group_prio) {
+				j->em.next_job = &r->em;
+				chains[i] = j;
+				return;
+			}
+			for (t = r; t->em.next_job; t = (struct gs_job *)t->em.next_job)
+				;
+			t->em.next_job = &j->em;
+			return;
+		}
+	}
+	if (nchains >= MAX_CHAINS)
+		flush_chains();
+	chains[nchains++] = j;
+}
+
+/* p if it is one of our jobs at an entity (looked up, not dereferenced first) */
+static struct gs_job *job_of_locked(void *p)
+{
+	struct gs_list *l;
+
+	gs_for_each(l, &gs.jobs)
+		if ((void *)gs_entry(l, struct gs_job, link) == p)
+			return p;
+	return NULL;
+}
+
+static struct gs_job *job_new(struct gs_enode *e, struct gs_rb *in, struct gs_rb *out)
+{
+	struct gs_job *j = GS_ZALLOC(sizeof(*j));
+
+	if (!j)
+		return NULL;
+	j->magic = GS_JOB_MAGIC;
+	j->en = e;
+	j->in = in;
+	j->out = out;
+	j->em.id = gs.next_job_id++;
+	if (!gs.next_job_id)
+		gs.next_job_id = 1;
+	j->em.ver = (unsigned int)e->ver->ver_no;
+	j->em.fd = (int)e->fd;
+	j->em.priority = (e->flags & EN_HIGH_PRIO) ? PRIORITY_HIGH : PRIORITY_NORMAL;
+	j->em.group_id = (int)e->group_id;
+	j->em.src_callback = gs_job_callback;
+	j->em.in_prop.max_p_num = GS_PROPS;
+	j->em.in_prop.p = j->in_p;
+	j->em.out_prop.max_p_num = GS_PROPS;
+	j->em.out_prop.p = j->out_p;
+	if (in) {
+		memcpy(&j->em.in_buf, &in->info, sizeof(j->em.in_buf));
+		in->users++;
+		j->em.root_time = in->frame_time;
+	} else {
+		j->em.root_time = gsp_now_ms();
+	}
+	if (out)
+		memcpy(&j->em.out_buf, &out->info, sizeof(j->em.out_buf));
+	j->jiffies = gsp_jiffies();
+	if (!e->jobs)
+		e->oldest_jiffies = j->jiffies;
+	e->jobs++;
+	e->ver->jobs++;
+	e->cnt.putjob++;
+	gs_list_add_tail(&j->link, &gs.jobs);
+	gs.jobs_live++;
+	return j;
+}
+
+static void job_done_locked(struct gs_job *j)
+{
+	struct gs_enode *e = j->en;
+	struct gs_ver *v = e->ver;
+	int ok = j->em.status != JOB_STATUS_FAIL || (e->flags & EN_NOT_CARE_CB_FAIL);
+
+	if (ok)
+		e->cnt.cb_succ++;
+	else
+		e->cnt.cb_fail++;
+	e->jobs--;
+	v->jobs--;
+	if (e->jobs)
+		e->oldest_jiffies = gsp_jiffies();
+	if (j->out) {
+		struct gs_rb *rb = j->out;
+
+		if (ok && v->state == VS_RUNNING) {
+			struct gs_bnode *b = rb->bn;
+			unsigned int hdrs[EM_MAX_BUF_COUNT];
+			int i;
+
+			/* what the entity wrote back (sizes, dimensions); addresses are ours */
+			for (i = 0; i < EM_MAX_BUF_COUNT; i++)
+				hdrs[i] = rb->info.buf[i].buf_header_addr;
+			memcpy(&rb->info, &j->em.out_buf, sizeof(rb->info));
+			for (i = 0; i < EM_MAX_BUF_COUNT; i++) {
+				rb->info.buf[i].buf_header_addr = hdrs[i];
+				if (i) {
+					rb->info.buf[i].buf_prop.max_p_num = 0;
+					rb->info.buf[i].buf_prop.p = NULL;
+				}
+			}
+			rb->info.buf[0].buf_prop.max_p_num = GS_PROPS;
+			rb->info.buf[0].buf_prop.p = rb->prop;
+			if (!rb->frame_time)
+				rb->frame_time = j->em.root_time ? j->em.root_time : gsp_now_ms();
+			rb->state = RB_READY;
+			rb->seq = ++b->seq;
+			rb->pending = consumers(b, rb);
+			rb_maybe_free(rb);
+		} else {
+			rb_free(rb);
+		}
+	}
+	if (j->in) {
+		struct gs_rb *in = j->in;
+
+		if ((e->flags & EN_FLOW_BY_TICK) && ok && v->state == VS_RUNNING && e->keep != in &&
+		    !j->repeat) {
+			/* the frame shown last: repeated on ticks without a new one */
+			if (e->keep)
+				rb_put(e->keep);
+			e->keep = in;
+			in->users++;
+		}
+		rb_put(in);
+	}
+	gs_list_del(&j->link);
+	gs.jobs_live--;
+	j->magic = 0;
+	GS_FREE(j);
+	if (v->state != VS_RUNNING)
+		gs_ver_check_finished_locked(v);
+}
+
+int gs_job_callback(void *p)
+{
+	struct video_entity_job_t *root = p;
+	struct video_entity_job_t *n;
+	unsigned long flags;
+
+	if (!root)
+		return -1;
+	gsp_lock(&flags);
+	for (; root; root = n) {
+		struct gs_job *j = job_of_locked(root);
+
+		if (!j) {
+			gsp_log(0, "gs: callback of an unknown job %p\n", root);
+			break;
+		}
+		n = root->next_job;
+		job_done_locked(j);
+	}
+	gsp_unlock(flags);
+	gs_kick();
+	gsp_wake_notify();
+	return 0;
+}
+
+/* ---- scheduling ---- */
+
+/* METHOD_BY_RATIO: of every ratio_in input frames, take ratio_out */
+static int ratio_take(struct gs_enode *e)
+{
+	if (e->ratio_out >= e->ratio_in || e->ratio_in <= 0)
+		return 1;
+	e->ratio_acc += e->ratio_out;
+	if (e->ratio_acc >= e->ratio_in) {
+		e->ratio_acc -= e->ratio_in;
+		return 1;
+	}
+	return 0;
+}
+
+/* e takes rb (READY, pending for e): 0 done, -1 blocked on its output */
+static int take(struct gs_enode *e, struct gs_rb *rb)
+{
+	struct gs_rb *out = NULL;
+	struct gs_job *j;
+	int nobuf = 0;
+
+	if (e->status == ENODE_DIRECT_CB || e->status == ENODE_DIRECT_CB_WITH_BUF) {
+		e->cnt.dircb++;
+		consume(rb, e);
+		return 0;
+	}
+	if (e->out) {
+		out = (e->flags & EN_ONSITE) ? rb_dup(e, rb) : rb_alloc(e, &nobuf);
+		if (!out) {
+			if (e->flags & EN_NON_BLOCKING) {
+				e->cnt.skip++;
+				consume(rb, e);
+				return 0;
+			}
+			e->blocked = 1;
+			if (nobuf)
+				e->cnt.nobuf++;
+			return -1;
+		}
+		out->frame_time = rb->frame_time;
+	}
+	j = job_new(e, rb, out);
+	if (!j) {
+		if (out)
+			rb_free(out);
+		e->blocked = 1;
+		return -1;
+	}
+	consume(rb, e);
+	add_chain(j);
+	return 0;
+}
+
+static void sched_head(struct gs_enode *e, int ticked)
+{
+	int n = 0, nobuf;
+
+	if (!e->out || (e->flags & EN_ONSITE))
+		return;
+	for (;;) {
+		struct gs_rb *rb;
+		struct gs_job *j;
+
+		if (ticked && n >= 1)
+			break;
+		rb = rb_alloc(e, &nobuf);
+		if (!rb) {
+			if (nobuf) {
+				e->blocked = 1;
+				e->cnt.nobuf++;
+			}
+			break;
+		}
+		rb->frame_time = gsp_now_ms();
+		if (e->status == ENODE_DIRECT_CB || e->status == ENODE_DIRECT_CB_WITH_BUF) {
+			e->cnt.dircb++;
+			rb_free(rb);
+			break;
+		}
+		j = job_new(e, NULL, rb);
+		if (!j) {
+			rb_free(rb);
+			e->blocked = 1;
+			break;
+		}
+		add_chain(j);
+		n++;
+	}
+}
+
+static void sched_consumer(struct gs_enode *e, int ticked)
+{
+	struct gs_bnode *b = e->in;
+	unsigned long long bit;
+	struct gs_list *l, *nx;
+
+	if (e->dst_idx < 0)
+		return;
+	bit = BIT64(e->dst_idx);
+	if (ticked) {
+		struct gs_rb *newest = NULL;
+
+		gs_for_each_safe(l, nx, &b->rbs) {
+			struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+			if (rb->state != RB_READY || !(rb->pending & bit))
+				continue;
+			if (newest) {
+				/* an older frame nobody showed: dropped for this node */
+				e->cnt.skip++;
+				consume(newest, e);
+			}
+			newest = rb;
+		}
+		if (newest) {
+			take(e, newest);
+		} else if (e->keep && !e->jobs && !(e->flags & EN_NEED_INBUF)) {
+			struct gs_rb *out = NULL;
+			struct gs_job *j;
+			int nobuf;
+
+			if (e->out) {
+				out = (e->flags & EN_ONSITE) ? rb_dup(e, e->keep) : rb_alloc(e, &nobuf);
+				if (!out)
+					return;
+			}
+			j = job_new(e, e->keep, out);
+			if (!j) {
+				if (out)
+					rb_free(out);
+				return;
+			}
+			j->repeat = 1;
+			e->cnt.repeat++;
+			add_chain(j);
+		}
+		return;
+	}
+	gs_for_each_safe(l, nx, &b->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state != RB_READY || !(rb->pending & bit))
+			continue;
+		if (!ratio_take(e)) {
+			e->cnt.skip++;
+			consume(rb, e);
+			continue;
+		}
+		if (take(e, rb) < 0)
+			break;
+	}
+}
+
+static void sched_enode(struct gs_enode *e)
+{
+	int ticked = 0;
+
+	e->blocked = 0;
+	if (e->status == ENODE_NO_PJ || e->pj_error)
+		return;
+	if ((e->flags & EN_FLOW_BY_TICK) && e->clk) {
+		if (!e->tick_due)
+			return;
+		e->tick_due = 0;
+		if ((e->flags & EN_TICK_ONE_JOB) && e->jobs)
+			return;
+		ticked = 1;
+	}
+	if (!e->in)
+		sched_head(e, ticked);
+	else
+		sched_consumer(e, ticked);
+}
+
+static int clk_active(struct gs_clk *c)
+{
+	return c->used && c->magic == GS_CLK_MAGIC;
+}
+
+static void update_need_service(void)
+{
+	struct gs_list *gl, *l;
+	int i;
+
+	for (i = 0; i < GS_MAX_CLOCKS; i++)
+		if (clk_active(&gs.clk[i]) && gs.clk[i].sim)
+			need_service = 1;
+	gs_for_each(gl, &gs.vers) {
+		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
+
+		if (v->state == VS_STOPPING)
+			need_service = 1;
+		if (v->state != VS_RUNNING)
+			continue;
+		gs_for_each(l, &v->enodes) {
+			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+			if (e->blocked || e->pj_error)
+				need_service = 1;
+		}
+	}
+}
+
+static void sched_pass(void)
+{
+	struct gs_list *gl, *l;
+
+	gs_for_each(gl, &gs.graphs) {
+		struct gs_graph *g = gs_entry(gl, struct gs_graph, link);
+		struct gs_ver *v = g->curr;
+
+		if (!v || v->state != VS_RUNNING)
+			continue;
+		/* high priority nodes first */
+		gs_for_each(l, &v->enodes) {
+			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+			if (e->flags & EN_HIGH_PRIO)
+				sched_enode(e);
+		}
+		gs_for_each(l, &v->enodes) {
+			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+			if (!(e->flags & EN_HIGH_PRIO))
+				sched_enode(e);
+		}
+		flush_chains();
+	}
+	flush_chains();
+}
+
+void gs_sched_locked(void)
+{
+	unsigned int before;
+	int pass = 0;
+
+	/* a buffer freed late in a pass (a node skipped a frame) can feed a head earlier in it */
+	do {
+		before = rb_frees;
+		sched_pass();
+	} while (rb_frees != before && ++pass < 4);
+	update_need_service();
+}
+
+void gs_kick(void)
+{
+	unsigned long flags;
+	int svc;
+
+	gsp_lock(&flags);
+	gs_sched_locked();
+	gsp_unlock(flags);
+	gs_drain();
+	gsp_lock(&flags);
+	svc = need_service;
+	need_service = 0;
+	gsp_unlock(flags);
+	if (svc)
+		gsp_service_later();
+}
+
+/* ---- reference clocks ---- */
+
+struct gs_clk *gs_clk_get_locked(ENTITY_FD fd, struct gs_ver *v, int fps)
+{
+	int i;
+
+	for (i = 0; i < GS_MAX_CLOCKS; i++) {
+		struct gs_clk *c = &gs.clk[i];
+
+		if (c->used)
+			continue;
+		memset(c, 0, sizeof(*c));
+		c->magic = GS_CLK_MAGIC;
+		c->used = 1;
+		c->fd = fd;
+		c->ver = v;
+		c->fps = fps;
+		return c;
+	}
+	gsp_log(0, "gs: no room for the clock of fd %x (%d clocks)\n", fd, GS_MAX_CLOCKS);
+	return NULL;
+}
+
+void gs_clk_put_locked(struct gs_clk *c)
+{
+	c->used = 0;
+	c->sim = 0;
+	c->ver = NULL;
+}
+
+static void tick_locked(struct gs_clk *c)
+{
+	struct gs_list *l;
+
+	c->time_ms = gsp_now_ms();
+	c->ticks++;
+	if (!c->ver || c->ver->state != VS_RUNNING)
+		return;
+	gs_for_each(l, &c->ver->enodes) {
+		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+		if ((e->flags & EN_FLOW_BY_TICK) && e->clk == c)
+			e->tick_due = 1;
+	}
+}
+
+/* em's entity_clock_tick: an entity (display) reports its frame clock */
+int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job)
+{
+	struct gs_clk *c = clk;
+	unsigned long flags;
+	int i, ok = 0;
+
+	(void)last_jiffies;
+	(void)last_job;
+	gsp_lock(&flags);
+	for (i = 0; i < GS_MAX_CLOCKS; i++)
+		if (c == &gs.clk[i] && clk_active(c))
+			ok = 1;
+	if (ok)
+		tick_locked(c);
+	gsp_unlock(flags);
+	if (ok)
+		gs_kick();
+	return 0;
+}
+
+/* ---- graph version switch ---- */
+
+static int in_ver(struct gs_ver *v, ENTITY_FD fd)
+{
+	return v && gs_find_enode(v, fd) != NULL;
+}
+
+void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
+{
+	struct gs_graph *g = nv->graph;
+	struct gs_clk *first = NULL;
+	struct gs_list *l, *bl;
+	int i;
+
+	g->prev = old;
+	g->curr = nv;
+	nv->state = VS_RUNNING;
+	gs_for_each(bl, &nv->bnodes) {
+		struct gs_bnode *b = gs_entry(bl, struct gs_bnode, link);
+
+		b->onsite_mask = 0;
+		for (i = 0; i < b->ndst; i++)
+			if (b->dst[i]->flags & EN_ONSITE)
+				b->onsite_mask |= BIT64(i);
+	}
+	gs_for_each(l, &nv->enodes) {
+		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+		e->ratio_acc = 0;
+		e->pj_error = 0;
+		e->clk = NULL;
+		if (e->flags & EN_REF_CLOCK) {
+			struct gs_clk *c = gs_clk_get_locked(e->fd, nv, e->clk_fps);
+
+			if (c) {
+				e->clk = c;
+				if (!first)
+					first = c;
+				gs_queue_action_locked(ACT_CLOCK, e->fd, NULL, c);
+			}
+		}
+	}
+	/* flow-by-tick nodes without a clock of their own follow the version's first clock */
+	gs_for_each(l, &nv->enodes) {
+		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+		if ((e->flags & EN_FLOW_BY_TICK) && !e->clk)
+			e->clk = first;
+	}
+	if (!old)
+		return;
+	old->state = VS_STOPPING;
+	old->stop_jiffies = gsp_jiffies();
+	for (i = 0; i < GS_MAX_CLOCKS; i++) {
+		struct gs_clk *c = &gs.clk[i];
+
+		if (!clk_active(c) || c->ver != old)
+			continue;
+		if (!in_ver(nv, c->fd) || !(gs_find_enode(nv, c->fd)->flags & EN_REF_CLOCK))
+			gs_queue_action_locked(ACT_CLOCK, c->fd, NULL, NULL);
+		gs_clk_put_locked(c);
+	}
+	gs_for_each(l, &old->enodes) {
+		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+		e->clk = NULL;
+		if (e->keep) {
+			struct gs_rb *k = e->keep;
+
+			e->keep = NULL;
+			rb_put(k);
+		}
+		if ((!in_ver(nv, e->fd) || (e->flags & EN_STOP_WHEN_APPLY)) && !gs_no_stop(e->fd))
+			gs_queue_action_locked(ACT_STOP, e->fd, NULL, NULL);
+	}
+	gs_ver_check_finished_locked(old);
+}
+
+/* a replaced version is done once its jobs are back: free its frames, notify */
+void gs_ver_check_finished_locked(struct gs_ver *v)
+{
+	struct gs_list *bl, *l, *n;
+	int again = 1;
+
+	if (v->state != VS_STOPPING)
+		return;
+	/* frames nobody took are dropped: the new version starts afresh */
+	while (again) {
+		again = 0;
+		gs_for_each(bl, &v->bnodes) {
+			struct gs_bnode *b = gs_entry(bl, struct gs_bnode, link);
+
+			gs_for_each_safe(l, n, &b->rbs) {
+				struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+				if (rb->state == RB_READY && rb->pending) {
+					rb->pending = 0;
+					if (!rb->users && !rb->tagged) {
+						rb_free(rb);
+						again = 1;
+						break;
+					}
+				}
+			}
+			if (again)
+				break;
+		}
+	}
+	if (v->jobs)
+		return;
+	/* tagged frames outlive the version (sch_set_reserve_tag) */
+	gs_for_each(bl, &v->bnodes) {
+		struct gs_bnode *b = gs_entry(bl, struct gs_bnode, link);
+
+		gs_for_each_safe(l, n, &b->rbs) {
+			struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+			if (!rb->tagged)
+				continue;
+			gs_list_del(&rb->link);
+			b->nrb--;
+			v->rbs--;
+			rb->bn = NULL;
+			rb->ver = NULL;
+			rb->users = 0;
+			rb->pending = 0;
+			if (rb->dup_of) {
+				rb_put(rb->dup_of);
+				rb->dup_of = NULL;
+			}
+			gs_list_add_tail(&rb->link, &gs.orphans);
+		}
+	}
+	if (v->rbs)
+		return;
+	v->state = VS_FINISHED;
+	v->notify_pending = 1;
+	gsp_log(1, "graph %s ver %d finished\n", v->name, v->ver_no);
+}
+
+/* ---- notifications ---- */
+
+void gs_deliver_notifications(void)
+{
+	for (;;) {
+		struct gs_pool *pools[64];
+		fn_graph_notify_t fn = NULL;
+		void *priv = NULL;
+		struct gs_list *l, *bl;
+		unsigned long flags;
+		int id = 0, ver_no = 0, np = 0, i, k;
+		struct gs_ver *v = NULL;
+
+		gsp_lock(&flags);
+		gs_for_each(l, &gs.vers) {
+			struct gs_ver *x = gs_entry(l, struct gs_ver, all);
+
+			if (x->notify_pending == 1) {
+				v = x;
+				break;
+			}
+		}
+		if (!v) {
+			gsp_unlock(flags);
+			return;
+		}
+		v->notify_pending = 0;
+		fn = v->graph->notify;
+		priv = v->graph->priv;
+		id = v->id;
+		ver_no = v->ver_no;
+		gs_for_each(bl, &v->bnodes) {
+			struct gs_bnode *b = gs_entry(bl, struct gs_bnode, link);
+
+			for (i = 0; i < EM_MAX_BUF_COUNT; i++) {
+				struct gs_pool *p = b->pool[i];
+
+				if (!p || p->last_notify_ver == ver_no)
+					continue;
+				for (k = 0; k < np; k++)
+					if (pools[k] == p)
+						break;
+				if (k == np && np < 64) {
+					p->last_notify_ver = ver_no;
+					pools[np++] = p;
+				}
+			}
+		}
+		gs.notified++;
+		gsp_unlock(flags);
+		for (k = 0; k < np; k++)
+			ms_notify_fromGs(pools[k]->ms_pool, ver_no);
+		gsp_log(1, "notify graph ver %d (id %d) idle\n", ver_no, id);
+		if (fn) {
+			/* as the vendor: the empty version 0 is reported as (0, 0, NULL) */
+			if (ver_no == 0)
+				fn(GRAPH_VER_IDLE, 0, NULL);
+			else
+				fn(GRAPH_VER_IDLE, id, priv);
+		}
+	}
+}
+
+/* ---- periodic service: retries, simulated clocks, apply timeouts ---- */
+
+void gs_service(void)
+{
+	unsigned long long now = gsp_now_ms();
+	unsigned long flags;
+	struct gs_list *gl, *l;
+	int i, notify = 0;
+
+	gsp_lock(&flags);
+	for (i = 0; i < GS_MAX_CLOCKS; i++) {
+		struct gs_clk *c = &gs.clk[i];
+		unsigned long long period;
+
+		if (!clk_active(c) || !c->sim || c->fps <= 0)
+			continue;
+		period = 1000 / c->fps;
+		if (!period)
+			period = 1;
+		if (now >= c->next_ms) {
+			tick_locked(c);
+			c->next_ms += period;
+			if (c->next_ms <= now)
+				c->next_ms = now + period;
+		}
+	}
+	gs_for_each(gl, &gs.vers) {
+		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
+
+		if (v->state == VS_RUNNING) {
+			gs_for_each(l, &v->enodes)
+				gs_entry(l, struct gs_enode, link)->pj_error = 0;
+		} else if (v->state == VS_STOPPING &&
+			   (int)(gsp_jiffies() - v->stop_jiffies) >= gs.apply_timeout_ms) {
+			/* jobs that never came back: give up waiting, as the vendor's timeout */
+			gsp_log(0, "graph %s ver %d: %d job(s), %d buffer(s) still out after %d ms\n",
+				v->name, v->ver_no, v->jobs, v->rbs, gs.apply_timeout_ms);
+			v->state = VS_FINISHED;
+			v->notify_pending = 1;
+			gs.forced++;
+			notify = 1;
+		}
+	}
+	gsp_unlock(flags);
+	gs_kick();
+	if (notify)
+		gsp_wake_notify();
+}
+
+/* ---- buffer operations for em ---- */
+
+
+static struct gs_resv *resv_find(unsigned int pa, unsigned int ddr, unsigned int tag)
+{
+	struct gs_list *l;
+
+	gs_for_each(l, &gs.resvs) {
+		struct gs_resv *r = gs_entry(l, struct gs_resv, link);
+
+		if (r->pa == pa && r->ddr == ddr && r->tag == tag)
+			return r;
+	}
+	return NULL;
+}
+
+/*
+ * buffer_reserve_func: an entity keeps job's buffers (dir 0 input, 1
+ * output; index 0 all, n buffer n-1) past the job, under its owner tag.
+ */
+int gs_buf_reserve(void *job, int index, int dir, unsigned int bitmap)
+{
+	struct video_bufinfo_t *bi;
+	struct gs_job *j;
+	struct gs_rb *rb;
+	unsigned long flags;
+	int i, ret = 0;
+
+	gsp_lock(&flags);
+	j = job_of_locked(job);
+	if (!j) {
+		gsp_unlock(flags);
+		gsp_log(0, "buffer_reserve_func: not a gs job %p\n", job);
+		return -1;
+	}
+	bi = dir ? &j->em.out_buf : &j->em.in_buf;
+	rb = dir ? j->out : j->in;
+	for (i = 0; i < bi->count && i < EM_MAX_BUF_COUNT; i++) {
+		struct video_buf_t *vb = &bi->buf[i];
+		struct gs_resv *r;
+
+		if ((index && index != i + 1) || !vb->addr_pa)
+			continue;
+		ret = ms_reserve_buffer((void *)(unsigned long)vb->addr_pa, (enum MS_TAG)bitmap,
+					vb->ddr_id, (unsigned int)j->em.fd);
+		if (ret < 0) {
+			gsp_log(0, "ms_reserve_buffer pa %x fd %x: %d\n", vb->addr_pa, j->em.fd, ret);
+			break;
+		}
+		r = resv_find(vb->addr_pa, vb->ddr_id, bitmap);
+		if (!r) {
+			r = GS_ZALLOC(sizeof(*r));
+			if (!r) {
+				ret = -1;
+				break;
+			}
+			r->pa = vb->addr_pa;
+			r->ddr = vb->ddr_id;
+			r->tag = bitmap;
+			r->hdr = rb ? rb_hdr(rb, i) : (void *)(unsigned long)vb->buf_header_addr;
+			gs_list_add_tail(&r->link, &gs.resvs);
+		}
+		r->count++;
+	}
+	gsp_unlock(flags);
+	return ret < 0 ? ret : 0;
+}
+
+/* buffer_free_func: the reservation ends (binfo carries pa and ddr of each buffer) */
+int gs_buf_free(void *binfo, int index, unsigned int bitmap)
+{
+	struct video_bufinfo_t *bi = binfo;
+	unsigned long flags;
+	int i, ret = 0;
+
+	if (!bi)
+		return -1;
+	for (i = 0; i < bi->count && i < EM_MAX_BUF_COUNT; i++) {
+		struct video_buf_t *vb = &bi->buf[i];
+		struct gs_resv *r;
+		void *hdr = NULL;
+		int rr;
+
+		if ((index && index != i + 1) || !vb->addr_pa)
+			continue;
+		gsp_lock(&flags);
+		r = resv_find(vb->addr_pa, vb->ddr_id, bitmap);
+		if (r) {
+			hdr = r->hdr;
+			if (--r->count <= 0) {
+				gs_list_del(&r->link);
+				GS_FREE(r);
+			}
+		}
+		gsp_unlock(flags);
+		if (!hdr)
+			hdr = (void *)(unsigned long)vb->buf_header_addr;
+		if (!hdr) {
+			gsp_log(0, "buffer_free_func: pa %x was not reserved\n", vb->addr_pa);
+			ret = -1;
+			continue;
+		}
+		rr = ms_buf_free(hdr, (enum MS_TAG)bitmap);
+		if (rr) {
+			gsp_log(0, "ms_buf_free(%p, %#x): %d\n", hdr, bitmap, rr);
+			ret = rr;
+		}
+	}
+	return ret;
+}
+
+int gs_buf_alloc(void *job, int dir, void *binfo)
+{
+	(void)job;
+	(void)dir;
+	(void)binfo;
+	/* the vendor build refuses it too */
+	gsp_log(0, "buffer_alloc_func is not supported\n");
+	return -1;
+}
+
+static struct gs_rb *rb_by_pa(unsigned int pa)
+{
+	struct gs_list *gl, *bl, *l;
+
+	gs_for_each(gl, &gs.vers) {
+		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
+
+		gs_for_each(bl, &v->bnodes) {
+			struct gs_bnode *b = gs_entry(bl, struct gs_bnode, link);
+
+			gs_for_each(l, &b->rbs) {
+				struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+				int i;
+
+				for (i = 0; i < rb->info.count && i < EM_MAX_BUF_COUNT; i++)
+					if (rb->info.buf[i].addr_pa == pa)
+						return rb;
+			}
+		}
+	}
+	gs_for_each(l, &gs.orphans) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->info.buf[0].addr_pa == pa)
+			return rb;
+	}
+	return NULL;
+}
+
+/* the output run buffer behind binfo: a job's out_buf, else found by address */
+static struct gs_rb *out_rb_of(struct video_bufinfo_t *bi)
+{
+	struct gs_job *j = job_of_locked(gs_entry(bi, struct gs_job, em.out_buf));
+
+	if (j)
+		return j->out;
+	return rb_by_pa(bi->buf[0].addr_pa);
+}
+
+/*
+ * buffer_realloc_func(&job->out_buf, jid): em's h26x/jpeg/datain
+ * preprocess found the variable-size output too small: a new buffer for
+ * the run buffer, its bufinfo copied back into the job's.
+ */
+int gs_buf_realloc(void *binfo, int job_id)
+{
+	struct video_bufinfo_t *bi = binfo;
+	struct gs_pool *p;
+	struct gs_rb *rb;
+	struct video_buf_t *vb;
+	unsigned long flags;
+	unsigned char realloc = 1;	/* 0 only probes */
+	void *hdr;
+	int ret = -1;
+
+	if (!bi)
+		return -1;
+	gsp_lock(&flags);
+	rb = out_rb_of(bi);
+	if (!rb || !rb->var || !rb->bn || rb->dup_of || !rb->hdr[0])
+		goto out;
+	p = rb->bn->pool[0];
+	vb = &rb->info.buf[0];
+	hdr = ms_varlen_buf_alloc(p->ms_pool, rb->producer,
+				  vb->vari_win_size ? vb->vari_win_size : vb->size, &realloc,
+				  MS_USER_TOKEN(job_id, 0), 0, MS_GS);
+	if (!hdr)
+		goto out;
+	ms_buf_free(rb->hdr[0], MS_GS);
+	rb->hdr[0] = hdr;
+	vb->addr_pa = ms_get_buf_pa(hdr);
+	vb->addr_va = ms_get_buf_va(hdr);
+	vb->ddr_id = ms_get_ddr_id(hdr);
+	vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
+	vb->need_realloc_val = realloc;
+	/* the job keeps its own property pointer (the run buffer's) */
+	bi->buf[0].addr_pa = vb->addr_pa;
+	bi->buf[0].addr_va = vb->addr_va;
+	bi->buf[0].ddr_id = vb->ddr_id;
+	bi->buf[0].buf_header_addr = vb->buf_header_addr;
+	bi->buf[0].need_realloc_val = vb->need_realloc_val;
+	ret = 0;
+out:
+	gsp_unlock(flags);
+	if (ret)
+		gsp_log(0, "buffer_realloc_func (job %d) failed\n", job_id);
+	return ret;
+}
+
+/*
+ * buffer_complete_func: a variable-size output is done. The argument is
+ * the address of unsigned int used[2] (bytes in buf[0], bytes that wrapped
+ * into buf[1]) in this AHB build, handed to ms_varlen_buf_complete_sz()
+ * (the older NBD build passed the used size itself).
+ */
+int gs_buf_complete(void *binfo, int used)
+{
+	struct video_bufinfo_t *bi = binfo;
+	struct gs_rb *rb;
+	unsigned long flags;
+	void *pool = NULL, *hdr = NULL;
+	unsigned int slot = 0;
+	int fixed = 0;
+
+	if (!bi || !used)
+		return -1;
+	gsp_lock(&flags);
+	rb = out_rb_of(bi);
+	if (rb && !rb->var)
+		fixed = 1;
+	if (rb && rb->var && rb->bn) {
+		struct gs_pool *p = rb->bn->pool[0];
+
+		pool = p ? p->ms_pool : NULL;
+		hdr = rb_hdr(rb, 0);
+		slot = rb->producer;
+	}
+	gsp_unlock(flags);
+	if (fixed)
+		return 0;	/* the vendor logs it and returns 0 */
+	if (!pool || !hdr)
+		return -1;
+	/* AHB: used is the address of unsigned int used[2] */
+	return ms_varlen_buf_complete_sz(pool, slot, hdr,
+					 (const unsigned int *)(unsigned long)used) ? -2 : 0;
+}
+
+void *gs_va_to_pa(void *va)
+{
+	return ms_phy_address(va);
+}
+
+/* ---- the sch_* exports ---- */
+
+int gs_no_stop(ENTITY_FD fd)
+{
+	int i;
+
+	for (i = 0; i < GS_MAX_NO_STOP; i++)
+		if (gs.no_stop[i].fd == fd)
+			return gs.no_stop[i].enable != 0;
+	return 0;
+}
+
+int sch_get_no_call_em_stop(ENTITY_FD entity_fd, unsigned int *p_enable)
+{
+	unsigned long flags;
+	int i, ret = -1;
+
+	if (!p_enable)
+		return -1;
+	gsp_lock(&flags);
+	for (i = 0; i < GS_MAX_NO_STOP; i++)
+		if (gs.no_stop[i].fd == entity_fd && entity_fd) {
+			*p_enable = gs.no_stop[i].enable;
+			ret = 0;
+		}
+	if (ret && gs_find_running_enode(entity_fd)) {
+		*p_enable = 0;
+		ret = 0;
+	}
+	gsp_unlock(flags);
+	return ret;
+}
+GS_EXPORT(sch_get_no_call_em_stop);
+
+int sch_set_no_call_em_stop(ENTITY_FD entity_fd, unsigned int *p_enable)
+{
+	unsigned long flags;
+	int i, slot = -1;
+
+	if (!p_enable || !entity_fd)
+		return -1;
+	gsp_lock(&flags);
+	for (i = 0; i < GS_MAX_NO_STOP; i++) {
+		if (gs.no_stop[i].fd == entity_fd) {
+			slot = i;
+			break;
+		}
+		if (slot < 0 && !gs.no_stop[i].fd)
+			slot = i;
+	}
+	if (slot >= 0) {
+		gs.no_stop[slot].fd = entity_fd;
+		gs.no_stop[slot].enable = *p_enable ? 1 : 0;
+	}
+	gsp_unlock(flags);
+	return slot >= 0 ? 0 : -1;
+}
+GS_EXPORT(sch_set_no_call_em_stop);
+
+static int count_rbs(struct gs_bnode *b, unsigned long long bit)
+{
+	struct gs_list *l;
+	int n = 0;
+
+	gs_for_each(l, &b->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state == RB_OUT_WAIT || (rb->pending & bit))
+			n++;
+	}
+	return n;
+}
+
+int sch_get_left_frames_by_entity(ENTITY_FD entity_fd, unsigned int *p_count)
+{
+	struct gs_enode *e;
+	unsigned long flags;
+	int n = 0, guard = 0, ret = 0;
+
+	if (!p_count)
+		return -1;
+	gsp_lock(&flags);
+	e = gs_find_running_enode(entity_fd);
+	if (!e)
+		ret = -1;
+	else if (!e->in)
+		ret = -2;
+	while (!ret && e && e->in && e->dst_idx >= 0 && guard++ < 64) {
+		n += count_rbs(e->in, BIT64(e->dst_idx));
+		e = e->in->nsrc ? e->in->src[0] : NULL;
+		if (e && e->in == e->out)
+			break;
+	}
+	gsp_unlock(flags);
+	if (!ret)
+		*p_count = (unsigned int)n;
+	return ret;
+}
+GS_EXPORT(sch_get_left_frames_by_entity);
+
+int sch_get_done_frames_by_entity(ENTITY_FD entity_fd, ENTITY_FD path_fd, unsigned int *p_count)
+{
+	struct gs_enode *e;
+	unsigned long flags;
+	int n = 0, guard = 0, ret = 0, i;
+
+	if (!p_count)
+		return -1;
+	gsp_lock(&flags);
+	e = gs_find_running_enode(entity_fd);
+	if (!e)
+		ret = -1;
+	else if (!e->out)
+		ret = -2;
+	while (!ret && e && e->out && guard++ < 64) {
+		struct gs_bnode *b = e->out;
+		struct gs_enode *next = NULL;
+		unsigned long long all = ~0ULL;
+
+		n += count_rbs(b, all);
+		for (i = 0; i < b->ndst; i++)
+			if (b->dst[i] != e && (!path_fd || b->dst[i]->fd == path_fd)) {
+				next = b->dst[i];
+				break;
+			}
+		if (!next)
+			for (i = 0; i < b->ndst; i++)
+				if (b->dst[i] != e) {
+					next = b->dst[i];
+					break;
+				}
+		e = next;
+	}
+	gsp_unlock(flags);
+	if (!ret)
+		*p_count = (unsigned int)n;
+	return ret;
+}
+GS_EXPORT(sch_get_done_frames_by_entity);
+
+int sch_get_head_buf_cnt_by_entity(ENTITY_FD entity_fd, unsigned int *p_count)
+{
+	struct gs_enode *e;
+	unsigned long flags;
+	int guard = 0, ret = -2;
+
+	if (!p_count)
+		return -1;
+	gsp_lock(&flags);
+	e = gs_find_running_enode(entity_fd);
+	while (e && e->in && e->in->nsrc && e->in->src[0] != e && guard++ < 64)
+		e = e->in->src[0];
+	if (e && e->out) {
+		*p_count = (unsigned int)e->out->nrb;
+		ret = 0;
+	}
+	gsp_unlock(flags);
+	return ret;
+}
+GS_EXPORT(sch_get_head_buf_cnt_by_entity);
+
+int sch_get_var_allocate_count_by_entity(ENTITY_FD entity_fd, unsigned int *p_count)
+{
+	struct gs_enode *e;
+	struct gs_list *l;
+	unsigned long flags;
+	int ret = -1, n = 0;
+
+	if (!p_count)
+		return -1;
+	gsp_lock(&flags);
+	e = gs_find_running_enode(entity_fd);
+	if (e && e->out) {
+		gs_for_each(l, &e->out->rbs) {
+			struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+			if (rb->var && rb->producer == entity_fd && !rb->dup_of)
+				n++;
+		}
+		*p_count = (unsigned int)n;
+		ret = 0;
+	}
+	gsp_unlock(flags);
+	return ret;
+}
+GS_EXPORT(sch_get_var_allocate_count_by_entity);
+
+int sch_check_job_schduler(ENTITY_FD entity_fd)
+{
+	struct gs_enode *e;
+	unsigned long flags;
+	int ret = -1;
+
+	gsp_lock(&flags);
+	e = gs_find_running_enode(entity_fd);
+	if (e) {
+		ret = 0;
+		if (e->jobs && (int)(gsp_jiffies() - e->oldest_jiffies) > GS_JOB_STUCK_MS) {
+			gsp_log(0, "fd %x (%s): a job is out for %d ms\n", e->fd, e->name,
+				(int)(gsp_jiffies() - e->oldest_jiffies));
+			ret = -1;
+		}
+	}
+	gsp_unlock(flags);
+	return ret;
+}
+GS_EXPORT(sch_check_job_schduler);
+
+unsigned int sch_find_buffer_by_fd(ENTITY_FD entity_fd, int in_out, int buf_idx,
+				   unsigned int *p_buf_size,
+				   struct video_properties_t *p_buf_property,
+				   unsigned long long *p_frame_time)
+{
+	struct gs_rb *best = NULL;
+	struct gs_enode *e;
+	struct gs_bnode *b;
+	struct gs_list *l;
+	unsigned long flags;
+	unsigned int pa = 0;
+	unsigned int i;
+
+	if (buf_idx < 0 || buf_idx >= EM_MAX_BUF_COUNT)
+		return 0;
+	gsp_lock(&flags);
+	e = gs_find_running_enode(entity_fd);
+	b = e ? (in_out == GS_SCH_IN ? e->in : e->out) : NULL;
+	if (b)
+		gs_for_each(l, &b->rbs) {
+			struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+			if (rb->state == RB_READY && (!best || rb->seq > best->seq))
+				best = rb;
+		}
+	if (best && buf_idx < best->info.count) {
+		pa = best->info.buf[buf_idx].addr_pa;
+		if (p_buf_size)
+			*p_buf_size = best->info.buf[buf_idx].size;
+		if (p_frame_time)
+			*p_frame_time = best->frame_time;
+		if (p_buf_property && p_buf_property->p) {
+			struct video_property_t *dst = p_buf_property->p;
+
+			for (i = 0; i < p_buf_property->max_p_num && i < GS_PROPS; i++) {
+				dst[i] = best->prop[i];
+				if (!best->prop[i].id)
+					break;
+			}
+		}
+	}
+	gsp_unlock(flags);
+	return pa;
+}
+GS_EXPORT(sch_find_buffer_by_fd);
+
+unsigned int sch_set_reserve_tag(unsigned int addr_pa, int is_set)
+{
+	unsigned long flags;
+	struct gs_rb *rb;
+	unsigned int ret = 0;
+
+	gsp_lock(&flags);
+	rb = addr_pa ? rb_by_pa(addr_pa) : NULL;
+	if (!rb) {
+		ret = 0xffffffff;
+	} else if (is_set) {
+		if (rb->tagged)
+			ret = 1;
+		rb->tagged = 1;
+	} else {
+		rb->tagged = 0;
+		if (!rb->bn) {
+			/* left over from a finished version */
+			rb_free(rb);
+		} else {
+			rb_maybe_free(rb);
+		}
+	}
+	gsp_unlock(flags);
+	return ret;
+}
+GS_EXPORT(sch_set_reserve_tag);
+
+int sch_reset_entity(ENTITY_FD entity_fd, int is_downstream_all)
+{
+	struct gs_enode *e;
+	unsigned long flags;
+	int i;
+
+	gsp_lock(&flags);
+	e = gs_find_running_enode(entity_fd);
+	if (!e) {
+		gsp_unlock(flags);
+		return -1;
+	}
+	if (!gs_no_stop(e->fd))
+		gs_queue_action_locked(ACT_STOP, e->fd, NULL, NULL);
+	if (is_downstream_all && e->out)
+		for (i = 0; i < e->out->ndst; i++) {
+			struct gs_enode *d = e->out->dst[i];
+
+			if (d != e && !gs_no_stop(d->fd))
+				gs_queue_action_locked(ACT_STOP, d->fd, NULL, NULL);
+		}
+	gsp_unlock(flags);
+	gs_drain();
+	return 0;
+}
+GS_EXPORT(sch_reset_entity);
+
+int sch_get_timesync_ongoing_version(GRAPH_HDL graph, ENTITY_FD clock_fd, int *p_ver_no)
+{
+	unsigned long flags;
+	struct gs_list *l;
+	int found = 0, ver_no = 0;
+
+	gsp_lock(&flags);
+	gs_for_each(l, &gs.jobs) {
+		struct gs_job *j = gs_entry(l, struct gs_job, link);
+		struct gs_enode *e = j->en;
+
+		if (!(e->flags & EN_FLOW_BY_TICK) || (void *)e->ver->graph != graph)
+			continue;
+		if (clock_fd && e->clk && e->clk->fd != clock_fd)
+			continue;
+		ver_no = e->ver->ver_no;
+		found = 1;
+	}
+	gsp_unlock(flags);
+	if (p_ver_no)
+		*p_ver_no = ver_no;
+	return found;
+}
+GS_EXPORT(sch_get_timesync_ongoing_version);
+
+unsigned long long sch_query_current_tick_time(ENTITY_FD entity_fd)
+{
+	unsigned long long t = 0;
+	unsigned long flags;
+	int i;
+
+	gsp_lock(&flags);
+	for (i = 0; i < GS_MAX_CLOCKS; i++)
+		if (clk_active(&gs.clk[i]) && gs.clk[i].fd == entity_fd)
+			t = gs.clk[i].time_ms;
+	gsp_unlock(flags);
+	return t;
+}
+GS_EXPORT(sch_query_current_tick_time);

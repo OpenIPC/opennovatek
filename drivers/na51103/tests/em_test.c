@@ -2,10 +2,12 @@
 /*
  * Host tests for open_em: property lists and names, the fd slot search,
  * user (trigger) job building and results, the capture property mapping
- * and the pre/postprocess order.
+ * the pre/postprocess order, and the per-type property handling
+ * (em_type_prop.c).
  */
 #include "host.h"
 #include "../em/em_prop.c"
+#include "../em/em_type_prop.c"
 
 static struct video_property_t pbuf[64];
 
@@ -398,6 +400,606 @@ static void test_order(void)
 	em_process_order(prio, 0, order);
 }
 
+/* ---- per-type handling (em_type_prop.c) ---- */
+
+#define NV EM_PROPERTY_NULL_VALUE
+#define WH(w, h) (((unsigned int)(w) << 16) | (h))
+
+struct tlist {
+	struct video_property_t e[48];
+	struct video_properties_t l;
+};
+
+static struct video_properties_t *tl(struct tlist *t, int max)
+{
+	memset(t, 0, sizeof(*t));
+	t->l.max_p_num = (unsigned int)max;
+	t->l.p = t->e;
+	return &t->l;
+}
+
+static void tadd(struct tlist *t, int pch, int id, unsigned int v)
+{
+	int n = em_props_count(&t->l);
+
+	t->e[n].pch = (unsigned int)pch;
+	t->e[n].id = (unsigned int)id;
+	t->e[n].value = v;
+	t->e[n + 1].id = 0;
+}
+
+static void nv_fill(void *d, size_t sz)
+{
+	unsigned int *w = d;
+	size_t i;
+
+	for (i = 0; i < sz / 4; i++)
+		w[i] = NV;
+}
+
+static void test_type_layouts(void)
+{
+	CHECK_EQ(sizeof(struct video_data_cap_t), 0x4c);
+	CHECK_EQ(sizeof(struct video_data_decode_t), 0x30);
+	CHECK_EQ(sizeof(struct video_data_h26x_enc_t), 0x234);
+	CHECK_EQ(offsetof(struct video_data_h26x_enc_t, hdal_params), 0x60);
+	CHECK_EQ(offsetof(struct video_data_h26x_enc_t, hdal_params.param_ver), 0x230);
+	CHECK_EQ(sizeof(struct video_data_jpeg_e_t), 0x3c);
+	CHECK_EQ(sizeof(struct vpe_pch_param), 140);
+	CHECK_EQ(sizeof(struct video_data_vpe_t), 0x124);
+	CHECK_EQ(sizeof(struct video_data_di_t), 0x2c);
+	CHECK_EQ(sizeof(struct video_data_osg_t), 0xc);
+	CHECK_EQ(sizeof(struct video_data_display0_t), 0x20);
+	CHECK_EQ(sizeof(struct video_data_adec_t), 0x24);
+	CHECK_EQ(sizeof(struct video_data_aenc_t), 0x338);
+	CHECK_EQ(sizeof(struct video_data_datain_t), 0x1c);
+	CHECK_EQ(sizeof(struct video_data_dataout_t), 0x14);
+	CHECK_EQ(sizeof(struct video_data_ivs_t), 0x24);
+	CHECK_EQ(sizeof(struct video_data_dnr_t), 0x8);
+	CHECK_EQ(sizeof(struct em_spec_buf_align_level), 60);
+	CHECK_EQ(sizeof(struct em_spec_info_codec), 0x30);
+	CHECK_EQ(sizeof(struct em_spec_info_decode), 0x90);
+	CHECK_EQ(sizeof(struct em_spec_info_cap), 0x34);
+	CHECK_EQ(sizeof(struct em_spec_info_vpe), 0x4c);
+	CHECK_EQ(sizeof(struct em_spec_info_lcd), 0x14);
+	CHECK_EQ(sizeof(struct em_spec_info_osg), 0x28);
+	CHECK_EQ(sizeof(struct em_spec_info_di), 0x28);
+	CHECK_EQ(sizeof(struct em_spec_info_au), 0x144);
+	CHECK_EQ(sizeof(struct entity_buffer_info_t), 0x180);
+	/* the steps of the vendor's table */
+	CHECK_EQ(em_type_steps(TYPE_ENCODER), 0);
+	CHECK(em_type_steps(TYPE_H26X_ENC) & EM_T_SIGNAL);
+	CHECK(!(em_type_steps(TYPE_DATAOUT) & EM_T_MERGE));
+	CHECK(!(em_type_steps(TYPE_AU_RENDER) & EM_T_MERGE));
+	CHECK(em_type_steps(TYPE_OSG) & EM_T_DATA);
+	CHECK_EQ(em_type_steps(0x55), 0);
+}
+
+static void test_type_build(void)
+{
+	struct tlist t;
+	struct video_properties_t *p;
+
+	/* decoder: its own channel, vendor order */
+	{
+		struct video_data_decode_t d;
+
+		nv_fill(&d, sizeof(d));
+		d.pch = 3;
+		d.dst_bg_dim = WH(1920, 1088);
+		d.dst_fmt = 0x10;
+		d.src_fmt = 0x90;
+		d.sub_yuv_frac = 0x10004;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_DECODER, &d, 7, 0, p), 4);
+		CHECK_EQ(t.e[0].id, ID_DST_BG_DIM);
+		CHECK_EQ(t.e[0].pch, 3);
+		CHECK_EQ(t.e[1].id, ID_DST_FMT);
+		CHECK_EQ(t.e[2].id, ID_SRC_FMT);
+		CHECK_EQ(t.e[3].id, ID_SUB_YUV_FRAC);
+		CHECK_EQ(t.e[4].id, 0);
+	}
+	/* h26x: plain properties, or the parameter set */
+	{
+		struct video_data_h26x_enc_t d;
+
+		nv_fill(&d, 0x60);
+		memset(&d.hdal_params, 0, sizeof(d.hdal_params));
+		d.pch = 1;
+		d.src_fmt = 0x10;
+		d.src_dim = WH(1280, 720);
+		d.idr_interval = 50;
+		d.bitrate = 2048;
+		d.checksum = 1;			/* not a property */
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_H26X_ENC, &d, 9, 0, p), 4);
+		CHECK_EQ(t.e[1].id, ID_SRC_DIM);
+		CHECK_EQ(t.e[2].id, ID_IDR_INTERVAL);
+		CHECK_EQ(t.e[3].id, ID_BITRATE);
+		CHECK_EQ(t.e[3].pch, 1);
+		d.hdal_params.ver = VIDEOENC_PARAM_H_VER;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_H26X_ENC, &d, 9, 0, p), 3);
+		CHECK_EQ(t.e[2].id, ID_H26X_PARAM_ADDR);
+		CHECK_EQ(t.e[2].value, (unsigned int)(unsigned long)&d.hdal_params);
+		CHECK_EQ(d.hdal_params.param_ver, 9);
+	}
+	/* jpeg: this build's order */
+	{
+		struct video_data_jpeg_e_t d;
+
+		nv_fill(&d, sizeof(d));
+		d.pch = 0;
+		d.enc_feature = 1;		/* not a property */
+		d.flip_rotate = 0;
+		d.qp_value = 60;
+		d.frame_rate_incr = 1;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_JPEG_ENC, &d, 1, 0, p), 3);
+		CHECK_EQ(t.e[0].id, ID_FLIP_ROTATE);
+		CHECK_EQ(t.e[1].id, ID_QP_VALUE);
+		CHECK_EQ(t.e[2].id, ID_FRAME_RATE_INCR);
+	}
+	/* vpe: the first set channel entry; flip_rotate only when non-zero */
+	{
+		struct video_data_vpe_t d;
+
+		nv_fill(&d, sizeof(d));
+		d.max_pch_index = 1;
+		d.pch_param[1].pch = 2;
+		d.pch_param[1].src_fmt = 0x10;
+		d.pch_param[1].dst_dim = WH(640, 360);
+		d.pch_param[1].flip_rotate = 0;
+		d.pch_param[1].sub_ratio_thld = WH(1, 2);
+		d.pch_param[1].crop_xy = 0;	/* not a property */
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_VPE, &d, 1, 0, p), 3);
+		CHECK_EQ(t.e[0].id, ID_SRC_FMT);
+		CHECK_EQ(t.e[0].pch, 2);
+		CHECK_EQ(t.e[1].id, ID_DST_DIM);
+		CHECK_EQ(t.e[2].id, ID_SUB_RATIO_THLD);
+		d.max_pch_index = NV;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_VPE, &d, 1, 0, p), 0);
+	}
+	/* di: didn_mode only when set; nothing without max_pch_index */
+	{
+		struct video_data_di_t d;
+
+		nv_fill(&d, sizeof(d));
+		d.max_pch_index = 0;
+		d.pch_param.pch = 0;
+		d.pch_param.src_fmt = 0x20;
+		d.pch_param.dst_dim = WH(720, 480);
+		d.pch_param.didn_mode = 0;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_DI, &d, 1, 0, p), 2);
+		CHECK_EQ(t.e[1].id, ID_DST_DIM);
+	}
+	/* audio grab: one au_type_len per channel; lengths must agree */
+	{
+		static struct video_data_aenc_t d;
+
+		nv_fill(&d, sizeof(d));
+		d.sample_rate = 8000;
+		d.max_pch_index = 1;
+		d.pch_param[0].pch = 0;
+		d.pch_param[0].buf_length = 640;
+		d.pch_param[0].enctype_buflen = 0x10280;
+		d.pch_param[1].pch = 1;
+		d.pch_param[1].buf_length = 640;
+		d.pch_param[1].enctype_buflen = 0x40280;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_AU_GRAB, &d, 1, 0, p), 3);
+		CHECK_EQ(t.e[0].id, ID_AU_TYPE_BUFLEN);
+		CHECK_EQ(t.e[1].pch, 1);
+		CHECK_EQ(t.e[1].value, 0x40280);
+		CHECK_EQ(t.e[2].id, ID_AU_SAMPLE_RATE);
+		d.pch_param[1].buf_length = 320;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_AU_GRAB, &d, 1, 0, p), -1);
+	}
+	/* datain: src_xy 0 always, side info only with a size */
+	{
+		struct video_data_datain_t d;
+
+		nv_fill(&d, sizeof(d));
+		d.pch = 0;
+		d.dim = WH(320, 240);
+		d.side_info_offset = 0x100;
+		d.side_info_size = 0;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_DATAIN, &d, 1, 0, p), 2);
+		CHECK_EQ(t.e[0].id, ID_SRC_XY);
+		CHECK_EQ(t.e[0].value, 0);
+		d.side_info_size = 0x40;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_DATAIN, &d, 1, 0, p), 4);
+	}
+	/* osg/ivs: data back from properties (em_set_property) */
+	{
+		struct video_data_osg_t o;
+		struct video_data_ivs_t v;
+
+		nv_fill(&o, sizeof(o));
+		o.src_fmt = 0x31;
+		o.osg_param_1 = 7;
+		p = tl(&t, 32);
+		CHECK_EQ(em_build_property(TYPE_OSG, &o, 1, 0, p), 2);
+		CHECK_EQ(t.e[1].id, ID_OSG_PARAM_1);
+		memset(&o, 0, sizeof(o));
+		em_build_data(TYPE_OSG, &o, p);
+		CHECK_EQ(o.src_fmt, 0x31);
+		CHECK_EQ(o.osg_param_1, 7);
+		memset(&v, 0, sizeof(v));
+		p = tl(&t, 32);
+		tadd(&t, 0, ID_IVS_TYPE, 3);
+		tadd(&t, 0, ID_SRC_BG_DIM, WH(64, 64));
+		em_build_data(TYPE_IVS, &v, p);
+		CHECK_EQ(v.ivs_type, 3);
+		CHECK_EQ(v.src_bg_dim, WH(64, 64));
+	}
+	/* 3dnr: none; the generic encoder and unknown types: no builder */
+	p = tl(&t, 32);
+	CHECK_EQ(em_build_property(TYPE_3DNR, &t, 1, 0, p), 0);
+	CHECK_EQ(em_build_property(TYPE_ENCODER, &t, 1, 0, p), -2);
+	/* too small a list */
+	{
+		struct video_data_display0_t d;
+
+		nv_fill(&d, sizeof(d));
+		d.src_fmt = 0x20;
+		d.src_dim = WH(1920, 1080);
+		p = tl(&t, 2);
+		CHECK_EQ(em_build_property(TYPE_DISPLAY0, &d, 1, 0, p), -1);
+		p = tl(&t, 3);
+		CHECK_EQ(em_build_property(TYPE_DISPLAY2, &d, 1, 0, p), 2);
+	}
+}
+
+static void test_type_prepare(void)
+{
+	struct tlist in, ver, up;
+	struct em_prepare c;
+
+	memset(&c, 0, sizeof(c));
+	c.in = tl(&in, 32);
+	c.ver = tl(&ver, 32);
+	c.up = tl(&up, 32);
+
+	/* h26x: flip/src_type/interlace/timestamps from upstream, then the version */
+	tadd(&up, 0, ID_DST_DIM, WH(1920, 1080));
+	tadd(&up, 0, ID_FLIP_STATUS, 1);
+	tadd(&up, 0, ID_TIMESTAMP_L, 0x1234);
+	tadd(&ver, 0, ID_SRC_FMT, 0x10);
+	tadd(&ver, 0, ID_BITRATE, 1024);
+	CHECK_EQ(em_prepare_job_in(TYPE_H26X_ENC, &c), 4);
+	CHECK_EQ(in.e[0].id, ID_FLIP_STATUS);
+	CHECK_EQ(in.e[1].id, ID_TIMESTAMP_L);
+	CHECK_EQ(in.e[2].id, ID_SRC_FMT);
+	CHECK_EQ(in.e[4].id, 0);
+
+	/* jpeg: the upstream picture size becomes src_dim, ahead of the version's */
+	tl(&in, 32);
+	tl(&ver, 32);
+	tadd(&ver, 0, ID_SRC_FMT, 0x10);
+	tadd(&ver, 0, ID_SRC_DIM, WH(640, 480));
+	CHECK_EQ(em_prepare_job_in(TYPE_JPEG_ENC, &c), 4);
+	CHECK_EQ(in.e[0].id, ID_SRC_DIM);
+	CHECK_EQ(in.e[0].value, WH(1920, 1080));
+	CHECK_EQ(in.e[1].id, ID_FLIP_STATUS);
+	CHECK_EQ(em_props_value(c.in, ID_SRC_DIM, 0), WH(1920, 1080));
+	CHECK_EQ(c.warn, 0);
+	up.e[0].value = WH(1921, 1080);
+	tl(&in, 32);
+	em_prepare_job_in(TYPE_JPEG_ENC, &c);
+	CHECK(c.warn & EM_W_ALIGN);
+
+	/* decode: timestamps and bitstream size pass; others reported */
+	tl(&in, 32);
+	tl(&up, 32);
+	tl(&ver, 32);
+	tadd(&up, 2, ID_TIMESTAMP_H, 1);
+	tadd(&up, 2, ID_SRC_DIM, 5);
+	tadd(&up, 2, ID_BITSTREAM_SIZE, 999);
+	tadd(&up, 2, ID_DST_FMT, 0x10);
+	tadd(&up, 3, ID_TIMESTAMP_H, 2);	/* another channel */
+	tadd(&ver, 2, ID_DST_FMT, 0x10);
+	CHECK_EQ(em_prepare_job_in(TYPE_DECODER, &c), 3);
+	CHECK_EQ(in.e[0].id, ID_TIMESTAMP_H);
+	CHECK_EQ(in.e[1].id, ID_BITSTREAM_SIZE);
+	CHECK_EQ(in.e[2].id, ID_DST_FMT);
+	CHECK(c.warn & EM_W_UNEXPECTED);
+	CHECK_EQ(c.first_bad_id, ID_DST_FMT);
+
+	/* di: upstream dst_dim expands into the version's sizes */
+	tl(&in, 32);
+	tl(&up, 32);
+	tl(&ver, 32);
+	tadd(&ver, 0, ID_SRC_FMT, 0x20);
+	tadd(&ver, 0, ID_SRC_BG_DIM, WH(720, 576));
+	tadd(&ver, 0, ID_DST_BG_DIM, WH(720, 576));
+	tadd(&up, 1, ID_FRAME_INTERLACE, 1);
+	tadd(&up, 1, ID_DST_BG_DIM, WH(720, 576));
+	tadd(&up, 1, ID_DST_DIM, WH(720, 288));
+	CHECK_EQ(em_prepare_job_in(TYPE_DI, &c), 8);
+	CHECK_EQ(in.e[0].id, ID_FRAME_INTERLACE);
+	CHECK_EQ(in.e[1].id, ID_DST_DIM);
+	CHECK_EQ(in.e[1].pch, 1);
+	CHECK_EQ(in.e[2].id, ID_SRC_FMT);
+	CHECK_EQ(in.e[2].value, 0x20);
+	CHECK_EQ(in.e[4].id, ID_SRC_DIM);
+	CHECK_EQ(in.e[4].value, 0);		/* missing in the version: 0 */
+	CHECK_EQ(in.e[7].id, ID_DIDN_MODE);
+	/* without dst_dim: the version as it is */
+	tl(&in, 32);
+	tl(&up, 32);
+	CHECK_EQ(em_prepare_job_in(TYPE_DI, &c), 3);
+	/* an unexpected upstream property fails the job */
+	tadd(&up, 0, ID_SUB_YUV, 1);
+	tl(&in, 32);
+	CHECK_EQ(em_prepare_job_in(TYPE_DI, &c), -1);
+
+	/* dataout: src_type becomes the input size; collisions reported */
+	tl(&in, 32);
+	tl(&up, 32);
+	tl(&ver, 32);
+	tadd(&ver, 4, ID_IDENTIFIER, 0x55);
+	tadd(&ver, 4, ID_SLICE_TYPE, 2);
+	tadd(&up, 1, ID_SRC_TYPE, 0);
+	tadd(&up, 1, ID_DST_DIM, 1);
+	tadd(&up, 1, ID_SLICE_TYPE, 0);
+	tadd(&up, 1, ID_TIMESTAMP_H, 9);
+	c.in_buf_size = 0x8000;
+	CHECK_EQ(em_prepare_job_in(TYPE_DATAOUT, &c), 5);
+	CHECK_EQ(in.e[0].pch, 0);		/* version properties on channel 0 */
+	CHECK_EQ(in.e[2].id, ID_BITSTREAM_SIZE);
+	CHECK_EQ(in.e[2].value, 0x8000);
+	CHECK_EQ(in.e[3].id, ID_SLICE_TYPE);
+	CHECK(c.warn & EM_W_COLLISION);
+	/* raw data: no size from src_type */
+	ver.e[1].value = EM_SLICE_TYPE_RAW;
+	tl(&in, 32);
+	CHECK_EQ(em_prepare_job_in(TYPE_DATAOUT, &c), 4);
+
+	/* audio render: the version, then everything upstream */
+	tl(&in, 32);
+	CHECK_EQ(em_prepare_job_in(TYPE_AU_RENDER, &c), 6);
+	CHECK_EQ(in.e[2].id, ID_SRC_TYPE);
+
+	/* overflow */
+	tl(&in, 3);
+	CHECK_EQ(em_prepare_job_in(TYPE_AU_RENDER, &c), -1);
+	/* 3dnr: no input properties */
+	tl(&in, 32);
+	CHECK_EQ(em_prepare_job_in(TYPE_3DNR, &c), 0);
+}
+
+static void test_type_vpe(void)
+{
+	static struct video_data_vpe_t d;
+	struct tlist in, ver, up;
+	struct em_prepare c;
+	unsigned int xy, dim;
+
+	/* window math */
+	CHECK_EQ(em_vpe_ratio(WH(100, 50), WH(801, 451), WH(1920, 1080), WH(3840, 1080), &xy,
+			      &dim), 0);
+	CHECK_EQ(xy, WH(200, 50));
+	CHECK_EQ(dim, WH(1602, 451));
+	CHECK_EQ(em_vpe_ratio(1, 2, WH(1920, 0), 0, &xy, &dim), -1);
+	CHECK_EQ(em_vpe_ratio(WH(8, 8), WH(16, 16), WH(32, 32), 0, &xy, &dim), 0);
+	CHECK_EQ(dim, WH(16, 16));		/* no target: the background itself */
+	CHECK_EQ(em_vpe_align(WH(1602, 451), 8, 2, 1), WH(1600, 450));
+	CHECK_EQ(em_vpe_align(WH(10, 10), 8, 2, 1), WH(64, 64));
+	CHECK_EQ(em_vpe_align(WH(11, 11), 2, 2, 0), WH(10, 10));
+	CHECK_EQ(em_vpe_align(WH(9000, 9000), 1, 3, 0), WH(8192, 8192));
+	CHECK_EQ(em_vpe_use_sub_yuv(WH(640, 360), WH(1920, 1088), 2, 3), 1);
+	CHECK_EQ(em_vpe_use_sub_yuv(WH(1283, 720), WH(1920, 1088), 2, 3), 0);
+
+	nv_fill(&d, sizeof(d));
+	d.max_pch_index = 1;
+	d.pch_param[0].pch = 0;
+	d.pch_param[0].dst_dim = WH(640, 360);
+	d.pch_param[0].flip_rotate = 0;
+	memset(&c, 0, sizeof(c));
+	c.in = tl(&in, 32);
+	c.ver = tl(&ver, 32);
+	c.up = tl(&up, 32);
+	c.drv = &d;
+
+	/* from a decoder: its sub picture for a small target */
+	tadd(&up, 0, ID_DST_FMT, 0x10 | 0x13 << 8);
+	tadd(&up, 0, ID_DST_DIM, WH(1920, 1080));
+	tadd(&up, 0, ID_DST_BG_DIM, WH(1920, 1088));
+	tadd(&up, 0, ID_SRC_TYPE, 0);
+	tadd(&up, 0, ID_SUB_YUV, 1);
+	tadd(&up, 0, ID_FLIP_STATUS, 0);	/* zero: not passed */
+	tadd(&up, 0, ID_YUV_RANGE, 2);
+	tadd(&up, 3, ID_TIMESTAMP_H, 5);
+	tadd(&ver, 0, ID_DST_DIM, WH(640, 360));
+	tadd(&ver, 0, ID_SUB_RATIO_THLD, 0);	/* zero: default, not passed */
+	CHECK_EQ(em_prepare_job_in(TYPE_VPE, &c), 11);
+	CHECK_EQ(in.e[0].id, ID_YUV_RANGE);
+	CHECK_EQ(in.e[0].value, 1);
+	CHECK_EQ(in.e[1].id, ID_TIMESTAMP_H);
+	CHECK_EQ(in.e[1].pch, 3);
+	CHECK_EQ(in.e[2].id, ID_DST_DIM);
+	CHECK_EQ(em_props_value(c.in, ID_SUB_RATIO_THLD, 0), WH(2, 3));
+	CHECK_EQ(em_props_value(c.in, ID_SUB_YUV, 0), 1);
+	CHECK_EQ(em_props_value(c.in, ID_SRC_FMT, 0), 0x1310);
+	CHECK_EQ(em_props_value(c.in, ID_SRC_BG_DIM, 0), WH(1920, 1088));
+	CHECK_EQ(em_props_value(c.in, ID_SRC_XY, 0), 0);
+	CHECK_EQ(em_props_value(c.in, ID_SRC_DIM, 0), WH(1920, 1080));
+	CHECK_EQ(em_props_value(c.in, ID_SRC_DIM2, 0), WH(1920, 1080));
+	/* a large target: the main picture */
+	d.pch_param[0].dst_dim = WH(1920, 1080);
+	tl(&in, 32);
+	em_prepare_job_in(TYPE_VPE, &c);
+	CHECK_EQ(em_props_value(c.in, ID_SUB_YUV, 0), 0);
+
+	/* from capture: the version's source window scaled to the real picture */
+	tl(&in, 32);
+	tl(&up, 32);
+	tl(&ver, 32);
+	tadd(&up, 0, ID_SRC_TYPE, 2);
+	tadd(&up, 0, ID_DST_DIM, WH(1920, 1080));
+	tadd(&up, 0, ID_CAP_FEATURE, 0x400);	/* side by side: twice as wide */
+	d.pch_param[0].src_fmt = 0x20;
+	d.pch_param[0].src_bg_dim = WH(1920, 1080);
+	d.pch_param[0].src_xy = WH(100, 50);
+	d.pch_param[0].src_dim = WH(801, 451);
+	CHECK_EQ(em_prepare_job_in(TYPE_VPE, &c), 6);
+	CHECK_EQ(em_props_value(c.in, ID_SRC_FMT, 0), 0x20);
+	CHECK_EQ(em_props_value(c.in, ID_SRC_XY, 0), WH(200, 50));
+	CHECK_EQ(em_props_value(c.in, ID_SRC_DIM, 0), WH(1600, 450));
+	CHECK_EQ(em_props_value(c.in, ID_SRC_BG_DIM, 0), WH(1920, 1080));
+	/* the second window (none set) is the whole picture, clamped to the background */
+	CHECK_EQ(em_props_value(c.in, ID_SRC_DIM2, 0), WH(1920, 1080));
+	CHECK_EQ(c.warn, 0);
+	/* a zero background: nothing computed */
+	d.pch_param[0].src_bg_dim = WH(0, 1080);
+	tl(&in, 32);
+	CHECK_EQ(em_prepare_job_in(TYPE_VPE, &c), 0);
+	CHECK(c.warn & EM_W_CROP);
+	/* no channel-0 entry: the version's properties as they are */
+	d.pch_param[0].pch = 1;
+	tadd(&ver, 1, ID_DST_FMT, 0x10);
+	tl(&in, 32);
+	CHECK_EQ(em_prepare_job_in(TYPE_VPE, &c), 1);
+	CHECK_EQ(in.e[0].id, ID_DST_FMT);
+}
+
+static void test_type_merge(void)
+{
+	struct tlist in, out, bp;
+	unsigned int flags;
+
+	tl(&in, 32);
+	tl(&out, 32);
+	tadd(&in, 2, ID_TIMESTAMP_H, 1);
+	tadd(&in, 2, ID_FLOW_CONTROL, 0x11);
+	tadd(&in, 2, ID_DST_FMT, 0x10);
+	tadd(&out, 0, ID_DST_DIM, WH(1920, 1080));
+	tadd(&out, 0, ID_POC_INFO, 3);
+	tadd(&out, 0, ID_SUB_YUV, 1);
+	/* decoder: timestamps from in, picture properties from out on in's channel */
+	tl(&bp, 32);
+	tadd(&bp, 0, ID_BUF_CLEAN, 1);		/* replaced */
+	CHECK_EQ(em_merge_buf_out(TYPE_DECODER, &in.l, &out.l, &bp.l, &flags), 3);
+	CHECK_EQ(flags, EM_MERGE_CB_NOT_PUT_NEXT);
+	CHECK_EQ(bp.e[0].id, ID_TIMESTAMP_H);
+	CHECK_EQ(bp.e[1].id, ID_DST_DIM);
+	CHECK_EQ(bp.e[1].pch, 2);
+	CHECK_EQ(bp.e[2].id, ID_SUB_YUV);
+	/* h26x: selected inputs, then all outputs */
+	tl(&bp, 32);
+	CHECK_EQ(em_merge_buf_out(TYPE_H26X_ENC, &in.l, &out.l, &bp.l, &flags), 4);
+	CHECK_EQ(flags, 0);
+	/* jpeg/ivs/audio grab/vpe append to what is there */
+	tl(&bp, 32);
+	tadd(&bp, 0, ID_BUF_CLEAN, 1);
+	tadd(&out, 0, ID_BITSTREAM_SIZE, 1000);
+	tadd(&out, 0, ID_CHECKSUM, 0xabcd);
+	CHECK_EQ(em_merge_buf_out(TYPE_JPEG_ENC, &in.l, &out.l, &bp.l, &flags), 3);
+	CHECK_EQ(bp.e[1].id, ID_BITSTREAM_SIZE);
+	CHECK_EQ(bp.e[1].pch, 2);
+	CHECK_EQ(em_merge_buf_out(TYPE_IVS, &in.l, &out.l, &bp.l, &flags), 4);
+	CHECK_EQ(em_merge_buf_out(TYPE_AU_GRAB, &in.l, &out.l, &bp.l, &flags), 5);
+	CHECK_EQ(bp.e[4].id, ID_SLICE_TYPE);
+	CHECK_EQ(bp.e[4].value, EM_SLICE_TYPE_AUDIO_BS);
+	/* vpe: inputs not there yet, and frame_interlace */
+	tl(&bp, 32);
+	tadd(&bp, 0, ID_TIMESTAMP_H, 7);
+	tadd(&in, 0, ID_TIMESTAMP_L, 8);
+	tadd(&out, 0, ID_FRAME_INTERLACE, 1);
+	CHECK_EQ(em_merge_buf_out(TYPE_VPE, &in.l, &out.l, &bp.l, &flags), 3);
+	CHECK_EQ(bp.e[0].value, 7);
+	CHECK_EQ(bp.e[1].id, ID_TIMESTAMP_L);
+	CHECK_EQ(bp.e[2].id, ID_FRAME_INTERLACE);
+	/* display, dataout, audio render: nothing */
+	tl(&bp, 32);
+	CHECK_EQ(em_merge_buf_out(TYPE_DISPLAY0, &in.l, &out.l, &bp.l, &flags), 0);
+	/* overflow */
+	tl(&bp, 2);
+	CHECK_EQ(em_merge_buf_out(TYPE_H26X_ENC, &in.l, &out.l, &bp.l, &flags), -1);
+}
+
+static void test_type_misc(void)
+{
+	struct video_property_t p[3];
+	struct entity_buffer_info_t info;
+	struct tlist in, out, ver;
+	unsigned int used[2];
+	struct em_spec_info_codec codec;
+	struct em_spec_info_vpe vpe;
+	struct em_spec_info_decode dec;
+
+	memset(p, 0, sizeof(p));
+	p[0].pch = 4;
+	em_h26x_pre_param(p, 1, 0x1000);
+	CHECK_EQ(p[0].id, ID_FORCE_INTRA);
+	CHECK_EQ(p[0].pch, 4);
+	CHECK_EQ(p[0].value, 1);
+	CHECK_EQ(p[1].id, ID_SRC_OUT_BUF_PA);
+	CHECK_EQ(p[1].value, 0x1000);
+	CHECK_EQ(p[2].id, 0);
+	em_adec_pre_param(p, 40);
+	CHECK_EQ(p[0].id, ID_AU_VIDEO_LATENCY);
+	CHECK_EQ(p[1].id, 0);
+	em_used_size(100, 60, used);
+	CHECK_EQ(used[0], 60);
+	CHECK_EQ(used[1], 40);
+	em_used_size(10, 60, used);
+	CHECK_EQ(used[0], 10);
+	CHECK_EQ(used[1], 0);
+
+	/* buffer layout: one plane */
+	tl(&in, 32);
+	tl(&out, 32);
+	tl(&ver, 32);
+	tadd(&in, 0, ID_SRC_DIM, WH(1280, 720));
+	tadd(&ver, 0, ID_SRC_FMT, 0x10);
+	CHECK_EQ(em_buffer_info(TYPE_H26X_ENC, 0, &in.l, &out.l, &ver.l, &info), 1);
+	CHECK_EQ(info.width[0], 1280);
+	CHECK_EQ(info.height[0], 720);
+	CHECK_EQ(info.fmt[0], 0x10);
+	CHECK_EQ(em_buffer_info(TYPE_H26X_ENC, 1, &in.l, &out.l, &ver.l, &info), 0);
+	tadd(&out, 0, ID_DST_BG_DIM, WH(1920, 1088));
+	tadd(&ver, 0, ID_DST_FMT, 0x13);
+	CHECK_EQ(em_buffer_info(TYPE_DECODER, 1, &in.l, &out.l, &ver.l, &info), 1);
+	CHECK_EQ(info.height[0], 1088);
+	CHECK_EQ(info.fmt[0], 0x13);
+	/* capture output: one plane per channel with buf_offset */
+	tl(&in, 32);
+	tl(&ver, 32);
+	tadd(&in, 0, ID_DST_DIM, WH(704, 576));
+	tadd(&in, 1, ID_DST_BG_DIM, WH(352, 288));
+	tadd(&ver, 0, ID_DST_FMT, 0x20);
+	tadd(&ver, 0, ID_BUF_OFFSET, 0);
+	tadd(&ver, 1, ID_DST_FMT, 0x20);
+	tadd(&ver, 1, ID_BUF_OFFSET, 0x80000);
+	CHECK_EQ(em_buffer_info(TYPE_CAPTURE, 1, &in.l, &out.l, &ver.l, &info), 1);
+	CHECK_EQ(info.offset[1], 0x80000);
+	CHECK_EQ(info.width[0], 704);
+	CHECK_EQ(info.fmt[1], 0x20);
+
+	/* spec tables */
+	CHECK_EQ(em_type_spec(TYPE_H26X_ENC, &codec), 0);
+	CHECK_EQ(codec.min_dim.w, 320);
+	CHECK(EM_SPEC_IS_TYPE_SUPPORT(codec.type_support, 0x11));
+	CHECK(!EM_SPEC_IS_TYPE_SUPPORT(codec.type_support, 0x12));
+	CHECK_EQ(em_type_spec(TYPE_VPE, &vpe), 0);
+	CHECK(EM_SPEC_IS_TYPE_SUPPORT(vpe.in_type_support, 0x15));
+	CHECK(EM_SPEC_IS_TYPE_SUPPORT(vpe.pattern_in_type_support, 0x20));
+	CHECK_EQ(em_type_spec(TYPE_DECODER, &dec), 0);
+	CHECK(EM_SPEC_IS_TYPE_SUPPORT(dec.jpegd.type_support, 0x20));
+	CHECK_EQ(em_type_spec(TYPE_DECODER, NULL), -1);
+	CHECK_EQ(em_type_spec(TYPE_DATAIN, &vpe), -2);
+	CHECK_EQ(em_align_levels[1].type, 0x20);
+	CHECK_EQ(em_align_levels[8].rt_src_bg_level.h, 64);
+}
+
 int main(void)
 {
 	test_fd();
@@ -408,5 +1010,11 @@ int main(void)
 	test_user_fill_out();
 	test_cap();
 	test_order();
+	test_type_layouts();
+	test_type_build();
+	test_type_prepare();
+	test_type_vpe();
+	test_type_merge();
+	test_type_misc();
 	TEST_DONE();
 }

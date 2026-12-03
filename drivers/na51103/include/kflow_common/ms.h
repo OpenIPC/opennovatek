@@ -143,7 +143,61 @@ typedef struct {
 	enum MS_TAG alloc_tag;
 } ms_usr_buffer_info_t;
 
+typedef struct {
+	unsigned int addr_pa;
+	unsigned int ddr_id;
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+	unsigned int free_size;
+} ms_usr_query_size_t;
+
+typedef struct {
+	unsigned int size;
+	unsigned int nr;
+	unsigned int range;
+} ms_user_layout_attr_t;
+
+typedef struct {
+	unsigned int phy_addr;
+	unsigned int buf_size;
+} ms_user_buf_info_t;
+
+typedef struct {
+	int buf_info_nr;
+	ms_user_buf_info_t *buf_info;
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+} ms_user_pool_buf_info_t;
+
+typedef struct {
+	ms_user_layout_attr_t *layout_attr;
+	int layout_attr_nr;
+	int user_del_layout;		/* 1: drop the user layout, gs's applies again */
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+} ms_user_fixed_pool_layout_t;
+
 #define USR_MS_IOC_MAGIC	'M'
+/*
+ * The XM build's alloc/free struct has the owner's name after the SDK's
+ * ms_usr_buffer_info_t (0x60 bytes); a name of "" means the pool's.
+ */
+typedef struct {
+	ms_usr_buffer_info_t info;
+	char user_name[32];
+} ms_usr_alloc_info_t;
+
+typedef struct {
+	int state;			/* 1: variable buffers may wrap (two fragments) */
+	char pool_name[MAX_POOL_NAME_LEN + 1];	/* matched without its last 2 chars */
+} ms_usr_ringbuf_state_t;
+
+/* the numbers the vendor module compares (0xC0604D01 ...); 32-bit layouts */
+#define USR_MS_ALLOC_BUFFER		_IOWR(USR_MS_IOC_MAGIC, 1, ms_usr_alloc_info_t)
+#define USR_MS_FREE_BUFFER		_IOWR(USR_MS_IOC_MAGIC, 2, ms_usr_alloc_info_t)
+#define USR_MS_GET_BUFFER_SZ		_IOWR(USR_MS_IOC_MAGIC, 3, ms_usr_query_size_t)
+#define USR_MS_POOL_LAYOUT		_IOWR(USR_MS_IOC_MAGIC, 4, ms_user_fixed_pool_layout_t)
+#define USR_MS_GET_POOL_BUF_INFO	_IOWR(USR_MS_IOC_MAGIC, 5, ms_user_pool_buf_info_t)
+/* pool's total size into free_size (by pool_name and ddr_id) */
+#define USR_MS_GET_POOL_SIZE		_IOWR(USR_MS_IOC_MAGIC, 6, ms_usr_query_size_t)
+#define USR_MS_SET_RINGBUF_STATE	_IOWR(USR_MS_IOC_MAGIC, 8, ms_usr_ringbuf_state_t)
 
 #ifdef __KERNEL__
 int ms_mgr_create(void);
@@ -201,6 +255,29 @@ int ms_get_varbuf_size(void *header, unsigned int index);
 int ms_set_varlen_pool_ringbuf_state(ms_pool_t *ms_pool, int state);
 int ms_ioctl_user_get_pool_size(unsigned long arg);
 int ms_print_memory_status(char *buf);
+
+/*
+ * Additions of open_ms (not in the SDK headers). The vendor's gs passes
+ * arguments the SDK prototypes above lack; these variants take them:
+ *  - ms_fixed_buf_alloc_ver(): ver, the gs layout version the job was
+ *    built with; a job of an older version may get a buffer of the old
+ *    layout. ms_fixed_buf_alloc() behaves as if ver were the pool's
+ *    current one.
+ *  - ms_get_buf_pa_idx()/ms_get_buf_va_idx(): fragment 0 or 1 of a
+ *    variable buffer that wraps around its ring (1: 0 when there is no
+ *    second fragment). ms_get_buf_pa()/ms_get_buf_va() return fragment 0.
+ */
+void *ms_fixed_buf_alloc_ver(ms_pool_t *pool, unsigned int size, const user_token_t user,
+			     char *name, enum MS_TAG alloc_tag, unsigned int alloc_fd, int ver);
+unsigned int ms_get_buf_pa_idx(void *header, unsigned int index);
+/*
+ * The vendor's ms_varlen_buf_complete() takes a pointer to two sizes (one
+ * per fragment) where ms.h has used_size; this is that form. The ms.h one
+ * spreads used_size over the fragments in order.
+ */
+int ms_varlen_buf_complete_sz(ms_pool_t *pool, unsigned int slot_id, void *buf,
+			      const unsigned int complete_sz[2]);
+unsigned int ms_get_buf_va_idx(void *header, unsigned int index);
 #endif /* __KERNEL__ */
 
 #endif /* _KFLOW_COMMON_MS_H_ */

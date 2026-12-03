@@ -29,6 +29,8 @@ static asserts in `em_main.c`.
 | `em_job.c` | `em_putjob` flow: putjob thread, callback tasklet/thread, pre/postprocess hooks, buffer reservation, stop |
 | `em_user.c` | `em_user_putjob` (trigger jobs) |
 | `em_prop.c` | host-buildable: property lists and names, fd slot search, user-job conversion, capture property mapping (tested by `tests/em_test.c`) |
+| `em_type.c` | the per-type steps on jobs: prepare_job_in/merge_buf_out wrappers, pre/postprocess (gs buffer realloc/complete, h26x signals, audio latency), `em_signal`, spec/alignment/buffer-layout queries, `video_scaling` |
+| `em_type_prop.c` | host-buildable: per-type property builders, prepare/merge transformations, vpe crop/ratio/alignment math, buffer layout, spec tables (tested by `tests/em_test.c`) |
 
 ## fds and entities
 
@@ -54,11 +56,14 @@ plus a 1024-byte `ch_used`); em writes up to offset 0x447 of it.
    thread (FIFO); otherwise it is processed at once.
 2. Per job: `put_job_count++`, status 0, `callback = em_callback` if
    none, the first in/out property cleared, flags `PUTJOB` (+`ROOTJOB`
-   for the first, +`TRIGGER_MODE` for user jobs), then the type's
-   *prepare_job_in*: the job's input properties are the fd's stored
-   properties of the job's version (`em_set_param`/`em_set_property`);
-   a missing version fails the chain (-1). In the thread, the fd's
-   queued preprocess hooks run now.
+   for the first, +`TRIGGER_MODE` for user jobs), the first entry of
+   in/out properties and of `out_buf.buf[0].buf_prop` cleared, then the
+   type's *prepare_job_in*: the job's input properties made from the
+   fd's stored properties and data of the job's version
+   (`em_set_param`/`em_set_property`) and what the upstream entity passed
+   in `in_buf.buf[0].buf_prop` (see "Entity types"); a missing version
+   fails the chain (-1). In the thread, the fd's queued preprocess hooks
+   run now.
 3. `entity->ops->putjob(root)` is called with em's ops spinlock held and
    interrupts off: it must not sleep. Once called, the entity completes
    every job of the chain through `job->callback`, failed ones too (as
@@ -135,6 +140,56 @@ flip_rot md_offset` (channel from `util_get_pch_by_fd`). A finished
 capture job passes `dst_dim cap_feat src_type` from its input and
 `flip_st buf_clean yuv_range frm_interlace` from its output downstream.
 
+## Entity types
+
+All 18 types of the vendor table are handled as the vendor does; the
+full description (property orders, which upstream properties each type
+takes, the vpe source window and alignment computation, what is merged
+downstream) is in [docs/em-ms.md](../docs/em-ms.md) "Per-type steps". In
+short:
+
+| type | `em_set_param()` data | prepare_job_in | merge_buf_out | pre / post |
+|---|---|---|---|---|
+| capture 0x10 | `video_data_cap_t` | version | dst_dim, cap_feat, src_type + output flip/clean/range/interlace | - |
+| decode 0x20 | `video_data_decode_t` | version + upstream timestamps/flow/bs size per channel | timestamps + picture properties; flow_control sets `is_cb_not_put_next` | 0 / 0 |
+| encoder 0x30 | none (`em_set_param()` -1) | none | none | - |
+| h26x 0x31 | `video_data_h26x_enc_t` (or its parameter set by address) | upstream flip/src_type/interlace/timestamps + version | settings + all outputs | realloc + force-keyframe/source-out into `param` / complete with `param` = bs length |
+| jpeg 0x33 | `video_data_jpeg_e_t` (this build's order) | version, upstream dst_dim as src_dim | appends bs size/offset, checksum | realloc / complete |
+| vpe 0x40 | `video_data_vpe_t` | version + upstream + computed src_fmt/bg/xy/dim/xy2/dim2 (crop, ratio, sub-yuv, alignment) | appends timestamps etc., interlace | 1 / - |
+| di 0x42 | `video_data_di_t` | upstream dst_dim expanded with the version's sizes | range/idr/bitrate/dst_dim, interlace | 1 / - |
+| osg 0x41 | `video_data_osg_t` (and back from properties) | version | rate/dim/interlace/flip | - |
+| display 0x60..0x63 | `video_data_display0_t` | version | - | - |
+| audio render 0x80 | `video_data_adec_t` | version + all upstream | - | au_video_latency into `param` / 0 |
+| audio grab 0x81 | `video_data_aenc_t` | version | appends slice_type 5, buffer offsets/lengths | 0 / 0 |
+| datain 0x70 | `video_data_datain_t` | version | sizes, side info, timestamps, bs size | realloc / complete |
+| dataout 0x71 | `video_data_dataout_t` | version + upstream (src_type -> bs size = input size) | - | - |
+| ivs 0x90 | `video_data_ivs_t` (and back from properties) | version | appends bs size | 1 / 1 |
+| 3dnr 0x91 | `video_data_dnr_t` (no properties) | nothing | nothing | - |
+
+User (trigger) jobs from usr_proc go through the same prepare_job_in
+(their "version" is the one em stores from the work's parameters, with no
+data behind it), so they reach the entity as the vendor's would; their
+completion does not run merge_buf_out (as the vendor's).
+
+`video_preprocess(job, param)` / `video_postprocess(job, param)` return
+the type's step's value (0 without one). `em_signal(fd, sig, param)`:
+h26x `SIG_FORCE_KEYFRAME` (next job's preprocess reports force_intra=1)
+and `SIG_SOURCE_OUT` (`*(u32 *)param` reported once as src_out_buf_pa);
+returns 1, 0 for types without signals or no entity.
+
+`em_get_entity_buffer_info(job, dir, fd, ver, info)` (gs): the job's
+input/output plane(s) (offset, width, height, format) from the version's
+and the job's properties; 1, 0 if incomplete, -1 without entity/version.
+`em_get_entity_spec(type, p)`: the type's `struct em_spec_info_*`
+(capture, decode, h26x, jpeg, vpe, di, osg, display, audio grab); -1 for
+other types or a NULL pointer. `em_get_align_level_table(&n)`: 9
+`struct em_spec_buf_align_level` entries.
+
+`video_scaling(fmt, src_pa, w, h, dst_pa, w, h)`: one synchronous vpe
+user job (engine 0, automatic minor), process context only; needs a vpe
+entity. `video_scaling2()`: not implemented (-1, logged once) — the
+vendor's only printed "should be token out".
+
 ## /dev/em
 
 | ioctl | arg | |
@@ -175,42 +230,23 @@ video_entity_notify video_preprocess video_postprocess
 video_reserve_buffer video_reserve_buffer_with_buf_index
 video_free_buffer video_process_tick em_putjob em_stopjob
 em_user_putjob em_get_entity_fail_count em_query_buffer em_set_param
-(capture) em_destroy_param em_set_property em_destroy_property
+em_destroy_param em_set_property em_destroy_property
 em_query_propertyid em_query_propertystr em_get_property_value
 em_print_properties em_get_bufinfo em_check_preprocess
 em_check_postprocess em_queue_preprocess em_queue_postprocess
 em_dequeue_preprocess em_dequeue_postprocess em_register_buffer_ops
 em_register_vpd_ops em_register_clock em_sync_tuning_setup_latency_range
 em_sync_tuning_target_register em_function_init em_function_cleanup
-em_signal` (accepted, see below).
+em_signal em_get_entity_buffer_info em_get_entity_spec
+em_get_align_level_table video_scaling`. Stub: `video_scaling2` (logs
+once, -1; see "Entity types").
 
-Stubs (fail, logging once): `em_get_entity_buffer_info` (used by gs),
-`em_get_entity_spec`, `em_get_align_level_table` (per-type capability
-tables), `video_scaling`, `video_scaling2`; the last four are imported by
-no module of the two boards.
+## Not implemented
 
-## Not implemented yet
-
-The vendor has per-type code for 18 entity types; open_em has the type
-table (indices, realtime attribute, sizes) for all of them, but the
-type-specific steps only for capture:
-
-- `em_set_param()` for types other than capture returns -1 (logged): the
-  vpe/di/h26x/jpeg/decode/audio/display/osg/ivs/datain/dataout parameter
-  structures and their property builders. Only vpd calls it.
-- prepare_job_in is the capture one (copy the version's properties) for
-  every type; the vendor's vpe (crop, scaling ratio, pip), h26x
-  (parameter set) and audio (per-channel) transformations are missing.
-  User jobs therefore reach the entity with the user's properties as
-  sent.
-- merge_buf_out exists for capture only; the other types pass nothing
-  downstream in `buf_prop`.
-- the per-type pre/postprocess and signal handlers (`video_preprocess`
-  and `video_postprocess` return 0; `em_signal()`, used by usr_proc for
-  `SIG_FORCE_KEYFRAME`, is accepted and ignored).
-
-These belong with the open vpd/gs and the open entity drivers that use
-them, where they can be exercised.
+- the decoder's `get_pool_id` (the vendor's panics "not implement"; no
+  path calls it);
+- the vendor's debug dumps around the steps (`h26xe_print_param_set`,
+  the audio render input hex dump, flow logs).
 
 ## Deliberate differences from the vendor module
 
@@ -247,3 +283,17 @@ them, where they can be exercised.
   them); `ms` caches are destroyed at unload.
 - The putjob/callback threads run at nice -20 as the vendor's; the
   callback tasklet is a `tasklet_setup()` one.
+- Per-type steps: list overflows fail the step (-1) instead of `panic()`;
+  "collisions"/alignment errors the vendor `damnit()`ed on are logged;
+  every prepare/merge ends its list (the vendor left some lists without
+  an end mark). em_set_param() clears a re-set version's properties
+  first.
+- vpe: the source width is clipped to the background like the height
+  (the vendor only logged it); the channel search is bounded by the two
+  entries the data has.
+- `em_get_entity_spec()` returns -1 for a type without a spec (the
+  vendor: 0, nothing filled). `video_scaling()` uses engine 0 (the
+  vendor's request was always refused); `video_scaling2()` returns -1
+  (the vendor: 0 without doing anything).
+- datain postprocess checks the bitstream length itself for "not set"
+  (the vendor checked the clamped size, which never is).

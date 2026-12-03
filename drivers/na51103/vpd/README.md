@@ -1,0 +1,258 @@
+# open_vpd (vendor `kflow_common/vpd/vpd.ko`, v2.133)
+
+`/dev/vpd`, the kernel side of the HDAL library that Xiongmai's `App` links
+statically (libhdal). Through it user space
+
+- describes **graphs** of em entities (capture, scaler, encoders, display,
+  audio, datain/dataout) and applies them as gs graph versions,
+- lays the **buffer pools** over the video memory,
+- updates entity parameters, requests key frames, reads notifications,
+- runs **user-triggered jobs** (`USR_PROC_*`) through open_usr_proc.
+
+Load after open_log, open_ms, open_em, open_usr_proc and open_gs, as the
+vendor script does: `insmod open_vpd.ko quiet=1 max_channels=16`.
+It links against em, gs (`gs_*`, `sch_reset_entity`), ms, usr_proc, log and
+nvt_drv_sys; without open_gs it does not load.
+
+The user ABI (ioctl numbers, structures) is
+[`include/kflow_common/vpd.h`](../include/kflow_common/vpd.h); sizes and the
+key offsets are pinned in [`vpd_abi.c`](vpd_abi.c). The graph description
+format and the reverse-engineering notes are in [docs/vpd.md](../docs/vpd.md).
+
+Single chip only: the vendor module routes every command through a
+master/slave layer (`vpmst_*`/`vpslv_*`, `slvsys`) meant for a second chip on
+PCIe. The two boards have one chip; here the commands are plain calls and
+that layer does not exist.
+
+## Files
+
+| File | |
+|---|---|
+| `vpd_main.c` | module, parameters, `/dev/vpd` (ioctl dispatch, read, poll, mmap), notifications, /proc, small ioctls |
+| `vpd_graph.c` | graph slots, apply (em fds, em parameters, gs versions/links/modes, pool layouts), lookups, em notifications |
+| `vpd_mem.c` | pools (`VPD_SET_MEM_INIT` ...) |
+| `vpd_usr.c` | `USR_PROC_*` ioctls: triggers to open_usr_proc, result queues |
+| `vpd_queue.c` | the exported `vg_*_queue` result queues |
+| `vpd_dt.c` | the datain/dataout em entities and the exported `dt_*` |
+| `vpd_data.c` | `VPD_POLL`, bitstream/frame copy out and in, free by time |
+| `vpd_vgbuf.c` | buffers handed out by address (`VPD_GET/RELEASE_VG_BUFFER`, `VPD_PULL_OUT/RELEASE_OUT_BUFFER`) |
+| `vpd_disp.c` | clear window and draw lines (accepted, not drawn) |
+| `vpd_lib.c/.h` | host-buildable: graph walking and checks, em fd slots, entity data to em parameter words, features to gs modes, pool parameters, time helpers, trigger/result conversions |
+| `vpd_abi.c` | static asserts of the ABI |
+
+## ioctls
+
+Numbers are those the vendor module decodes; "App" marks the ones the AHB
+`App` issues (found as constants in its code). `-1` is what the vendor
+returns for most failures.
+
+| nr | name | arg (bytes) | here |
+|---|---|---|---|
+| V1 | `VPD_SET_GRAPH` | graph description (72 header + body) | stores it in slot 1..8, writes the id back (App) |
+| V2 | `VPD_APPLY` | graph bit mask (4) | new gs versions of those graphs, applied together (App) |
+| V3 | `VPD_POLL` | 12 | implemented (App) |
+| V4 | `VPD_GET_COPY_MULTI_DOUT` | 8 | implemented (App) |
+| V5 | `VPD_PUT_COPY_MULTI_DIN` | 12 | implemented (App) |
+| V6 | `VPD_UPDATE_ENTITY_SETTING` | 568 + data | new parameters for capture/decoder/vpe/h26x of an applied graph (App) |
+| V20 | `VPD_REQUEST_KEYFRAME` | channel fd (20) | `em_signal(h26x fd, 'FKEY')` |
+| V22..25 | `VPD_GET/RELEASE_VG_BUFFER`, `PULL_OUT/RELEASE_OUT_BUFFER` | 256 | implemented (App; PULL_OUT copies 520 bytes) |
+| V30 | `VPD_FREE_DATAOUT_JOB_BY_TIME` | 16 | implemented |
+| V40, 42 | `VPD_CLEAR_WINDOW`, `VPD_GET_CLEAR_STATE` | 80, 24 | accepted, nothing painted; the state is always "ready" (App) |
+| V43, 44 | `VPD_DRAW_LINE`, get | 32 | lines kept per display and returned; not drawn (App) |
+| V50 | `VPD_GET_GMLIB_DBG_MODE` | 12 | gmlib_dbglevel, gmlib_dbgmode, quiet (App) |
+| V51 | `VPD_SEND_LOGMSG` | 8 | printm("AP", text), at most 318 bytes (App) |
+| V52, 53 | `VPD_GET/UPDATE_PLATFORM_INFO` | 8328 | stored and returned (App) |
+| V54 | `VPD_GET_PLATFORM_VERSION` | 36 | version 0x010e: libhdal parses its "1.14" as 1 << 8 | 14 and refuses to start on a mismatch (App) |
+| V55 | `VPD_GET_SIG_INFO` | 64 | oldest notification, or zeros |
+| V56 | `VPD_ENV_UPDATE` | 8 | accepted; platform info not rebuilt (see below) (App) |
+| V57, 58 | `VPD_GET/SET_SIG_NR` | 4 | stored |
+| V60 | `VPD_GET_TIMESTAMP` (4) / `TIMESTAMP2` (8) | | nvt jiffies (ms); with Linux jiffies (App) |
+| V61 | `VPD_GET_SYS_SPEC_INFO` | 280 | qp→ratio tables (vendor defaults) (App) |
+| V71 | `VPD_QUERY_GRAPH` | 8 | ids of the graphs in use into the user array (App) |
+| V72 | `VPD_GET_FD` | 40 | em fd of the entity of a type on a line |
+| V73 | `VPD_ALLOC_USR_PROC_FD` | 24 | em fd from the fixed slot table; returned and stored (App) |
+| V74, 75 | `VPD_SET_MEM_INIT/UNINIT` | 6784, 4 | pools through gs (App) |
+| V76 | `VPD_GET_POOL_INFO` | 52 | the entry of (ddr_id, type) |
+| V77 | `VPD_MODULE_INIT_DONE` | 4 | stored ("lcd ready") |
+| V78 | `VPD_FLUSH` | 12 | `vos_cpu_dcache_sync` |
+| V79 | `VPD_GET_JIFFIES_U64` | 8 | hwclock long counter (µs) |
+| V80 | `VPD_SET_ENC_QP_RATIO` | 8 | codec 0 jpeg (100 entries), 1 h264, 2 h265 (20) |
+| V81 | `VPD_GET_USR_VA_INFO` | 12 | physical address and cache mode of a user address (App) |
+| V82 | `VPD_GET_MEM_INIT_STATE` | 4 | (App) |
+| V83, 84 | `VPD_SET/GET_HDAL_MODULE_INFO` | 80 | HDAL process list / flag (App: `VPD_SHM_*_HDAL_PID`) |
+| V85 | `VPD_CLEAR_ALL_BLK` | 4 | stop the fds holding buffers, `ms_clear_all_blk` (App) |
+| V86 | `VPD_CLEAR_BLK_BY_POOL` | 36 | same for one pool (App) |
+| V87 | `VPD_GET_HDAL_DDR_INFO` | 16 | implemented: the 8 x 16-byte DDR ranges of `VPD_SET_MEM_INIT` (128 bytes, as the vendor) (App: `pif_address_sanity_check`) |
+| V88, 89 | `VPD_SET/GET_CHK_TRI_BUF_INFO` | 12 | per-trigger-type buffer check switches (App) |
+| V90, 91 | `VPD_SET/GET_HDAL_MAX_FPS` | 8 | per display, default 30, at most 60 (App) |
+| U1..3 | `USR_PROC_ALLOC/FREE_USER_FD` | 24 | `usr_alloc_fd`, `usr_free_fd` |
+| U4, 5 | `USR_PROC_CREATE/DESTROY_CB_QUEUE` | 8 | result queue (App) |
+| U6 | `USR_PROC_STOP_TRIGGER` | 32 | `usr_stop_fd`; downstream: `sch_reset_entity(fd, 1)`; buffer clear: waits ≤100 ms for `em_query_buffer` (App) |
+| U7 | `USR_PROC_QUERY_STATUS` | 40 | jobs pending and results waiting (App) |
+| U10, 12 | `USR_PROC_TRIGGER_VPE`, `PUSH_LIST_VPE` | 360 | `usr_trigger_vpe` / `usr_push_list_vpe` (queue required) (App) |
+| U11 | `USR_PROC_TRIGGER_DECODE` | 464 | implemented (App) |
+| U14 | `USR_PROC_TRIGGER_CAPTURE` | 224 | `usr_trigger_capture` (App) |
+| U15 | `USR_PROC_TRIGGER_OSG` | 144 | `usr_trigger_osg` (App) |
+| U16 | `USR_PROC_TRIGGER_LCD` | 192 | `usr_trigger_lcd` (always asynchronous) (App) |
+| U17 | `USR_PROC_TRIGGER_ADV_ENCODE` | 760 | implemented (App) |
+| U18, 19 | `USR_PROC_TRIGGER_AU_GRAB/RENDER` | 104 | `usr_trigger_au_grab/render` (App) |
+| U30..37 | `USR_PROC_RECV_DATA_*` | 24..280 | one result of the queue (waits `wait_ms`); -15 when none (App) |
+
+Sizes are the AHB build's. The NBD build (v2.132, Feb 2023) has a
+`usr_buffer_info_t` one word shorter (60 bytes, as the SDK): its VG-buffer
+structures are 248 bytes and the triggers with buffers 8 bytes less per
+buffer (U10 352, U11 440, U14 216, U17 752, U18/19 96). This module, like
+open_usr_proc, follows the AHB layout.
+
+### Graphs (what apply does)
+
+For each graph named in the mask, in slot order:
+
+1. gs graph (created once per slot, named `Video_n`, `Au_Grab_n`, ...,
+   `Empty_n` without entities), a new version number, `gs_new_graph_version`.
+2. Each entity: its em fd from `sn` (type[31:24] chip[23:20] engine[19:12]
+   minor[11:0]) through the vendor's fixed slot table (allocated once with
+   `em_alloc_fd`, kept); util bindfd/graph type/pch/vch; `em_set_param(fd,
+   ver_no, data)` with the type's `video_data_*_t` built from the entity data
+   (`vpd_build_em_data`, words as the vendor fills them; unset ones
+   0xfefefefe).
+3. Each line link whose source entity has an output pool: `gs_add_link(ver,
+   src fd, dst fd, the source's pool handles, buffer template, pool[0].name)`,
+   then the entity features as gs settings: flow ratio, buffer counts,
+   entity modes, group action (on the source for most types, on the sink
+   for display, dataout and audio render, as the vendor).
+4. After all graphs: every pool layout reset and refilled with the
+   size/count of each enabled, non-duplicate entity pool of the applied
+   graphs; `gs_apply`.
+
+The replaced version is kept and deleted (`gs_del_graph_version`, then
+`em_destroy_param` for its fds) once gs reports an idle version and accepts
+the deletion. An empty description in the slot, applied, releases the graph.
+
+### Results of user triggers
+
+With a queue handle the trigger returns at once; the result is put on the
+queue by the callback (from em's completion, atomic context) and fetched
+with `USR_PROC_RECV_DATA_*` of the same type, with the `p_user_data` of the
+trigger. Queue handles are checked against the queues this module made.
+
+## Notifications
+
+em's entity notifications (signal loss/present, frame rate change, hardware
+config change, tamper alarm/release, audio buffer under/overrun) become
+`vpd_sig_info_t` (INFO_TYPE 5..12 with the entity type and the fd's vch),
+and log's `/proc/hdal/setting`, `/proc/hdal/flow` and
+`/proc/videograph/gmlib_flow` hooks INFO_TYPE 13, 14, 15. They queue in a
+ring of 1024 while `/dev/vpd` is open; `read()` returns one (64 bytes) or 0,
+`poll()` reports POLLIN while one is waiting. A full ring drops the oldest.
+
+## mmap
+
+`mmap(/dev/vpd, offset = physical address)` maps that memory (the pools);
+`NONCACHE_FLAG` (0x80000000) in the offset makes it uncached. VM_IO,
+VM_DONTEXPAND, VM_DONTDUMP, as the vendor.
+
+## Tested in qemu
+
+With open_ms/em/usr_proc/gs and `tests/em_selftest/em_selftest.ko` (fake
+`st_cap` and `st_jpeg` entities), `tools/vpd cap` sets up a capture pool
+with `VPD_SET_MEM_INIT`, builds capture -> jpeg through `/dev/vpd` and runs
+it for 2 s (about 2700 jobs through each entity over three pool buffers),
+then releases the graph and the pool; all modules unload cleanly.
+`tools/vpd all|mem|pipe` cover the other ioctls.
+
+## /proc
+
+| File | |
+|---|---|
+| `/proc/videograph/vpd/dbglevel` | `vpd_dbglevel` (read/write) |
+| `/proc/videograph/vpd/time_align` | present; time-align debug not implemented |
+| `/proc/videograph/vpd/graph` | slots, versions, entities with their em fds (this module's format) |
+| `/proc/videograph/vpd/pool` | pools made by `VPD_SET_MEM_INIT` |
+| `/proc/videograph/vpd/dataout` | datain/dataout jobs |
+| `/proc/videograph/gmlib/dbglevel`, `dbg_mode` | what `VPD_GET_GMLIB_DBG_MODE` returns |
+| `/proc/videograph/chk_trigger_buf` | the per-type buffer check table |
+
+Not provided: `videograph/chip`, `lcd_channels`, `capture_channels`,
+`audio_in_channels`, `audio_out_channels` (platform info views), `perf`,
+`kflow_videoenc/qp_ratio`, `playback_flow`, `buffer`, `record_buffers`,
+`playback_buffers`, `datain`/`dataout` directories, `disp_roi_dump`.
+
+## Module parameters
+
+All of the vendor's, same names, types and defaults: `max_channels` (16;
+sizes the large graph limit, 30720 bytes per channel), `apply_num` (16, at
+most 96; accepted), `gmlib_dbgmode`, `gmlib_dbglevel`, `vpd_dbglevel`,
+`quiet`, `dmacopy_size` (524288), `vpd_audio_flow_time`, `destroy_timeout`
+(2000 ms: queue destroy waits that long for pending jobs), `debug_user`
+(queue log), `dataout_video_timeout_ms` (300), `dataout_au_timeout_ms` (400),
+`dataout_minors` (356), `dataout_engines` (1), `datain_minors` (304),
+`datain_engines` (1), `apply_mode`, `debug_buf`, `dec_sub_yuv`,
+`check_enc_push_in_buf`, `check_vpe_push_out_buf`, `check_vpe_push_in_buf`
+(1). Used: the ones named with an effect above; the rest are accepted.
+
+## Exported symbols
+
+All 20 of the vendor module (no other vendor module imports them):
+
+- `vg_create_queue`, `vg_put_to_queue`, `vg_skip_to_queue`,
+  `vg_get_from_queue`, `vg_add_count_to_queue`, `vg_del_count_to_queue`,
+  `vg_get_count_of_queue`, `vg_destroy_queue`, `is_vg_queue_empty`,
+  `vg_clear_queue`: implemented (data items are kmalloc'd, freed by the
+  taker or by clear/destroy).
+- `dt_init`, `dt_deinit`, `dt_get_type`, `dt_acquire`, `dt_dequire`,
+  `dt_next_win_size`, `dt_get`, `dt_put`, `dt_set_fps`: over the datain /
+  dataout entities below (`dt_dequire`, `dt_set_fps`: no effect).
+- `vplib_timeval_to_jiffies`, `vplib_get_din_timestamp`: implemented;
+  `vplib_adjust_din_timestamp_base`: no effect (time-align debug).
+
+## datain / dataout
+
+vpd registers em entities `datain` (0x70) and `dataout` (0x71) with the
+engines/minors of its parameters, so graphs can end at a dataout (encoders)
+or start at a datain. Jobs em puts to a dataout are held per fd (at most 8,
+the oldest failed beyond that) for `dt_get`/`dt_put` and the user-space
+transfer: `VPD_POLL` waits on them, `VPD_GET_COPY_MULTI_DOUT` copies
+bitstreams or raw frames out, `VPD_PUT_COPY_MULTI_DIN` copies user data into
+datain jobs, `VPD_PULL_OUT_BUFFER` hands a bitstream out by address. em calls
+putjob and stop with its lock held, so completions run from a work item.
+Dataout jobs nobody takes fail after `dataout_video_timeout_ms` /
+`dataout_au_timeout_ms` (waiting for an I frame after a drop, with a key
+frame request upstream).
+
+## Not implemented (and why)
+
+- Clear window and draw lines: the vendor paints the picture or the lines
+  into the display's frames from em preprocess hooks with its own scaler
+  jobs. open_vpd accepts the requests (logged once), keeps the lines for
+  `VPD_GET_DRAW_LINE` and reports the clear window state as ready.
+- Time alignment of datain timestamps to the frame rate.
+- `VPD_ENV_UPDATE` rebuilding the platform info: the vendor reads the
+  capture, audio and display drivers' `/proc/.../vg_info` text files
+  (`vcap316`, `kflow_audioio`, `flcd300_cmn`, `flcd200_cmn`, `vpe308`); the
+  stored info (what user space last wrote) stays.
+- Entity features `VPD_FLAG_REFERENCE_CLOCK` and `VPD_FLAG_SYNC_TUNING`
+  (they need that platform info).
+- The user-trigger buffer checks (`ms_reserve_buffer` on the user's
+  buffers while a job runs, per `chk_trigger_buf`): the switches are kept,
+  the reservation is not done.
+
+## Differences from the vendor module
+
+- Every user pointer is copied with `copy_from_user`: the vendor walks a
+  vpe job group through the user's `p_next` pointers, writes
+  `VPD_QUERY_GRAPH` results straight to the user array, and takes queue
+  handles from user space as kernel pointers (checking a magic in them);
+  here handles must be queues this module made.
+- A vpe job group gets one result (open_usr_proc calls back once, with the
+  head job); the vendor counted one per job.
+- Graph descriptions are checked before use (offsets, magics, entity data
+  inside, link targets, chains moving forward); the vendor followed them
+  as given and `damnit()`ed on bad magics.
+- `damnit()`/`panic()` on bad input are logged errors.
+- Dataout fd slots are refused for chip > 0 (the vendor's table has one
+  range for all chips, so chips would share fds).
+- The notification ring drops the oldest entry when full (the vendor
+  overwrote without moving the reader).
+- `VPD_GET_FD` returns 0 and the fd in `get_fd`.
+- Version strings: "open_vpd" / "v2.133" instead of build date and time.

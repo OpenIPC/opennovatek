@@ -75,28 +75,7 @@ int em_user_fill_out(struct video_user_work_t *w, const struct video_entity_job_
 
 /* ---- capture (TYPE_CAPTURE) ---- */
 
-/* struct video_data_cap_t, the em_set_param() data of a capture fd (0x4c bytes) */
-struct video_data_cap_t {
-	unsigned int pool_dim;
-	unsigned int pch;
-	unsigned int dst_fmt;
-	unsigned int dst_bg_dim;
-	unsigned int dst_xy;
-	unsigned int dst_dim;
-	unsigned int buf_offset;
-	unsigned int buf_size;
-	unsigned int src_xy;
-	unsigned int src_dim;
-	unsigned int src_bg_dim;
-	unsigned int target_frame_rate;
-	unsigned int fps_ratio;
-	unsigned int cap_feature;
-	unsigned int ext_manual_h;
-	unsigned int ext_manual_v;
-	unsigned int flip_rotate;
-	unsigned int dummy_skip;
-	unsigned int md_offset;
-};
+/* struct video_data_cap_t (0x4c bytes) is in <kflow_common/em.h> */
 
 /* the capture job properties for this data; the count, -1 if props is too small */
 int em_cap_build_property(const struct video_data_cap_t *d, int pch,

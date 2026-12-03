@@ -2,11 +2,13 @@
 /*
  * open_ms: memory service of the HDAL flow modules (vendor ms.ko, v2.58).
  *
- *	/dev/ms				buffer-pool ioctls (not implemented, see ms_pool.c)
+ *	/dev/ms				buffer-pool ioctls (ms_pool.c)
  *	/proc/videograph/ms/dbglevel	log level
  *	/proc/videograph/ms/ver		version
  *	/proc/videograph/ms/cache	object caches
- *	/proc/videograph/ms/fixed/, varlen/	per-pool files (no pools yet)
+ *	/proc/videograph/ms/fixed/, varlen/	one file per pool (ms_pool.c)
+ *	/proc/videograph/ms/fixed_pool_count, pool_max_used_sz, free_map,
+ *	/proc/videograph/user_buf_info	(ms_pool.c)
  *
  * Object caches: ms_cache.c keeps the lists; here each cache gets a
  * spinlock (objects are taken and returned from interrupt context) and
@@ -33,6 +35,9 @@
 static int max_channels = 16;
 module_param(max_channels, int, 0444);
 MODULE_PARM_DESC(max_channels, "max channels");
+static int max_pools;
+module_param(max_pools, int, 0444);
+MODULE_PARM_DESC(max_pools, "max_pools (informational)");
 static int cache_run_cnt_alarm;
 module_param(cache_run_cnt_alarm, int, 0644);
 MODULE_PARM_DESC(cache_run_cnt_alarm, "ms cache run count alarm");
@@ -411,6 +416,8 @@ static const struct proc_ops dbg_fops = {
 
 static int proc_init(void)
 {
+	struct proc_dir_entry *fixed, *varlen;
+
 	/* "videograph" belongs to open_log */
 	proc_dir = proc_mkdir("videograph/ms", NULL);
 	if (!proc_dir) {
@@ -419,12 +426,16 @@ static int proc_init(void)
 	}
 	if (!proc_create("dbglevel", 0644, proc_dir, &dbg_fops) ||
 	    !proc_create("ver", 0444, proc_dir, &ver_fops) ||
-	    !proc_create("cache", 0444, proc_dir, &cache_fops) ||
-	    !proc_mkdir("fixed", proc_dir) || !proc_mkdir("varlen", proc_dir)) {
-		remove_proc_subtree("videograph/ms", NULL);
-		return -ENOMEM;
-	}
+	    !proc_create("cache", 0444, proc_dir, &cache_fops))
+		goto fail;
+	fixed = proc_mkdir("fixed", proc_dir);
+	varlen = proc_mkdir("varlen", proc_dir);
+	if (!fixed || !varlen || ms_pool_init(proc_dir, fixed, varlen))
+		goto fail;
 	return 0;
+fail:
+	remove_proc_subtree("videograph/ms", NULL);
+	return -ENOMEM;
 }
 
 /* ---- /dev/ms ---- */
@@ -454,6 +465,7 @@ static int __init ms_init(void)
 		return ret;
 	ret = misc_register(&ms_dev);
 	if (ret) {
+		ms_pool_exit();
 		remove_proc_subtree("videograph/ms", NULL);
 		return ret;
 	}
@@ -466,6 +478,7 @@ static void __exit ms_exit(void)
 	struct ms_kcache *k, *n;
 
 	misc_deregister(&ms_dev);
+	ms_pool_exit();
 	remove_proc_subtree("videograph/ms", NULL);
 	cancel_work_sync(&extend_work);
 	/* users destroy their caches before unloading; anything left is freed here */

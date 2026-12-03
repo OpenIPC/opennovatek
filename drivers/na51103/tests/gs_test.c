@@ -1,0 +1,1272 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Host tests for open_gs: graph building, pools and layouts, apply and
+ * version switch with notifications, the scheduler (head jobs, passing
+ * frames downstream, flow ratio, buffer counts, pool exhaustion, groups,
+ * entity modes, reference clock ticks), em's buffer operations and the
+ * sch_* exports, against a fake em (records jobs, the test completes them)
+ * and a fake ms (pools of fixed-address buffers with per-tag references).
+ */
+#include "host.h"
+#include <stdarg.h>
+#include <unistd.h>
+
+static int live_allocs;
+
+void *gs_host_zalloc(size_t sz)
+{
+	void *p = calloc(1, sz);
+
+	if (p)
+		live_allocs++;
+	return p;
+}
+
+void gs_host_free(void *p)
+{
+	if (p)
+		live_allocs--;
+	free(p);
+}
+
+#include "../gs/gs_graph.c"
+#include "../gs/gs_sched.c"
+#include "../gs/gs_show.c"
+
+/* ---- kernel services ---- */
+
+static int lock_depth, api_depth, lock_errors;
+static unsigned long long now_ms = 1000;
+static int notify_wakes, service_requests, verbose;
+
+void gsp_lock(unsigned long *flags)
+{
+	*flags = 0;
+	if (lock_depth++)
+		lock_errors++;
+}
+
+void gsp_unlock(unsigned long flags)
+{
+	(void)flags;
+	if (--lock_depth)
+		lock_errors++;
+}
+
+void gsp_api_lock(void)
+{
+	if (api_depth++)
+		lock_errors++;
+}
+
+void gsp_api_unlock(void)
+{
+	api_depth--;
+}
+
+unsigned int gsp_jiffies(void)
+{
+	return (unsigned int)now_ms;
+}
+
+unsigned long long gsp_now_ms(void)
+{
+	return now_ms;
+}
+
+void gsp_wake_notify(void)
+{
+	notify_wakes++;
+}
+
+void gsp_service_later(void)
+{
+	service_requests++;
+}
+
+void gsp_log(int level, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (!verbose && level)
+		return;
+	va_start(ap, fmt);
+	if (verbose)
+		vfprintf(stderr, fmt, ap);
+	va_end(ap);
+}
+
+/* ---- fake em ---- */
+
+#define CAP_FD		EM_FD(TYPE_CAPTURE, 0, 0, 1)
+#define ENC_FD		EM_FD(TYPE_H26X_ENC, 0, 0, 1)
+#define ENC2_FD		EM_FD(TYPE_H26X_ENC, 0, 0, 2)
+#define VPE_FD		EM_FD(TYPE_VPE, 0, 0, 1)
+#define VPE2_FD		EM_FD(TYPE_VPE, 0, 0, 2)
+#define DISP_FD		EM_FD(TYPE_DISPLAY0, 0, 0, 0)
+#define OSG_FD		EM_FD(TYPE_OSG, 0, 0, 1)
+#define BAD_FD		EM_FD(TYPE_DI, 0, 0, 9)
+
+#define MAXQ		256
+static struct video_entity_job_t *putq[MAXQ];	/* chains put, not completed */
+static int nputq, putjob_calls, putjob_fail_next;
+static ENTITY_FD stops[64];
+static int nstops;
+static int clock_ret = -1;
+static void *clocks[16];
+static ENTITY_FD clock_fds[16];
+static int nclocks;
+
+int em_fd_exist(int fd)
+{
+	return (unsigned int)fd != BAD_FD;
+}
+
+int em_query_entity_name(int fd, char *name, int n)
+{
+	const char *s = "?";
+
+	switch (EM_FD_TYPE(fd)) {
+	case TYPE_CAPTURE: s = "vcap"; break;
+	case TYPE_H26X_ENC: s = "h26x"; break;
+	case TYPE_VPE: s = "vpe"; break;
+	case TYPE_DISPLAY0: s = "lcd0"; break;
+	case TYPE_OSG: s = "osg"; break;
+	}
+	snprintf(name, (size_t)n, "%s", s);
+	return 0;
+}
+
+int em_putjob(struct video_entity_job_t *job)
+{
+	putjob_calls++;
+	if (putjob_fail_next) {
+		putjob_fail_next--;
+		return -1;
+	}
+	if (nputq < MAXQ)
+		putq[nputq++] = job;
+	return 0;
+}
+
+int em_stopjob(int fd)
+{
+	if (nstops < 64)
+		stops[nstops++] = (ENTITY_FD)fd;
+	return 0;
+}
+
+int em_register_clock(int fd, void *clk)
+{
+	if (nclocks < 16) {
+		clock_fds[nclocks] = (ENTITY_FD)fd;
+		clocks[nclocks++] = clk;
+	}
+	return clk ? clock_ret : 0;
+}
+
+/* the first queued chain whose root is fd */
+static struct video_entity_job_t *find_job(ENTITY_FD fd)
+{
+	int i;
+
+	for (i = 0; i < nputq; i++)
+		if ((ENTITY_FD)putq[i]->fd == fd)
+			return putq[i];
+	return NULL;
+}
+
+static int count_jobs(ENTITY_FD fd)
+{
+	int i, n = 0;
+
+	for (i = 0; i < nputq; i++)
+		if ((ENTITY_FD)putq[i]->fd == fd)
+			n++;
+	return n;
+}
+
+/* the entity finishes a chain: em sets the status and calls src_callback */
+static void complete(struct video_entity_job_t *root, int status)
+{
+	struct video_entity_job_t *j;
+	int i;
+
+	for (i = 0; i < nputq; i++)
+		if (putq[i] == root) {
+			putq[i] = putq[--nputq];
+			break;
+		}
+	for (j = root; j; j = j->next_job)
+		j->status = status;
+	root->src_callback(root);
+}
+
+static int complete_fd(ENTITY_FD fd, int status)
+{
+	struct video_entity_job_t *j = find_job(fd);
+
+	if (!j)
+		return -1;
+	complete(j, status);
+	return 0;
+}
+
+/*
+ * complete what is queued now, a few rounds: a running graph's heads get
+ * new jobs as theirs finish, so this does not wait for an empty queue
+ */
+static void complete_all(void)
+{
+	struct video_entity_job_t *snap[MAXQ];
+	int round, n, i, k;
+
+	for (round = 0; round < 8 && nputq; round++) {
+		n = nputq;
+		memcpy(snap, putq, sizeof(snap[0]) * (size_t)n);
+		for (i = 0; i < n; i++)
+			for (k = 0; k < nputq; k++)
+				if (putq[k] == snap[i]) {
+					complete(snap[i], JOB_STATUS_FINISH);
+					break;
+				}
+	}
+}
+
+/* ---- fake ms ---- */
+
+#define NPOOL		8
+#define NBUF		16
+struct fbuf {
+	int used;
+	unsigned int tags;		/* MS_TAG bits holding it */
+	int refs;			/* reservations */
+	unsigned int pa;
+	int pool;
+};
+static struct fpool {
+	int used;
+	int type;
+	unsigned int size;
+	int nbuf;			/* buffers it can hand out */
+	struct fbuf buf[NBUF];
+	int layout_calls;
+	int layout_n, layout_ver;
+	unsigned int layout_size0, layout_nr0;
+	int notified_ver;
+	int completes;
+} fp[NPOOL];
+static int ms_create_fail, ms_free_errors, layout_call_pools;
+
+static struct fpool *fpool_of(void *p)
+{
+	long i = (long)p - 1;
+
+	return i >= 0 && i < NPOOL && fp[i].used ? &fp[i] : NULL;
+}
+
+int ms_pool_create(int ptrs[], int n, ms_pool_attribute_t *attr, int flags[], unsigned int start_pa)
+{
+	int i, k = 0;
+
+	(void)flags;
+	(void)start_pa;
+	if (ms_create_fail)
+		return -1;
+	for (i = 0; i < n; i++) {
+		while (k < NPOOL && fp[k].used)
+			k++;
+		if (k == NPOOL)
+			return -1;
+		memset(&fp[k], 0, sizeof(fp[k]));
+		fp[k].used = 1;
+		fp[k].type = attr[i].type;
+		fp[k].size = attr[i].size;
+		fp[k].nbuf = 8;
+		fp[k].notified_ver = -1;
+		ptrs[i] = k + 1;
+	}
+	return 0;
+}
+
+int ms_pool_destroy(ms_pool_t **pool)
+{
+	struct fpool *f = fpool_of(*pool);
+
+	if (!f)
+		return -1;
+	f->used = 0;
+	return 0;
+}
+
+static void *buf_alloc(struct fpool *f, int idx)
+{
+	int i;
+
+	for (i = 0; i < f->nbuf; i++)
+		if (!f->buf[i].used) {
+			f->buf[i].used = 1;
+			f->buf[i].tags = MS_GS;
+			f->buf[i].pa = 0x10000000u + (unsigned int)idx * 0x1000000u + (unsigned int)i * 0x10000u;
+			f->buf[i].pool = idx;
+			return &f->buf[i];
+		}
+	return NULL;
+}
+
+void *ms_fixed_buf_alloc(ms_pool_t *pool, unsigned int size, const user_token_t user, char *name,
+			 enum MS_TAG tag, unsigned int fd)
+{
+	struct fpool *f = fpool_of(pool);
+
+	(void)size; (void)user; (void)name; (void)tag; (void)fd;
+	return f ? buf_alloc(f, (int)(f - fp)) : NULL;
+}
+
+void *ms_varlen_buf_alloc(ms_pool_t *pool, unsigned int slot, unsigned int size,
+			  unsigned char *need_realloc, const user_token_t user, int can_from_free,
+			  enum MS_TAG tag)
+{
+	struct fpool *f = fpool_of(pool);
+
+	(void)slot; (void)size; (void)user; (void)can_from_free; (void)tag;
+	*need_realloc = 0;
+	return f ? buf_alloc(f, (int)(f - fp)) : NULL;
+}
+
+int ms_buf_free(void *buf, enum MS_TAG tag)
+{
+	struct fbuf *b = buf;
+
+	if (!b || !b->used || !(b->tags & tag)) {
+		ms_free_errors++;
+		return -1;
+	}
+	if (tag != MS_GS && b->refs > 0)
+		b->refs--;
+	if (tag == MS_GS || !b->refs)
+		b->tags &= ~tag;
+	if (!b->tags)
+		b->used = 0;
+	return 0;
+}
+
+int ms_reserve_buffer(void *buf, enum MS_TAG caller, unsigned int ddr, unsigned int fd)
+{
+	unsigned int pa = (unsigned int)(unsigned long)buf;
+	int p, i;
+
+	(void)ddr; (void)fd;
+	for (p = 0; p < NPOOL; p++)
+		for (i = 0; i < NBUF; i++)
+			if (fp[p].used && fp[p].buf[i].used && fp[p].buf[i].pa == pa) {
+				fp[p].buf[i].tags |= caller;
+				fp[p].buf[i].refs++;
+				return 0;
+			}
+	return -1;
+}
+
+unsigned int ms_get_buf_pa(void *h)
+{
+	return ((struct fbuf *)h)->pa;
+}
+
+unsigned int ms_get_buf_va(void *h)
+{
+	return ((struct fbuf *)h)->pa | 0x80000000u;
+}
+
+unsigned int ms_get_ddr_id(void *h)
+{
+	(void)h;
+	return 0;
+}
+
+int ms_fixed_pool_layout_change(ms_hybrid_pool_info_t arr[], int n, int ver)
+{
+	int i;
+
+	layout_call_pools = n;
+	for (i = 0; i < n; i++) {
+		struct fpool *f = fpool_of(arr[i].layout_pool);
+		ms_fixed_pool_layout_t *l = arr[i].layout_attr;
+
+		if (!f)
+			return -1;
+		f->layout_calls++;
+		f->layout_n = n;
+		f->layout_ver = ver;
+		f->layout_size0 = l->fbds[0].size;
+		f->layout_nr0 = l->fbds[0].nr;
+	}
+	return 0;
+}
+
+int ms_varlen_pool_layout_change(ms_pool_t *pool, const ms_varlen_pool_layout_t *l, int ver)
+{
+	struct fpool *f = fpool_of(pool);
+
+	if (!f)
+		return -1;
+	f->layout_calls++;
+	f->layout_ver = ver;
+	f->layout_size0 = l->vbds[0].size;
+	f->layout_nr0 = l->vbds[0].slot_id;
+	return 0;
+}
+
+void ms_notify_fromGs(ms_pool_t *pool, int ver)
+{
+	struct fpool *f = fpool_of(pool);
+
+	if (f)
+		f->notified_ver = ver;
+}
+
+int ms_get_fixed_pool_usage_in_order(ms_pool_t *pool, int *count, fragment_t *frag)
+{
+	struct fpool *f = fpool_of(pool);
+	int i, n = 0;
+
+	if (!f)
+		return -1;
+	for (i = 0; i < f->nbuf && n < *count; i++)
+		if (f->buf[i].used) {
+			frag[n].is_used = 1;
+			frag[n].start_pa = f->buf[i].pa;
+			n++;
+		}
+	*count = n;
+	return 0;
+}
+
+int ms_varlen_buf_complete(ms_pool_t *pool, unsigned int slot, void *buf, unsigned int used)
+{
+	struct fpool *f = fpool_of(pool);
+
+	(void)slot; (void)buf; (void)used;
+	if (!f)
+		return -1;
+	f->completes++;
+	return 0;
+}
+
+/* the AHB form gs uses; sz is a target address, not dereferenced on the host */
+int ms_varlen_buf_complete_sz(ms_pool_t *pool, unsigned int slot, void *buf,
+			      const unsigned int sz[2])
+{
+	(void)sz;
+	return ms_varlen_buf_complete(pool, slot, buf, 0);
+}
+
+void *ms_phy_address(void *va)
+{
+	return va;
+}
+
+static int bufs_used(int pool)
+{
+	int i, n = 0;
+
+	for (i = 0; i < NBUF; i++)
+		n += fp[pool].buf[i].used;
+	return n;
+}
+
+/* ---- graph notifications ---- */
+
+static int notes, note_status, note_id;
+static void *note_priv;
+
+static int on_notify(int status, int graph_ver_id, void *priv)
+{
+	notes++;
+	note_status = status;
+	note_id = graph_ver_id;
+	note_priv = priv;
+	return 0;
+}
+
+/* ---- helpers ---- */
+
+static struct video_bufinfo_t tmpl;
+static int priv_cookie;
+
+static BUFFER_POOL_HDL make_pool(const char *name, int type, int *ms_index)
+{
+	mspool_info_t m;
+
+	memset(&m, 0, sizeof(m));
+	m.name = (char *)name;
+	m.size = 0x100000;
+	m.type = type;
+	CHECK_EQ(gs_create_hybrid_buffer_pool(&m, 1, 0), GS_OK);
+	if (ms_index)
+		*ms_index = (int)((long)((struct gs_pool *)m.pool)->ms_pool - 1);
+	return m.pool;
+}
+
+static void init_tmpl(void)
+{
+	memset(&tmpl, 0, sizeof(tmpl));
+	tmpl.count = 1;
+	tmpl.buf[0].mtype = TYPE_FIX_MEM;
+	tmpl.buf[0].size = 0x1000;
+	tmpl.buf[0].width = 64;
+	tmpl.buf[0].height = 32;
+}
+
+static void reset_world(void)
+{
+	gs_core_exit();
+	CHECK_EQ(live_allocs, 0);
+	gs_core_init();
+	memset(fp, 0, sizeof(fp));
+	nputq = nstops = nclocks = 0;
+	putjob_calls = putjob_fail_next = 0;
+	notes = 0;
+	clock_ret = -1;
+	ms_free_errors = 0;
+}
+
+/* apply version id alone */
+static int apply_one(int id)
+{
+	APPLY_LIST_HDL a = gs_create_apply_list();
+	int r;
+
+	CHECK(a != NULL);
+	CHECK_EQ(gs_add_graph_to_apply_list(a, id), GS_OK);
+	r = gs_apply(a);
+	CHECK_EQ(gs_destroy_apply_list(a), GS_OK);
+	gs_deliver_notifications();
+	return r;
+}
+
+/* ---- tests ---- */
+
+static void test_build(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 }, ret_b = NULL;
+	GRAPH_HDL g, gr;
+	int id, vno, n;
+	ENTITY_FD fds[4];
+
+	reset_world();
+	pools[0] = make_pool("p0", POOL_FIXED_SIZE, NULL);
+	g = gs_create_graph(on_notify, &priv_cookie, "g0");
+	CHECK(g != NULL);
+	CHECK_EQ(gs_new_graph_version(g, 0), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_new_graph_version(NULL, 1), GS_INVALID_ARGUMENT);
+	id = gs_new_graph_version(g, 1);
+	CHECK(id > 0);
+	CHECK_EQ(gs_get_ver_id(g, 1), id);
+	CHECK_EQ(gs_get_ver_id(g, 7), -1);
+	CHECK(gs_get_ver_id(g, 0) > 0);			/* the default version */
+	CHECK_EQ(gs_get_graph_ver_no(id, &gr, &vno), GS_OK);
+	CHECK(gr == g);
+	CHECK_EQ(vno, 1);
+	CHECK_EQ(gs_get_graph_ver_no(9999, &gr, &vno), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_change_graph_name(g, "renamed"), GS_OK);
+
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, BAD_FD, pools, &tmpl, "b", NULL), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pools, &tmpl, NULL, NULL), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_add_link(id + 100, CAP_FD, ENC_FD, pools, &tmpl, "b", NULL), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pools, &tmpl, "cap0", &ret_b), GS_OK);
+	CHECK(ret_b != NULL);
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pools, &tmpl, "cap0", NULL), GS_DUPLICATED_LINK);
+	/* capture already writes cap0: another output name conflicts */
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC2_FD, pools, &tmpl, "other", NULL), GS_LINK_CONFLICT);
+	/* a second reader of cap0 is fine */
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC2_FD, pools, &tmpl, "cap0", NULL), GS_OK);
+	CHECK_EQ(gs_ver_by_id(id)->nenode, 3);
+	CHECK_EQ(gs_find_bnode(gs_ver_by_id(id), "cap0")->ndst, 2);
+
+	/* not applied yet: queries see nothing */
+	CHECK_EQ(gs_query_entity_fd(CAP_FD, DOWN_STREAM, fds, 4), 0);
+	CHECK_EQ(apply_one(id), GS_OK);
+	n = gs_query_entity_fd(CAP_FD, DOWN_STREAM, fds, 4);
+	CHECK_EQ(n, 2);
+	CHECK(fds[0] == ENC_FD && fds[1] == ENC2_FD);
+	CHECK_EQ(gs_query_entity_fd(ENC_FD, UPPER_STREAM, fds, 4), 1);
+	CHECK(fds[0] == CAP_FD);
+	CHECK_EQ(gs_query_entity_fd(CAP_FD, DOWN_STREAM, fds, 1), GS_PARTIAL_FDS);
+	CHECK_EQ(gs_query_entity_fd(0, UPPER_STREAM, fds, 4), 1);	/* the heads */
+	CHECK_EQ(gs_query_entity_fd(0, DOWN_STREAM, fds, 4), 2);	/* the tails */
+	/* the running version cannot be changed or deleted */
+	CHECK_EQ(gs_add_link(id, VPE_FD, DISP_FD, pools, &tmpl, "x", NULL), GS_WRONG_GRAPH);
+	CHECK_EQ(gs_del_graph_version(id), GS_WRONG_GRAPH);
+	CHECK_EQ(gs_destroy_graph(g), GS_OLD_VERSION_NOT_FINISH);
+	CHECK_EQ(gs_destroy_buffer_pool(pools[0]), GS_RESOURCE_LEAK);
+	complete_all();
+}
+
+static void test_layouts(void)
+{
+	mspool_info_t m[2];
+	POOL_LAYOUT_HDL l0, l1, lv;
+	BUFFER_POOL_HDL pv, pools[4] = { 0 };
+	GRAPH_HDL g;
+	int ia, ib, iv, id;
+
+	reset_world();
+	memset(m, 0, sizeof(m));
+	m[0].name = "hyA";
+	m[0].size = 0x200000;
+	m[1].name = "hyB";
+	m[1].size = 0x100000;
+	CHECK_EQ(gs_create_hybrid_buffer_pool(m, 2, 0x8000000), GS_OK);
+	CHECK(m[0].pool && m[1].pool);
+	CHECK(((struct gs_pool *)m[1].pool)->agent == m[0].pool);
+	ia = (int)((long)((struct gs_pool *)m[0].pool)->ms_pool - 1);
+	ib = (int)((long)((struct gs_pool *)m[1].pool)->ms_pool - 1);
+	pv = make_pool("var", POOL_VAR_SIZE, &iv);
+
+	m[0].ddr_vch = 9;
+	CHECK_EQ(gs_create_hybrid_buffer_pool(m, 1, 0), GS_INVALID_ARGUMENT);
+	m[0].ddr_vch = 0;
+	ms_create_fail = 1;
+	CHECK_EQ(gs_create_hybrid_buffer_pool(m, 1, 0), GS_INTERNAL_ERROR);
+	ms_create_fail = 0;
+
+	l0 = gs_new_pool_layout(m[0].pool);
+	l1 = gs_new_pool_layout(m[1].pool);
+	lv = gs_new_pool_layout(pv);
+	CHECK(l0 && l1 && lv);
+	CHECK_EQ(gs_change_fix_pool_layout_count(l0, 0x1000, 4, 0, 2), GS_OK);
+	CHECK_EQ(gs_change_fix_pool_layout_count(l0, 0x1000, 4, 0, 2), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_change_fix_pool_layout_count(l0, 0x1000, 4, 96, 2), GS_OUT_OF_RANGE);
+	CHECK_EQ(gs_change_fix_pool_layout_count(l0, 0, 4, 1, 2), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_change_fix_pool_layout_count(l1, 0x800, 2, 0, 2), GS_OK);
+	CHECK_EQ(gs_change_var_pool_layout_count(l1, 0x800, 0x100, ENC_FD, 1, 2), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_change_var_pool_layout_count(lv, 0x8000, 0x2000, ENC_FD, 0, 0), GS_OK);
+	CHECK_EQ(gs_set_ms_extra_layout(m[0].pool, m[1].pool, 0x100, 1), GS_OK);
+	CHECK_EQ(gs_set_ms_extra_layout(m[0].pool, NULL, 0x100, 1), GS_INVALID_ARGUMENT);
+
+	g = gs_create_graph(on_notify, NULL, "lay");
+	id = gs_new_graph_version(g, 3);
+	init_tmpl();
+	pools[0] = m[0].pool;
+	CHECK_EQ(gs_add_link(id, CAP_FD, VPE_FD, pools, &tmpl, "c", NULL), GS_OK);
+	pools[0] = m[1].pool;
+	CHECK_EQ(gs_add_link(id, VPE_FD, ENC_FD, pools, &tmpl, "v", NULL), GS_OK);
+	pools[0] = pv;
+	CHECK_EQ(gs_add_link(id, ENC_FD, DISP_FD, pools, &tmpl, "bs", NULL), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	/* the two hybrid members change in one call, with the version number */
+	CHECK_EQ(fp[ia].layout_calls, 1);
+	CHECK_EQ(fp[ib].layout_calls, 1);
+	CHECK_EQ(fp[ia].layout_n, 2);
+	CHECK_EQ(fp[ia].layout_ver, 3);
+	CHECK_EQ(fp[ia].layout_size0, 0x1000);
+	CHECK_EQ(fp[ia].layout_nr0, 4);
+	CHECK_EQ(fp[ib].layout_nr0, 2);
+	CHECK_EQ(fp[iv].layout_calls, 1);
+	CHECK_EQ(fp[iv].layout_size0, 0x8000);
+	CHECK_EQ(fp[iv].layout_nr0, ENC_FD);
+	/* unchanged layouts are not handed again */
+	CHECK_EQ(gs_reset_pool_layout(l1), GS_OK);
+	CHECK(((struct gs_pool *)m[1].pool)->layout_modified);
+	CHECK_EQ(gs_del_pool_layout(l1), GS_OK);
+	CHECK_EQ(gs_del_pool_layout(l1), GS_INVALID_ARGUMENT);
+	CHECK_EQ(sch_change_pool_layout((void **)&m[0].pool, 1, 5), 0);
+	CHECK_EQ(fp[ia].layout_calls, 2);
+	CHECK_EQ(fp[ia].layout_ver, 5);
+	complete_all();
+}
+
+/* capture -> h26x over one fixed pool: the minimal graph of the README */
+static int build_cap_enc(GRAPH_HDL *pg, int *pms, int ver_no)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	GRAPH_HDL g;
+	int id;
+
+	pools[0] = make_pool("cap_pool", POOL_FIXED_SIZE, pms);
+	g = gs_create_graph(on_notify, &priv_cookie, "ce");
+	id = gs_new_graph_version(g, ver_no);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pools, &tmpl, "cap0", NULL), GS_OK);
+	*pg = g;
+	return id;
+}
+
+static void test_flow(void)
+{
+	struct video_entity_job_t *c, *e;
+	unsigned int pa;
+	GRAPH_HDL g;
+	int ms, id, i;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	notes = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	/* the empty version 0 is reported idle as (0, 0, NULL) */
+	CHECK_EQ(notes, 1);
+	CHECK_EQ(note_status, GRAPH_VER_IDLE);
+	CHECK_EQ(note_id, 0);
+	CHECK(note_priv == NULL);
+	/* capture gets GS_DEF_BUF_COUNT jobs, each with an output buffer */
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT);
+	c = find_job(CAP_FD);
+	CHECK_EQ(c->ver, 1);
+	CHECK(c->src_callback == gs_job_callback);
+	CHECK_EQ(c->out_buf.count, 1);
+	CHECK_EQ(c->out_buf.buf[0].size, 0x1000);
+	CHECK_EQ(c->out_buf.buf[0].width, 64);
+	CHECK(c->out_buf.buf[0].addr_pa != 0);
+	CHECK_EQ(c->out_buf.buf[0].buf_prop.max_p_num, GS_PROPS);
+	CHECK(c->in_prop.p != NULL && c->in_prop.max_p_num == GS_PROPS);
+	pa = c->out_buf.buf[0].addr_pa;
+	/* the capture writes a property for downstream */
+	((struct video_property_t *)c->out_buf.buf[0].buf_prop.p)[0].id = ID_DST_DIM;
+	((struct video_property_t *)c->out_buf.buf[0].buf_prop.p)[0].value = (64 << 16) | 32;
+	complete(c, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(e->in_buf.buf[0].addr_pa, pa);
+	CHECK_EQ(((struct video_property_t *)e->in_buf.buf[0].buf_prop.p)[0].id, ID_DST_DIM);
+	/* the capture's buffer stays with the encoder: no new capture job yet */
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT - 1);
+	{
+		unsigned int left = 9, done = 9, head = 9;
+
+		CHECK_EQ(sch_get_left_frames_by_entity(ENC_FD, &left), 0);
+		CHECK_EQ(left, GS_DEF_BUF_COUNT - 1);	/* three being captured */
+		CHECK_EQ(sch_get_done_frames_by_entity(CAP_FD, 0, &done), 0);
+		CHECK_EQ(done, GS_DEF_BUF_COUNT - 1);
+		CHECK_EQ(sch_get_head_buf_cnt_by_entity(ENC_FD, &head), 0);
+		CHECK_EQ(head, GS_DEF_BUF_COUNT);
+		CHECK_EQ(sch_get_left_frames_by_entity(CAP_FD, &left), -2);
+		CHECK_EQ(sch_get_left_frames_by_entity(BAD_FD, &left), -1);
+	}
+	CHECK_EQ(sch_check_job_schduler(ENC_FD), 0);
+	now_ms += 5000;
+	CHECK_EQ(sch_check_job_schduler(CAP_FD), -1);	/* stuck for 5 s */
+	complete(e, JOB_STATUS_FINISH);
+	/* the frame went through: freed, and capture gets a job again */
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT);
+	/* a failed capture: its buffer goes back, nothing for the encoder */
+	complete_fd(CAP_FD, JOB_STATUS_FAIL);
+	CHECK_EQ(count_jobs(ENC_FD), 0);
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+	CHECK_EQ(gs_find_running_enode(CAP_FD)->cnt.cb_fail, 1);
+	/* many frames: every one reaches the encoder */
+	for (i = 0; i < 20; i++) {
+		complete_fd(CAP_FD, JOB_STATUS_FINISH);
+		complete_fd(ENC_FD, JOB_STATUS_FINISH);
+	}
+	CHECK_EQ(gs_find_running_enode(ENC_FD)->cnt.cb_succ, 21);
+	CHECK_EQ(ms_free_errors, 0);
+	complete_all();
+	CHECK_EQ(lock_errors, 0);
+}
+
+static void test_ratio_count(void)
+{
+	GRAPH_HDL g;
+	int ms, id, i;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	CHECK_EQ(gs_set_flow_ratio(id, ENC_FD, METHOD_BY_RATIO, 30, 15), GS_OK);
+	CHECK_EQ(gs_set_flow_ratio(id, ENC_FD, METHOD_BY_RATIO, 0, 15), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_set_flow_ratio(id, ENC_FD, 2, 1, 1), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_set_flow_ratio(id, ENC2_FD, METHOD_BY_RATIO, 1, 1), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_set_flow_ratio(id, ENC_FD, METHOD_BY_TIMESTAMP, 0, 0), GS_OK);
+	CHECK(gs_find_enode(gs_ver_by_id(id), CAP_FD)->flags & EN_TIMESTAMP_FILLER);
+	CHECK_EQ(gs_set_buffer_count(id, "cap0", 2, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(gs_set_buffer_count(id, NULL, 2, MAX_BUF_COUNT), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_set_buffer_count(id, "cap0", -1, MAX_BUF_COUNT), GS_INVALID_ARGUMENT);
+	CHECK_EQ(apply_one(id), GS_OK);
+	CHECK_EQ(count_jobs(CAP_FD), 2);
+	/* 30:15: every other frame */
+	for (i = 0; i < 10; i++) {
+		complete_fd(CAP_FD, JOB_STATUS_FINISH);
+		complete_fd(ENC_FD, JOB_STATUS_FINISH);
+	}
+	CHECK_EQ(gs_find_running_enode(ENC_FD)->cnt.putjob, 5);
+	CHECK_EQ(gs_find_running_enode(ENC_FD)->cnt.skip, 5);
+	complete_all();
+}
+
+static void test_exhaust(void)
+{
+	GRAPH_HDL g;
+	int ms, id;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	CHECK_EQ(gs_set_buffer_count(id, "cap0", 10, MAX_BUF_COUNT), GS_OK);
+	fp[ms].nbuf = 3;
+	service_requests = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	CHECK_EQ(count_jobs(CAP_FD), 3);
+	CHECK(gs_find_running_enode(CAP_FD)->blocked);
+	CHECK(service_requests > 0);			/* retried by the service timer */
+	CHECK(gs_find_running_enode(CAP_FD)->cnt.nobuf > 0);
+	/* the encoder is not given input while it waits for... nothing: no output node */
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(ENC_FD), 1);
+	CHECK_EQ(count_jobs(CAP_FD), 2);
+	complete_fd(ENC_FD, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(CAP_FD), 3);
+	complete_all();
+}
+
+static void test_reserve(void)
+{
+	struct video_entity_job_t *e;
+	struct video_bufinfo_t bi;
+	GRAPH_HDL g;
+	int ms, id;
+	unsigned int pa, tag = MS_EM << 3;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	CHECK_EQ(apply_one(id), GS_OK);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	pa = e->in_buf.buf[0].addr_pa;
+	/* the encoder keeps its input past the job (video_reserve_buffer) */
+	CHECK_EQ(gs_buf_reserve(e, 0, 0, tag), 0);
+	CHECK_EQ(gs_buf_reserve((void *)&bi, 0, 0, tag), -1);	/* not a gs job */
+	complete(e, JOB_STATUS_FINISH);
+	/* gs dropped its reference; the buffer stays for the reservation */
+	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT + 1);
+	/* em frees with what its handle keeps: pa and ddr only */
+	memset(&bi, 0, sizeof(bi));
+	bi.count = 1;
+	bi.buf[0].addr_pa = pa;
+	CHECK_EQ(gs_buf_free(&bi, 0, tag), 0);
+	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT);
+	CHECK_EQ(gs_buf_free(&bi, 0, tag), -1);		/* not reserved any more */
+	CHECK_EQ(ms_free_errors, 0);
+	CHECK_EQ(gs_buf_alloc(e, 1, &bi), -1);
+	CHECK_EQ(gs_buf_complete(&bi, 100), -1);		/* no such buffer any more */
+	CHECK_EQ(gs_buf_complete(&bi, 0), -1);
+	CHECK(gs_va_to_pa((void *)0x1234) == (void *)0x1234);
+	complete_all();
+}
+
+/* encoder -> [bs] (variable-size pool) -> display: realloc and complete */
+static void test_varlen(void)
+{
+	BUFFER_POOL_HDL pf[4] = { 0 }, pv[4] = { 0 };
+	struct video_entity_job_t *e;
+	unsigned int old_pa, new_pa, cnt = 0;
+	GRAPH_HDL g;
+	int msf, msv, id;
+
+	reset_world();
+	pf[0] = make_pool("yuv", POOL_FIXED_SIZE, &msf);
+	pv[0] = make_pool("bs", POOL_VAR_SIZE, &msv);
+	g = gs_create_graph(on_notify, NULL, "var");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pf, &tmpl, "c", NULL), GS_OK);
+	tmpl.buf[0].mtype = 0x2001;
+	tmpl.buf[0].vari_win_size = 0x4000;
+	CHECK_EQ(gs_add_link(id, ENC_FD, DISP_FD, pv, &tmpl, "bs", NULL), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(sch_get_var_allocate_count_by_entity(ENC_FD, &cnt), 0);
+	CHECK_EQ(cnt, 1);
+	old_pa = e->out_buf.buf[0].addr_pa;
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	new_pa = e->out_buf.buf[0].addr_pa;
+	CHECK(new_pa != old_pa);
+	CHECK_EQ(bufs_used(msv), 1);
+	CHECK_EQ(gs_buf_complete(&e->out_buf, 0x100), 0);
+	CHECK_EQ(fp[msv].completes, 1);
+	CHECK_EQ(gs_buf_realloc(&e->in_buf, 1), -1);	/* a fixed-size buffer */
+	complete(e, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(DISP_FD), 1);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, new_pa);	/* the reallocated one */
+	complete_all();
+	CHECK_EQ(ms_free_errors, 0);
+}
+
+static void test_switch(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct video_entity_job_t *e;
+	unsigned int pa, en = 1;
+	GRAPH_HDL g;
+	int ms, id1, id2, id3, i;
+
+	reset_world();
+	id1 = build_cap_enc(&g, &ms, 1);
+	CHECK_EQ(apply_one(id1), GS_OK);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	pa = e->in_buf.buf[0].addr_pa;
+	CHECK_EQ(sch_set_reserve_tag(pa, 1), 0);
+	CHECK_EQ(sch_set_reserve_tag(pa, 1), 1);
+	CHECK_EQ(sch_set_reserve_tag(0x1, 1), 0xffffffff);
+	CHECK_EQ(sch_find_buffer_by_fd(CAP_FD, GS_SCH_OUT, 0, NULL, NULL, NULL), pa);
+
+	/* version 2: capture -> encoder 2; the first encoder leaves */
+	pools[0] = gs_find_bnode(gs_ver_by_id(id1), "cap0")->pool[0];
+	id2 = gs_new_graph_version(g, 2);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id2, CAP_FD, ENC2_FD, pools, &tmpl, "cap0", NULL), GS_OK);
+	CHECK_EQ(sch_set_no_call_em_stop(CAP_FD, &en), 0);
+	en = 9;
+	CHECK_EQ(sch_get_no_call_em_stop(CAP_FD, &en), 0);
+	CHECK_EQ(en, 1);
+	notes = 0;
+	nstops = 0;
+	CHECK_EQ(apply_one(id2), GS_OK);
+	/* encoder 1 is stopped; capture (in both, and no-em-stop) is not */
+	CHECK_EQ(nstops, 1);
+	CHECK(stops[0] == ENC_FD);
+	/* the old version waits for its jobs */
+	CHECK_EQ(notes, 0);
+	CHECK_EQ(gs_ver_by_id(id1)->state, VS_STOPPING);
+	CHECK_EQ(gs_del_graph_version(id1), GS_OLD_VERSION_NOT_FINISH);
+	{
+		int ver = -1;
+
+		CHECK_EQ(apply_one(id1), GS_OLD_VERSION_NOT_FINISH);
+		(void)ver;
+	}
+	/* new version runs at once: its capture jobs are put alongside the old */
+	CHECK(count_jobs(CAP_FD) >= GS_DEF_BUF_COUNT);
+	for (i = 0; i < 3 * MAXQ && nputq; i++) {
+		struct video_entity_job_t *j = putq[0];
+		struct gs_job *gj = (struct gs_job *)j;
+
+		if (gj->en->ver->id == id1)
+			complete(j, JOB_STATUS_FINISH);
+		else
+			break;
+	}
+	/* jobs of version 1 may still be anywhere in the queue: finish them all */
+	for (i = 0; i < nputq; ) {
+		struct gs_job *gj = (struct gs_job *)putq[i];
+
+		if (gj->en->ver->id == id1)
+			complete(putq[i], JOB_STATUS_FINISH);
+		else
+			i++;
+	}
+	gs_deliver_notifications();
+	CHECK_EQ(gs_ver_by_id(id1)->state, VS_FINISHED);
+	CHECK_EQ(notes, 1);
+	CHECK_EQ(note_id, id1);
+	CHECK(note_priv == &priv_cookie);
+	CHECK_EQ(fp[ms].notified_ver, 1);
+	/* the tagged frame outlived its version, until untagged */
+	CHECK_EQ(gs.rbs_live > 0, 1);
+	CHECK(!gs_list_empty(&gs.orphans));
+	CHECK_EQ(gs_del_graph_version(id1), GS_OK);
+	CHECK_EQ(sch_set_reserve_tag(pa, 0), 0);
+	CHECK(gs_list_empty(&gs.orphans));
+
+	/* the empty version stops everything */
+	id3 = gs_new_graph_version(g, 3);
+	CHECK_EQ(apply_one(id3), GS_OK);
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(note_id, id2);
+	CHECK_EQ(gs.jobs_live, 0);
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(ms), 0);
+	CHECK_EQ(gs_del_graph_version(id2), GS_OK);
+	CHECK_EQ(gs_destroy_graph(g), GS_OK);
+	CHECK_EQ(gs_destroy_buffer_pool(pools[0]), GS_OK);
+	CHECK_EQ(ms_free_errors, 0);
+}
+
+static void test_timeout(void)
+{
+	GRAPH_HDL g;
+	int ms, id1, id2;
+
+	reset_world();
+	id1 = build_cap_enc(&g, &ms, 1);
+	CHECK_EQ(apply_one(id1), GS_OK);
+	id2 = gs_new_graph_version(g, 2);
+	notes = 0;
+	CHECK_EQ(apply_one(id2), GS_OK);
+	CHECK_EQ(notes, 0);				/* capture jobs are still out */
+	now_ms += GS_VER_FINISH_MS + 10;
+	gs_service();
+	gs_deliver_notifications();
+	CHECK_EQ(notes, 1);				/* given up waiting */
+	CHECK_EQ(gs.forced, 1);
+	CHECK_EQ(gs_del_graph_version(id1), GS_OLD_VERSION_NOT_FINISH);	/* jobs still out */
+	complete_all();
+	CHECK_EQ(gs_del_graph_version(id1), GS_OK);
+	CHECK_EQ(bufs_used(ms), 0);
+}
+
+static void test_tick(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct video_entity_job_t *d;
+	unsigned long long t;
+	GRAPH_HDL g;
+	int ms, id, ver_no = -1, i;
+
+	reset_world();
+	pools[0] = make_pool("disp", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "lv");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, DISP_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, ENC_FD, 25), GS_INTERNAL_ERROR);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 5, 0), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, 99, 1, 0), GS_INVALID_ARGUMENT);
+	clock_ret = -1;					/* the display has no clock: simulated */
+	CHECK_EQ(apply_one(id), GS_OK);
+	CHECK_EQ(nclocks, 1);
+	CHECK(clock_fds[0] == DISP_FD && clocks[0] != NULL);
+	CHECK(gs.clk[0].sim);
+	/* frames arrive, the display shows only on ticks, and the newest */
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(DISP_FD), 0);
+	now_ms += 40;
+	gs_service();
+	CHECK_EQ(count_jobs(DISP_FD), 1);
+	CHECK_EQ(gs_find_running_enode(DISP_FD)->cnt.skip, 1);
+	CHECK_EQ(sch_get_timesync_ongoing_version(g, DISP_FD, &ver_no), 1);
+	CHECK_EQ(ver_no, 1);
+	CHECK_EQ(sch_get_timesync_ongoing_version(g, CAP_FD, &ver_no), 0);
+	t = sch_query_current_tick_time(DISP_FD);
+	CHECK_EQ(t, now_ms);
+	CHECK_EQ(sch_query_current_tick_time(CAP_FD), 0);
+	d = find_job(DISP_FD);
+	complete(d, JOB_STATUS_FINISH);
+	/* no new frame on the next tick: the last one is shown again */
+	now_ms += 40;
+	gs_service();
+	CHECK_EQ(count_jobs(DISP_FD), 1);
+	CHECK_EQ(gs_find_running_enode(DISP_FD)->cnt.repeat, 1);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	/* an entity clock: its ticks come through em's video_process_tick */
+	for (i = 0; i < 3; i++) {
+		complete_fd(CAP_FD, JOB_STATUS_FINISH);
+		CHECK_EQ(gs_clock_tick(&gs.clk[0], 0, NULL), 0);
+		complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	}
+	CHECK_EQ(gs_clock_tick((void *)&ms, 0, NULL), 0);	/* unknown clock: ignored */
+	/* stop: the clock is cleared at the display */
+	nclocks = 0;
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	CHECK_EQ(nclocks, 1);
+	CHECK(clocks[0] == NULL);
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(ms), 0);
+}
+
+static void test_group_modes(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct video_entity_job_t *r;
+	GRAPH_HDL g;
+	int ms, id;
+
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "grp");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, VPE_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, CAP_FD, VPE2_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(gs_set_entity_group_action(id, VPE_FD, 0xF1000001, 1), GS_OK);
+	CHECK_EQ(gs_set_entity_group_action(id, VPE2_FD, 0xF1000001, 2), GS_OK);
+	CHECK_EQ(gs_set_entity_group_action(id, BAD_FD, 1, 1), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_set_buffer_count(id, "c", 1, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	/* both vpes take the frame in one chain, the higher priority first */
+	CHECK_EQ(count_jobs(VPE2_FD), 1);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	r = find_job(VPE2_FD);
+	CHECK(r->next_job != NULL && (ENTITY_FD)r->next_job->fd == VPE_FD);
+	CHECK_EQ(r->group_id, (int)0xF1000001);
+	complete(r, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(CAP_FD), 1);
+	CHECK_EQ(bufs_used(ms), 1);
+
+	/* a direct-callback node takes frames without jobs */
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "dcb");
+	id = gs_new_graph_version(g, 1);
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, ENC_FD, MODE_ENODE_STATUS, ENODE_DIRECT_CB, 0), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, ENC_FD, MODE_ENODE_STATUS, 7, 0), GS_INVALID_ARGUMENT);
+	CHECK_EQ(gs_set_entity_mode(id, ENC_FD, MODE_DO_NOT_CARE_CALLBACK_FAIL, 1, 0), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, ENC_FD, MODE_JOB_FLOW_PRIORITY, PRIO_HIGH, 0), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, ENC_FD, MODE_ACCEPT_DIFF_VER_INPUT, 1, 0), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(ENC_FD), 0);
+	CHECK_EQ(gs_find_running_enode(ENC_FD)->cnt.dircb, 1);
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+
+	/* a non-blocking vpe with no output buffers skips frames instead of waiting */
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	pools[1] = NULL;
+	{
+		BUFFER_POOL_HDL p2[4] = { 0 };
+		int ms2;
+
+		p2[0] = make_pool("q", POOL_FIXED_SIZE, &ms2);
+		fp[ms2].nbuf = 0;
+		g = gs_create_graph(on_notify, NULL, "nb");
+		id = gs_new_graph_version(g, 1);
+		CHECK_EQ(gs_add_link(id, CAP_FD, VPE_FD, pools, &tmpl, "c", NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, VPE_FD, ENC_FD, p2, &tmpl, "v", NULL), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, VPE_FD, MODE_ENTITY_NON_BLOCKING, 1, 0), GS_OK);
+		CHECK_EQ(apply_one(id), GS_OK);
+		complete_fd(CAP_FD, JOB_STATUS_FINISH);
+		CHECK_EQ(count_jobs(VPE_FD), 0);
+		CHECK_EQ(gs_find_running_enode(VPE_FD)->cnt.skip, 1);
+		CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+	}
+	complete_all();
+}
+
+static void test_onsite(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct video_entity_job_t *o, *e;
+	GRAPH_HDL g;
+	int ms, id;
+
+	/* capture -> [c] -> osg (works in place) -> [c] -> encoder */
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "osg");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, OSG_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, OSG_FD, ENC_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK(gs_find_enode(gs_ver_by_id(id), OSG_FD)->flags & EN_ONSITE);
+	CHECK_EQ(apply_one(id), GS_OK);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(ENC_FD), 0);		/* the encoder waits for the osg */
+	o = find_job(OSG_FD);
+	CHECK(o != NULL);
+	CHECK_EQ(o->out_buf.buf[0].addr_pa, o->in_buf.buf[0].addr_pa);
+	complete(o, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(count_jobs(OSG_FD), 0);		/* the osg does not take its own output */
+	complete(e, JOB_STATUS_FINISH);
+	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT - 1 + 1);
+	complete_all();
+	CHECK_EQ(ms_free_errors, 0);
+}
+
+static void test_putjob_fail_and_reset(void)
+{
+	unsigned int en = 0;
+	GRAPH_HDL g;
+	int ms, id;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	putjob_fail_next = 100;
+	CHECK_EQ(apply_one(id), GS_OK);
+	/* refused jobs complete as failed; the node waits for the service tick */
+	CHECK_EQ(count_jobs(CAP_FD), 0);
+	CHECK_EQ(bufs_used(ms), 0);
+	CHECK(gs_find_running_enode(CAP_FD)->pj_error);
+	CHECK_EQ(gs.putjob_fail, GS_DEF_BUF_COUNT);
+	putjob_fail_next = 0;
+	gs_service();
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+	nstops = 0;
+	CHECK_EQ(sch_reset_entity(CAP_FD, 1), 0);
+	CHECK_EQ(nstops, 2);
+	CHECK_EQ(sch_reset_entity(BAD_FD, 0), -1);
+	CHECK_EQ(sch_set_no_call_em_stop(ENC_FD, (en = 1, &en)), 0);
+	nstops = 0;
+	CHECK_EQ(sch_reset_entity(CAP_FD, 1), 0);
+	CHECK_EQ(nstops, 1);
+	CHECK_EQ(sch_get_no_call_em_stop(BAD_FD, &en), -1);
+	complete_all();
+}
+
+static char outbuf[16384];
+static size_t outlen;
+
+static void out_put(struct gs_out *o, const char *s)
+{
+	size_t n = strlen(s);
+
+	(void)o;
+	if (outlen + n < sizeof(outbuf)) {
+		memcpy(outbuf + outlen, s, n + 1);
+		outlen += n;
+	}
+}
+
+static void test_show(void)
+{
+	struct gs_out o = { out_put, NULL };
+	GRAPH_HDL g;
+	int ms, id;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	CHECK_EQ(apply_one(id), GS_OK);
+	outlen = 0;
+	gs_show_graph(&o, MODE_PERF);
+	CHECK(strstr(outbuf, "graph ce") != NULL);
+	CHECK(strstr(outbuf, "[cap0]") != NULL);
+	CHECK(strstr(outbuf, "vcap fd 10000001") != NULL);
+	outlen = 0;
+	gs_show_graph(&o, GRAPH_INFO_POOL_MODE);
+	CHECK(strstr(outbuf, "pool cap_pool fixed") != NULL);
+	outlen = 0;
+	gs_show_sch(&o);
+	CHECK(strstr(outbuf, "job ") != NULL);
+	outlen = 0;
+	gs_show_left_frames(&o, "h26x");
+	CHECK(strstr(outbuf, "left_frames(4)") != NULL);
+	complete_all();
+}
+
+int main(int argc, char **argv)
+{
+	verbose = argc > 1 && !strcmp(argv[1], "-v");
+	alarm(30);				/* a scheduling loop must not hang the build */
+	gs_core_init();
+	test_build();
+	test_layouts();
+	test_flow();
+	test_ratio_count();
+	test_exhaust();
+	test_reserve();
+	test_varlen();
+	test_switch();
+	test_timeout();
+	test_tick();
+	test_group_modes();
+	test_onsite();
+	test_putjob_fail_and_reset();
+	test_show();
+	gs_core_exit();
+	CHECK_EQ(live_allocs, 0);
+	CHECK_EQ(lock_errors, 0);
+	TEST_DONE();
+}

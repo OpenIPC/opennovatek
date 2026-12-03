@@ -27,8 +27,15 @@ x insmod open_log.ko log_ksize=64 crash_notify=/mnt/mtd/crash.sh
 w /var /proc/videograph/dumplog
 x insmod open_ms.ko max_channels=4
 x insmod open_em.ko max_channels=4
+x insmod open_gs.ko max_channels=4 preset_frame_width=0 preset_frame_height=0
 x insmod open_usr_proc.ko
 [ -f em_selftest.ko ] && x insmod em_selftest.ko && dmesg | grep "em_selftest:"
+x insmod open_vpd.ko quiet=1 max_channels=16
+x test -c /dev/vpd
+x bin/vpd all
+x bin/vpd mem
+# a capture -> jpeg graph through /dev/vpd over em_selftest's test entities
+[ -f em_selftest.ko ] && x bin/vpd cap
 x insmod open_ddr_arb.ko
 w "w dy_pri 5 1 0" /proc/nvt_drv_sys/dram_info
 x cat /proc/nvt_drv_sys/dram_info
@@ -50,6 +57,8 @@ x cat /proc/videograph/event
 w 1 /proc/videograph/em/dbglevel
 x cat /proc/videograph/ms/cache
 x cat /proc/videograph/ms/ver
+x cat /proc/videograph/graph
+x test -c /dev/gs
 x test -c /dev/em
 x test -c /dev/ms
 x bin/nvt_vos
@@ -64,8 +73,9 @@ t bin/xm_e2prom dump
 t bin/xm_pse info
 t cat /proc/pseinfo
 w t /proc/nvt_jiffies/nvt_jiffies_cmd
+x rmmod open_vpd
 [ -f em_selftest.ko ] && x rmmod em_selftest
-for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do x rmmod open_$m; done
+for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do x rmmod open_$m; done
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)
 if dmesg | grep -E "Oops|BUG:|WARNING:|Unable to handle|Internal error|Call trace|refcount_t|list_(add|del) corruption"; then

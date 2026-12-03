@@ -134,11 +134,14 @@ from the vendor module.
 | `hdal/comm/util/log.ko` | [`open_log.ko`](log/) | `printm`/`damnit`, `/dev/log_vg`, `/proc/videograph`, `/proc/hdal` | both |
 | `hdal/kflow_common/ms/ms.ko` | [`open_ms.ko`](ms/) | object caches (buffer pools not yet) | both |
 | `hdal/kflow_common/em/em.ko` | [`open_em.ko`](em/) | entity manager: entities, fds, jobs, properties | both |
+| `hdal/kflow_common/gs/gs.ko` | [`open_gs.ko`](gs/) | graph service: graph versions, frame buffers, jobs to entities ([docs](docs/gs.md)) | both |
+| `hdal/kflow_common/vpd/vpd.ko` | [`open_vpd.ko`](vpd/) | `/dev/vpd`: HDAL graphs, pools, user triggers ([docs](docs/vpd.md)); bitstream transfer not yet | both |
 | `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.
 `vpd.ko` and `gs.ko` (kflow_common) are not replaced yet; ms's buffer
-pools, which only they use, are exported stubs until then.
+pools, which only they use, are implemented and host-tested
+(see [ms/README.md](ms/README.md)).
 
 `XmVideo.ko` (AHB) is not covered yet.
