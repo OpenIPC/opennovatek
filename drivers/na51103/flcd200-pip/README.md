@@ -1,0 +1,70 @@
+# open_flcd200-pip (vendor `hdal/kflow_videoout/lcd210/flcd200-pip.ko`)
+
+What the LCD210 shows and its interfaces. Load after open_em,
+open_lcd_codec, open_nvt_tve100, open_flcd200-common and open_flcd200-drv;
+the boards' line is `insmod flcd200-pip.ko gui_ddr=0 suspend_state=1`.
+ABI header: [`include/videoout/lcd200.h`](../include/videoout/lcd200.h).
+
+## Framebuffers
+
+Three, one a plane, in plane order (`fix.id` `flcd`, `flcd1`, `flcd2`);
+as the vendor's, registered at load only with `suspend_state=0`, else by
+the HDAL's SET_MP_INIT and gone again with SET_MP_UNINIT (libhdal refuses
+`HD_VIDEOOUT_PARAM_DEV_CONFIG` while `/dev/fb3` exists). The App sets
+LCD310 up first, so they come after the LCD310's. Default formats YUV422 (plane 0, also the video
+plane), ARGB1555, ARGB1555; `fb_max_wh` (720x576) sized buffers until the
+HDAL's SET_MP_INIT gives sizes and, optionally, its own buffers
+(`buf_paddr`). `fbN_num` buffers each for y panning (`fb1_pan_display` for
+plane 1); `fb0_fb1_share` shares plane 0's memory.
+
+Ioctls on them (magic `'h'`, the vendor's 21): GET/SET_EDID, GET_FBPADDR,
+GET/SET_INDIM_OTYPE, SET_COLOR_KEY, GET/SET_INFMT, GET/SET_PLANE_STATE,
+GET/SET_LAYER_MAPPING, GET/SET_BLENDING, SET_PALETTE, GET_INFO,
+SET_DISPDEV, SET_CHIPSTATE, GET/SET_IQ, SET_WBADDR_EX (write-back: refused
+when enabled).
+
+## /dev/hdal_lcd200_0
+
+| Command | |
+|---|---|
+| `0x40a86823` SET_MP_INIT | `struct lcd200_mp` (168 bytes): desk, output, planes; starts the display, registers the em entity unless `homology` |
+| `0x40046824` SET_MP_UNINIT | stops it |
+| `0x80046825` GET_MP_INIT_DONE | int |
+| `0x80046826` GET_MP | the whole `struct lcd200_mp` (int-sized command, as the vendor's) |
+
+Others return 0, as the vendor's.
+
+## em entity
+
+`lcd200vg`, TYPE_DISPLAY2 (0x62), 1 chip, 1 engine, 1 minor. `putjob`
+queues the frame (`in_buf.buf[0].addr_pa`, up to 16); at each frame done
+the newest goes to plane 0, frames it overtook and the one it replaces
+finish (JOB_STATUS_FINISH). `stop` finishes everything held and puts plane
+0's framebuffer back.
+
+## Outputs
+
+`lcd200_drv_otype_t` 0..6: CVBS NTSC / PAL (to the TV encoder) and VGA
+1024x768, 1280x720, 1280x1024, 1600x1200, 1920x1080 (to the VGA DAC);
+HDMI otypes are refused (HDMI is the LCD310's). The mode goes to the
+encoder through open_lcd_codec (lcdc LCDC_210, codec = output_type_t).
+
+## /proc/flcd200
+
+`output_type`, `input_res`, `pip_mode`, `blend` (read, write to set),
+`statistic` (frames, jobs in / done / dropped).
+
+## Parameters
+
+All of the vendor's: `suspend_state` (0: start at load from `desk_res`
+and `output_type`, here lcd200_drv_indim_t / otype values; 1: wait for
+SET_MP_INIT), `gui_ddr`, `fb0_num`..`fb2_num`, `fb_max_wh`,
+`fb0_fb1_share`, `fb1_pan_display`, `d1wb` (no em entity), `vs_width`,
+`vs_height`, `wb_guard_buf` (accepted).
+
+## Differences and gaps
+
+- Frames are not checked against the desk size (no scaler); YUV420 input
+  is not supported by the controller.
+- Not implemented: write-back (d1wb mirroring of the LCD310), the virtual
+  screen, per-plane windows /proc, the vendor's panic/printout notifiers.

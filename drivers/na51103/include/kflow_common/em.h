@@ -457,4 +457,425 @@ int em_function_init(void);
 void em_function_cleanup(void);
 #endif /* __KERNEL__ */
 
+
+/*
+ * ==== Additions for the per-type entity handling (appended; the layouts
+ * above are unchanged) ====
+ */
+#include "h26x_param.h"
+
+/* more well-known property ids (names: em_query_propertystr()) */
+#define ID_SRC_XY2		0x005
+#define ID_SRC_DIM2		0x006
+#define ID_DST_XY2		0x104
+#define ID_DST_DIM2		0x105
+#define ID_VPE_FEATURE		0x300
+#define ID_HOLE_XY		0x301
+#define ID_HOLE_DIM		0x302
+#define ID_CAS_SCL_RATIO	0x304
+#define ID_CAS_SCL_OFFSET	0x305
+#define ID_SUB_RATIO_THLD	0x306	/* numerator << 16 | denominator */
+#define ID_TIMESTAMP_H		0x409
+#define ID_TIMESTAMP_L		0x40a
+#define ID_FLOW_CONTROL		0x40b
+#define ID_TS_USER_FLAG		0x40c
+#define ID_SUB_YUV		0x500
+#define ID_YUV_WIDTH_THRESHOLD	0x501
+#define ID_POC_INFO		0x510
+#define ID_MAX_REF_NUM		0x511
+#define ID_SUB_BG_DIM		0x513
+#define ID_SIDE_INFO_OFFSET	0x514
+#define ID_SIDE_INFO_SIZE	0x515
+#define ID_DEC_OUT_MODE		0x516
+#define ID_SUB_YUV_FRAC		0x517
+#define ID_DISP1_XY		0x600
+#define ID_DISP1_DIM		0x601
+#define ID_DISP_FEATURE		0x602
+#define ID_BITSTREAM_SIZE	0x700
+#define ID_BITSTREAM_OFFSET	0x701
+#define ID_DIDN_MODE		0x703
+#define ID_IDENTIFIER		0x705
+#define ID_ENC_FEATURE		0x800
+#define ID_RESTART_INTERVAL	0x801
+#define ID_IMAGE_QUALITY	0x802
+#define ID_IDR_INTERVAL		0x803
+#define ID_SRC_OUT_BUF_PA	0x804	/* h26x preprocess: SIG_SOURCE_OUT value */
+#define ID_VUI_FORMAT_PARAM	0x806
+#define ID_VUI_SAR_PARAM	0x807
+#define ID_SLICE_TYPE		0x809
+#define ID_PROFILE		0x80a
+#define ID_CHECKSUM		0x80b
+#define ID_FORCE_INTRA		0x80c	/* h26x preprocess: SIG_FORCE_KEYFRAME pending */
+#define ID_H26X_PARAM_ADDR2	0x811
+#define ID_QP_VALUE		0x853
+#define ID_RC_MODE		0x900
+#define ID_I_QP_VALUE		0x901
+#define ID_P_QP_VALUE		0x902
+#define ID_RC_FEATURE		0x903
+#define ID_QP_OFFSET		0x904
+#define ID_AQ			0x905
+#define ID_EVBR_QP		0x906
+#define ID_BITRATE		0x907
+#define ID_JPEG_VBR_MODE	0x908
+#define ID_MIN_QP_VALUE		0x909
+#define ID_MAX_QP_VALUE		0x90a
+#define ID_FRAME_RATE_BASE	0x90b
+#define ID_FRAME_RATE_INCR	0x90c
+#define ID_AU_BLOCK_SIZE	0xc01
+#define ID_AU_FRAME_SAMPLES	0xc02
+#define ID_AU_CHANNEL_BMP	0xc03
+#define ID_AU_CHANNEL_BMP2	0xc04
+#define ID_AU_BUF_OFFSET	0xc05
+#define ID_AU_BUF_LENGTH	0xc06
+#define ID_AU_BS_OFFSET		0xc07
+#define ID_AU_BS_LENGTH		0xc08
+#define ID_AU_SAMPLE_RATE	0xc09
+#define ID_AU_SAMPLE_BITS	0xc0a
+#define ID_AU_TRACKS		0xc0b
+#define ID_AU_RESAMPLE_RATIO	0xc0c
+#define ID_AU_VIDEO_LATENCY	0xc0d	/* audio render preprocess */
+#define ID_AU_TYPE_BUFLEN	0xc0e
+#define ID_AU_DEC_TYPE		0xc0f
+#define ID_OSG_PARAM_1		0xd00
+#define ID_IVS_TYPE		0xe01	/* no name in the vendor table */
+
+/* buf.mtype: buffers gs reallocates (pre) and completes (post) for the encoders */
+#define TYPE_VARI_MEM		0x2001
+
+/* slice_type values em itself writes */
+#define EM_SLICE_TYPE_AUDIO_BS	5
+#define EM_SLICE_TYPE_RAW	6
+
+/*
+ * em_set_param(fd, ver, data): the data of each entity type, as vpd fills
+ * them. Every field holds EM_PROPERTY_NULL_VALUE when "not set" (the
+ * corresponding property is then left out). Sizes are those of this build
+ * (the type table's data sizes); where they differ from the NA51068 SDK the
+ * differences are noted.
+ */
+struct video_data_cap_t {		/* TYPE_CAPTURE, 0x4c bytes */
+	unsigned int pool_dim;
+	unsigned int pch;
+	unsigned int dst_fmt;
+	unsigned int dst_bg_dim;
+	unsigned int dst_xy;
+	unsigned int dst_dim;
+	unsigned int buf_offset;
+	unsigned int buf_size;
+	unsigned int src_xy;
+	unsigned int src_dim;
+	unsigned int src_bg_dim;
+	unsigned int target_frame_rate;
+	unsigned int fps_ratio;
+	unsigned int cap_feature;
+	unsigned int ext_manual_h;
+	unsigned int ext_manual_v;
+	unsigned int flip_rotate;
+	unsigned int dummy_skip;	/* not a property */
+	unsigned int md_offset;
+};
+
+struct video_data_decode_t {		/* TYPE_DECODER, 0x30 bytes (SDK 0x28) */
+	unsigned int pch;		/* channel of all its properties */
+	unsigned int dst_xy;
+	unsigned int dst_bg_dim;
+	unsigned int sub_bg_dim;
+	unsigned int bitstream_size;
+	unsigned int dst_fmt;
+	unsigned int yuv_width_threshold;
+	unsigned int sub_yuv_ratio;	/* property sub_yuv (0x500) */
+	unsigned int max_ref_num;
+	unsigned int src_fmt;
+	unsigned int dec_out_mode;	/* XM */
+	unsigned int sub_yuv_frac;	/* XM */
+};
+
+#define EM_MAX_ROI_QP_NUMBER	8
+struct video_data_h26x_enc_t {		/* TYPE_H26X_ENC, 0x234 bytes */
+	unsigned int pch;		/* channel of all its properties */
+	unsigned int src_fmt;
+	unsigned int src_bg_dim;
+	unsigned int src_xy;
+	unsigned int src_dim;
+	unsigned int enc_feature;
+	unsigned int idr_interval;
+	unsigned int src_frame_rate;
+	unsigned int fps_ratio;
+	unsigned int rc_mode;
+	unsigned int rc_feature;
+	unsigned int i_qp_value;
+	unsigned int p_qp_value;
+	unsigned int bitrate;
+	unsigned int vui_format_param;
+	unsigned int vui_sar_param;
+	unsigned int didn_mode;
+	unsigned int slice_type;
+	unsigned int profile;
+	unsigned int checksum;		/* not a property */
+	unsigned int flip_rotate;
+	unsigned int qp_offset;
+	unsigned int aq_value;
+	unsigned int evbr_qp;
+	/*
+	 * hdal_params.ver != 0: em passes only src_fmt/src_bg_dim/src_xy/src_dim
+	 * and h26x_param_addr (the kernel address of hdal_params, whose
+	 * param_ver em sets to the em_set_param() version); the other fields
+	 * above are then ignored.
+	 */
+	h26x_param_set hdal_params;	/* 0x60, 468 bytes */
+};
+
+struct video_data_jpeg_e_t {		/* TYPE_JPEG_ENC, 0x3c bytes (SDK 0x38, other order) */
+	unsigned int pch;		/* channel of all its properties */
+	unsigned int src_fmt;
+	unsigned int src_bg_dim;
+	unsigned int src_xy;
+	unsigned int src_dim;
+	unsigned int enc_feature;	/* not a property */
+	unsigned int restart_interval;
+	unsigned int flip_rotate;
+	unsigned int vbr_mode;		/* jpeg_vbr_mode */
+	unsigned int bitrate;
+	unsigned int qp_value;		/* image quality, as property qp_value (0x853) */
+	unsigned int min_qp_value;
+	unsigned int max_qp_value;
+	unsigned int frame_rate_base;
+	unsigned int frame_rate_incr;
+};
+
+#define EM_SMALL_PCH_COUNT	(1 + 1)
+#define EM_LARGE_PCH_COUNT	(32 + 1)
+
+struct vpe_pch_param {			/* 140 bytes */
+	unsigned int pch;		/* em's job uses the entry with pch 0 */
+	unsigned int src_fmt;
+	unsigned int src_xy;
+	unsigned int src_dim;
+	unsigned int src_bg_dim;
+	unsigned int src_x_offset;	/* not used by em */
+	unsigned int dst_fmt;
+	unsigned int dst_xy;
+	unsigned int dst_dim;
+	unsigned int dst_bg_dim;
+	unsigned int dup_dst_bg_dim;
+	unsigned int vpe_feature;
+	unsigned int didn_mode;		/* not used by em */
+	unsigned int image_quality;
+	unsigned int false_color;	/* not used by em */
+	unsigned int flip_rotate;	/* [3:0] 1/2 (rotate): rotated alignment table */
+	unsigned int buf_offset;
+	unsigned int buf_size;
+	unsigned int auto_aspect_ratio;	/* not used by em */
+	unsigned int sub_ratio_thld;
+	unsigned int src_xy2;		/* not used by em */
+	unsigned int src_dim2;		/* not used by em */
+	unsigned int dst_xy2;
+	unsigned int dst_dim2;
+	unsigned int hole_xy;
+	unsigned int hole_dim;
+	unsigned int cas_scl_ratio;
+	unsigned int cas_scl_offset;
+	/* not properties: the source window in decoder (crop) coordinates */
+	unsigned int crop_xy;
+	unsigned int crop_dim;
+	unsigned int crop_bg_dim;
+	unsigned int crop_xy2;
+	unsigned int crop_dim2;
+	unsigned int crop_bg_dim2;
+	unsigned int copy_raw_enable;	/* not used by em */
+};
+
+struct video_data_vpe_t {		/* TYPE_VPE, 0x124 bytes */
+	unsigned int pool_dim;
+	unsigned int pch;
+	unsigned int max_pch_index;
+	struct vpe_pch_param pch_param[EM_SMALL_PCH_COUNT];
+};
+
+struct di_pch_param {			/* 32 bytes */
+	unsigned int pch;
+	unsigned int src_fmt;
+	unsigned int src_dim;
+	unsigned int src_bg_dim;
+	unsigned int dst_fmt;
+	unsigned int dst_dim;
+	unsigned int dst_bg_dim;
+	unsigned int didn_mode;
+};
+
+struct video_data_di_t {		/* TYPE_DI, 0x2c bytes */
+	unsigned int pool_dim;
+	unsigned int pch;
+	unsigned int max_pch_index;	/* NULL value: no properties */
+	struct di_pch_param pch_param;
+};
+
+struct video_data_osg_t {		/* TYPE_OSG, 0xc bytes */
+	unsigned int src_bg_dim;
+	unsigned int src_fmt;
+	unsigned int osg_param_1;
+};
+
+struct video_data_display0_t {		/* TYPE_DISPLAY0..3, 0x20 bytes */
+	unsigned int src_bg_dim;
+	unsigned int src_dim;
+	unsigned int src_xy;
+	unsigned int disp1_dim;
+	unsigned int disp1_xy;
+	unsigned int src_fmt;
+	unsigned int src_frame_rate;
+	unsigned int feature;		/* [4:0] latency drop */
+};
+
+struct video_data_adec_t {		/* TYPE_AU_RENDER, 0x24 bytes */
+	unsigned int sample_rate;
+	unsigned int sample_bits;
+	unsigned int tracks;
+	unsigned int encode_type;	/* au_dec_type */
+	unsigned int ch_bmp;
+	unsigned int ch_bmp2;
+	unsigned int bitstream_size;
+	unsigned int block_size;
+	unsigned int resample_ratio;
+};
+
+struct aenc_pch_param {			/* 24 bytes */
+	unsigned int pch;		/* NULL value ends the list */
+	unsigned int encode_type;
+	unsigned int bitrate;
+	unsigned int buf_offset;
+	unsigned int buf_length;	/* must be the same for every channel */
+	unsigned int enctype_buflen;	/* property au_type_len of the channel */
+};
+
+struct video_data_aenc_t {		/* TYPE_AU_GRAB, 0x338 bytes */
+	unsigned int pch;
+	unsigned int sample_rate;
+	unsigned int sample_bits;
+	unsigned int tracks;
+	unsigned int ch_bmp;
+	unsigned int ch_bmp2;
+	unsigned int max_pch_index;	/* last pch_param[] index; NULL value: none */
+	unsigned int frame_samples;
+	struct aenc_pch_param pch_param[EM_LARGE_PCH_COUNT];
+};
+
+struct video_data_datain_t {		/* TYPE_DATAIN, 0x1c bytes (SDK 0x10) */
+	unsigned int pch;		/* channel of all its properties */
+	unsigned int slice_type;
+	unsigned int dim;		/* src_dim */
+	unsigned int bg_dim;		/* src_bg_dim (XM) */
+	unsigned int fmt;		/* not used by em */
+	unsigned int side_info_offset;	/* XM; both only when side_info_size != 0 */
+	unsigned int side_info_size;	/* XM */
+};
+
+struct video_data_dataout_t {		/* TYPE_DATAOUT, 0x14 bytes */
+	unsigned int identifier;
+	unsigned int slice_type;
+	unsigned int bs_size;
+	unsigned int frame_rate;
+	unsigned int md_offset;
+};
+
+struct video_data_ivs_t {		/* TYPE_IVS, 0x24 bytes */
+	unsigned int ivs_type;
+	unsigned int src_fmt;
+	unsigned int src_bg_dim;
+	unsigned int user_param[6];	/* not properties */
+};
+
+struct video_data_dnr_t {		/* TYPE_3DNR, 8 bytes; em makes no properties */
+	unsigned int src_bg_dim;
+	unsigned int src_fmt;
+};
+
+/* ---- entity spec and alignment tables (em_get_entity_spec, em_get_align_level_table) ---- */
+
+#define EM_MAX_BUFTYPE_COUNT	0x99	/* buffer types (vpd_buf_type_t) 0..0x98 */
+#define EM_BUFTYPE_WORDS	((EM_MAX_BUFTYPE_COUNT + 31) / 32)
+#define EM_AUDIO_TYPE_WORDS	1
+
+/* bit arrays of buffer (or audio codec) types */
+#define EM_SPEC_IS_TYPE_SUPPORT(array, t) \
+	((unsigned int)(t) < EM_MAX_BUFTYPE_COUNT && ((array)[(t) / 32] & (1u << ((t) % 32))))
+
+struct em_dim {
+	unsigned int w, h;
+};
+
+struct em_rect {
+	unsigned int x, y, w, h;
+};
+
+enum em_spec_support {
+	EM_SPEC_NOT_SUPPORT = 0,
+	EM_SPEC_SUPPORT = 1,
+	EM_SPEC_CAN_SUPPORT_BUT_NOT_IMPLEMENT = 2,
+};
+
+/* one entry of em_get_align_level_table(), 60 bytes */
+struct em_spec_buf_align_level {
+	int type;			/* buffer type */
+	struct em_dim src_bg_level;
+	struct em_rect src_level;
+	struct em_dim dst_bg_level;
+	struct em_rect dst_level;
+	struct em_dim rt_src_bg_level;	/* rotated buffers */
+};
+
+struct em_spec_info_codec {		/* TYPE_H26X_ENC, TYPE_JPEG_ENC: 0x30 bytes */
+	int is_support;			/* enum em_spec_support */
+	struct em_dim min_dim;
+	struct em_dim max_dim;
+	struct em_dim align_level;
+	unsigned int type_support[EM_BUFTYPE_WORDS];
+};
+
+struct em_spec_info_decode {		/* TYPE_DECODER: 0x90 bytes */
+	struct em_spec_info_codec h264d;
+	struct em_spec_info_codec h265d;
+	struct em_spec_info_codec jpegd;
+};
+
+struct em_spec_info_cap {		/* TYPE_CAPTURE: 0x34 bytes */
+	unsigned int out_type_support[EM_BUFTYPE_WORDS];
+	struct em_dim max_scale_down_ratio;
+	struct em_dim max_quality_scale_down_ratio;
+	struct em_rect src_crop_level;
+};
+
+struct em_spec_info_vpe {		/* TYPE_VPE: 0x4c bytes */
+	struct em_dim min_dim;
+	struct em_dim max_dim;
+	unsigned int in_type_support[EM_BUFTYPE_WORDS];
+	unsigned int out_type_support[EM_BUFTYPE_WORDS];
+	unsigned int pattern_in_type_support[EM_BUFTYPE_WORDS];
+};
+
+struct em_spec_info_lcd {		/* TYPE_DISPLAY0..3: 0x14 bytes */
+	unsigned int in_type_support[EM_BUFTYPE_WORDS];
+};
+
+struct em_spec_info_osg {		/* TYPE_OSG: 0x28 bytes */
+	unsigned int type_support[EM_BUFTYPE_WORDS];
+	unsigned int img_type_support[EM_BUFTYPE_WORDS];
+};
+
+struct em_spec_info_di {		/* TYPE_DI: 0x28 bytes */
+	unsigned int in_type_support[EM_BUFTYPE_WORDS];
+	unsigned int out_type_support[EM_BUFTYPE_WORDS];
+};
+
+#define EM_SPEC_MAX_AU_DESCRIPT_LENGTH	23
+#define EM_SPEC_MAX_AU_SSP_COUNT	10
+struct em_spec_info_au {		/* TYPE_AU_GRAB: 0x144 bytes */
+	unsigned int codec_type_support[EM_AUDIO_TYPE_WORDS];
+	struct {
+		int in_enable;
+		int out_enable;
+		char dev_description[EM_SPEC_MAX_AU_DESCRIPT_LENGTH + 1];
+	} ssp_info[EM_SPEC_MAX_AU_SSP_COUNT];
+};
+
 #endif /* _KFLOW_COMMON_EM_H_ */

@@ -15,7 +15,9 @@
  *    queued pre/postprocess hooks, buffer reservation through registered
  *    buffer operations, video_pre/postprocess(), the downstream buffer
  *    properties (merge_buf_out), src_callback, failure counting,
- *    notifications to registered vpd operations, em_stopjob().
+ *    notifications to registered vpd operations, em_stopjob(); the gs
+ *    buffer layout query, the spec/alignment tables, em_signal() and
+ *    em_set_param() of a type other than capture.
  *
  * Every check is logged; insmod fails (-EINVAL) if one does not hold. The
  * entities stay registered until rmmod, for /proc/videograph/em.
@@ -26,7 +28,12 @@
 #include <linux/workqueue.h>
 #include <linux/completion.h>
 #include <linux/string.h>
+#include <linux/delay.h>
+#include <linux/jiffies.h>
+#include <linux/gfp.h>
+#include <linux/mm.h>
 #include <kflow_common/em.h>
+#include <kflow_common/gs.h>
 #include <kflow_common/usr.h>
 
 static int failures, checks;
@@ -57,7 +64,13 @@ struct st_pending {
 	struct work_struct work;
 	struct video_entity_job_t *job;
 	int status;
+	void *handle;			/* graph jobs: buffer reserved at putjob */
 };
+
+/* the gs graph test (test_graph) */
+static int graph_mode;
+static unsigned int g_cap_fd, g_enc_fd, g_pool_pa, g_pool_size;
+static atomic_t g_cap_jobs, g_enc_jobs, g_bad_in, g_bad_ver, g_resv_fail;
 
 static struct workqueue_struct *wq;
 static int jpeg_putjobs, cap_putjobs, stops;
@@ -80,6 +93,8 @@ static void complete_fn(struct work_struct *w)
 	struct st_pending *p = container_of(w, struct st_pending, work);
 	struct video_entity_job_t *j = p->job;
 
+	if (p->handle && video_free_buffer(p->handle))
+		atomic_inc(&g_resv_fail);
 	if (EM_FD_TYPE(j->fd) == TYPE_JPEG_ENC) {
 		if (jpeg_handle) {
 			jpeg_handle_ok = video_free_buffer(jpeg_handle) == 0;
@@ -101,7 +116,7 @@ static void complete_fn(struct work_struct *w)
 	kfree(p);
 }
 
-static int queue_completion(struct video_entity_job_t *j, int status)
+static int queue_completion_h(struct video_entity_job_t *j, int status, void *handle)
 {
 	struct st_pending *p = kzalloc(sizeof(*p), GFP_ATOMIC);
 
@@ -110,8 +125,31 @@ static int queue_completion(struct video_entity_job_t *j, int status)
 	INIT_WORK(&p->work, complete_fn);
 	p->job = j;
 	p->status = status;
+	p->handle = handle;
 	queue_work(wq, &p->work);
 	return 0;
+}
+
+static int queue_completion(struct video_entity_job_t *j, int status)
+{
+	return queue_completion_h(j, status, NULL);
+}
+
+/* a job of the gs graph: check what gs handed over, hold its buffer while "working" */
+static int graph_putjob(struct video_entity_job_t *j, int dir)
+{
+	struct video_buf_t *b = dir ? &j->out_buf.buf[0] : &j->in_buf.buf[0];
+	void *h;
+
+	if (j->ver != 1)
+		atomic_inc(&g_bad_ver);
+	if (b->addr_pa < g_pool_pa || b->addr_pa >= g_pool_pa + g_pool_size || !b->addr_va)
+		atomic_inc(&g_bad_in);
+	h = video_reserve_buffer(j, dir);
+	if (!h)
+		atomic_inc(&g_resv_fail);
+	atomic_inc(dir ? &g_cap_jobs : &g_enc_jobs);
+	return queue_completion_h(j, JOB_STATUS_FINISH, h);
 }
 
 /* em calls putjob with a spinlock held: nothing here sleeps */
@@ -121,11 +159,14 @@ static int jpeg_putjob(void *data)
 
 	struct video_entity_job_t *k;
 
+	if (graph_mode && (unsigned int)j->fd == g_enc_fd)
+		return graph_putjob(j, 0);
 	jpeg_putjobs++;
 	jpeg_seen = 0;
 	for (k = j; k && jpeg_seen < 4; k = k->next_job)
 		jpeg_bg[jpeg_seen++] = em_get_property_value(&k->in_prop, 0x004, 0);
-	if (!jpeg_handle)
+	/* user jobs only: a graph's encoder node may have no output buffer */
+	if (!jpeg_handle && j->is_trigger_mode)
 		jpeg_handle = video_reserve_buffer(j, 1);
 	jpeg_in_pa = j->in_buf.buf[0].addr_pa;
 	jpeg_src_bg = em_get_property_value(&j->in_prop, 0x004, 0);
@@ -139,6 +180,8 @@ static int cap_putjob(void *data)
 {
 	struct video_entity_job_t *j = data;
 
+	if (graph_mode && (unsigned int)j->fd == g_cap_fd)
+		return graph_putjob(j, 1);
 	cap_putjobs++;
 	cap_src_dim = em_get_property_value(&j->in_prop, 0x003, 0);
 	cap_type = em_get_property_value(&j->in_prop, 0x007, 0);
@@ -440,6 +483,24 @@ static void test_gs_jobs(void)
 	ST_EQ(em_get_property_value((struct video_properties_t *)&s->job.out_buf.buf[0].buf_prop,
 				    0x400, 0), 1);
 	ST_CHECK(cap_handle != NULL);
+	/* gs: the output buffer layout from the job and its version */
+	{
+		static struct entity_buffer_info_t info;
+		struct em_spec_info_cap spec;
+		int n = 0;
+
+		ST_EQ(em_get_entity_buffer_info(&s->job, 1, fd, 7, &info), 1);
+		ST_EQ(info.width[0], 640);
+		ST_EQ(info.height[0], 360);
+		ST_EQ(info.fmt[0], 0x20);
+		ST_EQ(em_get_entity_buffer_info(&s->job, 1, fd, 99, &info), -1);
+		ST_EQ(em_get_entity_spec(TYPE_CAPTURE, &spec), 0);
+		ST_EQ(spec.max_scale_down_ratio.w, 16);
+		ST_EQ(em_get_entity_spec(TYPE_DATAIN, &spec), -1);
+		ST_CHECK(em_get_align_level_table(&n) != NULL);
+		ST_EQ(n, 9);
+		ST_EQ(em_signal(fd, SIG_FORCE_KEYFRAME, NULL), 0);	/* capture: no signals */
+	}
 	ST_EQ(reserves, 1);
 	ST_EQ(reserve_bitmap, 0x80);		/* MS_EM << capture's index 0 */
 	ST_EQ(em_query_buffer(fd), 1);
@@ -514,8 +575,163 @@ static void test_gs_jobs(void)
 	ST_EQ(em_putjob(&s->job), -1);		/* version 9 is gone */
 	em_free_fd(fd);
 	em_register_vpd_ops(NULL);
+	/* give em's buffer operations back to open_gs (gs_init re-attaches them) */
 	em_register_buffer_ops(NULL);
+	gs_init();
 	kfree(s);
+}
+
+/* em_set_param() of the jpeg encoder: its data in this build's layout */
+static void test_jpeg_param(void)
+{
+	static struct video_data_jpeg_e_t d;
+	unsigned int fd = em_alloc_fd(TYPE_JPEG_ENC, 0, 0, 1);
+	unsigned int *w = (unsigned int *)&d;
+	int i;
+
+	for (i = 0; i < sizeof(d) / 4; i++)
+		w[i] = 0xfefefefe;
+	d.pch = 0;
+	d.src_dim = (1280 << 16) | 720;
+	d.qp_value = 70;
+	ST_EQ(em_set_param(fd, 3, &d), 0);
+	ST_EQ(em_destroy_param(fd, 3), 0);
+	ST_EQ(em_set_param(EM_FD(TYPE_JPEG_ENC, 0, 0, 1), 3, NULL), -1);
+	em_free_fd(fd);
+}
+
+/* ---- a gs graph: capture -> jpeg over one fixed pool ---- */
+
+static DECLARE_COMPLETION(graph_idle);
+static int graph_idle_ver;
+
+static int graph_notify(int status, int graph_ver_id, void *priv)
+{
+	if (status == GRAPH_VER_IDLE && graph_ver_id == graph_idle_ver)
+		complete(&graph_idle);
+	return 0;
+}
+
+#define G_POOL_ORDER	9		/* 2 MiB, the largest block this kernel gives */
+#define G_BUF_SIZE	0x40000
+
+static void test_graph(void)
+{
+	struct video_data_jpeg_e_t jd;
+	BUFFER_POOL_HDL pools[GS_MAX_HYBRID_POOL_MEMBERS] = { NULL };
+	struct video_bufinfo_t bi;
+	mspool_info_t m;
+	POOL_LAYOUT_HDL lay;
+	APPLY_LIST_HDL al;
+	GRAPH_HDL g;
+	struct page *pg;
+	unsigned int cap[19];
+	int ver1, ver2, i, retries = 0;
+	unsigned long t;
+
+	pg = alloc_pages(GFP_KERNEL | __GFP_ZERO, G_POOL_ORDER);
+	ST_CHECK(pg != NULL);
+	if (!pg)
+		return;
+	g_pool_pa = page_to_phys(pg);
+	g_pool_size = PAGE_SIZE << G_POOL_ORDER;
+
+	g_cap_fd = em_alloc_fd(TYPE_CAPTURE, 0, 6, 0);
+	g_enc_fd = em_alloc_fd(TYPE_JPEG_ENC, 0, 0, 1);
+	ST_EQ(g_cap_fd, EM_FD(TYPE_CAPTURE, 0, 6, 0));
+	ST_EQ(g_enc_fd, EM_FD(TYPE_JPEG_ENC, 0, 0, 1));
+	for (i = 0; i < 19; i++)
+		cap[i] = EM_PROPERTY_NULL_VALUE;
+	cap[2] = 0x10;				/* dst_fmt yuv420 */
+	cap[3] = (640 << 16) | 360;		/* dst_bg_dim */
+	cap[5] = (640 << 16) | 360;		/* dst_dim */
+	ST_EQ(em_set_param(g_cap_fd, 1, cap), 0);
+	memset(&jd, 0xfe, sizeof(jd));
+	jd.pch = 0;
+	jd.src_fmt = 0x10;
+	jd.src_bg_dim = (640 << 16) | 360;
+	jd.qp_value = 70;
+	ST_EQ(em_set_param(g_enc_fd, 1, &jd), 0);
+
+	memset(&m, 0, sizeof(m));
+	m.name = "st_pool";
+	m.size = g_pool_size;
+	m.type = POOL_FIXED_SIZE;
+	ST_EQ(gs_create_hybrid_buffer_pool(&m, 1, g_pool_pa), 0);
+	ST_CHECK(m.pool != NULL);
+	if (!m.pool)
+		goto out_fds;
+	pools[0] = m.pool;
+	lay = gs_new_pool_layout(m.pool);
+	ST_CHECK(lay != NULL);
+	ST_EQ(gs_change_fix_pool_layout_count(lay, G_BUF_SIZE, 4, 0, 0), 0);
+
+	g = gs_create_graph(graph_notify, NULL, "st_graph");
+	ST_CHECK(g != NULL);
+	if (!g)
+		goto out_pool;
+	ver1 = gs_new_graph_version(g, 1);
+	ST_CHECK(ver1 > 0);
+	memset(&bi, 0, sizeof(bi));
+	bi.count = 1;
+	bi.buf[0].mtype = TYPE_FIX_MEM;
+	bi.buf[0].btype = 0x10;
+	bi.buf[0].size = G_BUF_SIZE;
+	bi.buf[0].width = 640;
+	bi.buf[0].height = 360;
+	ST_EQ(gs_add_link(ver1, g_cap_fd, g_enc_fd, pools, &bi, "st_cap_out", NULL), 0);
+	ST_EQ(gs_set_buffer_count(ver1, "st_cap_out", 3, MAX_BUF_COUNT), 0);
+
+	graph_mode = 1;
+	al = gs_create_apply_list();
+	ST_CHECK(al != NULL);
+	ST_EQ(gs_add_graph_to_apply_list(al, ver1), 0);
+	ST_EQ(gs_apply(al), 0);
+	gs_destroy_apply_list(al);
+
+	/* frames flow: the capture fills buffers, the encoder takes each of them */
+	t = jiffies + 2 * HZ;
+	while (atomic_read(&g_enc_jobs) < 8 && time_before(jiffies, t))
+		msleep(10);
+	ST_CHECK(atomic_read(&g_enc_jobs) >= 8);
+	ST_CHECK(atomic_read(&g_cap_jobs) >= atomic_read(&g_enc_jobs));
+	ST_EQ(atomic_read(&g_bad_in), 0);
+	ST_EQ(atomic_read(&g_bad_ver), 0);
+	ST_EQ(atomic_read(&g_resv_fail), 0);
+
+	/* stop: an empty version 2; version 1 goes idle once its jobs are back */
+	graph_idle_ver = ver1;
+	ver2 = gs_new_graph_version(g, 2);
+	ST_CHECK(ver2 > 0);
+	al = gs_create_apply_list();
+	ST_EQ(gs_add_graph_to_apply_list(al, ver2), 0);
+	ST_EQ(gs_apply(al), 0);
+	gs_destroy_apply_list(al);
+	ST_CHECK(wait_for_completion_timeout(&graph_idle, 5 * HZ) > 0);
+	flush_workqueue(wq);
+	graph_mode = 0;
+	ST_EQ(em_query_buffer(g_cap_fd), 0);
+	ST_EQ(em_query_buffer(g_enc_fd), 0);
+	/*
+	 * gs may report a version idle on its apply timeout while jobs are still
+	 * coming back (as the vendor does); vpd retries the delete, so does this
+	 */
+	t = jiffies + 2 * HZ;
+	while ((i = gs_del_graph_version(ver1)) == GS_OLD_VERSION_NOT_FINISH &&
+	       time_before(jiffies, t)) {
+		retries++;
+		msleep(10);
+	}
+	ST_EQ(i, 0);
+	ST_EQ(gs_destroy_graph(g), 0);
+	pr_info("em_selftest: graph ran %d capture and %d encoder jobs (delete retried %d times)\n",
+		atomic_read(&g_cap_jobs), atomic_read(&g_enc_jobs), retries);
+out_pool:
+	ST_EQ(gs_destroy_buffer_pool(m.pool), 0);
+out_fds:
+	em_free_fd(g_cap_fd);
+	em_free_fd(g_enc_fd);
+	__free_pages(pg, G_POOL_ORDER);
 }
 
 static void test_names(void)
@@ -547,7 +763,9 @@ static int __init st_init(void)
 	}
 	ST_EQ(video_entity_register(&jpeg_ent), -1);	/* one entity per type */
 	test_names();
+	test_jpeg_param();
 	test_user_jobs();
+	test_graph();		/* before test_gs_jobs: that one replaces gs's buffer ops */
 	test_gs_jobs();
 	flush_workqueue(wq);
 	pr_info("em_selftest: %d checks, %d failed\n", checks, failures);

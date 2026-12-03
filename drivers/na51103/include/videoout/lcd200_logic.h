@@ -1,0 +1,303 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * LCD210 (Faraday FTLCDC210 derivative, the SDK's "lcd200"): register
+ * layout and the hardware-independent arithmetic of open_flcd200-drv and
+ * open_flcd200-pip -- output timings, the register words for a mode, the
+ * plane format codes. Plain C: also built on the host
+ * (tests/flcd200_test.c). Registers: docs/videoout-lcd210-tve.md.
+ */
+#ifndef _VIDEOOUT_LCD200_LOGIC_H_
+#define _VIDEOOUT_LCD200_LOGIC_H_
+
+#include <videoout/lcd200.h>
+
+/* ---- registers ---- */
+#define LCD200_FEATURE		0x000
+#define  LCD200_FEAT_EN		(1u << 0)	/* controller enable */
+#define  LCD200_FEAT_ON		(1u << 1)	/* panel (RGB output) on */
+#define  LCD200_FEAT_YUV420	(1u << 2)
+#define  LCD200_FEAT_YUV	(1u << 3)
+#define  LCD200_FEAT_SCALER	(1u << 5)	/* NA51103: no scaler, kept clear */
+#define  LCD200_FEAT_BLEND_SHIFT 8		/* [9:8] blend planes */
+#define  LCD200_FEAT_PIP_SHIFT	10		/* [11:10] 0 none, 1 or 2 sub pictures */
+#define  LCD200_FEAT_CURSOR	(1u << 12)
+#define  LCD200_FEAT_CCIR	(1u << 13)
+#define  LCD200_FEAT_PATGEN	(1u << 14)
+#define LCD200_PANEL_PARAM	0x004		/* [10:9] fifo setting, [11] ... */
+#define LCD200_INT_MASK		0x008
+#define LCD200_INT_CLEAR	0x00c
+#define LCD200_INT_STATUS	0x010
+#define  LCD200_INT_VSTATUS	(1u << 2)	/* frame (vertical) done */
+#define LCD200_FB_BASE(p)	(0x018 + 0x0c * (p))	/* planes 0..3 */
+#define LCD200_PATTERN_GEN	0x048
+#define LCD200_GPIO_CTRL	0x050
+#define LCD200_HTIMING		0x100
+#define LCD200_VTIMING0		0x104
+#define LCD200_VTIMING1		0x108
+#define LCD200_POLARITY		0x10c
+#define LCD200_HVTIMING_EX	0x138
+#define LCD200_SPANEL_PARAM	0x200
+#define LCD200_CCIR_PARAM	0x204
+#define LCD200_CCIR_RES		0x208		/* [23:12] lines, [11:0] cycles a line */
+#define LCD200_CCIR_FIELD	0x20c		/* [23:12] field 1 starts, [11:0] field 0 */
+#define LCD200_CCIR_VBLK01	0x210
+#define LCD200_CCIR_VBLK23	0x214
+#define LCD200_CCIR_VACT	0x218
+#define LCD200_CCIR_HBLK01	0x21c
+#define LCD200_CCIR_HBLK2	0x220
+#define LCD200_CCIR_HACT	0x224
+#define LCD200_PIP_BLEND	0x300		/* [7:0] low, [15:8] high */
+#define LCD200_PIP_POS(n)	(0x304 + 8 * ((n) - 1))	/* sub picture 1/2: y << 16 | x */
+#define LCD200_PIP_DIM(n)	(0x308 + 8 * ((n) - 1))	/* h << 16 | w */
+#define LCD200_PIP_PRI		0x314		/* layer order */
+#define LCD200_IMG_FMT		0x318		/* plane formats, below */
+#define LCD200_COLOR_KEY	0x320
+#define LCD200_COLOR_KEY2	0x324
+#define LCD200_COLOR_MP(n)	(0x400 + 4 * (n))	/* colour management 0..3 */
+#define LCD200_PALETTE		0xa00		/* 0xa00..0xbfc, two RGB565 a word */
+#define LCD200_CURSOR_POS	0x1200
+#define LCD200_REG_SIZE		0x10000
+
+#define LCD200_PLANES		3
+
+/* ---- output timings ---- */
+
+struct lcd200_timing {
+	unsigned int pixclk_khz;
+	unsigned short xres, yres;
+	/*
+	 * RGB (VGA) modes: hsync, h back porch, h front porch, vsync,
+	 * v back porch, v front porch. TV (BT.656) modes: field 0 and
+	 * field 1 start lines, h blank (pixels, without EAV/SAV), and the
+	 * three v blanking lengths.
+	 */
+	unsigned short a, b, c, d, e, f;
+	unsigned short polarity;	/* RGB: POLARITY register (bit 0 VS, 1 HS active low) */
+	unsigned char tv;		/* BT.656 to the TV encoder */
+	unsigned char fps;
+};
+
+/* the outputs this controller drives on NA51103: the TV encoder and the VGA DAC */
+static const struct lcd200_timing lcd200_timings[] = {
+	[LCD200_OTYPE_CVBS_NTSC] = { 27000, 720, 480, 4, 266, 134, 22, 23, 0, 0, 1, 30 },
+	[LCD200_OTYPE_CVBS_PAL] = { 27000, 720, 576, 1, 313, 140, 22, 25, 2, 0, 1, 25 },
+	[LCD200_OTYPE_VGA_1024x768x60] = { 65000, 1024, 768, 136, 160, 24, 6, 29, 3, 3, 0, 60 },
+	[LCD200_OTYPE_VGA_1280x720x60] = { 74250, 1280, 720, 40, 220, 110, 5, 20, 5, 0, 0, 60 },
+	[LCD200_OTYPE_VGA_1280x1024x60] = { 108000, 1280, 1024, 112, 248, 48, 3, 38, 1, 0, 0, 60 },
+	[LCD200_OTYPE_VGA_1600x1200x60] = { 162000, 1600, 1200, 192, 304, 64, 3, 46, 1, 0, 0, 60 },
+	[LCD200_OTYPE_VGA_1920x1080x60] = { 148500, 1920, 1080, 44, 148, 88, 5, 36, 4, 0, 0, 60 },
+};
+
+static inline const struct lcd200_timing *lcd200_timing_of(int otype)
+{
+	if (otype < 0 || otype > LCD200_OTYPE_VGA_1920x1080x60)
+		return 0;
+	return &lcd200_timings[otype];
+}
+
+/* lcd_codec output_type (codec id) of an otype: the TV / VGA codecs of open_nvt_tve100 */
+static inline int lcd200_otype_codec(int otype)
+{
+	static const int id[] = { 0, 1, 8, 18, 13, 16, 11 };
+
+	if (otype < 0 || otype > LCD200_OTYPE_VGA_1920x1080x60)
+		return -1;
+	return id[otype];
+}
+
+/* desk (input) size of an indim */
+static inline int lcd200_indim_size(int indim, unsigned int *w, unsigned int *h)
+{
+	static const unsigned short sz[LCD200_INDIM_MAX][2] = {
+		{ 720, 480 }, { 720, 576 }, { 640, 480 }, { 1024, 768 }, { 1280, 1024 },
+		{ 1280, 720 }, { 1600, 1200 }, { 1920, 1080 }, { 2560, 1440 }, { 64, 64 },
+	};
+
+	if (indim < 0 || indim >= LCD200_INDIM_MAX)
+		return -1;
+	*w = sz[indim][0];
+	*h = sz[indim][1];
+	return 0;
+}
+
+/* the register words of a mode */
+struct lcd200_mode_regs {
+	unsigned int htiming, vtiming0, vtiming1, polarity, hv_ex, spanel;
+	/* TV only */
+	unsigned int ccir_param, ccir_res, field, vblk01, vblk23, vact, hblk01, hblk2, hact;
+};
+
+/*
+ * BT.656 8-bit (two cycles a pixel): a line is (h blank + width) * 2 +
+ * 8 cycles (EAV and SAV), a frame the active lines plus the three v
+ * blanks; interlaced fields have half the lines active each.
+ */
+static inline void lcd200_tv_regs(const struct lcd200_timing *t, struct lcd200_mode_regs *r)
+{
+	unsigned int cycles = (t->c + t->xres) * 2 + 8;
+	unsigned int lines = t->yres + t->d + t->e + t->f;
+	unsigned int half = t->yres / 2;
+
+	r->ccir_param = 2;				/* interlaced, 8 bit */
+	r->ccir_res = (lines & 0xfff) << 12 | (cycles & 0xfff);
+	r->field = (t->b & 0xfff) << 12 | (t->a & 0xfff);
+	r->vblk01 = (t->e & 0x3ff) << 12 | (t->d & 0x3ff);
+	r->vblk23 = t->f & 0x3ff;
+	r->vact = (half & 0xfff) << 12 | (half & 0xfff);
+	r->hblk01 = (t->c * 2) & 0x3ff;
+	r->hblk2 = 0;
+	r->hact = (t->xres * 2) & 0xfff;
+	/* the RGB timing words carry the size only */
+	r->htiming = 0xffffff00u | (((t->xres >> 4) - 1) & 0xff);
+	r->vtiming0 = 0x3f0000u | ((t->yres - 1) & 0xfff);
+	r->vtiming1 = 0;
+	r->polarity = 0;
+	r->hv_ex = 0;
+	r->spanel = 0;
+}
+
+/* Parallel RGB to the VGA DAC: Faraday's LCDHTIMING / LCDVTIMING layout, plus the high bits */
+static inline void lcd200_rgb_regs(const struct lcd200_timing *t, struct lcd200_mode_regs *r)
+{
+	unsigned int hw = t->a - 1, hbp = t->b - 1, hfp = t->c - 1;
+	unsigned int vw = t->d - 1, vbp = t->e, vfp = t->f;
+
+	r->htiming = (hbp & 0xff) << 24 | (hfp & 0xff) << 16 | (hw & 0xff) << 8 |
+		     (((t->xres >> 4) - 1) & 0xff);
+	r->vtiming0 = (vfp & 0xff) << 24 | (vw & 0x3f) << 16 | ((t->yres - 1) & 0xfff);
+	r->vtiming1 = vbp & 0xff;
+	r->polarity = t->polarity;
+	r->hv_ex = ((hw >> 8) & 3) | ((hfp >> 4) & 0x30) | (hbp & 0x300) |
+		   ((vw << 4) & 0x3000) | ((vfp << 8) & 0x30000) | (((vbp - 1) << 12) & 0x300000);
+	r->spanel = 0;
+	r->ccir_param = r->ccir_res = r->field = r->vblk01 = r->vblk23 = 0;
+	r->vact = r->hblk01 = r->hblk2 = r->hact = 0;
+}
+
+static inline void lcd200_mode_regs(const struct lcd200_timing *t, struct lcd200_mode_regs *r)
+{
+	if (t->tv)
+		lcd200_tv_regs(t, r);
+	else
+		lcd200_rgb_regs(t, r);
+}
+
+/* ---- plane formats ---- */
+
+/* the input modes of the vendor's ffb (VIM_*), what the framebuffers report */
+enum lcd200_vim {
+	LCD200_VIM_YUV422 = 0,
+	LCD200_VIM_YUV420 = 1,
+	LCD200_VIM_ARGB8888 = 16,
+	LCD200_VIM_RGB888 = 17,
+	LCD200_VIM_RGB565 = 18,
+	LCD200_VIM_RGB555 = 19,
+	LCD200_VIM_RGB444 = 20,
+	LCD200_VIM_RGB8 = 21,
+	LCD200_VIM_ARGB1555 = 22,
+	LCD200_VIM_RGB1BPP = 23,
+	LCD200_VIM_RGB2BPP = 24,
+	LCD200_VIM_RGB4BPP = 25,
+};
+
+/* the API's infmt as a VIM */
+static inline int lcd200_infmt_vim(int infmt)
+{
+	static const signed char v[LCD200_INFMT_MAX] = {
+		LCD200_VIM_YUV422, LCD200_VIM_ARGB8888, LCD200_VIM_RGB888, LCD200_VIM_RGB565,
+		LCD200_VIM_ARGB1555, LCD200_VIM_RGB1BPP, LCD200_VIM_RGB2BPP, LCD200_VIM_RGB4BPP,
+		LCD200_VIM_RGB8,
+	};
+
+	return infmt >= 0 && infmt < LCD200_INFMT_MAX ? v[infmt] : -1;
+}
+
+static inline int lcd200_vim_infmt(int vim)
+{
+	int i;
+
+	for (i = 0; i < LCD200_INFMT_MAX; i++)
+		if (lcd200_infmt_vim(i) == vim)
+			return i;
+	return -1;
+}
+
+static inline unsigned int lcd200_vim_bpp(int vim)
+{
+	switch (vim) {
+	case LCD200_VIM_ARGB8888:
+	case LCD200_VIM_RGB888:
+		return 32;
+	case LCD200_VIM_YUV422:
+	case LCD200_VIM_RGB565:
+	case LCD200_VIM_ARGB1555:
+		return 16;
+	case LCD200_VIM_RGB8:
+		return 8;
+	case LCD200_VIM_RGB4BPP:
+		return 4;
+	case LCD200_VIM_RGB2BPP:
+		return 2;
+	case LCD200_VIM_RGB1BPP:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * IMG_FMT (0x318): plane p's format code in [4p+3:4p], and for ARGB1555
+ * 1 in [25+2p:24+2p]. Returns the new word, or ~0 for a format the
+ * controller does not have (YUV420, RGB555, RGB444).
+ */
+static inline unsigned int lcd200_img_fmt(unsigned int word, int plane, int vim)
+{
+	int code, ext = 0;
+
+	switch (vim) {
+	case LCD200_VIM_YUV422:		code = 8; break;
+	case LCD200_VIM_ARGB8888:	code = 6; break;
+	case LCD200_VIM_RGB888:		code = 5; break;
+	case LCD200_VIM_RGB565:		code = 4; break;
+	case LCD200_VIM_RGB8:		code = 3; break;
+	case LCD200_VIM_ARGB1555:	code = 7; ext = 1; break;
+	case LCD200_VIM_RGB1BPP:	code = 0; break;
+	case LCD200_VIM_RGB2BPP:	code = 1; break;
+	case LCD200_VIM_RGB4BPP:	code = 2; break;
+	default:			return ~0u;
+	}
+	word &= ~(0xfu << (4 * plane) | 3u << (24 + 2 * plane));
+	return word | (unsigned int)code << (4 * plane) | (unsigned int)ext << (24 + 2 * plane);
+}
+
+/* colour management words for brightness / saturation / hue / sharpness / contrast */
+static inline unsigned int lcd200_cm0(int brightness, unsigned int saturation)
+{
+	return ((unsigned int)brightness & 0xff) << 8 | (saturation & 0x3f);
+}
+
+static inline unsigned int lcd200_cm1(int cos_val, int sin_val)
+{
+	return ((unsigned int)sin_val & 0x7f) << 8 | ((unsigned int)cos_val & 0x7f);
+}
+
+static inline unsigned int lcd200_cm2(unsigned int k0, unsigned int k1, unsigned int th0,
+				      unsigned int th1)
+{
+	return (th1 & 0xff) << 16 | (th0 & 0xff) << 8 | (k1 & 0xf) << 4 | (k0 & 0xf);
+}
+
+static inline unsigned int lcd200_cm3(unsigned int contrast)
+{
+	return (contrast & 0x1f) << 16;
+}
+
+/* palette RAM: entries 2n and 2n+1 share a word, the odd one in the high half */
+static inline unsigned int lcd200_palette_word(unsigned int word, int index, unsigned int rgb565)
+{
+	int sh = (index & 1) * 16;
+
+	return (word & ~(0xffffu << sh)) | (rgb565 & 0xffff) << sh;
+}
+
+#endif /* _VIDEOOUT_LCD200_LOGIC_H_ */

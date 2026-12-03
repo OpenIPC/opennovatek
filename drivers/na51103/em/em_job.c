@@ -234,6 +234,8 @@ static bool chain_has_post(struct video_entity_job_t *root)
 
 int video_preprocess(struct video_entity_job_t *ongoing_job, void *param)
 {
+	const struct em_type *t;
+
 	if (!ongoing_job || !ongoing_job->entity) {
 		em_err("invalid preprocess job %p\n", ongoing_job);
 		return -1;
@@ -243,13 +245,15 @@ int video_preprocess(struct video_entity_job_t *ongoing_job, void *param)
 		       ((struct video_entity_t *)ongoing_job->entity)->name, ongoing_job->id);
 		return -1;
 	}
-	/* no entity type has a preprocess step in open_em */
-	return 0;
+	t = entity_type(ongoing_job->entity);
+	return t && t->preprocess ? t->preprocess(ongoing_job, param) : 0;
 }
 EXPORT_SYMBOL(video_preprocess);
 
 int video_postprocess(struct video_entity_job_t *finish_job, void *param)
 {
+	const struct em_type *t;
+
 	if (!finish_job || !finish_job->entity) {
 		em_err("invalid postprocess job %p\n", finish_job);
 		return -1;
@@ -259,7 +263,8 @@ int video_postprocess(struct video_entity_job_t *finish_job, void *param)
 		       ((struct video_entity_t *)finish_job->entity)->name, finish_job->id);
 		return -1;
 	}
-	return 0;
+	t = entity_type(finish_job->entity);
+	return t && t->postprocess ? t->postprocess(finish_job, param) : 0;
 }
 EXPORT_SYMBOL(video_postprocess);
 
@@ -309,6 +314,8 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 			em_props_end(&j->in_prop, 0);
 		if (j->out_prop.p && j->out_prop.max_p_num)
 			em_props_end(&j->out_prop, 0);
+		if (j->out_buf.buf[0].buf_prop.p && j->out_buf.buf[0].buf_prop.max_p_num)
+			em_props_end((struct video_properties_t *)&j->out_buf.buf[0].buf_prop, 0);
 		j->internal_flags = FLAGS_PUTJOB | (j == root ? FLAGS_ROOTJOB : 0) |
 				    (j->is_trigger_mode == 1 ? FLAGS_TRIGGER_MODE : 0);
 	}
@@ -855,26 +862,6 @@ void em_buf_handles_free(void)
 	}
 	spin_unlock_irqrestore(&em_buf_lock, flags);
 }
-
-/* not imported by any NA51103 module; the vendor scaled through a vpe job */
-int video_scaling(int format, unsigned int src_phys_addr, unsigned int src_width,
-		  unsigned int src_height, unsigned int dst_phys_addr, unsigned int dst_width,
-		  unsigned int dst_height)
-{
-	em_err("video_scaling is not implemented by open_em\n");
-	return -1;
-}
-EXPORT_SYMBOL(video_scaling);
-
-int video_scaling2(int format, unsigned int src_phys_addr, unsigned int src_width,
-		   unsigned int src_height, unsigned int src_bg_width, unsigned int src_bg_height,
-		   unsigned int dst_phys_addr, unsigned int dst_width, unsigned int dst_height,
-		   unsigned int dst_bg_width, unsigned int dst_bg_height)
-{
-	em_err("video_scaling2 is not implemented by open_em\n");
-	return -1;
-}
-EXPORT_SYMBOL(video_scaling2);
 
 /* exported by the vendor module, which ran them from its init and exit */
 int em_function_init(void)

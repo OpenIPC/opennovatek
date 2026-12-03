@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_vpd: buffers handed to user space.
+ *
+ * VPD_GET_VG_BUFFER: an em hook on the entity's next job keeps that job's
+ * input or output buffer (reserved in ms and tagged in gs so the graph
+ * does not reuse it) and hands its address and description back;
+ * VPD_RELEASE_VG_BUFFER gives it back. At most VPD_VG_SLOTS fds wait at a
+ * time, one request per fd.
+ *
+ * VPD_PULL_OUT_BUFFER: the next bitstream of a dataout, by physical
+ * address, without copying; VPD_RELEASE_OUT_BUFFER finishes it.
+ */
+#include <linux/kernel.h>
+#include <linux/sched.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/uaccess.h>
+#include <linux/wait.h>
+#include <nvt_drv_sys.h>
+#include "vpd_int.h"
+
+#define VPD_VG_SLOTS	16
+#define VG_IDLE		0
+#define VG_WAIT		1
+#define VG_ERROR	2
+#define VG_RESERVE_FAIL	3
+#define VG_GOT		4
+
+struct vg_slot {
+	unsigned int fd;
+	int used;
+	int state;
+	int post;
+	struct vpd_vgbuf buf;
+};
+
+static struct vg_slot slots[VPD_VG_SLOTS];
+static DEFINE_SPINLOCK(vg_lock);
+static DECLARE_WAIT_QUEUE_HEAD(vg_wait);
+
+static struct vg_slot *find(unsigned int fd)
+{
+	int i;
+
+	for (i = 0; i < VPD_VG_SLOTS; i++)
+		if (slots[i].used && slots[i].fd == fd)
+			return &slots[i];
+	return NULL;
+}
+
+static int is_varlen(unsigned int t)
+{
+	return (t & ~2u) == TYPE_H26X_ENC || t == 0x30 || t == TYPE_DATAOUT;
+}
+
+/* gives back buffer i's ms reservation */
+static int ms_unreserve(unsigned int fd, const struct vpd_vgbuf *b, int i)
+{
+	if (is_varlen(EM_FD_TYPE(fd)))
+		return ms_release_varlen_buffer((void *)(unsigned long)b->pa[i], MS_USR);
+	if (b->mtype[i] == TYPE_FIX_MEM)
+		return ms_release_buffer((void *)(unsigned long)b->pa[i], MS_USR, b->ddr[i]);
+	return 0;
+}
+
+/*
+ * Tags buffer i in gs and reserves it in ms (fixed buffers only as the
+ * first one); 0, or -1 with neither left held. *tagged: this call set the
+ * gs tag (sch_set_reserve_tag() gives 1 for a buffer someone else tagged,
+ * ~0 for one gs does not know).
+ */
+static int reserve_one(struct vg_slot *s, int i, int *tagged)
+{
+	struct vpd_vgbuf *b = &s->buf;
+	unsigned int tag = sch_set_reserve_tag(b->pa[i], 1);
+	int r = 0;
+
+	*tagged = 0;
+	if (tag == 1)
+		return -1;
+	if (b->mtype[i] == 0x2001)
+		r = ms_reserve_varlen_buffer((void *)(unsigned long)b->hdr[i], MS_USR);
+	else if (!i && b->mtype[i] == TYPE_FIX_MEM)
+		r = ms_reserve_buffer((void *)(unsigned long)b->pa[i], MS_USR, b->ddr[i], s->fd);
+	if (r < 0) {
+		if (!tag)
+			sch_set_reserve_tag(b->pa[i], 0);
+		return -1;
+	}
+	*tagged = !tag;
+	return 0;
+}
+
+/* reserve what the hook took; 0, or -1 with nothing held (the vendor: state 3) */
+static int reserve(struct vg_slot *s)
+{
+	struct vpd_vgbuf *b = &s->buf;
+	int tagged0, tagged1;
+
+	if (reserve_one(s, 0, &tagged0) < 0)
+		return -1;
+	/* an encoder bitstream that wrapped: the second buffer too */
+	if (b->size[1] && (EM_FD_TYPE(s->fd) & ~2u) == TYPE_H26X_ENC &&
+	    reserve_one(s, 1, &tagged1) < 0) {
+		/* undo reserve_one(s, 0) */
+		if (b->mtype[0] == 0x2001)
+			ms_release_varlen_buffer((void *)(unsigned long)b->pa[0], MS_USR);
+		else if (b->mtype[0] == TYPE_FIX_MEM)
+			ms_release_buffer((void *)(unsigned long)b->pa[0], MS_USR, b->ddr[0]);
+		if (tagged0)
+			sch_set_reserve_tag(b->pa[0], 0);
+		return -1;
+	}
+	return 0;
+}
+
+static int hook(int fd, int ver, void *in_prop, void *out_prop, void *in_buf0, void *out_buf0,
+		void *in_buf1, void *out_buf1, unsigned int root_time, void *priv)
+{
+	struct vg_slot *s;
+	unsigned long flags;
+	int r, post;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	s = find(fd);
+	if (!s || s->state != VG_WAIT) {
+		spin_unlock_irqrestore(&vg_lock, flags);
+		return 0;
+	}
+	post = s->post;
+	r = vpd_vgbuf_take(EM_FD_TYPE(fd), post, in_prop, out_prop,
+			   post ? out_buf0 : in_buf0, post ? out_buf1 : in_buf1, &s->buf);
+	if (!r && !s->buf.has_timestamp)
+		s->buf.timestamp = (unsigned long long)root_time * 1000;	/* ms -> us */
+	if (r)
+		s->state = VG_ERROR;
+	else
+		s->state = reserve(s) ? VG_RESERVE_FAIL : VG_GOT;
+	spin_unlock_irqrestore(&vg_lock, flags);
+	wake_up_interruptible(&vg_wait);
+	return 0;
+}
+
+static int hook_pre(int fd, int ver, void *in_prop, void *out_prop, void *in_buf0, void *out_buf0,
+		    void *in_buf1, void *out_buf1, unsigned int root_time, void *priv)
+{
+	return hook(fd, ver, in_prop, out_prop, in_buf0, out_buf0, in_buf1, out_buf1, root_time,
+		    priv);
+}
+
+/* vg_lock held; the caller then drops the hook with unhook() (em takes its own lock) */
+static void slot_free(struct vg_slot *s)
+{
+	s->used = 0;
+	s->state = VG_IDLE;
+}
+
+static void unhook(unsigned int fd, int post)
+{
+	em_dequeue_postprocess(fd, post ? hook : hook_pre);	/* no-op if it already ran */
+}
+
+/* untags and gives back a reserved buffer (and the wrapped second one) */
+static int release_buf(unsigned int fd, const struct vpd_vgbuf *b)
+{
+	unsigned int t = EM_FD_TYPE(fd);
+	int ret = 0, i;
+
+	for (i = 0; i < 2; i++) {
+		if (!b->pa[i] || (i && !b->size[i]))
+			continue;
+		sch_set_reserve_tag(b->pa[i], 0);
+		ret = ms_unreserve(fd, b, i);
+		if (ret < 0)
+			vpd_err("fd %#x: release of %#x failed (%d)\n", fd, b->pa[i], ret);
+		if (!is_varlen(t) || !b->size[1])
+			break;
+	}
+	return ret;
+}
+
+/* the vendor registers both as postprocess hooks; the "pre" one reads the input buffer */
+static long get_vg_buffer(void __user *arg)
+{
+	vpd_vg_buffer_t v;
+	struct vg_slot *s = NULL;
+	struct vpd_vgbuf b;
+	unsigned long flags, deadline;
+	int i, state;
+
+	if (copy_from_user(&v, arg, sizeof(v)))
+		return -1;
+	spin_lock_irqsave(&vg_lock, flags);
+	if (find(v.entity_fd)) {
+		spin_unlock_irqrestore(&vg_lock, flags);
+		vpd_err("fd %#x: one buffer request at a time\n", v.entity_fd);
+		return -1;
+	}
+	for (i = 0; i < VPD_VG_SLOTS; i++)
+		if (!slots[i].used) {
+			s = &slots[i];
+			s->used = 1;
+			s->fd = v.entity_fd;
+			s->state = VG_WAIT;
+			s->post = v.post_handling ? 1 : 0;
+			break;
+		}
+	spin_unlock_irqrestore(&vg_lock, flags);
+	if (!s)
+		return -1;
+	if (em_queue_postprocess(v.entity_fd, 0, s->post ? hook : hook_pre, s) < 0) {
+		spin_lock_irqsave(&vg_lock, flags);
+		s->used = 0;
+		spin_unlock_irqrestore(&vg_lock, flags);
+		return -1;
+	}
+	deadline = jiffies + msecs_to_jiffies(v.timeout_ms < 0 ? 8000 : v.timeout_ms);
+	for (;;) {
+		long left = (long)(deadline - jiffies);
+
+		state = READ_ONCE(s->state);
+		if (state != VG_WAIT || left <= 0)
+			break;
+		if (wait_event_interruptible_timeout(vg_wait, READ_ONCE(s->state) != VG_WAIT,
+						     left) < 0)
+			break;
+	}
+	spin_lock_irqsave(&vg_lock, flags);
+	state = s->state;
+	if (state == VG_GOT)
+		vpd_vgbuf_fill(&s->buf, &v);
+	spin_unlock_irqrestore(&vg_lock, flags);
+	if (state != VG_GOT) {
+		spin_lock_irqsave(&vg_lock, flags);
+		slot_free(s);
+		spin_unlock_irqrestore(&vg_lock, flags);
+		unhook(v.entity_fd, v.post_handling ? 1 : 0);
+		return state == VG_WAIT ? -15 : -1;
+	}
+	/* the slot stays (reserved buffer) until the release */
+	if (!copy_to_user(arg, &v, sizeof(v)))
+		return 1;
+	/* no one can release a buffer it was not told about */
+	spin_lock_irqsave(&vg_lock, flags);
+	b = s->buf;
+	slot_free(s);
+	spin_unlock_irqrestore(&vg_lock, flags);
+	unhook(v.entity_fd, v.post_handling ? 1 : 0);
+	release_buf(v.entity_fd, &b);
+	return -EFAULT;
+}
+
+static long release_vg_buffer(void __user *arg)
+{
+	vpd_vg_buffer_t v;
+	struct vg_slot *s;
+	struct vpd_vgbuf b;
+	unsigned long flags;
+	int i;
+
+	if (copy_from_user(&v, arg, sizeof(v)))
+		return 0;
+	spin_lock_irqsave(&vg_lock, flags);
+	s = find(v.entity_fd);
+	if (!s || s->state != VG_GOT) {
+		spin_unlock_irqrestore(&vg_lock, flags);
+		return -1;
+	}
+	b = s->buf;
+	i = s->post;
+	slot_free(s);
+	spin_unlock_irqrestore(&vg_lock, flags);
+	unhook(v.entity_fd, i);
+	return release_buf(v.entity_fd, &b);
+}
+
+/* ---- pull / release a dataout bitstream ---- */
+
+static long pull_out_buffer(void __user *arg)
+{
+	vpd_pull_t *p;
+	vpd_dout_bs_t bs;
+	unsigned long deadline;
+	unsigned int fd = 0;
+	long ret = -4;
+
+	p = kmalloc(sizeof(*p), GFP_KERNEL);
+	if (!p)
+		return -1;
+	if (copy_from_user(p, arg, sizeof(*p))) {
+		kfree(p);
+		return 0;
+	}
+	deadline = jiffies + msecs_to_jiffies(p->timeout_ms < 0 ? 8000 : p->timeout_ms);
+	for (;;) {
+		unsigned int gen = atomic_read(&vpd_dt_gen);
+		long left;
+
+		mutex_lock(&vpd_lock);
+		fd = vpd_channel_fd(p->channel_fd.id, p->channel_fd.line_idx, 0);
+		if (fd && dt_acquire(fd)) {
+			ret = dt_get(fd, &bs) ? -1 : 0;
+			mutex_unlock(&vpd_lock);
+			break;
+		}
+		mutex_unlock(&vpd_lock);
+		left = (long)(deadline - jiffies);
+		if (!fd || left <= 0)
+			break;
+		if (wait_event_interruptible_timeout(vpd_dt_wait, atomic_read(&vpd_dt_gen) != gen,
+						     left) < 0)
+			break;
+	}
+	if (!ret) {
+		p->ddr_id = bs.ddr_id;
+		p->bs_pa = bs.bs_pa;
+		p->bs_len = bs.bs_len;
+		p->bs2_pa = bs.bs2_pa;
+		p->bs2_len = bs.bs2_len;
+		bs.bs_va = bs.bs2_va = bs.extra_va = 0;
+		memcpy(p->bs, &bs, sizeof(p->bs));
+		p->channel_fd.gs_ver_id = fd;
+		if (copy_to_user(arg, p, sizeof(*p)))
+			ret = -EFAULT;
+	} else if (ret == -4) {
+		printm("VP", "pull out buffer: timeout (graph %#x line %d)\n", p->channel_fd.id,
+		       p->channel_fd.line_idx);
+	}
+	kfree(p);
+	return ret;
+}
+
+/* finishes the oldest pulled bitstream of the channel */
+static long release_out_buffer(void __user *arg)
+{
+	vpd_get_copy_dout_t d;
+	unsigned int fd;
+
+	if (copy_from_user(&d, arg, sizeof(d)))
+		return 0;
+	mutex_lock(&vpd_lock);
+	fd = vpd_channel_fd(d.channel_fd.id, d.channel_fd.line_idx, 0);
+	mutex_unlock(&vpd_lock);
+	if (!fd)
+		return -1;
+	d.bs.priv = 0;
+	return dt_put(fd, &d.bs, 1);
+}
+
+long vpd_ioctl_vgbuf(unsigned int cmd, void __user *arg)
+{
+	switch (cmd) {
+	case VPD_GET_VG_BUFFER:		return get_vg_buffer(arg);
+	case VPD_RELEASE_VG_BUFFER:	return release_vg_buffer(arg);
+	case VPD_PULL_OUT_BUFFER:	return pull_out_buffer(arg);
+	case VPD_RELEASE_OUT_BUFFER:	return release_out_buffer(arg);
+	}
+	return -ENOTTY;
+}
+
+/* module exit: requests left behind */
+void vpd_vgbuf_exit(void)
+{
+	int i;
+
+	for (i = 0; i < VPD_VG_SLOTS; i++)
+		if (slots[i].used) {
+			slot_free(&slots[i]);
+			unhook(slots[i].fd, slots[i].post);
+		}
+}

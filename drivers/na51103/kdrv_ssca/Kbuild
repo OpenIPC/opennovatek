@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_kdrv_ssca.o
+open_kdrv_ssca-y := kdrv_ssca.o
+ccflags-y += -I$(src)/../include -Werror

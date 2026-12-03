@@ -5,7 +5,7 @@
 #   make KERNELDIR=/path/to/linux CROSS_COMPILE=arm-openipc-linux-musleabihf-
 #   make test            # host unit tests, no kernel needed
 #   make tools           # static user-space exercisers for the devices
-#   make selftest        # tests/em_selftest/em_selftest.ko (after make), for qemu-smoke.sh
+#   make selftest        # the test modules under tests/ (SELFTESTS, after make), for qemu-smoke.sh
 #
 # KERNELDIR is a built Linux 5.10 tree configured for NA51103 in AArch32
 # (na51103_evb_defconfig_release from the NS02501 SDK); with only
@@ -15,16 +15,27 @@ KERNELDIR     ?= /lib/modules/$(shell uname -r)/build
 CROSS_COMPILE ?= arm-linux-gnueabihf-
 ARCH          ?= arm
 
+SELFTESTS := em_selftest
+SELFTESTS += vcap_selftest
+SELFTESTS += venc_selftest jpg_selftest venc_e2e
+SELFTESTS += h26xdec_selftest
+SELFTESTS += vpe_selftest osg_selftest dei_selftest
+SELFTESTS += flcd300_selftest flcd200_selftest au_selftest
+
 all:
 	$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) M=$(CURDIR) modules
 
 selftest:
-	$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) \
-		M=$(CURDIR)/tests/em_selftest KBUILD_EXTRA_SYMBOLS=$(CURDIR)/Module.symvers modules
+	for t in $(SELFTESTS); do \
+		$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) \
+			M=$(CURDIR)/tests/$$t KBUILD_EXTRA_SYMBOLS=$(CURDIR)/Module.symvers modules || exit 1; \
+	done
 
 clean:
 	$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) M=$(CURDIR) clean
-	$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) M=$(CURDIR)/tests/em_selftest clean
+	for t in $(SELFTESTS); do \
+		$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) M=$(CURDIR)/tests/$$t clean; \
+	done
 	$(MAKE) -C tests clean
 	$(MAKE) -C tools clean
 

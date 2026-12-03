@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_flcd300-drv.o
+open_flcd300-drv-y := flcd300_drv.o
+ccflags-y += -I$(src)/../include -I$(src)/../flcd300-common -Werror

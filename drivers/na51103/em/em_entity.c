@@ -22,13 +22,8 @@ unsigned int em_notify_counts[VG_NOTIFY_TYPE_COUNT];
 
 /* ---- entity types ---- */
 
-static int cap_build(struct em_param *d, int pch);
-static int generic_prepare_job_in(struct video_entity_job_t *job);
-static int cap_merge(struct video_entity_job_t *job);
-
 #define T(i, t, rt, mp, sz, bi) \
-	{ .index = i, .type = t, .realtime = rt, .max_p = mp, .drv_sz = sz, .has_binfo = bi, \
-	  .prepare_job_in = generic_prepare_job_in }
+	{ .index = i, .type = t, .realtime = rt, .max_p = mp, .drv_sz = sz, .has_binfo = bi }
 
 /* indices, types, realtime attribute, property counts and data sizes of the vendor table */
 static struct em_type types[] = {
@@ -63,14 +58,22 @@ const struct em_type *em_type_find(int type)
 	return NULL;
 }
 
+/* the per-type steps the vendor table has (em_type_steps()), all in em_type.c */
 static void types_init(void)
 {
-	struct em_type *t = (struct em_type *)em_type_find(TYPE_CAPTURE);
+	int i;
 
-	t->build_property = cap_build;
-	t->merge_buf_out = cap_merge;
-	/* the generic encoder type has no job handling in the vendor table either */
-	((struct em_type *)em_type_find(TYPE_ENCODER))->prepare_job_in = NULL;
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		struct em_type *t = &types[i];
+		unsigned int st = em_type_steps(t->type);
+
+		t->build_property = st & EM_T_BUILD ? em_type_build : NULL;
+		t->build_data = st & EM_T_DATA ? em_type_build_data : NULL;
+		t->prepare_job_in = st & EM_T_PREPARE ? em_type_prepare : NULL;
+		t->merge_buf_out = st & EM_T_MERGE ? em_type_merge : NULL;
+		t->preprocess = st & EM_T_PRE ? em_type_preprocess : NULL;
+		t->postprocess = st & EM_T_POST ? em_type_postprocess : NULL;
+	}
 }
 
 /* ---- containers ---- */
@@ -571,13 +574,6 @@ static struct em_param *param_get(struct em_container *c, int ver, int drv_sz, i
 	return d;
 }
 
-static int cap_build(struct em_param *d, int pch)
-{
-	d->count = em_cap_build_property((const struct video_data_cap_t *)d->drv, pch,
-					 &d->user_prop);
-	return d->count < 0 ? -1 : 0;
-}
-
 int em_set_param(int fd, int ver, void *param)
 {
 	struct video_entity_t *e = em_entity_by_fd(fd);
@@ -608,7 +604,7 @@ int em_set_param(int fd, int ver, void *param)
 	d = param_get(c, ver, t->drv_sz, max(t->max_p, MAX_PROCESS_PROPERTIES));
 	if (d) {
 		memcpy(d->drv, param, t->drv_sz);
-		ret = t->build_property(d, pch);
+		ret = t->build_property(t, d, pch);
 	}
 	spin_unlock_irqrestore(&em_param_lock, flags);
 	return ret;
@@ -642,6 +638,8 @@ int em_set_property(int fd, int ver, void *properties)
 	if (d) {
 		d->count = em_props_copy(&d->user_prop, src);
 		ret = d->count < 0 ? -1 : 0;
+		if (!ret && t->build_data)
+			t->build_data(t, d);
 	}
 	spin_unlock_irqrestore(&em_param_lock, flags);
 	if (ret < 0)
@@ -679,42 +677,6 @@ int em_destroy_property(int fd, int ver)
 	return em_destroy_param(fd, ver);
 }
 EXPORT_SYMBOL(em_destroy_property);
-
-/* the job's input properties: its version's parameters, as the vendor capture does */
-static int generic_prepare_job_in(struct video_entity_job_t *job)
-{
-	struct em_container *c = job->container;
-	struct em_param *d;
-	unsigned long flags;
-	int n = -1;
-
-	if (em_props_count(&job->in_prop)) {
-		em_err("Error jid(%u) fd(0x%x) ver(%u) EMPTY property\n", job->id, job->fd, job->ver);
-		return -1;
-	}
-	spin_lock_irqsave(&em_param_lock, flags);
-	d = em_param_find(c, job->ver);
-	if (d)
-		n = em_props_copy(&job->in_prop, &d->user_prop);
-	spin_unlock_irqrestore(&em_param_lock, flags);
-	if (n < 0)
-		em_err("Error jid(%u) fd(0x%x) ver(%u) NULL property\n", job->id, job->fd, job->ver);
-	return n < 0 ? -1 : 0;
-}
-
-static int cap_merge(struct video_entity_job_t *job)
-{
-	struct video_buf_t *b = &job->out_buf.buf[0];
-	struct video_properties_t bp = { b->buf_prop.max_p_num, b->buf_prop.p };
-
-	if (!bp.p || !bp.max_p_num)
-		return 0;
-	if (em_cap_merge_buf_out(&job->in_prop, &job->out_prop, &bp) < 0) {
-		em_err("cap buf_idx overflow, jid(%u)\n", job->id);
-		return -1;
-	}
-	return 0;
-}
 
 unsigned int em_query_propertyid(int type, void *property_str)
 {
@@ -768,50 +730,6 @@ int em_get_bufinfo(int fd, int ver, struct video_bufinfo_t *in_info,
 	return entity_type(e)->has_binfo ? 0 : -1;
 }
 EXPORT_SYMBOL(em_get_bufinfo);
-
-/* used by gs only: not implemented (see README) */
-int em_get_entity_buffer_info(struct video_entity_job_t *job, int dir, int fd, int ver,
-			      struct entity_buffer_info_t *info)
-{
-	static bool warned;
-
-	if (!warned) {
-		warned = true;
-		em_err("em_get_entity_buffer_info is not implemented by open_em\n");
-	}
-	return -1;
-}
-EXPORT_SYMBOL(em_get_entity_buffer_info);
-
-/* the per-type capability tables are not implemented (no NA51103 module imports these) */
-int em_get_entity_spec(int entity_type, void *p_spec)
-{
-	return -1;
-}
-EXPORT_SYMBOL(em_get_entity_spec);
-
-const void *em_get_align_level_table(int *p_type_count)
-{
-	if (p_type_count)
-		*p_type_count = 0;
-	return NULL;
-}
-EXPORT_SYMBOL(em_get_align_level_table);
-
-/* no type has a signal handler here; the vendor's h26x one (SIG_FORCE_KEYFRAME) is missing */
-int em_signal(int fd, int sig, void *param)
-{
-	static bool warned;
-
-	if (!em_entity_by_fd(fd))
-		return 0;
-	if (EM_FD_TYPE(fd) == TYPE_H26X_ENC && !warned) {
-		warned = true;
-		em_err("em_signal(%#x) on h26x fd %#x: not implemented by open_em\n", sig, fd);
-	}
-	return 0;
-}
-EXPORT_SYMBOL(em_signal);
 
 int em_entity_init(void)
 {

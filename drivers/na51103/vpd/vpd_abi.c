@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_vpd: the /dev/vpd ABI pinned to the sizes and offsets the vendor
+ * module (vpd v2.133) decodes and the vendor App issues. Also built on the
+ * host by tests/vpd_test.c.
+ */
+#ifndef HOST_TEST
+#include <linux/build_bug.h>
+#include <linux/stddef.h>
+#define VPD_ABI_ASSERT(c, m) static_assert(c, m)
+#else
+#include <assert.h>
+#include <stddef.h>
+#define VPD_ABI_ASSERT(c, m) _Static_assert(c, m)
+#endif
+#include <kflow_common/vpd.h>
+
+#define SIZE(t, n) VPD_ABI_ASSERT(sizeof(t) == (n), #t " is " #n " bytes")
+#define OFFS(t, f, n) VPD_ABI_ASSERT(offsetof(t, f) == (n), #t "." #f " at " #n)
+
+/* shared with usr_proc (AHB layout) */
+SIZE(usr_buffer_info_t, 64);
+SIZE(usr_video_frame_info_t, 64);
+SIZE(h26x_param_set, 468);
+
+/* graphs */
+SIZE(vpd_channel_fd_t, 20);
+SIZE(vpd_pool_t, 124);
+SIZE(vpd_entity_t, 532);
+OFFS(vpd_entity_t, pool, 12);
+OFFS(vpd_entity_t, sn, 508);
+OFFS(vpd_entity_t, e, 512);
+OFFS(vpd_entity_t, priv, 516);
+OFFS(vpd_pool_t, gs_flow_rate, 88);
+OFFS(vpd_pool_t, count_decuple, 108);
+OFFS(vpd_pool_t, enable, 120);
+SIZE(vpd_graph_t, 72);
+OFFS(vpd_graph_t, len, 24);
+OFFS(vpd_graph_t, id, 28);
+OFFS(vpd_graph_t, type, 36);
+OFFS(vpd_graph_t, entity_nr, 40);
+OFFS(vpd_graph_t, entity_offs, 60);
+OFFS(vpd_graph_t, line_offs, 64);
+SIZE(vpd_update_entity_t, 568);
+OFFS(vpd_update_entity_t, channel_fd, 12);
+OFFS(vpd_update_entity_t, entity, 32);
+OFFS(vpd_update_entity_t, entity_offs, 564);
+SIZE(vpd_get_fd_t, 40);
+OFFS(vpd_get_fd_t, type, 28);
+OFFS(vpd_get_fd_t, get_fd, 32);
+SIZE(vpd_usr_proc_fd_t, 24);
+SIZE(vpd_query_graph_t, 8);
+SIZE(vpd_graph_list_t, 4);
+
+/* entity data (vplib_get_entityStructSize) */
+SIZE(vpd_cap_entity_t, 128);
+OFFS(vpd_cap_entity_t, md_offset, 124);
+SIZE(vpd_dec_entity_t, 52);
+SIZE(vpd_vpe_1_entity_t, 264);
+OFFS(vpd_vpe_1_entity_t, src_rect, 84);
+OFFS(vpd_vpe_1_entity_t, dst_fmt, 128);
+OFFS(vpd_vpe_1_entity_t, draw_sequence, 200);
+OFFS(vpd_vpe_1_entity_t, flip_mode, 232);
+OFFS(vpd_vpe_1_entity_t, sub_ratio_thld, 260);
+SIZE(vpd_h26x_enc_entity_t, 732);
+OFFS(vpd_h26x_enc_entity_t, slice_type, 128);
+OFFS(vpd_h26x_enc_entity_t, profile, 160);
+OFFS(vpd_h26x_enc_entity_t, src_fmt, 236);
+OFFS(vpd_h26x_enc_entity_t, hdal_params, 264);
+SIZE(vpd_mjpege_entity_t, 68);
+OFFS(vpd_mjpege_entity_t, rotate_mode, 60);
+SIZE(vpd_disp_entity_t, 56);
+SIZE(vpd_din_entity_t, 40);
+SIZE(vpd_dout_entity_t, 24);
+SIZE(vpd_au_grab_entity_t, 1592);
+SIZE(vpd_au_render_entity_t, 40);
+SIZE(vpd_osg_entity_t, 20);
+SIZE(vpd_di_entity_t, 52);
+
+/* system */
+SIZE(vpd_version_t, 36);
+SIZE(vpd_gmlib_dbg_t, 12);
+SIZE(vpd_send_log_t, 8);
+SIZE(vpd_chip_info_t, 28);
+SIZE(vpd_cap_sys_info_t, 40);
+SIZE(vpd_lcd_sys_info_t, 228);
+OFFS(vpd_lcd_sys_info_t, lcd_fmt, 196);
+SIZE(vpd_sys_info_t, 8328);
+OFFS(vpd_sys_info_t, cap_info, 164);
+OFFS(vpd_sys_info_t, lcd_info, 5284);
+SIZE(vpd_sys_spec_info_t, 280);
+OFFS(vpd_sys_spec_info_t, h265_qp_ratio_table, 40);
+OFFS(vpd_sys_spec_info_t, jpg_qp_ratio_table, 80);
+SIZE(vpd_codec_qp_ratio_t, 8);
+SIZE(vpd_sig_info_t, 64);
+OFFS(vpd_sig_info_t, general_notify, 12);
+SIZE(vpd_pool_size_info_t, 52);
+SIZE(vpd_mem_init_t, 6784);
+SIZE(vpd_clear_pool_blk_t, 36);
+SIZE(vpd_flush_data_t, 12);
+SIZE(vpd_get_usr_va_info_t, 12);
+SIZE(vpd_hdal_module_info_t, 80);
+SIZE(vpd_hdal_max_fps_t, 8);
+SIZE(vpd_chk_trigger_buf_t, 12);
+
+/* user triggers */
+SIZE(usr_proc_fd_t, 24);
+SIZE(usr_proc_queue_info_t, 8);
+SIZE(usr_proc_stop_trigger_t, 32);
+SIZE(usr_proc_queue_status_t, 40);
+SIZE(usr_proc_trigger_capture_t, 224);
+OFFS(usr_proc_trigger_capture_t, src_bg_dim, 132);
+OFFS(usr_proc_trigger_capture_t, flip_mode, 188);
+OFFS(usr_proc_trigger_capture_t, queue_handle, 212);
+SIZE(usr_proc_trigger_vpe_t, 360);
+OFFS(usr_proc_trigger_vpe_t, scale, 260);
+OFFS(usr_proc_trigger_vpe_t, queue_handle, 324);
+OFFS(usr_proc_trigger_vpe_t, p_next, 332);
+OFFS(usr_proc_trigger_vpe_t, side_info_size, 352);
+SIZE(usr_proc_trigger_osg_t, 144);
+OFFS(usr_proc_trigger_osg_t, queue_handle, 136);
+SIZE(usr_proc_trigger_lcd_t, 192);
+OFFS(usr_proc_trigger_lcd_t, queue_handle, 184);
+SIZE(usr_proc_trigger_au_grab_t, 104);
+OFFS(usr_proc_trigger_au_grab_t, queue_handle, 92);
+SIZE(usr_proc_trigger_au_render_t, 104);
+OFFS(usr_proc_trigger_au_render_t, queue_handle, 88);
+SIZE(usr_proc_trigger_decode_t, 464);
+OFFS(usr_proc_trigger_decode_t, decoded_out_frame_info, 388);
+OFFS(usr_proc_trigger_decode_t, queue_handle, 452);
+SIZE(usr_proc_trigger_adv_encode_t, 760);
+OFFS(usr_proc_trigger_adv_encode_t, enc_type, 260);
+OFFS(usr_proc_trigger_adv_encode_t, jpeg_fps_ratio, 272);
+OFFS(usr_proc_trigger_adv_encode_t, h26x, 276);
+OFFS(usr_proc_trigger_adv_encode_t, h26x.update_mask, 280);
+OFFS(usr_proc_trigger_adv_encode_t, h26x.enc_buf_param, 288);
+OFFS(usr_proc_trigger_adv_encode_t, h26x.rate_control, 368);
+OFFS(usr_proc_trigger_adv_encode_t, h26x.motion_aq, 732);
+OFFS(usr_proc_trigger_adv_encode_t, h26x.param_ver, 740);
+OFFS(usr_proc_trigger_adv_encode_t, out_bs_length, 744);
+OFFS(usr_proc_trigger_adv_encode_t, queue_handle, 752);
+SIZE(usr_proc_cap_cb_info_t, 48);
+OFFS(usr_proc_cap_cb_info_t, p_user_data, 40);
+SIZE(usr_proc_vpe_cb_info_t, 32);
+SIZE(usr_proc_dec_cb_info_t, 88);
+OFFS(usr_proc_dec_cb_info_t, p_user_data, 72);
+OFFS(usr_proc_dec_cb_info_t, timestamp, 76);
+SIZE(usr_proc_adv_enc_cb_info_t, 152);
+OFFS(usr_proc_adv_enc_cb_info_t, stats, 52);
+OFFS(usr_proc_adv_enc_cb_info_t, timestamp, 140);
+SIZE(usr_proc_lcd_cb_info_t, 32);
+SIZE(usr_proc_osg_cb_info_t, 24);
+SIZE(usr_proc_au_grab_cb_info_t, 280);
+OFFS(usr_proc_au_grab_cb_info_t, p_user_data, 276);
+SIZE(usr_proc_au_render_cb_info_t, 24);
+
+/* ioctl numbers as the vendor module decodes them */
+VPD_ABI_ASSERT(VPD_SET_GRAPH == 0xc0485601, "SET_GRAPH");
+VPD_ABI_ASSERT(VPD_UPDATE_ENTITY_SETTING == 0xc2385606, "UPDATE_ENTITY_SETTING");
+VPD_ABI_ASSERT(VPD_GET_PLATFORM_INFO == 0xa0885634, "GET_PLATFORM_INFO");
+VPD_ABI_ASSERT(VPD_SET_MEM_INIT == 0x5a80564a, "SET_MEM_INIT");
+VPD_ABI_ASSERT(VPD_GET_SYS_SPEC_INFO == 0x8118563d, "GET_SYS_SPEC_INFO");
+VPD_ABI_ASSERT(VPD_GET_POOL_INFO == 0xc034564c, "GET_POOL_INFO");
+VPD_ABI_ASSERT(USR_PROC_TRIGGER_CAPTURE == 0xc0e0550e, "TRIGGER_CAPTURE");
+VPD_ABI_ASSERT(USR_PROC_TRIGGER_VPE == 0xc168550a, "TRIGGER_VPE");
+VPD_ABI_ASSERT(USR_PROC_TRIGGER_ADV_ENCODE == 0xc2f85511, "TRIGGER_ADV_ENCODE");
+VPD_ABI_ASSERT(USR_PROC_RECV_DATA_AU_GRAB == 0xc1185524, "RECV_DATA_AU_GRAB");
+
+/* bitstream transfer */
+SIZE(vpd_poll_ret_events_t, 24);
+SIZE(vpd_poll_obj_t, 56);
+OFFS(vpd_poll_obj_t, event, 24);
+OFFS(vpd_poll_obj_t, revent, 28);
+SIZE(vpd_poll_t, 12);
+SIZE(vpd_dout_bs_t, 192);
+OFFS(vpd_dout_bs_t, new_bs, 36);
+OFFS(vpd_dout_bs_t, codec, 40);
+OFFS(vpd_dout_bs_t, bitstream_type, 44);
+OFFS(vpd_dout_bs_t, checksum, 56);
+OFFS(vpd_dout_bs_t, timestamp, 64);
+OFFS(vpd_dout_bs_t, slice_offset, 72);
+OFFS(vpd_dout_bs_t, sps_offset, 88);
+OFFS(vpd_dout_bs_t, intra_16_mb_num, 108);
+OFFS(vpd_dout_bs_t, intra_32_cu_num, 128);
+OFFS(vpd_dout_bs_t, psnr_y_mse, 160);
+OFFS(vpd_dout_bs_t, motion_ratio, 180);
+OFFS(vpd_dout_bs_t, priv, 184);
+SIZE(vpd_get_copy_dout_t, 256);
+SIZE(vpd_multi_dout_t, 480);
+OFFS(vpd_multi_dout_t, dout.bs, 244);
+OFFS(vpd_multi_dout_t, dout.bs_buf_len, 436);
+OFFS(vpd_multi_dout_t, dout.extra_buf, 448);
+OFFS(vpd_multi_dout_t, dout.retval, 456);
+SIZE(vpd_get_copy_multi_bs_t, 8);
+SIZE(vpd_din_buf_t, 68);
+SIZE(vpd_put_copy_din_t, 144);
+SIZE(vpd_multi_din_t, 192);
+OFFS(vpd_multi_din_t, din.bs_len, 68);
+OFFS(vpd_multi_din_t, din.din_buf.fail_job_count, 120);
+OFFS(vpd_multi_din_t, din.din_buf.time_ofs, 128);
+OFFS(vpd_multi_din_t, din.din_buf.timestamp, 132);
+SIZE(vpd_put_copy_multi_bs_t, 12);
+SIZE(vpd_free_dout_by_time_t, 16);
+VPD_ABI_ASSERT(VPD_POLL == 0xc00c5603, "POLL");
+VPD_ABI_ASSERT(VPD_GET_COPY_MULTI_DOUT == 0xc0085604, "GETCP");
+VPD_ABI_ASSERT(VPD_PUT_COPY_MULTI_DIN == 0xc00c5605, "PUTCP");
+VPD_ABI_ASSERT(VPD_FREE_DATAOUT_JOB_BY_TIME == 0xc010561e, "FREE_DATAOUT_JOB_BY_TIME");
+
+/* pulled buffers */
+SIZE(usr_enc_info, 104);
+SIZE(vpd_vg_buffer_t, 256);
+OFFS(vpd_vg_buffer_t, buffer_info, 12);
+OFFS(vpd_vg_buffer_t, frame_info, 76);
+OFFS(vpd_vg_buffer_t, frame_info.timestamp, 108);
+OFFS(vpd_vg_buffer_t, enc_info, 140);
+OFFS(vpd_vg_buffer_t, post_handling, 244);
+OFFS(vpd_vg_buffer_t, timeout_ms, 248);
+SIZE(vpd_pull_t, 520);
+OFFS(vpd_pull_t, bs, 48);
+OFFS(vpd_pull_t, ddr_id, 232);
+OFFS(vpd_pull_t, timeout_ms, 252);
+OFFS(vpd_pull_t, dout, 264);
+VPD_ABI_ASSERT(VPD_GET_VG_BUFFER == 0xc1005616, "GET_VG_BUFFER");
+VPD_ABI_ASSERT(VPD_RELEASE_VG_BUFFER == 0xc1005617, "RELEASE_VG_BUFFER");
+VPD_ABI_ASSERT(VPD_PULL_OUT_BUFFER == 0xc1005618, "PULL_OUT_BUFFER");
+VPD_ABI_ASSERT(VPD_RELEASE_OUT_BUFFER == 0xc1005619, "RELEASE_OUT_BUFFER");
+
+/* display */
+SIZE(vpd_clr_win_t, 80);
+OFFS(vpd_clr_win_t, in_width, 20);
+OFFS(vpd_clr_win_t, lcd_vch, 36);
+OFFS(vpd_clr_win_t, mode, 56);
+SIZE(vpd_get_clr_win_t, 24);
+SIZE(vpd_draw_lines_t, 32);
+VPD_ABI_ASSERT(VPD_CLEAR_WINDOW == 0x40505628, "CLEAR_WINDOW");
+VPD_ABI_ASSERT(VPD_GET_CLEAR_STATE == 0x4018562a, "GET_CLEAR_STATE");
+VPD_ABI_ASSERT(VPD_DRAW_LINE == 0x4020562b, "DRAW_LINE");
+VPD_ABI_ASSERT(VPD_GET_DRAW_LINE == 0x4020562c, "GET_DRAW_LINE");

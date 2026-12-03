@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_lcd_codec.o
+open_lcd_codec-y := lcd_codec.o
+ccflags-y += -I$(src)/../include -Werror

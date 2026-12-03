@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_flcd200-drv: the NA51103 LCD210 display controller (lcd2@f0820000,
+ * "nvt,lcd200"), a Faraday FTLCDC210 derivative that feeds the TV encoder
+ * (BT.656) or the VGA DAC (parallel RGB). This module owns the registers,
+ * the pixel clock and the interrupt; open_flcd200-pip decides what is
+ * shown (include/videoout/lcd200_hw.h).
+ *
+ * /proc/flcd200/register dumps the registers, /proc/flcd200/pattern_gen
+ * turns the test pattern on and off.
+ *
+ * Registers and sequences: docs/videoout-lcd210-tve.md. NA51103's LCD210
+ * has no scaler: the desk size is the output size.
+ */
+#include <linux/clk.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/jiffies.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/spinlock.h>
+#include <linux/timer.h>
+#include <linux/uaccess.h>
+#include <videoout/lcd200_hw.h>
+
+static unsigned int show_l2_reg_write;
+module_param(show_l2_reg_write, uint, 0644);
+MODULE_PARM_DESC(show_l2_reg_write, "0:off, 1:on");
+static unsigned int single_vout;
+module_param(single_vout, uint, 0644);
+MODULE_PARM_DESC(single_vout, "0:off, 1:on");
+
+#define LCD200_CLK_NAME		"f0820000.lcd2"
+
+struct lcd200_dev {
+	struct device *dev;
+	void __iomem *base;
+	struct clk *clk;
+	int irq;
+	spinlock_t lock;		/* registers, callback */
+	int otype;			/* -1: no mode yet */
+	bool enabled;
+	u32 img_fmt;			/* IMG_FMT shadow */
+	void (*vsync_cb)(void *data);
+	void *vsync_data;
+	unsigned long last_irq;		/* jiffies of the last frame interrupt */
+	struct timer_list tick;		/* stands in for the interrupt */
+	struct proc_dir_entry *proc_reg, *proc_pat;
+};
+
+static struct lcd200_dev *lcd;
+
+static u32 rd(unsigned int ofs)
+{
+	return readl(lcd->base + ofs);
+}
+
+static void wr(unsigned int ofs, u32 v)
+{
+	if (show_l2_reg_write)
+		pr_info("flcd200: [0x%03x] <- 0x%08x\n", ofs, v);
+	writel(v, lcd->base + ofs);
+}
+
+static void wr_mask(unsigned int ofs, u32 v, u32 mask)
+{
+	wr(ofs, (rd(ofs) & ~mask) | (v & mask));
+}
+
+int lcd200_hw_present(void)
+{
+	return lcd ? 0 : -ENODEV;
+}
+EXPORT_SYMBOL(lcd200_hw_present);
+
+unsigned int lcd200_hw_fps(void)
+{
+	const struct lcd200_timing *t;
+
+	if (!lcd || !lcd->enabled)
+		return 0;
+	t = lcd200_timing_of(lcd->otype);
+	return t ? t->fps : 0;
+}
+EXPORT_SYMBOL(lcd200_hw_fps);
+
+/* defaults of the colour management block (neutral, as after reset) */
+static void lcd200_cm_defaults(int otype)
+{
+	wr_mask(LCD200_COLOR_MP(0), otype == LCD200_OTYPE_CVBS_PAL ? 0x208d : 0x2000, 0x3fff);
+	wr_mask(LCD200_COLOR_MP(1), 0x2000, 0x7fff);
+	wr_mask(LCD200_COLOR_MP(2), 0x422008, 0xffffff);
+	wr_mask(LCD200_COLOR_MP(3), 0x40000, 0x1fffff);
+}
+
+int lcd200_hw_set_mode(int otype)
+{
+	const struct lcd200_timing *t = lcd200_timing_of(otype);
+	struct lcd200_mode_regs r;
+	unsigned long flags;
+	u32 pp;
+
+	if (!lcd)
+		return -ENODEV;
+	if (!t)
+		return -EINVAL;
+	lcd200_mode_regs(t, &r);
+	if (lcd->clk && clk_set_rate(lcd->clk, t->pixclk_khz * 1000UL))
+		dev_warn(lcd->dev, "pixel clock %u kHz not set\n", t->pixclk_khz);
+
+	spin_lock_irqsave(&lcd->lock, flags);
+	wr(LCD200_FEATURE, rd(LCD200_FEATURE) & ~(LCD200_FEAT_EN | LCD200_FEAT_SCALER));
+	if (t->tv) {
+		wr(LCD200_CCIR_PARAM, (rd(LCD200_CCIR_PARAM) & 4) | r.ccir_param);
+		wr(LCD200_CCIR_RES, r.ccir_res);
+		wr(LCD200_CCIR_FIELD, r.field);
+		wr(LCD200_CCIR_VBLK01, r.vblk01);
+		wr(LCD200_CCIR_VBLK23, r.vblk23);
+		wr(LCD200_CCIR_VACT, r.vact);
+		wr(LCD200_CCIR_HBLK01, r.hblk01);
+		wr(LCD200_CCIR_HBLK2, r.hblk2);
+		wr(LCD200_CCIR_HACT, r.hact);
+	}
+	lcd200_cm_defaults(otype);
+	pp = rd(LCD200_PANEL_PARAM) & ~0x870u;
+	if (!t->tv)
+		pp |= 0x800;
+	wr(LCD200_PANEL_PARAM, pp);
+	wr(LCD200_HTIMING, r.htiming);
+	wr(LCD200_VTIMING0, r.vtiming0);
+	wr(LCD200_VTIMING1, r.vtiming1);
+	wr(LCD200_POLARITY, r.polarity);
+	wr(LCD200_HVTIMING_EX, r.hv_ex);
+	wr(LCD200_PANEL_PARAM, (rd(LCD200_PANEL_PARAM) & ~0x600u) | (t->tv ? 0x400 : 0x600));
+	if (!t->tv)
+		wr(LCD200_SPANEL_PARAM, r.spanel);
+	wr(LCD200_IMG_FMT, lcd->img_fmt);
+	wr(LCD200_FEATURE, (rd(LCD200_FEATURE) & ~LCD200_FEAT_CCIR) |
+	   (t->tv ? LCD200_FEAT_CCIR : LCD200_FEAT_ON) | LCD200_FEAT_EN);
+	wr(LCD200_INT_CLEAR, 0xf);
+	wr(LCD200_INT_MASK, LCD200_INT_VSTATUS);
+	lcd->otype = otype;
+	lcd->enabled = true;
+	spin_unlock_irqrestore(&lcd->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd200_hw_set_mode);
+
+void lcd200_hw_enable(int on)
+{
+	unsigned long flags;
+
+	if (!lcd)
+		return;
+	spin_lock_irqsave(&lcd->lock, flags);
+	if (on && lcd->otype >= 0)
+		wr(LCD200_FEATURE, rd(LCD200_FEATURE) | LCD200_FEAT_EN);
+	else
+		wr(LCD200_FEATURE, rd(LCD200_FEATURE) & ~LCD200_FEAT_EN);
+	lcd->enabled = on && lcd->otype >= 0;
+	spin_unlock_irqrestore(&lcd->lock, flags);
+}
+EXPORT_SYMBOL(lcd200_hw_enable);
+
+int lcd200_hw_is_enabled(void)
+{
+	return lcd && lcd->enabled;
+}
+EXPORT_SYMBOL(lcd200_hw_is_enabled);
+
+int lcd200_hw_set_plane_addr(int plane, u32 paddr)
+{
+	if (!lcd)
+		return -ENODEV;
+	if (plane < 0 || plane >= LCD200_PLANES)
+		return -EINVAL;
+	wr(LCD200_FB_BASE(plane), paddr);
+	return 0;
+}
+EXPORT_SYMBOL(lcd200_hw_set_plane_addr);
+
+u32 lcd200_hw_get_plane_addr(int plane)
+{
+	if (!lcd || plane < 0 || plane >= LCD200_PLANES)
+		return 0;
+	return rd(LCD200_FB_BASE(plane));
+}
+EXPORT_SYMBOL(lcd200_hw_get_plane_addr);
+
+int lcd200_hw_set_plane_fmt(int plane, int vim)
+{
+	unsigned long flags;
+	u32 w;
+
+	if (!lcd)
+		return -ENODEV;
+	if (plane < 0 || plane >= LCD200_PLANES)
+		return -EINVAL;
+	spin_lock_irqsave(&lcd->lock, flags);
+	w = lcd200_img_fmt(lcd->img_fmt, plane, vim);
+	if (w != ~0u) {
+		lcd->img_fmt = w;
+		wr(LCD200_IMG_FMT, w);
+		if (plane == 0)		/* YUV in on plane 0 */
+			wr_mask(LCD200_FEATURE, vim == LCD200_VIM_YUV422 ? LCD200_FEAT_YUV : 0,
+				LCD200_FEAT_YUV | LCD200_FEAT_YUV420);
+	}
+	spin_unlock_irqrestore(&lcd->lock, flags);
+	return w == ~0u ? -EINVAL : 0;
+}
+EXPORT_SYMBOL(lcd200_hw_set_plane_fmt);
+
+void lcd200_hw_set_pip_mode(unsigned int mode)
+{
+	if (!lcd || mode > 2)
+		return;
+	/* PIP_En and Blend_En follow the number of sub pictures */
+	wr_mask(LCD200_FEATURE, mode << LCD200_FEAT_PIP_SHIFT | mode << LCD200_FEAT_BLEND_SHIFT,
+		3u << LCD200_FEAT_PIP_SHIFT | 3u << LCD200_FEAT_BLEND_SHIFT);
+}
+EXPORT_SYMBOL(lcd200_hw_set_pip_mode);
+
+void lcd200_hw_set_window(int plane, unsigned int x, unsigned int y, unsigned int w,
+			  unsigned int h)
+{
+	if (!lcd || plane < 1 || plane > 2)
+		return;
+	wr(LCD200_PIP_POS(plane), (y & 0x7ff) << 16 | (x & 0x7ff));
+	wr(LCD200_PIP_DIM(plane), (h & 0x7ff) << 16 | (w & 0x7ff));
+}
+EXPORT_SYMBOL(lcd200_hw_set_window);
+
+void lcd200_hw_set_blend(unsigned int high, unsigned int low)
+{
+	if (lcd)
+		wr_mask(LCD200_PIP_BLEND, (high & 0xff) << 8 | (low & 0xff), 0xffff);
+}
+EXPORT_SYMBOL(lcd200_hw_set_blend);
+
+void lcd200_hw_set_priority(int l0, int l1, int l2)
+{
+	if (lcd)
+		wr_mask(LCD200_PIP_PRI, (l2 & 3) << 4 | (l1 & 3) << 2 | (l0 & 3), 0x3f);
+}
+EXPORT_SYMBOL(lcd200_hw_set_priority);
+
+void lcd200_hw_set_ckey(int enable, unsigned int rgb888)
+{
+	if (lcd)
+		wr(LCD200_COLOR_KEY, (rgb888 & 0xffffff) | (enable ? 1u << 24 : 0));
+}
+EXPORT_SYMBOL(lcd200_hw_set_ckey);
+
+void lcd200_hw_set_palette(int index, unsigned int rgb565)
+{
+	unsigned int ofs;
+
+	if (!lcd || index < 0 || index > 255)
+		return;
+	ofs = LCD200_PALETTE + (index / 2) * 4;
+	wr(ofs, lcd200_palette_word(rd(ofs), index, rgb565));
+}
+EXPORT_SYMBOL(lcd200_hw_set_palette);
+
+void lcd200_hw_set_iq(const lcd200_drv_iq_t *iq)
+{
+	if (!lcd)
+		return;
+	wr_mask(LCD200_COLOR_MP(0), lcd200_cm0(iq->brightness, 0), 0xff00);
+	wr_mask(LCD200_COLOR_MP(1), lcd200_cm1(iq->hue.cos_val, iq->hue.sin_val), 0x7f7f);
+	wr(LCD200_COLOR_MP(2), lcd200_cm2(iq->sharpness.k0, iq->sharpness.k1,
+					  iq->sharpness.threshold0, iq->sharpness.threshold1));
+	wr_mask(LCD200_COLOR_MP(3), lcd200_cm3(iq->contrast.contrast), 0x1f0000);
+}
+EXPORT_SYMBOL(lcd200_hw_set_iq);
+
+void lcd200_hw_set_vsync_cb(void (*cb)(void *data), void *data)
+{
+	unsigned long flags;
+
+	if (!lcd)
+		return;
+	spin_lock_irqsave(&lcd->lock, flags);
+	lcd->vsync_cb = cb;
+	lcd->vsync_data = data;
+	spin_unlock_irqrestore(&lcd->lock, flags);
+}
+EXPORT_SYMBOL(lcd200_hw_set_vsync_cb);
+
+static void lcd200_frame(void)
+{
+	void (*cb)(void *data);
+	void *data;
+
+	spin_lock(&lcd->lock);
+	cb = lcd->vsync_cb;
+	data = lcd->vsync_data;
+	spin_unlock(&lcd->lock);
+	if (cb)
+		cb(data);
+}
+
+static irqreturn_t lcd200_isr(int irq, void *dev)
+{
+	u32 sts = rd(LCD200_INT_STATUS);
+
+	if (!(sts & 0xf))
+		return IRQ_NONE;
+	wr(LCD200_INT_CLEAR, sts & 0xf);
+	if (sts & LCD200_INT_VSTATUS) {
+		lcd->last_irq = jiffies;
+		lcd200_frame();
+	}
+	return IRQ_HANDLED;
+}
+
+/* every frame period: a frame done of our own when the interrupt stays away */
+static void lcd200_tick(struct timer_list *t)
+{
+	unsigned int fps = lcd200_hw_fps() ?: 30;
+	unsigned long period = max(1UL, (unsigned long)HZ / fps);
+	unsigned long flags;
+
+	if (time_after(jiffies, lcd->last_irq + 2 * period)) {
+		local_irq_save(flags);
+		lcd200_frame();
+		local_irq_restore(flags);
+	}
+	mod_timer(&lcd->tick, jiffies + period);
+}
+
+/* ---- /proc/flcd200/{register,pattern_gen} ---- */
+
+static int reg_show(struct seq_file *m, void *v)
+{
+	static const struct { unsigned int from, to; const char *what; } blk[] = {
+		{ 0x000, 0x054, "LCD Global Parameters" },
+		{ 0x100, 0x13c, "LCD timing and polarity parameters" },
+		{ 0x200, 0x230, "LCD output format parameters" },
+		{ 0x300, 0x328, "LCD image parameters" },
+		{ 0x400, 0x410, "LCD image color management" },
+	};
+	unsigned int i, o;
+
+	for (i = 0; i < ARRAY_SIZE(blk); i++) {
+		seq_printf(m, "%s\n", blk[i].what);
+		for (o = blk[i].from; o < blk[i].to; o += 4)
+			seq_printf(m, "offset[%3x] = 0x%08x\n", o, rd(o));
+	}
+	return 0;
+}
+
+static int reg_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, reg_show, NULL);
+}
+
+static const struct proc_ops reg_ops = {
+	.proc_open	= reg_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
+
+static int pat_show(struct seq_file *m, void *v)
+{
+	seq_puts(m, "0: disabled, 1: enabled\n");
+	seq_printf(m, "Pattern Generation %s.\n",
+		   rd(LCD200_FEATURE) & LCD200_FEAT_PATGEN ? "enabled" : "disabled");
+	return 0;
+}
+
+static int pat_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, pat_show, NULL);
+}
+
+static ssize_t pat_write(struct file *file, const char __user *buf, size_t n, loff_t *ppos)
+{
+	char s[8];
+	int v;
+
+	if (n >= sizeof(s) || copy_from_user(s, buf, n))
+		return -EINVAL;
+	s[n] = 0;
+	if (kstrtoint(strim(s), 0, &v))
+		return -EINVAL;
+	wr_mask(LCD200_FEATURE, v ? LCD200_FEAT_PATGEN : 0, LCD200_FEAT_PATGEN);
+	return n;
+}
+
+static const struct proc_ops pat_ops = {
+	.proc_open	= pat_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+	.proc_write	= pat_write,
+};
+
+/* ---- platform driver ---- */
+
+static int lcd200_probe(struct platform_device *pdev)
+{
+	struct lcd200_dev *l;
+	struct resource *res;
+	int ret;
+
+	if (lcd)
+		return -EBUSY;
+	l = devm_kzalloc(&pdev->dev, sizeof(*l), GFP_KERNEL);
+	if (!l)
+		return -ENOMEM;
+	l->dev = &pdev->dev;
+	l->otype = -1;
+	spin_lock_init(&l->lock);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -ENODEV;
+	l->base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
+	if (!l->base)
+		return -ENOMEM;
+	l->clk = clk_get(NULL, LCD200_CLK_NAME);
+	if (IS_ERR(l->clk)) {
+		dev_warn(&pdev->dev, "no clock %s\n", LCD200_CLK_NAME);
+		l->clk = NULL;
+	} else if (clk_prepare_enable(l->clk)) {
+		clk_put(l->clk);
+		l->clk = NULL;
+	}
+	lcd = l;
+	/* whatever the boot loader left: off, interrupts masked */
+	wr(LCD200_INT_MASK, 0);
+	wr(LCD200_INT_CLEAR, 0xf);
+	l->img_fmt = rd(LCD200_IMG_FMT);
+
+	l->irq = platform_get_irq_optional(pdev, 0);
+	if (l->irq > 0) {
+		ret = devm_request_irq(&pdev->dev, l->irq, lcd200_isr, 0, "flcd200", l);
+		if (ret) {
+			dev_warn(&pdev->dev, "IRQ %d: %d\n", l->irq, ret);
+			l->irq = 0;
+		}
+	}
+	l->last_irq = jiffies;
+	timer_setup(&l->tick, lcd200_tick, 0);
+	mod_timer(&l->tick, jiffies + HZ / 30 + 1);
+	platform_set_drvdata(pdev, l);
+	dev_info(&pdev->dev, "LCD210 at %pa, irq %d\n", &res->start, l->irq);
+	return 0;
+}
+
+static int lcd200_remove(struct platform_device *pdev)
+{
+	struct lcd200_dev *l = platform_get_drvdata(pdev);
+
+	del_timer_sync(&l->tick);
+	wr(LCD200_INT_MASK, 0);
+	if (l->irq > 0)
+		devm_free_irq(&pdev->dev, l->irq, l);
+	lcd = NULL;
+	if (l->clk) {
+		clk_disable_unprepare(l->clk);
+		clk_put(l->clk);
+	}
+	return 0;
+}
+
+static const struct of_device_id lcd200_of_match[] = {
+	{ .compatible = "nvt,lcd200" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, lcd200_of_match);
+
+static struct platform_driver lcd200_driver = {
+	.probe	= lcd200_probe,
+	.remove	= lcd200_remove,
+	.driver	= {
+		.name		= "flcd200",
+		.of_match_table	= lcd200_of_match,
+	},
+};
+
+static int __init lcd200_init(void)
+{
+	struct proc_dir_entry *root = flcd200_proc_root();
+	int ret = platform_driver_register(&lcd200_driver);
+
+	if (ret)
+		return ret;
+	if (root && lcd) {
+		lcd->proc_reg = proc_create("register", 0444, root, &reg_ops);
+		lcd->proc_pat = proc_create("pattern_gen", 0644, root, &pat_ops);
+	}
+	return 0;
+}
+
+static void __exit lcd200_exit(void)
+{
+	if (lcd) {
+		proc_remove(lcd->proc_reg);
+		proc_remove(lcd->proc_pat);
+	}
+	platform_driver_unregister(&lcd200_driver);
+}
+
+module_init(lcd200_init);
+module_exit(lcd200_exit);
+MODULE_DESCRIPTION("NA51103 LCD210 display controller (open flcd200-drv)");
+MODULE_LICENSE("GPL");
+MODULE_VERSION("0.1.4");

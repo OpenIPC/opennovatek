@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_gs.o
+open_gs-y := gs_main.o gs_graph.o gs_sched.o gs_show.o
+ccflags-y += -I$(src)/../include -Werror

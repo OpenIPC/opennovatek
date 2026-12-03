@@ -9,6 +9,7 @@
 #include <comm/log.h>
 #include <kflow_common/em.h>
 #include "em_prop.h"
+#include "em_type.h"
 
 #define EM_VERSION	"v3.15"
 
@@ -37,11 +38,16 @@ struct em_type {
 	int drv_sz;			/* em_set_param() data size */
 	int has_binfo;			/* em_get_bufinfo() answers */
 	/* em_set_param(): data to properties; NULL: em_set_param() not supported */
-	int (*build_property)(struct em_param *d, int pch);
+	int (*build_property)(const struct em_type *t, struct em_param *d, int pch);
+	/* em_set_property(): properties back into the data */
+	void (*build_data)(const struct em_type *t, struct em_param *d);
 	/* the job's input properties from its version's parameters */
 	int (*prepare_job_in)(struct video_entity_job_t *job);
 	/* the properties a finished job passes downstream in out_buf.buf[0].buf_prop */
 	int (*merge_buf_out)(struct video_entity_job_t *job);
+	/* video_preprocess()/video_postprocess() */
+	int (*preprocess)(struct video_entity_job_t *job, void *param);
+	int (*postprocess)(struct video_entity_job_t *job, void *param);
 };
 
 const struct em_type *em_type_find(int type);
@@ -186,6 +192,14 @@ void em_buf_handles_free(void);
 /* em_user.c */
 int em_user_callback(void *job);
 void em_user_free_jobs(struct video_entity_job_t *job);
+
+/* em_type.c */
+int em_type_build(const struct em_type *t, struct em_param *d, int pch);
+void em_type_build_data(const struct em_type *t, struct em_param *d);
+int em_type_prepare(struct video_entity_job_t *job);
+int em_type_merge(struct video_entity_job_t *job);
+int em_type_preprocess(struct video_entity_job_t *job, void *param);
+int em_type_postprocess(struct video_entity_job_t *job, void *param);
 
 /* em_main.c */
 int em_proc_init(void);

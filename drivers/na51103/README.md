@@ -30,14 +30,26 @@ Register maps and chip sequences are in [docs/](docs/): [pinmux and GPIO](docs/p
 manager and memory service: entities, jobs, properties, object caches), [board peripherals](docs/board-peripherals.md)
 (BM8563/RSM4337 RTC, ES8310, DS18B20, AT24C08 and XM's licence block,
 LT8619C + NVP6201, IP808AR/TME7628R PSE), [HDAL core](docs/hdal-core.md) (timer
-block, DDR arbiter priorities, hwcopy engine).
+block, DDR arbiter priorities, hwcopy engine), [H.26x encoder](docs/h26x-enc.md)
+(register map, link lists, report, picture sequence), [JPEG codec](docs/jpeg.md)
+(register map, tables, start/finish), [VPE](docs/vpe.md), [DEI](docs/dei.md),
+[OSG](docs/osg.md) and [2D engines](docs/gfx2d.md) (SSCA, AGE, `/dev/kflow_gfx`): registers,
+link lists, job flows, ioctls, [LCD310 and HDMI](docs/videoout-lcd310-hdmi.md)
+(display controller, HDMI transmitter and PHY, codec ids), [LCD210 and TVE100](docs/videoout-lcd210-tve.md)
+(CVBS/VGA path, video DACs), [audio](docs/audio.md) (DAI I2S/TDM engines, em
+audio entities), [video input chips](docs/xmvideo.md) (`/dev/fvideodev`),
+[AI engines (not replaced)](docs/ai.md).
+The capture block has its own pair: [VCAP316 hardware](docs/vcap316-hw.md)
+(registers, LLI commands, interrupt, bring-up) and
+[vcap316 software interface](docs/vcap316-sw.md) (exports, em entity,
+ioctls, `/proc`).
 
 ## Building
 
     make KERNELDIR=/path/to/linux-5.10 CROSS_COMPILE=arm-openipc-linux-musleabihf-
     make test     # host unit tests
     make tools    # static exercisers for the character devices
-    make selftest # tests/em_selftest/em_selftest.ko, for the qemu smoke test
+    make selftest # the test modules under tests/ (SELFTESTS), for the qemu smoke test
 
 `KERNELDIR` is a built 5.10 tree for NA51103 AArch32: the NS02501 SDK's
 `BSP/linux-kernel` (5.10.168) until OpenIPC/linux has a `novatek-na51103`
@@ -67,10 +79,12 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   `sscanf_s`, flag waits, perf lists, `dram_info` commands, the printm
   ring, hwcopy register programming against a fake register file, usr_proc's
   em job layout, em's property lists and names, fd slots, user-job
-  building and results, ms object caches).
+  building and results, ms object caches, LCD310/LCD210 timings and
+  plane registers, HDMI EDID parsing and PHY sequences, TVE100 DAC fields,
+  DAI register values and audio job filling, fvideodev command decoding).
 - `tests/qemu-smoke.sh` on the target: in qemu-bench's `nt98331` machine
   (`-M nt98331,aarch32=on -m 1G -kernel zImage -dtb <board tree> -initrd
-  <cpio of the stock AHB80N04R-MH-V3 rootfs plus the modules>`), all 20
+  <cpio of the stock AHB80N04R-MH-V3 rootfs plus the modules>`), all the
   modules load in the vendor scripts' order and unload without a warning;
   `/dev/nvt_vos` (semaphores, flags, perf), `/dev/log_vg`, `/proc/videograph`,
   `/proc/hdal`, `/proc/nvt_drv_sys/dram_info` (`w dy_pri 5 1 0` from
@@ -81,6 +95,24 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   through usr_proc (synchronous and with a callback), and gs-style jobs
   with parameters, pre/postprocess hooks, buffer reservation,
   notifications and stop.
+  The video process, OSG and 2D modules load with the vendor parameters;
+  qemu-bench's `nvt-engine` models run their link lists and raise the
+  done interrupts, so `vpe_selftest.ko`, `osg_selftest.ko`,
+  `dei_selftest.ko` and the `vpe_ioctl`, `osg_test`, `dei_ioctl` and
+  `gfx_test` tools exercise the ioctls and the job paths end to end; the
+  VPE model also scales and fills, and its output pixels are checked.
+  The OSG model draws masks and the SSCA model scales, which
+  `osg_selftest.ko` and `gfx_test pixels` check. These need qemu-bench's
+  NA51103 media-model fixes (qemu-bench branch `na51103-hdal-models`): with older
+  builds the OSG list checks and AGE jobs (status read as busy) fail.
+  The display, audio and video-input modules: `tools/flcd300`,
+  `tools/flcd200`, `tools/kflow_audioio`, `tools/xm_video` exercise their
+  devices; `flcd300_selftest.ko`, `flcd200_selftest.ko` and
+  `au_selftest.ko` put frames and audio blocks through em to the display
+  and audio entities. qemu-bench models LCD310 (planes drawn 1:1, frame
+  interrupt), the HDMI transmitter's status registers and the DAIs; LCD210,
+  the TV encoder/DACs and the video input chips are unmodelled windows,
+  where only loading, the ioctls and the absence of hangs are checked.
 - The stock modules above em/ms (vcap316, kflow_videoenc, ...) cannot be
   tried against open_em/open_ms: they are 4.19.148 builds and 5.10
   refuses them (version magic); the smoke test shows that, uncounted, for
@@ -125,6 +157,7 @@ from the vendor module.
 | `XmPse.ko` | [`open_XmPse.ko`](XmPse/) | `/dev/xm_pse`, `/proc/pseinfo`: IP808AR / TME7628R PoE PSE | AHB |
 | `XmEs8310.ko` | [`open_XmEs8310.ko`](XmEs8310/) | `/dev/xm_es8310`: ES8310 codec start-up | NBD |
 | `XmLT8612C.ko` | [`open_XmLT8612C.ko`](XmLT8612C/) | `/dev/xmlt8612c`: LT8619C HDMI receiver + NVP6201 | both |
+| `XmVideo.ko` | [`open_XmVideo.ko`](XmVideo/) | `/dev/fvideodev`: video input chips' clocks, reset, I2C register access | both |
 | `mtprealloc.ko` | [`open_mtprealloc.ko`](mtprealloc/) | `RTMPQMemAddr`: buffers for the MT7601U Wi-Fi driver | both |
 | `vos/kwrap/kwrap.ko` | [`open_kwrap.ko`](kwrap/) | VOS kernel wrapper (90 exports), `/dev/nvt_vos` | both |
 | `hdal/comm/drv_sys/nvt_drv_sys.ko` | [`open_nvt_drv_sys.ko`](nvt_drv_sys/) | hardware timers, hwclock, nvt jiffies | both |
@@ -132,13 +165,58 @@ from the vendor module.
 | `hdal/comm/hwcopy/kdrv_hwcopy.ko` | [`open_kdrv_hwcopy.ko`](kdrv_hwcopy/) | hwcopy DMA engine | both |
 | `hdal/comm/nvt_dmasys/nvt_dmasys.ko` | [`open_nvt_dmasys.ko`](nvt_dmasys/) | `nvtmem_dma_memcpy/memset`, `/dev/dma_util` | both |
 | `hdal/comm/util/log.ko` | [`open_log.ko`](log/) | `printm`/`damnit`, `/dev/log_vg`, `/proc/videograph`, `/proc/hdal` | both |
-| `hdal/kflow_common/ms/ms.ko` | [`open_ms.ko`](ms/) | object caches (buffer pools not yet) | both |
+| `hdal/kflow_common/ms/ms.ko` | [`open_ms.ko`](ms/) | object caches and buffer pools (fixed, hybrid, variable-length) | both |
 | `hdal/kflow_common/em/em.ko` | [`open_em.ko`](em/) | entity manager: entities, fds, jobs, properties | both |
+| `hdal/kflow_common/gs/gs.ko` | [`open_gs.ko`](gs/) | graph service: graph versions, frame buffers, jobs to entities ([docs](docs/gs.md)) | both |
+| `hdal/kflow_common/vpd/vpd.ko` | [`open_vpd.ko`](vpd/) | `/dev/vpd`: HDAL graphs, pools, user triggers, bitstream transfer ([docs](docs/vpd.md)) | both |
 | `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
+| `hdal/kflow_videocapture/vcap316/vcap316_common.ko`, `vcap316_host0.ko` | [`open_vcap316_common.ko`, `open_vcap316_host0.ko`](vcap316/) | video capture: em entity `vcap0`, `/dev/vcap0`, LLI engine | AHB |
+| `hdal/kdrv_videojpeg/kdrv_jpg.ko` | [`open_kdrv_jpg.ko`](kdrv_jpg/) | JPEG encoder (+ rate control), decode channels via kdrv_jpgdec | both |
+| `hdal/kdrv_videoenc/kdrv_venc.ko` | [`open_kdrv_venc.ko`](kdrv_venc/) | H.264/H.265 encoder (kdrv_videoenc API, rate control hooks) | both |
+| `hdal/nvt_vencrc/nvt_vencrc.ko` | [`open_nvt_vencrc.ko`](nvt_vencrc/) | H.26x rate control (own algorithm), `/proc/vencrc` | both |
+| `hdal/kflow_videoenc/kflow_videoenc.ko` | [`open_kflow_videoenc.ko`](kflow_videoenc/) | encode flow: em entities `h26xenc`, `mje`; `/dev/videoenc` | both |
+| `hdal/kdrv_videodec/h26xdec.ko` | [`open_h26xdec.ko`](h26xdec/) | H.264 / H.265 Main decoder hardware, [registers](docs/h26xdec.md) | both |
+| `hdal/kflow_videodec/kflow_videodec.ko` | [`open_kflow_videodec.ko`](kflow_videodec/) | decoder entity (em), `/dev/vdodec_ioctl` | both |
+| `hdal/kdrv_videojpeg/decoder_lib/kdrv_jpgdec.ko` | [`open_kdrv_jpgdec.ko`](kdrv_jpgdec/) | JPEG software decoder for kdrv_jpg (NS02501 SDK port, IJG libjpeg) | both |
+| `hdal/kdrv_videoprocess/vpe/kdrv_vpe.ko` | [`open_kdrv_vpe.ko`](kdrv_vpe/) | VPE scaler engine: link-list jobs for kflow_vpe | both |
+| `hdal/kflow_videoprocess/vpe/kflow_vpe.ko` | [`open_kflow_vpe.ko`](kflow_vpe/) | em scaler entity (`TYPE_VPE`), `/dev/kflow_vpe` (`VPE_IOC_*`) | both |
+| `hdal/kdrv_videoprocess/dei/kdrv_dei.ko` | [`open_kdrv_dei.ko`](kdrv_dei/) | DEI engine: deinterlace/TMNR link lists | AHB |
+| `hdal/kflow_videoprocess/dei/kflow_dei.ko` | [`open_kflow_dei.ko`](kflow_dei/) | em entity `TYPE_DI`, `/dev/kflow_dei` (`DI_IOC_*`) | AHB |
+| `hdal/kdrv_videoosg/kdrv_osg.ko` | [`open_kdrv_osg.ko`](kdrv_osg/) | OSG engine: graphics/mask/mosaic link lists | both |
+| `hdal/kflow_videoosg/kflow_osg.ko` | [`open_kflow_osg.ko`](kflow_osg/) | em entity `TYPE_OSG`, `/dev/kflow_osg` windows and tables | both |
+| `hdal/kdrv_gfx2d/ssca/kdrv_ssca.ko` | [`open_kdrv_ssca.ko`](kdrv_ssca/) | SSCA 2D scaler: stripes, link lists | both |
+| `hdal/kdrv_gfx2d/age/kdrv_age.ko` | [`open_kdrv_age.ko`](kdrv_age/) | AGE 2D engine: copy/rotate/fill/blend jobs, formats and colour conversion | both |
+| `hdal/kflow_gfx/kflow_gfx.ko` | [`open_kflow_gfx.ko`](kflow_gfx/) | `/dev/kflow_gfx`: `hd_gfx_*` ioctls into SSCA/AGE jobs | both |
+| `hdal/kdrv_videoout/lcd_codec/lcd_codec.ko` | [`open_lcd_codec.ko`](lcd_codec/) | display-to-encoder registry (HDMI, VGA, CVBS codecs) | both |
+| `hdal/kdrv_videoout/tve100/nvt_tve100.ko` | [`open_nvt_tve100.ko`](nvt_tve100/) | TV encoder + CVBS/VGA DACs, `/dev/tve100` | both |
+| `hdal/kdrv_videoout/hdmi/nvt_hdmi20.ko` | [`open_nvt_hdmi20.ko`](nvt_hdmi20/) | HDMI transmitter: hotplug, EDID, PHY, InfoFrames, `/dev/hdmi20` | both |
+| `hdal/kdrv_videoout/lcd310/flcd300-common.ko`, `flcd300-drv.ko` | [`open_flcd300-common.ko`](flcd300-common/), [`open_flcd300-drv.ko`](flcd300-drv/) | LCD310 timings, pixel clock, registers, frame interrupt | both |
+| `hdal/kflow_videoout/lcd310/flcd300-pip.ko` | [`open_flcd300-pip.ko`](flcd300-pip/) | LCD310: `/dev/hdal_lcd300_0`, `/dev/fb0..2`, em `lcd0vg`, HDMI/VGA outputs | both |
+| `hdal/kdrv_videoout/lcd210/flcd200-common.ko`, `flcd200-drv.ko` | [`open_flcd200-common.ko`](flcd200-common/), [`open_flcd200-drv.ko`](flcd200-drv/) | LCD210 (CVBS/VGA) framebuffers, registers, frame interrupt | both |
+| `hdal/kflow_videoout/lcd210/flcd200-pip.ko` | [`open_flcd200-pip.ko`](flcd200-pip/) | LCD210: `/dev/hdal_lcd200_0`, em `lcd200vg`, CVBS/VGA outputs | both |
+| `hdal/kdrv_audioio/nvt_audio.ko` | [`open_nvt_audio.ko`](nvt_audio/) | the five DAI (I2S/TDM, HDMI audio) record/playback engines | both |
+| `hdal/kflow_audioio/kflow_audio.ko` | [`open_kflow_audio.ko`](kflow_audio/) | em audio entities `acap`/`aout`, `/dev/kflow_audioio`, live sound | both |
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.
-`vpd.ko` and `gs.ko` (kflow_common) are not replaced yet; ms's buffer
-pools, which only they use, are exported stubs until then.
+`Load_NT98331` loads `gs.ko`, `usr_proc.ko` and `vpd.ko` last, after every
+entity driver; `open_gs` and `open_vpd` take the same place (the smoke test
+loads them earlier, over em_selftest's test entities).
 
-`XmVideo.ko` (AHB) is not covered yet.
+The encoders load as `Load_NT98331` orders them: `open_kdrv_jpg`,
+`open_kdrv_venc`, `open_nvt_vencrc`, `open_kflow_videoenc`. qemu-bench's
+`nt98331` machine models both engines, so `tests/venc_selftest`,
+`tests/jpg_selftest` and `tests/venc_e2e` (usr_proc → em → kflow → kdrv)
+run there; without x264/x265 in the qemu build the H.26x slice data is a
+filler NAL, the driver's parameter sets and slice headers are real.
+
+`hdal/kdrv_ai/kdrv_ai.ko` and `hdal/kflow_ai/kflow_ai.ko` (the NPU) are not
+replaced: see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB
+Wi-Fi driver) is not replaced either: mainline's `mt7601u` driver serves the
+same chip (`CONFIG_MT7601U` and its firmware), and `open_mtprealloc` only
+exists for the vendor driver's preallocation.
+
+The framebuffers (`/dev/fbN`) need `CONFIG_FB` in the kernel, which the
+NA51103 config used for the tests does not have: without it the display
+modules work through `/dev/hdal_lcd300_0`, `/dev/hdal_lcd200_0` and the em
+entities only.

@@ -1,0 +1,553 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * LCD310 register programming that does not touch the hardware: the
+ * output timings, the formats, the per-plane and scaler register values,
+ * the mode sequence. Built into open_flcd300-common and, on the host, into
+ * tests/flcd300_test.c, which runs it against a fake register file.
+ *
+ * Register map: docs/videoout-lcd310-hdmi.md. The mode sequence follows
+ * what the vendor's boot logo code programs (NT9832x SDK U-Boot
+ * common/cmd_bootlogo.c, GPL-2.0+, as ported to OpenIPC U-Boot's
+ * drivers/video/novatek/nvt_disp.c), with the per-plane layout, the
+ * scaler coefficients and the format codes of the NA51103 kernel driver.
+ */
+#ifndef _FLCD300_LCD310_LOGIC_H_
+#define _FLCD300_LCD310_LOGIC_H_
+
+#ifndef HOST_TEST
+#include <linux/kernel.h>
+#include <linux/types.h>
+#include <linux/errno.h>
+#endif
+#include <videoout/lcd300.h>
+
+/* ---- registers ---- */
+#define L3_CTRL		0x000
+#define  L3_UPDATE	(1u << 31)	/* latch the shadow registers at the next frame */
+#define L3_BG_SIZE	0x004		/* h << 16 | w */
+#define L3_BG_Y		0x008
+#define L3_BG_CBCR	0x00C
+#define L3_CH(n)	(0x010 + 0x28 * (n))
+#define  CH_ADDR0	0x00		/* luma, or the packed picture */
+#define  CH_ADDR1	0x04		/* chroma (4:2:0) */
+#define  CH_SIZE	0x08		/* shown part: h << 16 | w */
+#define  CH_Y_XY	0x0C		/* byte offset of the shown part */
+#define  CH_CBR_XY	0x10
+#define  CH_Y_OFS	0x14		/* bytes skipped at each line end */
+#define  CH_CBR_OFS	0x18
+#define  CH_SC_SIZE	0x1C		/* after the input scaler: h << 16 | w */
+#define  CH_ALPHA	0x20		/* [31:24] alpha1 [23:16] alpha0 [15:8] global */
+#define  CH_CTRL	0x24
+#define   CH_EN		(1u << 31)
+#define   CH_CTRL_FIXED	(4u << 20 | 1u << 18 | 0xC000u | 32u << 4)
+#define L3_CH_CSC(n)	(0x0B0 + 0x28 * (n))	/* nine words + clip at +0x24 */
+#define L3_CKEY(n)	(0x150 + 8 * (n))
+#define L3_PRELOAD(n)	(0x170 + 8 * (n))
+#define L3_MIXER	0x190		/* plane of layer 0/1/2 at [1:0] [3:2] [5:4] */
+#define L3_BLEND(n)	(0x194 + 4 * (n))
+#define L3_INT_STS	0x1A4
+#define L3_INT_EN	0x1A8
+#define L3_INT_CLR	0x1AC
+#define  L3_INT_FRAME	(1u << 5)
+#define L3_CBAR		0x1D0
+#define L3_CH_XY(n)	(0x1E4 + 4 * (n))	/* y << 16 | x on the desktop */
+#define L3_SDI_BYPASS	0x400		/* bit n: channel n's input scaler off */
+#define L3_SDI_ALG0	0x404
+#define L3_SDI(n)	(0x40C + 0x14 * (n))
+#define  SDI_SRC	0x00
+#define  SDI_DST	0x04
+#define  SDI_STEP	0x08
+#define  SDI_DIV	0x0C
+#define  SDI_AVG	0x10
+#define L3_SDI_CROP(n)	(0x45C + 8 * (n))
+#define L3_SDO_BYPASS	0x500
+#define L3_SDO_ALG	0x504
+#define L3_SDO_SRC	0x508
+#define L3_SDO_DST	0x50C
+#define L3_SDO_STEP	0x510
+#define L3_SDO_DIV	0x514
+#define L3_SDO_AVG	0x518
+#define L3_WB		0x52C
+#define L3_VTC_CTRL	0x800
+#define  VTC_EN		(1u << 0)
+#define  VTC_MODE	(1u << 19 | 1u << 16 | 1u << 7 | 1u << 1)
+#define L3_VTC_H1	0x804		/* back porch << 16 | front porch */
+#define L3_VTC_H2	0x808		/* sync << 16 | active */
+#define L3_VTC_V1	0x80C
+#define L3_VTC_V2	0x810
+#define L3_VTC_CSC	0x814		/* YUV to RGB, nine words */
+#define L3_VTC_CSC_EN	0x838
+#define L3_TV_SIZE	0x840
+#define L3_TV_ACTIVE	0x844
+#define L3_TV_VBLK	0x848
+#define L3_TV_HBLK	0x84C
+#define L3_FRAME_RST	0x854
+
+/* hardware format codes (CH_CTRL [3:0]) */
+#define L3_FMT_ARGB1555	1
+#define L3_FMT_RGB888	2		/* 32 bits a pixel, top byte ignored */
+#define L3_FMT_RGB565	3
+#define L3_FMT_ARGB8888	5
+#define L3_FMT_YUV422	8		/* packed, 16 bits a pixel */
+#define L3_FMT_YUV420	9		/* luma plane, then CbCr interleaved */
+
+enum l3_out { L3_OUT_NONE, L3_OUT_VGA, L3_OUT_HDMI, L3_OUT_BT1120 };
+
+struct l3_timing {
+	unsigned short w, h;
+	unsigned int pclk_khz;
+	unsigned short hsync, hbp, hfp;
+	unsigned char vsync, vbp, vfp;
+	unsigned char fps;
+	unsigned char vic;		/* CEA-861 VIC, 0 for VESA timings */
+	unsigned char aspect;		/* AVI picture aspect: 1 4:3, 2 16:9 */
+};
+
+struct l3_otype_info {
+	enum l3_out out;
+	struct l3_timing t;
+};
+
+/*
+ * CEA-861 and VESA DMT/CVT timings. 2560x1440 runs the CVT reduced-blanking
+ * timing (241.5 MHz at 60 Hz, half at 30).
+ */
+#define T(w, h, p, hs, hb, hf, vs, vb, vf, fps, vic, a) \
+	{ w, h, p, hs, hb, hf, vs, vb, vf, fps, vic, a }
+static const struct l3_timing l3_t_800x600   = T(800, 600, 40000, 128, 88, 40, 4, 23, 1, 60, 0, 0);
+static const struct l3_timing l3_t_1024x768  = T(1024, 768, 65000, 136, 160, 24, 6, 29, 3, 60, 0, 0);
+static const struct l3_timing l3_t_720p60    = T(1280, 720, 74250, 40, 220, 110, 5, 20, 5, 60, 4, 2);
+static const struct l3_timing l3_t_720p50    = T(1280, 720, 74250, 40, 220, 440, 5, 20, 5, 50, 19, 2);
+static const struct l3_timing l3_t_1280x1024 = T(1280, 1024, 108000, 112, 248, 48, 3, 38, 1, 60, 0, 0);
+static const struct l3_timing l3_t_1600x1200 = T(1600, 1200, 162000, 192, 304, 64, 3, 46, 1, 60, 0, 0);
+static const struct l3_timing l3_t_1080p60   = T(1920, 1080, 148500, 44, 148, 88, 5, 36, 4, 60, 16, 2);
+static const struct l3_timing l3_t_1080p50   = T(1920, 1080, 148500, 44, 148, 528, 5, 36, 4, 50, 31, 2);
+static const struct l3_timing l3_t_1080p30   = T(1920, 1080, 74250, 44, 148, 88, 5, 36, 4, 30, 34, 2);
+static const struct l3_timing l3_t_1080p25   = T(1920, 1080, 74250, 44, 148, 528, 5, 36, 4, 25, 33, 2);
+static const struct l3_timing l3_t_1080p24   = T(1920, 1080, 74250, 44, 148, 638, 5, 36, 4, 24, 32, 2);
+static const struct l3_timing l3_t_480p      = T(720, 480, 27000, 62, 60, 16, 6, 30, 9, 60, 2, 1);
+static const struct l3_timing l3_t_576p      = T(720, 576, 27000, 64, 68, 12, 5, 39, 5, 50, 17, 1);
+static const struct l3_timing l3_t_1440p30   = T(2560, 1440, 120750, 32, 80, 48, 5, 33, 3, 30, 0, 0);
+static const struct l3_timing l3_t_1440p60   = T(2560, 1440, 241500, 32, 80, 48, 5, 33, 3, 60, 0, 0);
+static const struct l3_timing l3_t_2160p30   = T(3840, 2160, 297000, 88, 296, 176, 10, 72, 8, 30, 95, 2);
+static const struct l3_timing l3_t_2160p25   = T(3840, 2160, 297000, 88, 296, 1056, 10, 72, 8, 25, 94, 2);
+static const struct l3_timing l3_t_1440x900  = T(1440, 900, 106500, 152, 232, 80, 6, 25, 3, 60, 0, 0);
+static const struct l3_timing l3_t_1680x1050 = T(1680, 1050, 146250, 176, 280, 104, 6, 30, 3, 60, 0, 0);
+static const struct l3_timing l3_t_1920x1200 = T(1920, 1200, 154000, 32, 80, 48, 6, 26, 3, 60, 0, 0);
+#undef T
+
+/* the timing an output type runs; NULL for the ones LCD310 cannot drive */
+static inline const struct l3_timing *l3_otype_timing(int otype, enum l3_out *out)
+{
+	enum l3_out o = L3_OUT_HDMI;
+	const struct l3_timing *t;
+
+	switch (otype) {
+	case LCD300_OTYPE_VGA_800x600x60:	o = L3_OUT_VGA; t = &l3_t_800x600; break;
+	case LCD300_OTYPE_VGA_1024x768x60:	o = L3_OUT_VGA; t = &l3_t_1024x768; break;
+	case LCD300_OTYPE_VGA_1280x720x60:	o = L3_OUT_VGA; t = &l3_t_720p60; break;
+	case LCD300_OTYPE_VGA_1280x1024x60:	o = L3_OUT_VGA; t = &l3_t_1280x1024; break;
+	case LCD300_OTYPE_VGA_1600x1200x60:	o = L3_OUT_VGA; t = &l3_t_1600x1200; break;
+	case LCD300_OTYPE_VGA_1920x1080x60:	o = L3_OUT_VGA; t = &l3_t_1080p60; break;
+	case LCD300_OTYPE_VGA_1440x900x60:	o = L3_OUT_VGA; t = &l3_t_1440x900; break;
+	case LCD300_OTYPE_VGA_1680x1050x60:	o = L3_OUT_VGA; t = &l3_t_1680x1050; break;
+	case LCD300_OTYPE_VGA_1920x1200x60:	o = L3_OUT_VGA; t = &l3_t_1920x1200; break;
+	case LCD300_OTYPE_HDMI_720x480x60:	t = &l3_t_480p; break;
+	case LCD300_OTYPE_HDMI_720x576x50:	t = &l3_t_576p; break;
+	case LCD300_OTYPE_HDMI_1024x768x60:	t = &l3_t_1024x768; break;
+	case LCD300_OTYPE_HDMI_1280x720x60:	t = &l3_t_720p60; break;
+	case LCD300_OTYPE_HDMI_1280x720x50:	t = &l3_t_720p50; break;
+	case LCD300_OTYPE_HDMI_1280x1024x60:	t = &l3_t_1280x1024; break;
+	case LCD300_OTYPE_HDMI_1600x1200x60:	t = &l3_t_1600x1200; break;
+	case LCD300_OTYPE_HDMI_1920x1080x60:	t = &l3_t_1080p60; break;
+	case LCD300_OTYPE_HDMI_1920x1080x50:	t = &l3_t_1080p50; break;
+	case LCD300_OTYPE_HDMI_1920x1080x30:	t = &l3_t_1080p30; break;
+	case LCD300_OTYPE_HDMI_1920x1080x25:	t = &l3_t_1080p25; break;
+	case LCD300_OTYPE_HDMI_1920x1080x24:	t = &l3_t_1080p24; break;
+	case LCD300_OTYPE_HDMI_2560x1440x30:	t = &l3_t_1440p30; break;
+	case LCD300_OTYPE_HDMI_2560x1440x60:	t = &l3_t_1440p60; break;
+	case LCD300_OTYPE_HDMI_3840x2160x30:	t = &l3_t_2160p30; break;
+	case LCD300_OTYPE_HDMI_3840x2160x25:	t = &l3_t_2160p25; break;
+	case LCD300_OTYPE_HDMI_1440x900x60:	t = &l3_t_1440x900; break;
+	case LCD300_OTYPE_HDMI_1680x1050x60:	t = &l3_t_1680x1050; break;
+	case LCD300_OTYPE_HDMI_1920x1200x60:	t = &l3_t_1920x1200; break;
+	case LCD300_OTYPE_HDMI_800x600x60:	t = &l3_t_800x600; break;
+	case LCD300_OTYPE_1080P:		o = L3_OUT_BT1120; t = &l3_t_1080p60; break;
+	default:
+		/* CVBS is LCD210's; BT.656 720p is not wired on these boards */
+		return NULL;
+	}
+	if (out)
+		*out = o;
+	return t;
+}
+
+/*
+ * The lcd_codec ids (the vendor's output_type_t numbers) of the HDMI and
+ * VGA encoders for a timing: what open_nvt_hdmi20 and open_nvt_tve100
+ * register. -1 where there is none (the TVE has no VGA codec past
+ * 2560x1440, nor for 1440x900, 1680x1050, 1920x1200).
+ */
+static inline void l3_codec_ids(const struct l3_timing *t, int *hdmi, int *vga)
+{
+	static const struct { unsigned short w, h; unsigned char fps; signed char hdmi, vga; } ids[] = {
+		{ 800, 600, 60, 97, 7 },	{ 1024, 768, 60, 46, 8 },
+		{ 1280, 720, 60, 53, 18 },	{ 1280, 720, 50, 81, -1 },
+		{ 1280, 1024, 60, 50, 13 },	{ 1600, 1200, 60, 57, 16 },
+		{ 1920, 1080, 60, 51, 11 },	{ 1920, 1080, 50, 92, -1 },
+		{ 1920, 1080, 30, 82, -1 },	{ 1920, 1080, 25, 83, -1 },
+		{ 1920, 1080, 24, 94, -1 },	{ 720, 480, 60, 42, -1 },
+		{ 720, 576, 50, 43, -1 },	{ 2560, 1440, 60, 52, 19 },
+		{ 2560, 1440, 30, 56, -1 },	{ 3840, 2160, 30, 54, -1 },
+		{ 3840, 2160, 25, 93, -1 },	{ 1440, 900, 60, 40, -1 },
+		{ 1680, 1050, 60, 49, -1 },	{ 1920, 1200, 60, 41, -1 },
+	};
+	unsigned int i;
+
+	*hdmi = *vga = -1;
+	for (i = 0; i < sizeof(ids) / sizeof(ids[0]); i++)
+		if (ids[i].w == t->w && ids[i].h == t->h && ids[i].fps == t->fps) {
+			*hdmi = ids[i].hdmi;
+			*vga = ids[i].vga;
+			return;
+		}
+}
+
+/* the desktop size of an input dimension; 0 if unknown */
+static inline int l3_indim_size(int indim, unsigned int *w, unsigned int *h)
+{
+	static const unsigned short dims[LCD300_INDIM_MAX][2] = {
+		{ 720, 480 }, { 720, 576 }, { 640, 480 }, { 1024, 768 },
+		{ 1280, 1024 }, { 1280, 720 }, { 1600, 1200 }, { 2560, 720 },
+		{ 1920, 1080 }, { 2560, 1440 }, { 3840, 1080 }, { 3840, 2160 },
+		{ 1440, 900 }, { 1680, 1050 }, { 1920, 1200 }, { 800, 600 },
+	};
+
+	if (indim < 0 || indim >= LCD300_INDIM_MAX)
+		return 0;
+	*w = dims[indim][0];
+	*h = dims[indim][1];
+	return 1;
+}
+
+/* LCD300_INFMT_* to the hardware code and bits per pixel; -EINVAL if unsupported */
+static inline int l3_infmt(int infmt, unsigned int *bpp)
+{
+	switch (infmt) {
+	case LCD300_INFMT_YUV422:	*bpp = 16; return L3_FMT_YUV422;
+	case LCD300_INFMT_YUV420:	*bpp = 12; return L3_FMT_YUV420;
+	case LCD300_INFMT_ARGB8888:	*bpp = 32; return L3_FMT_ARGB8888;
+	case LCD300_INFMT_RGB888:	*bpp = 32; return L3_FMT_RGB888;
+	case LCD300_INFMT_RGB565:	*bpp = 16; return L3_FMT_RGB565;
+	case LCD300_INFMT_ARGB1555:	*bpp = 16; return L3_FMT_ARGB1555;
+	default:			return -EINVAL;	/* compressed, RLE, palette */
+	}
+}
+
+static inline unsigned int l3_pair(unsigned int hi, unsigned int lo)
+{
+	return (hi & 0xFFFF) << 16 | (lo & 0xFFFF);
+}
+
+/* ---- input scaler coefficients (per direction, src -> dst) ---- */
+
+/* 4096 / ceil(src / dst), rounded; 0x1000 for no scaling or up-scaling; -1 past 1/8 */
+static inline int l3_hdiv(unsigned int src, unsigned int dst)
+{
+	unsigned int k;
+
+	if (!dst || src <= dst)
+		return 0x1000;
+	k = (src + dst - 1) / dst;
+	if (k > 8)
+		return -1;
+	return (4096 + k / 2) / k;
+}
+
+/* horizontal averaging window mask, by the ratio (exact multiples differ) */
+static inline int l3_havg(unsigned int src, unsigned int dst)
+{
+	/* [k][0]: src/dst between k-1 and k, [k][1]: exactly k */
+	static const unsigned char msk[9][2] = {
+		{ 8, 8 }, { 8, 8 }, { 0x18, 0x18 }, { 0x38, 0x1C }, { 0x3C, 0x3C },
+		{ 0x7C, 0x3E }, { 0x7E, 0x7E }, { 0xFE, 0x7F }, { 0xFF, 0xFF },
+	};
+	unsigned int k;
+
+	if (!dst || src <= dst)
+		return 8;
+	k = (src + dst - 1) / dst;
+	if (k > 8)
+		return -1;
+	return msk[k][src == k * dst];
+}
+
+/* the vertical filter has three settings: 1/2, 1/3 and 1/4 and below */
+static inline int l3_vdiv(unsigned int src, unsigned int dst)
+{
+	unsigned int k;
+
+	if (!dst || src <= dst)
+		return 0x1000;
+	k = (src + dst - 1) / dst;
+	if (k > 8)
+		return -1;
+	if (k == 2)
+		return 0x800;
+	if (k == 3)
+		return src == 3 * dst ? 0x555 : 0x400;
+	return 0x400;
+}
+
+static inline int l3_vavg(unsigned int src, unsigned int dst)
+{
+	unsigned int k;
+
+	if (!dst || src <= dst)
+		return 2;
+	k = (src + dst - 1) / dst;
+	if (k > 8)
+		return -1;
+	if (k == 2)
+		return 6;
+	if (k == 3)
+		return src == 3 * dst ? 7 : 0xF;
+	return 0xF;
+}
+
+/* ---- planes ---- */
+
+struct l3_plane {
+	int enable;
+	int fmt;			/* L3_FMT_* */
+	unsigned int bpp;		/* 12 for 4:2:0 */
+	unsigned int pa;		/* buffer (luma) */
+	unsigned int bg_w, bg_h;	/* buffer size in pixels (stride = bg_w) */
+	unsigned int x, y, w, h;	/* the part of the buffer shown */
+	unsigned int dst_x, dst_y;	/* where on the desktop */
+	unsigned int dst_w, dst_h;	/* and how big (the input scaler) */
+	unsigned int alpha0, alpha1, global_alpha;
+};
+
+/* what one channel's registers get */
+struct l3_plane_regs {
+	unsigned int addr0, addr1, size, y_xy, cbr_xy, y_ofs, cbr_ofs, sc_size;
+	unsigned int alpha, ctrl, ch_xy;
+	unsigned int sdi_src, sdi_dst, sdi_step, sdi_div, sdi_avg;
+	unsigned int crop0, crop1;
+	int bypass;
+};
+
+/* 0, or -EINVAL for a window the hardware cannot show */
+static inline int l3_plane_regs(const struct l3_plane *p, struct l3_plane_regs *r)
+{
+	unsigned int dw = p->dst_w ? p->dst_w : p->w, dh = p->dst_h ? p->dst_h : p->h;
+	int hd, vd, ha, va;
+
+	memset(r, 0, sizeof(*r));
+	if (!p->enable) {
+		r->bypass = 1;
+		return 0;
+	}
+	if (!p->w || !p->h || p->x + p->w > p->bg_w || p->y + p->h > p->bg_h ||
+	    p->w > 4095 || p->h > 4095 || dw > 4095 || dh > 4095)
+		return -EINVAL;
+	hd = l3_hdiv(p->w, dw);
+	vd = l3_vdiv(p->h, dh);
+	ha = l3_havg(p->w, dw);
+	va = l3_vavg(p->h, dh);
+	if (hd < 0 || vd < 0 || ha < 0 || va < 0 || dw > 4 * p->w || dh > 4 * p->h)
+		return -EINVAL;	/* past 1/8 down or 4x up */
+
+	r->addr0 = p->pa;
+	if (p->fmt == L3_FMT_YUV420) {
+		r->addr1 = p->pa + p->bg_w * p->bg_h;
+		r->y_xy = p->y * p->bg_w + p->x;
+		r->cbr_xy = (p->y / 2) * p->bg_w + p->x;
+		r->y_ofs = p->bg_w - p->w;
+		r->cbr_ofs = r->y_ofs;
+	} else {
+		r->y_xy = (p->bpp * (p->y * p->bg_w + p->x)) / 8;
+		r->y_ofs = (p->bpp * (p->bg_w - p->w)) / 8;
+	}
+	/* the controller fetches 128 bits at a time */
+	if ((r->y_xy | r->addr0) & 0xF)
+		return -EINVAL;
+	r->size = l3_pair(p->h, p->w);
+	r->sc_size = l3_pair(dh, dw);
+	r->alpha = (p->alpha1 & 0xFF) << 24 | (p->alpha0 & 0xFF) << 16 |
+		   (p->global_alpha & 0xFF) << 8;
+	r->ctrl = CH_EN | CH_CTRL_FIXED | (p->fmt & 0xF);
+	r->ch_xy = l3_pair(p->dst_y, p->dst_x);
+	r->bypass = (p->w == dw && p->h == dh);
+	r->sdi_src = l3_pair(p->h, p->w);
+	r->sdi_dst = l3_pair(dh, dw);
+	r->sdi_step = l3_pair((p->h << 12) / dh, (p->w << 12) / dw);
+	r->sdi_div = l3_pair(vd, hd);
+	r->sdi_avg = 0x300u << 16 | (va & 0xFF) << 8 | (ha & 0xFF);
+	r->crop0 = l3_pair(p->w, 0);
+	r->crop1 = l3_pair(p->h, 0);
+	return 0;
+}
+
+/* ---- writing ---- */
+
+struct l3_io {
+	void *ctx;
+	void (*w)(void *ctx, unsigned int off, unsigned int val);
+	unsigned int (*r)(void *ctx, unsigned int off);
+};
+
+static inline void l3_w(const struct l3_io *io, unsigned int off, unsigned int val)
+{
+	io->w(io->ctx, off, val);
+}
+
+static inline void l3_set(const struct l3_io *io, unsigned int off, unsigned int clr,
+			  unsigned int set)
+{
+	io->w(io->ctx, off, (io->r(io->ctx, off) & ~clr) | set);
+}
+
+/* BT.601 colour conversions, the vendor's coefficients */
+static const short l3_rgb2yuv[15] = { 0, 0, 0, 256, 2048, 2048,
+				      1032, 201, 526, -596, 899, -303, -754, -145, 899 };
+static const short l3_yuv2rgb[15] = { -256, -2048, -2048, 0, 0, 0,
+				      2384, -803, -1665, 2384, 4131, 0, 2384, 0, 3269 };
+/* for YUV planes: no conversion (identity, offsets 0) */
+static const short l3_yuv_pass[15] = { 0, 0, 0, 0, 0, 0,
+				       1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
+
+static inline void l3_csc(const struct l3_io *io, unsigned int off, const short *c)
+{
+	l3_w(io, off + 0x00, l3_pair(c[1], c[0]));
+	l3_w(io, off + 0x04, l3_pair(0, c[2]));
+	l3_w(io, off + 0x08, l3_pair(c[4], c[3]));
+	l3_w(io, off + 0x0C, l3_pair(0, c[5]));
+	l3_w(io, off + 0x10, l3_pair(c[7], c[6]));
+	l3_w(io, off + 0x14, l3_pair(c[9], c[8]));
+	l3_w(io, off + 0x18, l3_pair(c[11], c[10]));
+	l3_w(io, off + 0x1C, l3_pair(c[13], c[12]));
+	l3_w(io, off + 0x20, l3_pair(0, c[14]));
+}
+
+static inline int l3_fmt_is_yuv(int fmt)
+{
+	return fmt == L3_FMT_YUV420 || fmt == L3_FMT_YUV422;
+}
+
+/*
+ * One plane's registers and its input scaler. The caller sets L3_UPDATE
+ * afterwards; the controller takes the set at the next frame.
+ */
+static inline void l3_write_plane(const struct l3_io *io, int n, const struct l3_plane *p,
+				  const struct l3_plane_regs *r)
+{
+	unsigned int b = L3_CH(n);
+
+	if (!p->enable) {
+		l3_set(io, b + CH_CTRL, CH_EN, 0);
+		return;
+	}
+	l3_w(io, b + CH_ADDR0, r->addr0);
+	l3_w(io, b + CH_ADDR1, r->addr1);
+	l3_w(io, b + CH_SIZE, r->size);
+	l3_w(io, b + CH_Y_XY, r->y_xy);
+	l3_w(io, b + CH_CBR_XY, r->cbr_xy);
+	l3_w(io, b + CH_Y_OFS, r->y_ofs);
+	l3_w(io, b + CH_CBR_OFS, r->cbr_ofs);
+	l3_w(io, b + CH_SC_SIZE, r->sc_size);
+	l3_w(io, b + CH_ALPHA, r->alpha);
+	l3_csc(io, L3_CH_CSC(n), l3_fmt_is_yuv(p->fmt) ? l3_yuv_pass : l3_rgb2yuv);
+	l3_set(io, L3_CH_CSC(n) + 0x24, 7, 0);
+	l3_w(io, L3_CH_XY(n), r->ch_xy);
+	l3_w(io, L3_SDI(n) + SDI_SRC, r->sdi_src);
+	l3_w(io, L3_SDI(n) + SDI_DST, r->sdi_dst);
+	l3_w(io, L3_SDI(n) + SDI_STEP, r->sdi_step);
+	l3_w(io, L3_SDI(n) + SDI_DIV, r->sdi_div);
+	l3_w(io, L3_SDI(n) + SDI_AVG, r->sdi_avg);
+	l3_w(io, L3_SDI_CROP(n), r->crop0);
+	l3_w(io, L3_SDI_CROP(n) + 4, r->crop1);
+	l3_set(io, L3_SDI_BYPASS, 1u << n, r->bypass ? 1u << n : 0);
+	l3_w(io, b + CH_CTRL, r->ctrl);
+}
+
+/*
+ * The output: desktop (background) size, the output scaler from the
+ * desktop to the screen, the timing generator, its colour conversion.
+ * The planes are programmed separately; the generator starts last.
+ */
+static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *t,
+				unsigned int desk_w, unsigned int desk_h)
+{
+	unsigned int w = t->w, h = t->h, size = l3_pair(h, w);
+	unsigned int htotal = w + t->hsync + t->hbp + t->hfp;
+	unsigned int vblank = t->vsync + t->vbp + t->vfp;
+	unsigned int vblk0 = t->vic ? t->vsync + t->vbp : vblank;
+	unsigned int vblk2 = t->vic ? t->vfp : 0;
+	unsigned int desk = l3_pair(desk_h, desk_w);
+	int hd = l3_hdiv(desk_w, w), vd = l3_vdiv(desk_h, h);
+	int ha = l3_havg(desk_w, w), va = l3_vavg(desk_h, h);
+
+	if (hd < 0 || vd < 0 || ha < 0 || va < 0 || w > 4 * desk_w || h > 4 * desk_h)
+		return -EINVAL;
+
+	l3_w(io, L3_INT_EN, 0);
+	l3_w(io, L3_INT_CLR, 0xFF);
+	l3_set(io, L3_VTC_CTRL, VTC_EN, 0);
+
+	l3_w(io, L3_BG_SIZE, desk);		/* black: Y 0, CbCr 2048 */
+	l3_w(io, L3_BG_Y, 0);
+	l3_w(io, L3_BG_CBCR, l3_pair(2048, 2048));
+	l3_w(io, L3_CBAR, 0);
+	l3_w(io, L3_PRELOAD(0), l3_pair(0, 511));
+	l3_w(io, L3_PRELOAD(0) + 4, l3_pair(512, 1023));
+	l3_w(io, L3_SDI_ALG0, 0);
+	l3_w(io, L3_SDI_ALG0 + 4, 0);
+
+	l3_csc(io, L3_VTC_CSC, l3_yuv2rgb);
+	l3_w(io, L3_VTC_CSC_EN, 1);
+
+	/* output scaler: desktop to screen */
+	l3_w(io, L3_WB, 0);
+	l3_w(io, L3_WB + 4, 0);
+	l3_w(io, L3_WB + 8, 0);
+	l3_w(io, L3_SDO_ALG, 0);
+	l3_w(io, L3_SDO_SRC, desk);
+	l3_w(io, L3_SDO_BYPASS, 1u << 8 | (desk_w == w && desk_h == h ? 3 : 0));
+	l3_w(io, L3_SDO_DST, size);
+	l3_w(io, L3_SDO_STEP, l3_pair((desk_h << 12) / h, (desk_w << 12) / w));
+	l3_w(io, L3_SDO_DIV, l3_pair(vd, hd));
+	l3_w(io, L3_SDO_AVG, 0x300u << 16 | (va & 0xFF) << 8 | (ha & 0xFF));
+
+	l3_w(io, L3_VTC_H1, l3_pair(t->hbp, t->hfp));
+	l3_w(io, L3_VTC_H2, l3_pair(t->hsync, w));
+	l3_w(io, L3_VTC_V1, l3_pair(t->vbp, t->vfp));
+	l3_w(io, L3_VTC_V2, l3_pair(t->vsync, h));
+	l3_w(io, L3_FRAME_RST, 0);
+	l3_w(io, L3_TV_SIZE, l3_pair(h + vblank, htotal));
+	l3_w(io, L3_TV_ACTIVE, size);
+	l3_w(io, L3_TV_VBLK, l3_pair(vblk2, vblk0));
+	l3_w(io, L3_TV_HBLK, htotal - w - 8);	/* less SAV and EAV */
+	l3_w(io, L3_VTC_CTRL, VTC_MODE);
+	l3_set(io, L3_CTRL, 0, L3_UPDATE);
+	l3_w(io, L3_INT_CLR, 0xFF);
+	l3_w(io, L3_INT_EN, L3_INT_FRAME);
+	l3_set(io, L3_VTC_CTRL, 0, VTC_EN);
+	return 0;
+}
+
+/* layer n shows plane map[n], as the kernel driver writes it (three fields) */
+static inline unsigned int l3_mixer(const int map[LCD300_PLANES])
+{
+	return (map[0] & 3) | (map[1] & 3) << 2 | (map[2] & 3) << 4;
+}
+
+/* colour key: RGB888 to the key registers (fields as the driver writes them) */
+static inline void l3_ckey_regs(int enable, int r, int g, int b, unsigned int *k0, unsigned int *k1)
+{
+	*k0 = l3_pair(g & 0xFF, b & 0xFF);
+	*k1 = (enable ? 1u << 31 : 0) | (unsigned int)(r & 0xFF);
+}
+
+#endif /* _FLCD300_LCD310_LOGIC_H_ */

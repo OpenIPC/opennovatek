@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/* open_flcd300-pip: shared between its files */
+#ifndef _FLCD300_PIP_H_
+#define _FLCD300_PIP_H_
+
+#include <linux/mutex.h>
+#include <videoout/lcd300.h>
+#include <videoout/lcd310.h>
+#include <videoout/lcd_codec.h>
+#include <videoout/hdmi20.h>
+#include "lcd310_logic.h"
+
+struct fb_info;
+
+struct pip_plane {
+	int state;			/* user's on/off (LCD300_IOC_SET_PLANE_STATE) */
+	int infmt;			/* LCD300_INFMT_* */
+	unsigned int pa, len;		/* memory: from SET_MP_INIT, or our own */
+	void *va;			/* our own memory only */
+	int own;
+	unsigned int src_w, src_h;	/* picture size (the fb's resolution) */
+	unsigned int dst_x, dst_y, dst_w, dst_h;	/* window on the desktop, 0: whole */
+	unsigned int yoffset;		/* pan */
+	struct lcd300_alpha_argb1555 alpha;
+	struct lcd300_ckey ckey;
+	struct fb_info *fb;
+};
+
+struct pip {
+	struct mutex lock;
+	struct lcd310 *lcd;
+	int indim, otype;		/* current, -1 before the first mode */
+	unsigned int dispdev;		/* HDMI_LCD300_RGB0 | VGA_LCD300_RGB0 ... */
+	int vgadac;			/* user's VGA DAC state */
+	struct pip_plane plane[LCD300_PLANES];
+	int layer[LCD300_PLANES];
+	int blend[LCD300_PLANES];
+	struct lcd300_iq iq;
+	struct lcd300_mp mp;
+	int mp_init_done;
+	unsigned int cursor;		/* x << 16 | y */
+	/* the encoders */
+	codec_setup_t hdmi_setup, vga_setup;
+	videoout_dev_info_t hdmi_info, vga_info;
+	int hdmi_on, vga_on;
+	int vg_active;			/* plane 0 shows the em entity's frames */
+};
+
+extern struct pip pip0;
+extern int suspend_state;
+
+/* flcd300_pip.c */
+int pip_set_mode(struct pip *p, int indim, int otype);
+int pip_plane_apply(struct pip *p, int n);
+void pip_stop(struct pip *p);
+int pip_mp_init(struct pip *p, const struct lcd300_mp *mp);
+void pip_mp_uninit(struct pip *p);
+int pip_get_edid(struct pip *p, struct lcd300_edid *e);
+int pip_get_device_capability(struct edid_info *info);
+
+/* flcd300_fb.c */
+int pip_fb_init(struct pip *p);
+void pip_fb_exit(struct pip *p);
+void pip_fb_update(struct pip *p, int n);	/* the fb's var/fix from the plane */
+long pip_ioctl(struct pip *p, int plane, unsigned int cmd, unsigned long arg);
+
+/* flcd300_vg.c: the em display entity */
+int pip_vg_init(struct pip *p);
+void pip_vg_exit(struct pip *p);
+void pip_vg_vsync(void *data);
+void pip_vg_proc(struct seq_file *m);
+
+#endif

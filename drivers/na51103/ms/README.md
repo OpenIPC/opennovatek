@@ -6,11 +6,11 @@ The HDAL **memory service**. Two halves:
   (`ms_zalloc`/`ms_free`): fixed-size objects for the job structures of
   em, usr_proc, `kflow_videoenc`, `kflow_audio`, `kflow_gfx`, `gs` and
   `vpd`. **Implemented.**
-- **video buffer pools**: the fixed-size and variable-length pools that
-  vpd lays over the DDR areas and gs allocates frame and bitstream
-  buffers from. Used only by gs and vpd, which are still closed (and
-  cannot load on 5.10). **Not implemented yet** (exported stubs, see
-  below).
+- **video buffer pools** (`ms_pool_*`, `ms_*_buf_*`, ...): the fixed-size
+  and variable-length pools that gs creates over the DDR areas vpd
+  configures, the buffers gs and the entities pass along, the user
+  buffers of `/dev/ms`. **Implemented** (ms_pool_core.c: allocator,
+  host-tested; ms_pool.c: locking, mapping, exports, ioctls, /proc).
 
 Load order (`Load_NT98331`): after `open_log`, before `open_em`:
 `insmod open_ms.ko max_channels=4`. Prototypes:
@@ -39,53 +39,113 @@ allocation and a destructor on the last free.
 `cache_run_cnt_alarm` (module parameter): warn when more than this many
 objects of one cache are in use (0: off).
 
-## /dev/ms, /proc
+## Buffer pools
 
-- `/dev/ms`: the buffer-pool ioctls (`USR_MS_*`, magic `'M'`) return
-  `-EOPNOTSUPP`.
-- `/proc/videograph/ms/cache`: one line per cache: name, object size,
-  reserve, all, free, in use, most in use; and the `ms_zalloc` counts.
-- `/proc/videograph/ms/dbglevel` (0..3), `/proc/videograph/ms/ver`.
-- `/proc/videograph/ms/fixed/`, `varlen/`: the per-pool directories,
-  empty. The vendor's `fixed_pool_count`, `pool_max_used_sz`, `free_map`
-  and `/proc/videograph/user_buf_info` are not created.
+How the vendor module behaves is in
+[docs/em-ms.md](../docs/em-ms.md#ms-pools); this is what open_ms does.
+
+- **Pools.** `ms_pool_create(handles, n, attrs, flags, start_pa)`: the fixed
+  attributes of one call make one ("hybrid") pool with up to 4 names, the
+  variable ones another, each over `[start_pa, start_pa + sum of sizes)`.
+  The first pool named `common*` of a DDR is its spare pool. The range is
+  mapped once: kernel lowmem is used through the linear map, highmem pages
+  are `vmap()`ed, memory outside the kernel's (reserved for media) is
+  `memremap(MEMREMAP_WB)`ed.
+- **Fixed layouts** (`ms_fixed_pool_layout_change`): the descriptors of all
+  entries are merged by size, sorted ascending and laid out from the pool
+  start, each buffer 256-aligned. Too big: counts scaled down (at least 1
+  each), else -1. The previous layout stays as "old"; buffers still held
+  keep their layout alive. A layout buffer is handed out only when no
+  buffer in use overlaps it.
+- **Fixed allocation**: the exact size in the current layout (by-user
+  pools also a bigger one whose `range` slack covers it), else out of
+  layout from the top of the pool above the layouts, else from the spare
+  pool when allowed (`can_from_spare`: set by a layout change with gs
+  version > 1 unless flag 0x4, cleared by `ms_notify_fromGs` once gs caught
+  up unless flag 0x8), else (job of an older version) the old layout.
+- **Waiting**: `ms_fixed_buf_start_to_wait(pools[2], sizes[2], priv, user,
+  cb)` registers the job (in both pools for a two-pool wait). After a
+  free, the first waiter whose buffer(s) can now be had is called once,
+  `cb(priv, size)`, with no ms lock held: at once for frees by gs
+  (`MS_GS`), from a work item for the others and after a layout change.
+  `ms_two_fixed_buf_cancel_wait` removes it (1, or -1 if not waiting).
+- **Variable pools**: slots `{size, window, slot_id}` sorted by size, the
+  first page-aligned; slot below 20 KiB or window below 4 KiB refused;
+  too big: scaled, then cut to the windows, else -1. A request is in a slot
+  only when its size equals the slot's window; one uncompleted buffer per
+  slot; the buffer goes after the last one (ring), else from the slot
+  start. With the ring-buffer state on (`ms_set_varlen_pool_ringbuf_state`,
+  ioctl 8), page granularity and a buffer may wrap into two fragments
+  (`ms_get_buf_pa_idx(h, 1)`, `ms_get_varbuf_size(h, 1)`). Otherwise, or
+  when the slot is full, out of layout, then the spare pool; an
+  `enc_out_ddr*` pool retries once with half the size. `*need_realloc == 0`
+  on input is a probe: nothing allocated, NULL returned, the flag set to 1.
+  Completion shrinks each fragment to its size rounded up to a page; a
+  buffer freed uncompleted is completed with one page; an emptied slot
+  restarts its ring.
+- **References**: a buffer has an owner tag mask and a count.
+  `ms_reserve_buffer(pa, tag, ddr, fd)` (a pa anywhere in a fixed buffer)
+  returns the new count; a tag already holding it is refused; path tags
+  (bits 24..31) set push-in/push-out owner bits by fd 0xFEFEFEF0/1 and an
+  output already pushed or held by a driver is refused.
+  `ms_release_buffer(pa, ...)`, `ms_release_varlen_buffer(pa, ...)` (exact
+  pa) and `ms_buf_free(header, tag)` drop one reference of a tag holding it
+  (tag 0x2 may drop any fixed buffer, as in the vendor module).
+- **User buffers** (`/dev/ms` alloc, tag `MS_USR` or `MS_LIB`, fd
+  `MS_USR_FD`) are listed per DDR; `ms_clear_all_blk`/`ms_clear_pool_blk`
+  free those held by `MS_LIB`; `ms_query_reserve_buf_fd(_by_pool)` report
+  the fds of the pushed ones (`n`/NULL first to count).
+
+## /dev/ms
+
+| cmd | | argument |
+|---|---|---|
+| 0xC0604D01 `USR_MS_ALLOC_BUFFER` | fixed buffer from pool_name/ddr_id; only addr_pa is written back | `ms_usr_alloc_info_t` (SDK struct + `user_name[32]`) |
+| 0xC0604D02 `USR_MS_FREE_BUFFER` | free by addr_pa/ddr_id with alloc_tag | same |
+| 0xC02C4D03 `USR_MS_GET_BUFFER_SZ` | bytes from addr_pa to the end of its buffer, into free_size | `ms_usr_query_size_t` |
+| 0xC02C4D04 `USR_MS_POOL_LAYOUT` | user fixed layout (<= 64 sizes, no buffer in use), or `user_del_layout` to give the pool back to gs | `ms_user_fixed_pool_layout_t` |
+| 0xC0284D05 `USR_MS_GET_POOL_BUF_INFO` | `{pa, size}` of the buffers in use, count back in buf_info_nr | `ms_user_pool_buf_info_t` |
+| 0xC02C4D06 `USR_MS_GET_POOL_SIZE` | pool's total size into free_size (`ms_ioctl_user_get_pool_size`) | `ms_usr_query_size_t` |
+| 0xC0244D08 `USR_MS_SET_RINGBUF_STATE` | ring state of the variable pools whose name matches pool_name minus its last 2 characters | `ms_usr_ringbuf_state_t` |
+
+Errors as the vendor's (-EINVAL bad arguments/tag, -ENOENT no pool,
+-ENOMEM no buffer, -EFAULT layout errors).
+
+## /proc
+
+- `/proc/videograph/ms/cache`, `dbglevel` (0..3), `ver`.
+- `ms/fixed/<pool>`, `ms/varlen/<pool>`: state, layouts (old and current),
+  waiters, buffers in use with owner/free tags (vendor format).
+- `ms/pool_max_used_sz`: per pool range, size, highest layout end, most
+  bytes allocated.
+- `ms/fixed_pool_count`: reading restarts the statistics, sleeps the period
+  (default 10 s; write the seconds, 0..99), then shows per sub-pool how
+  many allocations found 0, 1, 2, more buffers free.
+- `/proc/videograph/user_buf_info`: user buffers per DDR.
+- The vendor creates no `free_map` (its name is only in an error message
+  of the `cache` entry); neither does open_ms.
 
 ## Module parameters
 
-`max_channels` (int, informational), `cache_run_cnt_alarm` (int).
+`max_channels`, `max_pools` (int, informational), `cache_run_cnt_alarm` (int).
 
 ## Exported symbols
 
-All 52 of the vendor module.
+All 51 of the vendor module, implemented. Additions (declared in ms.h):
+`ms_fixed_buf_alloc_ver` (the vendor gs passes the job's layout version
+as an 8th argument the SDK prototype lacks), `ms_get_buf_pa_idx` /
+`ms_get_buf_va_idx` (the vendor's fragment index argument),
+`ms_varlen_buf_complete_sz` (the vendor's 4th argument is a pointer to two
+sizes; ms.h's `ms_varlen_buf_complete` takes one byte count and spreads it
+over the fragments). `ms_phy_address` returns its argument, as the vendor
+build does; `ms_check_job_buf_id` returns 0 (the vendor only logs).
 
-Implemented: `ms_cache_create ms_cache_config ms_cache_destroy
-ms_cache_alloc ms_cache_free ms_cache_alloc_with_key
-ms_cache_free_with_key ms_zalloc ms_free ms_print_memory_status
-ms_mgr_create ms_mgr_destroy ms_phy_address` (returns its argument, as
-the vendor build does), `ms_clear_all_blk` and `ms_query_reserve_buf_fd`
-(no pools: nothing held, 0).
-
-Stubs, logging once and failing as the vendor does for an unknown pool
-or buffer (NULL, -1, 0 or `MS_ALL_FAIL`): `ms_pool_create
-ms_pool_destroy ms_fixed_buf_alloc ms_varlen_buf_alloc ms_buf_free
-ms_reserve_buffer ms_release_buffer ms_reserve_varlen_buffer
-ms_release_varlen_buffer ms_fixed_pool_layout_change
-ms_varlen_pool_layout_change ms_clear_fixed_pool_layout
-ms_clear_varlen_pool_layout ms_notify_fromGs ms_fixed_buf_start_to_wait
-ms_two_fixed_buf_cancel_wait ms_fixed_buf_query_wait ms_check_job_buf_id
-ms_varlen_buf_complete ms_get_fixed_pool_usage_in_order
-ms_check_fixed_buf ms_get_fixed_buf_nr ms_get_buf_pa ms_get_buf_va
-ms_get_ddr_id ms_get_varbuf_size ms_user_pa_to_va ms_check_user_buffer
-ms_varlen_get_usedbuf_counter ms_get_pool_size
-ms_get_alloc_fixedbuf_cnt_by_fd ms_get_fixedpool_unused_size
-ms_set_varlen_pool_ringbuf_state ms_clear_pool_blk
-ms_query_reserve_buf_fd_by_pool ms_ioctl_user_get_pool_size`.
-
-The prototypes of `ms_clear_pool_blk(pool_name, ddr_id)`,
-`ms_query_reserve_buf_fd_by_pool(n, fds, pool_name, ddr_id)`,
-`ms_get_varbuf_size(header, index)` and
-`ms_set_varlen_pool_ringbuf_state(pool, state)` are not in the SDK
-headers; they were read from the vendor's use of their arguments.
+Argument notes: `ms_reserve_buffer`, `ms_release_buffer`,
+`ms_check_user_buffer` and `ms_release_varlen_buffer` take a physical
+address in their `void *`; `ms_reserve_varlen_buffer` and `ms_buf_free` a
+buffer handle. `ms_check_fixed_buf` only checks that `pools[0]` is a pool
+(MS_OK), as the vendor's. `ms_get_fixed_buf_nr` returns 1, -1 (none in the
+first pool) or -2 (none in one of two).
 
 ## Deliberate differences from the vendor module
 
@@ -101,3 +161,25 @@ headers; they were read from the vendor's use of their arguments.
   (the vendor could hand an ordinary object to a key-0 request, and two
   concurrent requests for a new key could each create one).
   `ms_cache_free_with_key()` refuses objects of another cache.
+- Pools: the vendor's overlap check misses a new range that contains an
+  old one; open_ms checks real overlap. Destroying a pool with buffers in
+  use detaches them (freeing them later is safe: they keep the pool's
+  mapping until then, and the release paths and `/dev/ms`'s free find
+  them by address) instead of leaving dangling handles; layouts live until their last buffer is freed (the
+  vendor frees the old-old layout under held buffers).
+- Bad arguments, double frees, an uncompleted slot and the like are
+  logged and fail; the vendor panics (`damnit`).
+- A two-pool waiter is woken only when both buffers can be had (the vendor
+  wakes it on any free and lets gs fail and wait again).
+- Free space is searched with exact gap walks; the vendor steps through
+  slots in coarse increments (same results where both find room).
+- Ioctl `USR_MS_GET_POOL_SIZE` returns its own result (the vendor falls
+  through into the ring-state case); unknown ioctls give -ENOTTY (vendor
+  0); `USR_MS_GET_POOL_BUF_INFO` copies only the entries written (the
+  vendor overruns its buffer by one and copies `nr` entries).
+- `ms_clear_varlen_pool_layout` does not leave the pool locked on failure.
+- `ms_varlen_buf_complete` updates the buffer's sizes (the vendor keeps the
+  allocated ones in the header).
+- One spinlock for all pools instead of per-pool, per-DDR and wakeup
+  locks; /proc text is produced under it into a private buffer (the
+  vendor's 128 KiB buffer is shared by all readers, unlocked).

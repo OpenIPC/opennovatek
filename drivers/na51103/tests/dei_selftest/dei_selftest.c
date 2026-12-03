@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * dei_selftest.ko: on-target test of open_kdrv_dei and open_kflow_dei.
+ *
+ *  - kdrv: heads of engine jobs through dei_drv_ctl_put_job(): one job,
+ *    several jobs chained in one list, a refused job next to a good one,
+ *    a burst of heads queued behind each other; every callback has to come
+ *    with the right status.
+ *  - kflow: em jobs through the "kflow_dei" entity's putjob (looked up
+ *    with em_get_entity_info_by_fd, as em_putjob would call it): a D1
+ *    field pair, a two-stripe 1920-wide job, a chain of two jobs, a job
+ *    with bad properties (fails, still calls back).
+ *
+ * The buffers are at 0x09600000.. (free HDAL memory on the AHB board's
+ * layout); in qemu-bench the engine touches no pixels. Every check is
+ * logged; insmod fails (-EINVAL) if one does not hold.
+ */
+#include <linux/completion.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/slab.h>
+#include <kflow_common/em.h>
+#include <kdrv_videoprocess/kdrv_dei.h>
+#include <kflow_videoprocess/di_ioctl.h>
+
+static int failures, checks;
+
+#define ST_CHECK(cond) do { \
+	checks++; \
+	if (!(cond)) { \
+		failures++; \
+		pr_err("dei_selftest: line %d: %s FAILED\n", __LINE__, #cond); \
+	} \
+} while (0)
+#define ST_EQ(a, b) do { \
+	long long _a = (long long)(a), _b = (long long)(b); \
+	checks++; \
+	if (_a != _b) { \
+		failures++; \
+		pr_err("dei_selftest: line %d: %s = %lld, expected %lld\n", \
+		       __LINE__, #a, _a, _b); \
+	} \
+} while (0)
+
+#define SRC_PA	0x09600000
+#define DST_PA	0x09800000
+
+/* ---- kdrv ---- */
+
+struct st_head {
+	struct dei_drv_job_head head;
+	struct dei_drv_job jobs[4];
+	struct completion done;
+	int calls;
+};
+
+static void st_head_cb(struct dei_drv_job_head *h)
+{
+	struct st_head *s = container_of(h, struct st_head, head);
+
+	s->calls++;
+	complete(&s->done);
+}
+
+static void st_cfg(struct dei_drv_job_cfg *c, unsigned int x)
+{
+	memset(c, 0, sizeof(*c));
+	c->src.fmt = DEI_DRV_SRC_YUV422_INTER;
+	c->src.addr[0] = SRC_PA;
+	c->src.addr[1] = SRC_PA + 1920 * 2;
+	c->src.bg_w = 1920;
+	c->src.bg_h = 288;
+	c->src.x = x;
+	c->src.w = 720;
+	c->src.h = 288;
+	c->dst.fmt = DEI_DRV_DST_YUV420;
+	c->dst.addr[0] = DST_PA;
+	c->dst.bg_w = 1920;
+	c->dst.bg_h = 576;
+	c->dst.x = x;
+	c->dst.w = 720;
+	c->dst.h = 576;
+	c->ch_en[0] = 1;
+	c->di.spdi_en = 1;
+	c->di.top_motion_en = 1;
+	c->di.bot_motion_en = 1;
+}
+
+static void st_head_init(struct st_head *s, int n)
+{
+	int i;
+
+	memset(s, 0, sizeof(*s));
+	init_completion(&s->done);
+	INIT_LIST_HEAD(&s->head.job_list);
+	for (i = 0; i < n; i++) {
+		st_cfg(&s->jobs[i].cfg, i * 480);
+		list_add_tail(&s->jobs[i].list, &s->head.job_list);
+	}
+	s->head.job_num = n;
+	s->head.callback = st_head_cb;
+}
+
+#define BURST 12
+
+static void test_kdrv(void)
+{
+	struct st_head *s = kcalloc(BURST, sizeof(*s), GFP_KERNEL);
+	int i;
+
+	if (!s) {
+		failures++;
+		return;
+	}
+	ST_EQ(dei_drv_eng_get_chip_num(), 1);
+	ST_EQ(dei_drv_eng_get_eng_num(), 1);
+
+	st_head_init(&s[0], 1);
+	ST_EQ(dei_drv_ctl_put_job(&s[0].head), DEI_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
+	ST_EQ(s[0].calls, 1);
+	ST_EQ(s[0].head.status, DEI_DRV_STS_DONE);
+	ST_EQ(s[0].jobs[0].status, DEI_DRV_STS_DONE);
+
+	/* two jobs in one list */
+	st_head_init(&s[0], 2);
+	ST_EQ(dei_drv_ctl_put_job(&s[0].head), DEI_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
+	ST_EQ(s[0].head.status, DEI_DRV_STS_DONE);
+	ST_EQ(s[0].jobs[1].status, DEI_DRV_STS_DONE);
+
+	/* a refused job (misaligned window) next to a good one */
+	st_head_init(&s[0], 2);
+	s[0].jobs[1].cfg.src.x = 2;
+	ST_EQ(dei_drv_ctl_put_job(&s[0].head), DEI_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
+	ST_EQ(s[0].jobs[0].status, DEI_DRV_STS_DONE);
+	ST_EQ(s[0].jobs[1].status, DEI_DRV_STS_ERROR);
+	ST_EQ(s[0].head.status, DEI_DRV_STS_ERROR);
+
+	/* only refused jobs: failed without the engine */
+	st_head_init(&s[0], 1);
+	s[0].jobs[0].cfg.dst.fmt = 9;
+	ST_EQ(dei_drv_ctl_put_job(&s[0].head), DEI_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
+	ST_EQ(s[0].head.status, DEI_DRV_STS_ERROR);
+
+	/* a head that lies about its job count is refused at once */
+	st_head_init(&s[0], 2);
+	s[0].head.job_num = 3;
+	ST_EQ(dei_drv_ctl_put_job(&s[0].head), DEI_DRV_STS_ERROR);
+	ST_EQ(s[0].calls, 1);
+	ST_EQ(dei_drv_ctl_put_job(NULL), DEI_DRV_STS_ERROR);
+
+	/* a burst: queued behind each other, completed in order */
+	for (i = 0; i < BURST; i++) {
+		st_head_init(&s[i], 1 + i % 3);
+		ST_EQ(dei_drv_ctl_put_job(&s[i].head), DEI_DRV_STS_OK);
+	}
+	for (i = 0; i < BURST; i++) {
+		ST_CHECK(wait_for_completion_timeout(&s[i].done, 3 * HZ) > 0);
+		ST_EQ(s[i].head.status, DEI_DRV_STS_DONE);
+		ST_EQ(s[i].calls, 1);
+	}
+	kfree(s);
+}
+
+/* ---- kflow through the em entity ---- */
+
+struct st_job {
+	struct video_entity_job_t job;
+	struct video_property_t in[16], out[4];
+};
+
+static DECLARE_COMPLETION(root_done);
+static int root_calls;
+
+static int st_root_cb(void *job)
+{
+	root_calls++;
+	complete(&root_done);
+	return 0;
+}
+
+static void st_job_init(struct st_job *s, void *entity, unsigned int w, unsigned int h,
+			unsigned int didn)
+{
+	int n = 0;
+
+	memset(s, 0, sizeof(*s));
+	s->job.fd = EM_FD(TYPE_DI, 0, 0, 0);
+	s->job.entity = entity;
+	s->job.callback = st_root_cb;
+	s->job.in_prop.max_p_num = 16;
+	s->job.in_prop.p = s->in;
+	s->job.out_prop.max_p_num = 4;
+	s->job.out_prop.p = s->out;
+#define P(i, v) do { s->in[n].id = (i); s->in[n].value = (v); n++; } while (0)
+	P(ID_SRC_FMT, 0x20);
+	P(ID_SRC_BG_DIM, (w << 16) | h);
+	P(ID_SRC_DIM, (w << 16) | h);
+	P(ID_DST_FMT, 0x10);
+	P(ID_DST_BG_DIM, (w << 16) | (h * 2));
+	P(ID_DST_DIM, (w << 16) | (h * 2));
+	P(ID_FRAME_INTERLACE, 1);
+	P(0x703, didn);
+#undef P
+	s->job.in_buf.count = 1;
+	s->job.in_buf.buf[0].addr_pa = SRC_PA;
+	s->job.in_buf.buf[0].size = w * h * 4;
+	s->job.out_buf.count = 1;
+	s->job.out_buf.buf[0].addr_pa = DST_PA;
+	s->job.out_buf.buf[0].size = w * h * 3;
+}
+
+static void test_kflow(void)
+{
+	struct st_job *s = kcalloc(2, sizeof(*s), GFP_KERNEL);
+	struct video_entity_t *e = NULL;
+	void *container = NULL;
+	char name[32] = "";
+	unsigned int fd;
+
+	if (!s) {
+		failures++;
+		return;
+	}
+	fd = em_alloc_fd(TYPE_DI, 0, 0, 0);	/* what gs does before a job */
+	ST_EQ(fd, EM_FD(TYPE_DI, 0, 0, 0));
+	em_get_entity_info_by_fd(EM_FD(TYPE_DI, 0, 0, 0), (void **)&e, &container);
+	ST_CHECK(e != NULL);
+	if (!e) {
+		kfree(s);
+		em_free_fd(fd);
+		return;
+	}
+	ST_EQ(e->type, TYPE_DI);
+	ST_EQ(em_query_entity_name(EM_FD(TYPE_DI, 0, 0, 0), name, sizeof(name)), 0);
+	ST_CHECK(!strcmp(name, "kflow_dei_0_0_0"));
+
+	/* D1: 720x288 fields, spatial + temporal deinterlace */
+	st_job_init(&s[0], e, 720, 288, 0x30);
+	root_calls = 0;
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(root_calls, 1);
+	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
+
+	/* 960H NTSC fields (960x240), the widest interlaced norm of vcap316 */
+	st_job_init(&s[0], e, 960, 240, 0x30);
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
+
+	/* 1920 wide: two stripes, one callback */
+	st_job_init(&s[0], e, 1920, 544, 0x20);
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
+
+	/* a chain: one callback, on the root, after both */
+	st_job_init(&s[0], e, 720, 288, 0x20);
+	st_job_init(&s[1], e, 720, 240, 0x20);
+	s[0].job.next_job = &s[1].job;
+	root_calls = 0;
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(root_calls, 1);
+	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
+	ST_EQ(s[1].job.status, JOB_STATUS_FINISH);
+
+	/* bad properties: the job fails, the callback still comes */
+	st_job_init(&s[0], e, 720, 288, 0x20);
+	s[0].in[0].value = 0x10;	/* a YUV420 source */
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(s[0].job.status, JOB_STATUS_FAIL);
+
+	/* a 1080i field of 540 lines is not 16-aligned: the engine refuses it */
+	st_job_init(&s[0], e, 1920, 540, 0x20);
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(s[0].job.status, JOB_STATUS_FAIL);
+
+	/* a job for a minor the entity does not have is rejected */
+	st_job_init(&s[0], e, 720, 288, 0);
+	s[0].job.fd = EM_FD(TYPE_DI, 0, 0, 4000);
+	ST_EQ(e->ops->putjob(&s[0].job), -1);
+	ST_EQ(e->ops->stop(EM_FD(TYPE_DI, 0, 0, 0)), 0);
+	em_free_fd(fd);
+	kfree(s);
+}
+
+/* ---- TMNR references: reserved through em's buffer operations ---- */
+
+static int reserves, frees;
+
+static int st_reserve(void *job, int index, int dir, unsigned int bitmap)
+{
+	reserves++;
+	return 0;
+}
+
+static int st_free(void *binfo, int index, unsigned int bitmap)
+{
+	frees++;
+	return 0;
+}
+
+static struct buffer_operations st_buf_ops = {
+	.buffer_reserve_func = st_reserve,
+	.buffer_free_func = st_free,
+};
+
+static void test_refs(void)
+{
+	unsigned int fd = em_alloc_fd(TYPE_DI, 0, 0, 1);
+	fd_di_en_info_t en = { (int)fd, 1 };
+	fd_di_gmm_param_t gp = { .fd = (int)fd };
+	struct video_entity_t *e = NULL;
+	void *container = NULL;
+	struct st_job *s;
+	int i;
+
+	ST_EQ(fd, EM_FD(TYPE_DI, 0, 0, 1));
+	em_get_entity_info_by_fd(fd, (void **)&e, &container);
+	s = kzalloc(sizeof(*s), GFP_KERNEL);
+	if (!e || !container || !s) {
+		failures++;
+		kfree(s);
+		em_free_fd(fd);
+		return;
+	}
+	/* through the exported module interface */
+	ST_EQ(dei_module_set(DI_IOC_SET_TMNR_ENABLE, (unsigned long)&en), 0);
+	en.enable = 0;
+	ST_EQ(dei_module_get(DI_IOC_GET_TMNR_ENABLE, (unsigned long)&en), 0);
+	ST_EQ(en.enable, 1);
+	ST_EQ(dei_module_get(DI_IOC_GET_GMM_INFO, (unsigned long)&gp), 0);
+	ST_EQ(gp.param.gmm_alpha, 32);
+	ST_EQ(dei_module_set(DI_IOC_GET_GMM_INFO, (unsigned long)&gp), -1);	/* not a set */
+
+	em_register_buffer_ops(&st_buf_ops);
+	for (i = 0; i < 3; i++) {
+		st_job_init(s, e, 720, 288, 0x31);
+		s->job.fd = fd;
+		s->job.container = container;
+		s->job.internal_flags = FLAGS_PUTJOB;
+		s->job.in_buf.buf[0].addr_pa = SRC_PA + i * 0x100000;
+		reinit_completion(&root_done);
+		ST_EQ(e->ops->putjob(&s->job), 0);
+		ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+		ST_EQ(s->job.status, JOB_STATUS_FINISH);
+	}
+	ST_EQ(reserves, 3);	/* every source kept as a reference */
+	ST_EQ(frees, 1);	/* only the two newest stay */
+	ST_EQ(e->ops->stop(fd), 0);
+	ST_EQ(frees, 3);	/* stop drops them */
+	em_register_buffer_ops(NULL);
+	em_free_fd(fd);
+	kfree(s);
+}
+
+static int __init dei_selftest_init(void)
+{
+	test_kdrv();
+	test_kflow();
+	test_refs();
+	pr_info("dei_selftest: %d checks, %d failed\n", checks, failures);
+	return failures ? -EINVAL : 0;
+}
+
+static void __exit dei_selftest_exit(void)
+{
+}
+
+module_init(dei_selftest_init);
+module_exit(dei_selftest_exit);
+MODULE_DESCRIPTION("open_kdrv_dei / open_kflow_dei self test");
+MODULE_LICENSE("GPL");

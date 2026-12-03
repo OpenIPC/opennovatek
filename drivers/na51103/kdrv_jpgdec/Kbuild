@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_kdrv_jpgdec.o
+open_kdrv_jpgdec-y := djpeg.o jdmarker.o jdapimin.o jdinput.o jutils.o jcomapi.o \
+	wrbmp.o jmemmgr.o jmemnobs.o jerror.o jdapistd.o jdatasrc.o jdmaster.o \
+	jdsample.o jdarith.o jdhuff.o jdcoefct.o jddctmgr.o jidctint.o jidctfst.o \
+	jquant1.o jdpostct.o jdmerge.o jdmainct.o jquant2.o jdcolor.o jaricom.o \
+	jidctflt.o sw_dec_proc.o jpgdec_main.o
+ccflags-y += -I$(src)/../include -D__LINUX -Werror

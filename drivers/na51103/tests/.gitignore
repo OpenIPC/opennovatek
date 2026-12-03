@@ -5,5 +5,17 @@
 !.gitignore
 !*.sh
 !em_selftest/
+!vcap_selftest/
+!vpe_selftest/
+!osg_selftest/
+!dei_selftest/
 !Kbuild
 *.mod.c
+!venc_e2e/
+!venc_selftest/
+!jpg_selftest/
+!*.py
+!kdrv_jpgdec_host/
+!kdrv_jpgdec_host/linux/
+!h26xdec_selftest/
+!*_selftest/

@@ -1,0 +1,626 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Host tests of open_h26xdec's hardware-independent parts: NAL scanning,
+ * H.264 SPS/PPS/slice parsing against libx264 streams (h26xdec_data.h,
+ * expected values from ffmpeg's trace_headers), POC, reference lists and
+ * marking, and the register image / link-list encoding.
+ */
+#include "host.h"
+#include "../h26xdec/h264_ps.c"
+#include "../h26xdec/h264_dpb.c"
+#include "../h26xdec/h26xd_hw.c"
+#include "../h26xdec/h265_ps.c"
+#include "../h26xdec/h265_dpb.c"
+#include "../h26xdec/h265_hw.c"
+#include "h26xdec_data.h"
+
+static struct h264_sps sps_t[H264_MAX_SPS];
+static struct h264_pps pps_t[H264_MAX_PPS];
+
+/* parse one access unit: parameter sets into the tables, first slice into *sh */
+static int parse_au(const u8 *au, u32 len, struct h264_slice *sh, int *n_slices, int *b_slices)
+{
+	struct h264_nal nal;
+	u32 pos = 0;
+	int have = 0;
+
+	*n_slices = *b_slices = 0;
+	while (h26x_next_nal(au, len, &pos, &nal)) {
+		const u8 *p = au + nal.start + 1;
+		u32 l = nal.end - nal.start - 1;
+		struct h264_slice t;
+
+		if (nal.type == H264_NAL_SPS) {
+			struct h264_sps s;
+
+			CHECK(h264_parse_sps(&s, p, l) == 0);
+			sps_t[s.id] = s;
+		} else if (nal.type == H264_NAL_PPS) {
+			struct h264_pps q;
+
+			CHECK(h264_parse_pps(&q, sps_t, p, l) == 0);
+			pps_t[q.id] = q;
+		} else if (nal.type == H264_NAL_SLICE || nal.type == H264_NAL_IDR) {
+			CHECK(h264_parse_slice(&t, &nal, sps_t, pps_t, p, l) == 0);
+			if (t.slice_type == H264_SLICE_B)
+				(*b_slices)++;
+			if (!have)
+				*sh = t;
+			have = 1;
+			(*n_slices)++;
+		}
+	}
+	return have;
+}
+
+static void test_bits(void)
+{
+	/* 1 | 010 | 011 | 00100 | 00101 : ue 0,1,2,3,4 ; with an 00 00 03 escape */
+	static const u8 b1[] = { 0xa6, 0x42, 0x80 };
+	static const u8 esc[] = { 0x00, 0x00, 0x03, 0x01, 0xff };
+	struct h26x_bits b;
+
+	h26x_bits_init(&b, b1, sizeof(b1));
+	CHECK(h26x_ue(&b) == 0);
+	CHECK(h26x_ue(&b) == 1);
+	CHECK(h26x_ue(&b) == 2);
+	CHECK(h26x_ue(&b) == 3);
+	CHECK(h26x_se(&b) == -2);
+	CHECK(!b.error);
+	h26x_bits_init(&b, esc, sizeof(esc));
+	CHECK(h26x_u(&b, 16) == 0);
+	CHECK(h26x_u(&b, 8) == 0x01);	/* the 03 is skipped */
+	CHECK(h26x_u(&b, 8) == 0xff);
+	h26x_u(&b, 1);
+	CHECK(b.error);
+}
+
+static void test_baseline(void)
+{
+	struct h264_slice sh;
+	struct h264_dpb dpb;
+	int ns, nb, i, rel[H264_DPB_SIZE], list[32];
+	u32 w, h, cw, ch;
+
+	memset(sps_t, 0, sizeof(sps_t));
+	memset(pps_t, 0, sizeof(pps_t));
+	h264_dpb_init(&dpb);
+	for (i = 0; i < BP_N; i++) {
+		s32 top, bot;
+		int cur, n;
+
+		CHECK(parse_au(bp_aus[i], bp_lens[i], &sh, &ns, &nb));
+		CHECK(nb == 0);
+		CHECK(sh.first_mb_zero);
+		CHECK(sh.frame_num == (u32)i);
+		CHECK(sh.nal_type == (i ? H264_NAL_SLICE : H264_NAL_IDR));
+		CHECK(sh.slice_type == (i ? H264_SLICE_P : H264_SLICE_I));
+		h264_dpb_poc(&dpb, &sps_t[pps_t[sh.pps_id].sps_id], &sh, &top, &bot);
+		CHECK(top == 2 * i && bot == 2 * i);	/* poc type 2 */
+		if (i) {
+			n = h264_dpb_list0(&dpb, &sh, list);
+			CHECK(n == 1);
+			CHECK(dpb.pic[list[0]].frame_num == (u32)i - 1);
+		}
+		cur = h264_dpb_free_slot(&dpb);
+		CHECK(cur >= 0);
+		dpb.pic[cur].top_poc = top;
+		n = h264_dpb_mark(&dpb, &sps_t[0], &sh, cur, rel);
+		CHECK(n == (i ? 1 : 0));		/* one reference: sliding window */
+	}
+	h264_sps_size(&sps_t[0], &w, &h, &cw, &ch);
+	CHECK(w == 176 && h == 144 && cw == 176 && ch == 144);
+	CHECK(sps_t[0].profile_idc == 66 && pps_t[0].entropy_coding_mode == 0);
+	CHECK(h264d_pic_size(&sps_t[0]) == (10u << 4 | 8u << 20));
+}
+
+static void test_high(void)
+{
+	struct h264_slice sh;
+	struct h264_dpb dpb;
+	int ns, nb, i, rel[H264_DPB_SIZE], list[32];
+	u32 w, h, cw, ch, v;
+	const struct h264_sps *s;
+	const struct h264_pps *p;
+	u8 qmat[224];
+
+	memset(sps_t, 0, sizeof(sps_t));
+	memset(pps_t, 0, sizeof(pps_t));
+	h264_dpb_init(&dpb);
+	for (i = 0; i < HP_N; i++) {
+		s32 top, bot;
+		int cur, n, k;
+
+		CHECK(parse_au(hp_aus[i], hp_lens[i], &sh, &ns, &nb));
+		CHECK(sh.frame_num == (u32)i);
+		h264_dpb_poc(&dpb, &sps_t[0], &sh, &top, &bot);
+		if (i) {
+			n = h264_dpb_list0(&dpb, &sh, list);
+			CHECK(n == sh.num_ref_idx_l0 + 1);
+			/*
+			 * x264's weighted prediction duplicates the newest
+			 * reference with modifications (0 0, 0 15 -- a wrap
+			 * back to the same picture -- then 0 0 ...): the
+			 * newest twice, then descending frame_num
+			 */
+			CHECK(dpb.pic[list[0]].frame_num == (u32)i - 1);
+			if (i > 1)
+				CHECK(dpb.pic[list[1]].frame_num == (u32)i - 1);
+			for (k = 2; k < n; k++)
+				CHECK(dpb.pic[list[k]].frame_num == (u32)(i - k));
+		}
+		cur = h264_dpb_free_slot(&dpb);
+		dpb.pic[cur].top_poc = top;
+		n = h264_dpb_mark(&dpb, &sps_t[0], &sh, cur, rel);
+		CHECK(n == (i > 2 ? 1 : 0));		/* 3 references */
+	}
+	s = &sps_t[0];
+	p = &pps_t[0];
+	CHECK(s->profile_idc == 100 && s->log2_max_frame_num == 0 && s->poc_type == 2);
+	CHECK(s->max_num_ref_frames == 3 && s->direct_8x8_inference == 1);
+	CHECK(s->pic_width_in_mbs == 3 && s->pic_height_in_map_units == 4 && s->crop_bottom == 4);
+	h264_sps_size(s, &w, &h, &cw, &ch);
+	CHECK(w == 64 && h == 72 && cw == 64 && ch == 80);
+	CHECK(p->entropy_coding_mode && p->transform_8x8_mode && p->num_ref_idx_l0_default == 2);
+	CHECK(p->pic_init_qp == -3 && p->chroma_qp_index_offset == -2 &&
+	      p->second_chroma_qp_index_offset == -2);
+	/* the register fields of the SDK's H264Dec_Reg.h */
+	v = h264d_seq_cfg(s);
+	CHECK((v & 3) == 1 && ((v >> 2) & 3) == 2 && ((v >> 4) & 15) == 0);
+	CHECK((v >> 13 & 1) == 1 && (v >> 15 & 1) == 1);
+	v = h264d_pic_cfg_i(p);
+	CHECK((v & 1) == 1 && ((v >> 8) & 0x1f) == 2 && (v >> 18 & 1) == 1);
+	v = h264d_pic_cfg_ii(p);
+	CHECK((v & 0x3f) == ((u32)-3 & 0x3f) && ((v >> 8) & 0x1f) == ((u32)-2 & 0x1f));
+	h264_build_qmat(s, p, qmat);
+	for (i = 0; i < 224; i++)
+		CHECK(qmat[i] == 16);		/* no scaling lists: flat */
+}
+
+/*
+ * The B stream (IPBBPB in decode order, POC lsb 0 6 2 4 10 8): lists of
+ * each B picture straddle its POC, and bumping with the SPS's
+ * max_num_reorder_frames outputs in POC order.
+ */
+static void test_b_frames(void)
+{
+	struct h264_slice sh;
+	struct h264_dpb dpb;
+	int ns, nb, i, k, rel[H264_DPB_SIZE], out[H264_DPB_SIZE], l0[32], l1[32], n0, n1;
+	int total_b = 0, n_out = 0, n;
+	s32 order[16];
+
+	memset(sps_t, 0, sizeof(sps_t));
+	memset(pps_t, 0, sizeof(pps_t));
+	h264_dpb_init(&dpb);
+	for (i = 0; i < B_N; i++) {
+		s32 top, bot;
+		int cur;
+
+		CHECK(parse_au(b_aus[i], b_lens[i], &sh, &ns, &nb));
+		total_b += nb;
+		h264_dpb_poc(&dpb, &sps_t[0], &sh, &top, &bot);
+		if (sh.slice_type != H264_SLICE_I) {
+			CHECK(h264_dpb_lists(&dpb, &sh, top, l0, &n0, l1, &n1) == 0);
+			if (sh.slice_type == H264_SLICE_B) {
+				CHECK(n1 >= 1);
+				CHECK(dpb.pic[l0[0]].poc < top);
+				CHECK(dpb.pic[l1[0]].poc > top);
+			} else {
+				CHECK(n1 == 0 && dpb.pic[l0[0]].poc < top);
+			}
+		}
+		cur = h264_dpb_free_slot(&dpb);
+		CHECK(cur >= 0);
+		dpb.pic[cur].top_poc = top;
+		dpb.pic[cur].bottom_poc = bot;
+		dpb.pic[cur].poc = top < bot ? top : bot;
+		dpb.pic[cur].output_pending = 1;
+		h264_dpb_mark(&dpb, &sps_t[0], &sh, cur, rel);
+		n = h264_dpb_bump(&dpb, sps_t[0].max_num_reorder_frames, out);
+		for (k = 0; k < n; k++)
+			order[n_out++] = dpb.pic[out[k]].poc;
+	}
+	n = h264_dpb_bump(&dpb, 0, out);
+	for (k = 0; k < n; k++)
+		order[n_out++] = dpb.pic[out[k]].poc;
+	CHECK(total_b > 0);
+	CHECK(sps_t[0].poc_type == 0 && sps_t[0].bitstream_restriction);
+	CHECK(sps_t[0].max_num_reorder_frames >= 1);
+	CHECK(n_out == B_N);
+	for (k = 1; k < n_out; k++)
+		CHECK(order[k] > order[k - 1]);
+	/* nothing left once everything is output and unreferenced */
+	h264_dpb_flush(&dpb, rel);
+	CHECK(h264_dpb_bump(&dpb, 0, out) == 0);
+}
+
+static void test_mmco(void)
+{
+	struct h264_sps s = { 0 };
+	struct h264_slice sh = { 0 };
+	struct h264_dpb dpb;
+	int rel[H264_DPB_SIZE], list[32], i, cur, n;
+	s32 t, b;
+
+	s.valid = 1;
+	s.log2_max_frame_num = 0;	/* MaxFrameNum 16 */
+	s.poc_type = 2;
+	s.max_num_ref_frames = 4;
+	h264_dpb_init(&dpb);
+	for (i = 0; i < 4; i++) {
+		memset(&sh, 0, sizeof(sh));
+		sh.nal_type = i ? H264_NAL_SLICE : H264_NAL_IDR;
+		sh.nal_ref_idc = 1;
+		sh.frame_num = i;
+		sh.slice_type = i ? H264_SLICE_P : H264_SLICE_I;
+		h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+		CHECK(t == 2 * i);
+		cur = h264_dpb_free_slot(&dpb);
+		h264_dpb_mark(&dpb, &s, &sh, cur, rel);
+	}
+	/* frame 4: mark frame 1 (picNum 4 - 3) long-term idx 0, unmark frame 2 */
+	memset(&sh, 0, sizeof(sh));
+	sh.nal_type = H264_NAL_SLICE;
+	sh.nal_ref_idc = 1;
+	sh.frame_num = 4;
+	sh.slice_type = H264_SLICE_P;
+	sh.adaptive_marking = 1;
+	sh.n_mmco = 3;
+	sh.mmco[0].op = 4;
+	sh.mmco[0].max_long_term_frame_idx = 1;
+	sh.mmco[1].op = 3;
+	sh.mmco[1].diff_pic_nums = 2;
+	sh.mmco[1].long_term_frame_idx = 0;
+	sh.mmco[2].op = 1;
+	sh.mmco[2].diff_pic_nums = 1;
+	cur = h264_dpb_free_slot(&dpb);
+	n = h264_dpb_mark(&dpb, &s, &sh, cur, rel);
+	CHECK(n == 1 && dpb.pic[rel[0]].frame_num == 2);
+	/* frame 5's list: short 4, 3, 0 then long 1 */
+	memset(&sh, 0, sizeof(sh));
+	sh.nal_type = H264_NAL_SLICE;
+	sh.frame_num = 5;
+	sh.slice_type = H264_SLICE_P;
+	sh.num_ref_idx_l0 = 3;
+	n = h264_dpb_list0(&dpb, &sh, list);
+	CHECK(n == 4);
+	CHECK(dpb.pic[list[0]].frame_num == 4 && dpb.pic[list[1]].frame_num == 3);
+	CHECK(dpb.pic[list[2]].frame_num == 0);
+	CHECK(dpb.pic[list[3]].ref == H264_REF_LONG && dpb.pic[list[3]].frame_num == 1);
+	/* modification: long-term 0 first */
+	sh.n_rplm[0] = 1;
+	sh.rplm[0][0].idc = 2;
+	sh.rplm[0][0].val = 0;
+	n = h264_dpb_list0(&dpb, &sh, list);
+	CHECK(dpb.pic[list[0]].ref == H264_REF_LONG && dpb.pic[list[1]].frame_num == 4);
+	CHECK(dpb.pic[list[3]].frame_num == 0);
+	/* wrap: frame_num 1 after 15 makes 15 the newest (picNum -1) */
+	CHECK(h264_dpb_flush(&dpb, rel) == 4);
+}
+
+static void test_poc0(void)
+{
+	struct h264_sps s = { 0 };
+	struct h264_slice sh = { 0 };
+	struct h264_dpb dpb;
+	int rel[H264_DPB_SIZE];
+	s32 t, b;
+
+	s.poc_type = 0;
+	s.log2_max_poc_lsb = 0;		/* MaxPicOrderCntLsb 16 */
+	h264_dpb_init(&dpb);
+	sh.nal_type = H264_NAL_IDR;
+	sh.nal_ref_idc = 1;
+	sh.poc_lsb = 0;
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(t == 0);
+	dpb.pic[0].top_poc = t;
+	h264_dpb_mark(&dpb, &s, &sh, 0, rel);
+	sh.nal_type = H264_NAL_SLICE;
+	sh.poc_lsb = 14;
+	sh.frame_num = 1;
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(t == -2);			/* 14 after 0: below */
+	sh.poc_lsb = 6;
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(t == 6);
+	dpb.pic[1].top_poc = t;
+	h264_dpb_mark(&dpb, &s, &sh, 1, rel);
+	sh.poc_lsb = 2;			/* 2 after 6: below, no wrap */
+	sh.frame_num = 2;
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(t == 2);
+	sh.poc_lsb = 14;
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(t == 14);
+	dpb.pic[2].top_poc = t;
+	h264_dpb_mark(&dpb, &s, &sh, 2, rel);
+	sh.poc_lsb = 2;			/* 2 after 14: wrapped past 16 */
+	sh.frame_num = 3;
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(t == 18);
+	sh.poc_lsb = 15;		/* 15 after 14 */
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(t == 15);
+	sh.delta_poc_bottom = 1;
+	h264_dpb_poc(&dpb, &s, &sh, &t, &b);
+	CHECK(b == 16);
+}
+
+
+static struct h265_sps hsps[H265_MAX_SPS];
+static struct h265_pps hpps[H265_MAX_PPS];
+
+/* parse one H.265 access unit; first slice segment header into *sh */
+static int parse_hevc_au(const u8 *au, u32 len, struct h265_slice *sh)
+{
+	struct h264_nal nal;
+	u32 pos = 0;
+	int have = 0;
+
+	while (h26x_next_nal(au, len, &pos, &nal)) {
+		const u8 *h = au + nal.start;
+		const u8 *p = h + 2;
+		u32 l = nal.end - nal.start - 2;
+		int t = h265_nal_type(h);
+
+		if (t == H265_NAL_SPS) {
+			struct h265_sps s;
+
+			CHECK(h265_parse_sps(&s, p, l) == 0);
+			hsps[s.id] = s;
+		} else if (t == H265_NAL_PPS) {
+			struct h265_pps q;
+
+			CHECK(h265_parse_pps(&q, hsps, p, l) == 0);
+			hpps[q.id] = q;
+		} else if (t < 32 && !have) {
+			CHECK(h265_parse_slice(sh, t, h265_nal_tid(h), hsps, hpps, p, l) == 0);
+			have = 1;
+		}
+	}
+	return have;
+}
+
+/* decode order through POC, RPS, lists and output; returns the output POCs */
+static int run_hevc(const unsigned char *const *aus, const unsigned int *lens, int n,
+		    const s32 *want_poc, s32 *order)
+{
+	struct h264_dpb dpb;
+	struct h265_state st;
+	struct h265_slice sh;
+	struct h265_rps rps;
+	int i, k, m, rel[H264_DPB_SIZE], out[H264_DPB_SIZE], nrel, n_out = 0, l0[16], l1[16], n0, n1;
+
+	memset(hsps, 0, sizeof(hsps));
+	memset(hpps, 0, sizeof(hpps));
+	h264_dpb_init(&dpb);
+	h265_state_init(&st);
+	for (i = 0; i < n; i++) {
+		const struct h265_sps *s;
+		s32 poc;
+		int cur;
+
+		CHECK(parse_hevc_au(aus[i], lens[i], &sh));
+		CHECK(sh.first_slice);
+		s = &hsps[hpps[sh.pps_id].sps_id];
+		poc = h265_poc(&st, s, &sh);
+		CHECK_EQ(poc, want_poc[i]);
+		CHECK(h265_apply_rps(&dpb, s, &sh, poc, &rps, rel, &nrel) == 0);
+		CHECK(h265_lists(&sh, &rps, l0, &n0, l1, &n1) == 0);
+		if (sh.slice_type != H265_SLICE_I) {
+			CHECK(n0 == sh.num_ref_idx_l0 + 1);
+			CHECK(dpb.pic[l0[0]].poc < poc);	/* x265: nearest past first */
+		}
+		if (sh.slice_type == H265_SLICE_B)
+			CHECK(n1 >= 1 && dpb.pic[l1[0]].poc > poc);
+		cur = h264_dpb_free_slot(&dpb);
+		CHECK(cur >= 0);
+		dpb.pic[cur].used = 1;
+		dpb.pic[cur].ref = H264_REF_SHORT;
+		dpb.pic[cur].poc = poc;
+		dpb.pic[cur].output_pending = 1;
+		m = h264_dpb_bump(&dpb, s->max_num_reorder, out);
+		for (k = 0; k < m; k++)
+			order[n_out++] = dpb.pic[out[k]].poc;
+	}
+	m = h264_dpb_bump(&dpb, 0, out);
+	for (k = 0; k < m; k++)
+		order[n_out++] = dpb.pic[out[k]].poc;
+	return n_out;
+}
+
+static void test_hevc(void)
+{
+	static const s32 poc_p[] = { 0, 1, 2, 3, 4, 5 }, poc_b[] = { 0, 3, 2, 1, 5, 4 };
+	s32 order[16];
+	u32 w, h;
+	int n, k;
+	const struct h265_sps *s;
+	const struct h265_pps *q;
+
+	n = run_hevc(hevc_aus, hevc_lens, HEVC_N, poc_p, order);
+	CHECK_EQ(n, HEVC_N);
+	for (k = 0; k < n; k++)
+		CHECK_EQ(order[k], k);
+	s = &hsps[0];
+	q = &hpps[0];
+	h265_sps_size(s, &w, &h);
+	CHECK(w == 176 && h == 144 && s->width == 176 && s->height == 144);
+	CHECK(s->log2_max_poc_lsb == 4 && s->log2_min_cb == 0 && s->log2_diff_max_min_cb == 3);
+	CHECK(s->log2_ctb == 6 && s->ctb_w == 3 && s->ctb_h == 3);
+	CHECK(s->sao && !s->amp && !s->pcm && s->temporal_mvp && !s->num_st_rps);
+	CHECK(!q->tiles_enabled && !q->entropy_coding_sync && !q->lists_modification_present);
+
+	n = run_hevc(hevcb_aus, hevcb_lens, HEVCB_N, poc_b, order);
+	CHECK_EQ(n, HEVCB_N);
+	for (k = 0; k < n; k++)
+		CHECK_EQ(order[k], k);
+	CHECK(hsps[0].max_num_reorder >= 1);
+}
+
+static void test_st_rps_inter(void)
+{
+	/* inter RPS prediction (7-61/7-62): {-1, -3 | +2} predicted with deltaRps -1 */
+	struct h265_st_rps sets[2] = { 0 }, r;
+	/* bits: inter=1, delta_rps_sign=1, abs_delta_rps_minus1=0 (ue '1'),
+	 * then for j = 0..3: used=1 (no use_delta): 1111 1110 */
+	static const u8 bits[] = { 0xfe, 0x80 };
+	struct h26x_bits b;
+
+	sets[0].num_negative = 2;
+	sets[0].delta_poc_s0[0] = -1;
+	sets[0].delta_poc_s0[1] = -3;
+	sets[0].used_s0[0] = sets[0].used_s0[1] = 1;
+	sets[0].num_positive = 1;
+	sets[0].delta_poc_s1[0] = 2;
+	sets[0].used_s1[0] = 1;
+	h26x_bits_init(&b, bits, sizeof(bits));
+	CHECK(parse_st_rps(&b, &r, 1, 2, sets) == 0);
+	/* deltas -1: s0 = -1 (the ref itself, dRps), -2, -4 ; s1 = +1 */
+	CHECK_EQ(r.num_negative, 3);
+	CHECK_EQ(r.delta_poc_s0[0], -1);
+	CHECK_EQ(r.delta_poc_s0[1], -2);
+	CHECK_EQ(r.delta_poc_s0[2], -4);
+	CHECK_EQ(r.num_positive, 1);
+	CHECK_EQ(r.delta_poc_s1[0], 1);
+}
+
+
+static void test_hevc_hw(void)
+{
+	struct h265_slice sh;
+	struct h265_pic_cfg c = { 0 };
+	struct h265_ref refs[2] = {
+		{ 0, 0x30000000, 0x31000000, 0x31100000, 512, 0 },
+		{ 1, 0x32000000, 0x33000000, 0x33100000, 512, 1 },
+	};
+	int t0[2] = { 1, 0 };
+	u32 img[H265_IMG_WORDS], tbl[H265_BS_TABLE_SIZE / 4], rl[6], ll_buf[2048], i, n_sp = 0;
+	u8 rpic[H265_RPIC_SIZE], mc[H265_MCINFO_SIZE];
+	struct h26xd_ll ll;
+
+	memset(hsps, 0, sizeof(hsps));
+	memset(hpps, 0, sizeof(hpps));
+	CHECK(parse_hevc_au(hevc_aus[0], hevc_lens[0], &sh));	/* the IDR access unit */
+	c.sps = &hsps[0];
+	c.pps = &hpps[0];
+	c.sh = &sh;
+	c.poc = 2;
+	c.y = 0x34000000;
+	c.uv = 0x34000000 + 192 * 192;
+	c.stride = 384;
+	c.refs = refs;
+	c.n_refs = 2;
+	c.temp0 = t0;
+	c.n_temp = 2;
+	c.best = 1;
+	h265_build_image(img, &c, 0);
+	CHECK_EQ(img[0x004 / 4], 176 | 144 << 16);
+	CHECK_EQ((img[0x00c / 4] >> 4) & 7, 3);		/* 64x64 CTBs */
+	CHECK_EQ(img[0x010 / 4] >> 30 & 1, 1);
+	CHECK_EQ(img[0x010 / 4] >> 1 & 1, 1);		/* SAO */
+	CHECK_EQ(img[0x0f4 / 4], 3 * 3 - 1);
+	CHECK_EQ(img[0x0f8 / 4], 0x77f);
+	CHECK_EQ(img[0x01c / 4] & 0x1ff, 3 * 64 / 16);	/* one tile: width in 16s */
+	CHECK_EQ(img[0x048 / 4] & 0xff, 3 * 64 / 16);
+	CHECK_EQ(img[0x0d0 / 4] & 0x1f, 4);		/* Ceil(Log2(9)) */
+	h265_build_image(img, &c, 1);
+	CHECK_EQ(img[0x08c / 4], 2);
+	CHECK_EQ(img[0x0b8 / 4], 0x34000000);
+	CHECK_EQ(img[0x0c0 / 4], 384 | 384 << 16);
+	CHECK_EQ(img[0x0cc / 4], 0x31531);
+	CHECK_EQ(img[0x104 / 4], 0x33000000);
+	CHECK_EQ(img[0x10c / 4], 1 | 1 << 16);
+	CHECK_EQ(h265_build_rpic(rpic, mc, rl, &c) & 0xf, 1);
+	CHECK_EQ(((u32 *)rpic)[2], 0x31000000);
+	CHECK_EQ(((u32 *)rpic)[4 * 5 + 2], 0x34000000);	/* unused entries: the current picture */
+	CHECK_EQ(rl[0], 0x01010101);			/* 1,0 repeated */
+	CHECK_EQ(rl[4] & 0xffff, 0x5555);		/* L0 entries of ref 1 are long-term */
+	CHECK_EQ(rl[5] & 0xffff, 0xffff);		/* both before the current */
+	h265_build_bs_table(tbl, 0x20000004, 0x90000, 0, 0);
+	CHECK(tbl[0] == 2 && tbl[1] == 0x20000004 && tbl[2] == 0x80000 && tbl[3] == 0x20080004);
+	h26xd_ll_init(&ll, ll_buf, 0x1000000, 2048, 3);
+	h265_build_ll(&ll, &c, 0, 1);
+	CHECK(!ll.overflow && ll_buf[ll.n - 1] == H26XD_LL_END);
+	CHECK(ll_buf[0] == (3u << 20) && ll_buf[1] == 0x300000);
+	for (i = 0; i < ll.n; i += 2)
+		if (ll_buf[i] >> 28 == 0x6 || ll_buf[i] >> 28 == 0x2)
+			n_sp++;
+	CHECK_EQ(n_sp, 2);
+	CHECK_EQ(ll_buf[ll.n - 4] & 0x7ffff, 0x2800);
+	CHECK_EQ(ll_buf[ll.n - 3], 6);
+}
+
+static void test_hw(void)
+{
+	u32 buf[256], desc[1 + 2 * H264D_BSDMA_MAX], tbl[80], blk[27];
+	struct h264d_ref refs[2] = {
+		{ 0, 0, 0x10000000, 0x10100000, 0x10200000, 0 },
+		{ 2, 2, 0x11000000, 0x11100000, 0x11200000, 1 },
+	};
+	struct h264d_pic_cfg cfg = { 0 };
+	struct h26xd_ll ll;
+	int l0[2] = { 1, 0 };
+	u32 code, stride, height, i, x;
+
+	h26xd_ll_init(&ll, buf, 0x01000000, 256, 5);
+	h26xd_ll_link_next(&ll);
+	h26xd_ll_write(&ll, 0x1814, 1);
+	h26xd_ll_poll_clear(&ll, 0x1814, 1);
+	h26xd_ll_poll_clear(&ll, 0x1000, 0x10000);
+	h26xd_ll_end(&ll);
+	CHECK(buf[0] == (0xcu << 28 | 5 << 20) && buf[1] == 0x01000008);
+	CHECK(buf[2] == (5 << 20 | 0x1814) && buf[3] == 1);
+	CHECK(buf[4] == (0x80000000u | 5 << 20 | 0x1814) && buf[5] == 0x10000);
+	CHECK(buf[6] == (0xa0000000u | 5 << 20 | 0x1000) && buf[7] == 0x10000);
+	CHECK(buf[9] == H26XD_LL_END && !ll.overflow);
+
+	CHECK(h264d_build_bsdma(desc, 0x2000000, 0x50000) == 0x50000);
+	CHECK(desc[0] == 2 && desc[1] == 0x2000000 && desc[2] == 0x40000);
+	CHECK(desc[3] == 0x2040000 && desc[4] == 0x10000);
+	/* a wrapped ring buffer: the tail of the buffer, then its start */
+	CHECK(h264d_build_bsdma2(desc, 0x2fc0000, 0x40000 + 0x100, 0x2000000, 0x2000) == 0x42100);
+	CHECK(desc[0] == 3 && desc[1] == 0x2fc0000 && desc[2] == 0x40000);
+	CHECK(desc[3] == 0x2fc0000 + 0x40000 && desc[4] == 0x100);
+	CHECK(desc[5] == 0x2000000 && desc[6] == 0x2000);
+
+	h264d_build_rpic_dpb(tbl, refs, 2);
+	CHECK(tbl[2] == 0x10000000 >> 3 && tbl[7] == (0x80000000u | 0x11000000 >> 3));
+	CHECK(tbl[5 * 15 + 2] == tbl[7]);	/* padded with the last */
+
+	x = h264d_build_rpic_list(blk, l0, 2, NULL, 0);
+	CHECK(((u8 *)blk)[0] == 1 && ((u8 *)blk)[1] == 0 && ((u8 *)blk)[31] == 0);
+	CHECK(x == 1);
+
+	CHECK(h264d_sub_layout(2, 0, 120, 68, &code, &stride, &height));
+	CHECK(code == 1 && stride == 960 && height == 544);
+	CHECK(!h264d_sub_layout(8, 0, 120, 68, &code, &stride, &height));
+
+	h26xd_ll_init(&ll, buf, 0x01000000, 256, 0);
+	cfg.y = 0x12345678;
+	h264d_build_ll(&ll, &cfg);
+	CHECK(!ll.overflow);
+	CHECK(buf[ll.n - 1] == H26XD_LL_END);
+	CHECK(buf[ll.n - 4] == 0x1000 && buf[ll.n - 3] == 2);	/* start last */
+	for (x = 0, i = 0; i < ll.n; i += 2)
+		if ((buf[i] & 0x7ffff) == 0x1040 && !(buf[i] >> 28))
+			x = buf[i + 1];
+	CHECK(x == 0x12345678);
+}
+
+int main(void)
+{
+	test_bits();
+	test_baseline();
+	test_high();
+	test_b_frames();
+	test_mmco();
+	test_poc0();
+	test_hw();
+	test_hevc();
+	test_st_rps_inter();
+	test_hevc_hw();
+	TEST_DONE();
+}
