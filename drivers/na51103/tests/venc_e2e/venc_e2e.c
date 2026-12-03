@@ -107,7 +107,7 @@ static void test_h26x(int h265)
 	p.slice_type = VPUSR_SLICE_TYPE_AUTO;
 	feat.gop_num = 30;
 	feat.profile = h265 ? 1 : 100;
-	feat.level_idc = 41;
+	feat.level_idc = h265 ? 123 : 41;	/* 4.1: VG_VDOENC_H264E_LEVEL_4_1, VG_VDOENC_H265E_LEVEL_4_1 */
 	feat.entropy_mode = 1;
 	rc.rc_mode = 1;				/* CBR */
 	rc.rc_param.cbr.bitrate = 512000;
