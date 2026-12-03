@@ -30,6 +30,20 @@ w() { echo "+ echo $1 > $2"; echo "$1" > "$2"; rc=$?; echo "  rc=$rc"; [ $rc -eq
 # with -ENODEV, as on the real boards.
 nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
 	case "$out" in *"No such device"*) [ $rc -ne 0 ] && return 0 ;; esac; fails=$((fails + 1)); return 1; }
+# o: a driver for a chip only some boards fit (or none: XmLT8612C, which
+# the firmware never loads) -- it loads, or refuses with -ENODEV when the
+# board (qemu-bench's board= defaults) has no such chip; either passes.
+o() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc"
+	[ $rc -eq 0 ] && return 0
+	case "$out" in *"No such device"*) echo "  (no chip on this board)"; return 0 ;; esac
+	fails=$((fails + 1)); return 1; }
+# vcap_selftest's source: on the AHB80N04R-MH-V3 the AHD receiver
+# (qemu-bench's nt98331 wires an NVP6158C on I2C 1, its port n on VI n),
+# programmed by the selftest; on the NVRs the BT.1120 pair
+case "$(cat /proc/device-tree/model 2>/dev/null)" in
+*AHB*)	vst="ahd=1 ahd_bus=1 ahd_port=0";;
+*)	vst=;;
+esac
 # HDAL core, in Load_NT98331's order
 x insmod open_kwrap.ko
 x insmod open_kdrv_hwcopy.ko
@@ -109,8 +123,8 @@ x insmod open_XmVideo.ko g_aResetGpio=2,26 g_I2C=1
 # hardware ID is the crypto HWID in the SPI NOR): no chip, no module
 nd insmod open_XmE2prom.ko g_aSCL=2,20 g_aSDA=2,21
 x test ! -e /dev/at24c16
-x insmod open_XmPse.ko
-x insmod open_XmLT8612C.ko
+o insmod open_XmPse.ko
+o insmod open_XmLT8612C.ko
 x insmod open_mtprealloc.ko
 x insmod open_XmDs18b20.ko
 cat /proc/modules
@@ -205,10 +219,10 @@ if [ -f open_vcap316_common.ko ]; then
 	x bin/vcap_ioctl vi 1
 	x bin/vcap_ioctl host
 	w 1 /proc/videograph/vcap0/repeat_dummy
-	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko updummy=1 && dmesg | grep "vcap_selftest:" && x rmmod vcap_selftest
+	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko updummy=1 $vst && dmesg | grep "vcap_selftest:" && x rmmod vcap_selftest
 	w 0 /proc/videograph/vcap0/repeat_dummy
 	if [ -f vcap_selftest.ko ]; then
-		x insmod vcap_selftest.ko fatal=1
+		x insmod vcap_selftest.ko fatal=1 $vst
 		w 99 /proc/vcap316/vcap0/vcap0.0/dbg_mode
 		x grep "Fatal reset: 1" /proc/vcap316/vcap0/vcap0.0/diagnostic/global
 		x rmmod vcap_selftest
@@ -229,7 +243,7 @@ if [ -f open_vcap316_common.ko ]; then
 	# VI duplication: a twin VI serves paths 4..7
 	x insmod open_vcap316_common.ko vi_dup=1
 	x insmod open_vcap316_host0.ko
-	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko dup=1 && x rmmod vcap_selftest &&
+	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko dup=1 $vst && x rmmod vcap_selftest &&
 		x sh -c 'dmesg | grep "vcap_selftest: vi_dup"'
 	x rmmod open_vcap316_host0
 	x rmmod open_vcap316_common
@@ -253,7 +267,8 @@ for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
 for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
 grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
 for m in kflow_gfx kdrv_age kdrv_ssca kflow_osg kdrv_osg kflow_vpe kdrv_vpe; do x rmmod open_$m; done
-for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc \
+for m in XmLT8612C XmPse; do grep -q "^open_$m " /proc/modules && x rmmod open_$m; done
+for m in XmDs18b20 mtprealloc XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc \
 	 kflow_audio nvt_audio flcd200-pip flcd200-drv flcd200-common flcd300-pip flcd300-drv \
 	 flcd300-common nvt_hdmi20 nvt_tve100 lcd_codec gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
 	x rmmod open_$m
