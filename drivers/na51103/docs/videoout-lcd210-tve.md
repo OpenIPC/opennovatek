@@ -90,7 +90,7 @@ the CVBS DAC on plug-in. This is simpler than the vendor's firmware check
 | 0x218 | v active | (h/2)<<12 \| h/2 |
 | 0x21c / 0x220 / 0x224 | h blank, -, h active | hblank·2, 0, width·2 |
 | 0x300 | PIP blend | high<<8 \| low |
-| 0x304/0x308, 0x30c/0x310 | sub picture 1, 2 | y<<16 \| x, h<<16 \| w |
+| 0x304/0x308, 0x30c/0x310 | sub picture 1, 2 | x<<16 \| y, w<<16 \| h (11 bits each; the vendor sets 0x308 bit 27 after a window change) |
 | 0x314 | layer priority | |
 | 0x318 | image formats | plane p in [4p+3:4p]: 8 YUV422, 6 ARGB8888, 5 RGB888, 4 RGB565, 7 ARGB1555 (and 1 in [25+2p:24+2p]), 3 8bpp, 2/1/0 4/2/1bpp |
 | 0x320 | colour key | |

@@ -47,8 +47,8 @@
 #define LCD200_CCIR_HBLK2	0x220
 #define LCD200_CCIR_HACT	0x224
 #define LCD200_PIP_BLEND	0x300		/* [7:0] low, [15:8] high */
-#define LCD200_PIP_POS(n)	(0x304 + 8 * ((n) - 1))	/* sub picture 1/2: y << 16 | x */
-#define LCD200_PIP_DIM(n)	(0x308 + 8 * ((n) - 1))	/* h << 16 | w */
+#define LCD200_PIP_POS(n)	(0x304 + 8 * ((n) - 1))	/* sub picture 1/2: x << 16 | y */
+#define LCD200_PIP_DIM(n)	(0x308 + 8 * ((n) - 1))	/* w << 16 | h */
 #define LCD200_PIP_PRI		0x314		/* layer order */
 #define LCD200_IMG_FMT		0x318		/* plane formats, below */
 #define LCD200_COLOR_KEY	0x320

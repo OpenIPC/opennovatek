@@ -231,8 +231,9 @@ void lcd200_hw_set_window(int plane, unsigned int x, unsigned int y, unsigned in
 {
 	if (!lcd || plane < 1 || plane > 2)
 		return;
-	wr(LCD200_PIP_POS(plane), (y & 0x7ff) << 16 | (x & 0x7ff));
-	wr(LCD200_PIP_DIM(plane), (h & 0x7ff) << 16 | (w & 0x7ff));
+	/* x and the width in the high half (the vendor's pip_set_window) */
+	wr(LCD200_PIP_POS(plane), (x & 0x7ff) << 16 | (y & 0x7ff));
+	wr(LCD200_PIP_DIM(plane), (w & 0x7ff) << 16 | (h & 0x7ff));
 }
 EXPORT_SYMBOL(lcd200_hw_set_window);
 
