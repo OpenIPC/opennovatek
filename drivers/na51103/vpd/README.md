@@ -111,7 +111,7 @@ For each graph named in the mask, in slot order:
 1. gs graph (created once per slot, named `Video_n`, `Au_Grab_n`, ...,
    `Empty_n` without entities), a new version number, `gs_new_graph_version`.
 2. Each entity: its em fd from `sn` (type[31:24] chip[23:20] engine[19:12]
-   minor[11:0]) through the vendor's fixed slot table (allocated once with
+   minor[11:0]; NA51068: chip[19:16] engine[15:8] minor[7:0]) through the vendor's fixed slot table (allocated once with
    `em_alloc_fd`, kept); util bindfd/graph type/pch/vch; `em_set_param(fd,
    ver_no, data)` with the type's `video_data_*_t` built from the entity data
    (`vpd_build_em_data`, words as the vendor fills them; unset ones
