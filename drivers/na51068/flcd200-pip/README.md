@@ -22,7 +22,9 @@ Plane memory comes from kwrap's `vos_mem_alloc_contiguous()`, which on
 these boards (no CMA area) falls back to the DMA allocator
 (`include/linux/soc/nvt/fmem.h`).
 
-Tested in qemu-bench (LCD210 is an unimplemented window there; the
-driver's timer stands in for the frame interrupt): load with
-`suspend_state=1`, `flcd200 init 0` (CVBS NTSC), `flcd200_selftest`
-(0 failures), unload. CVBS/VGA output itself is not modelled.
+Tested in qemu-bench (`nvt-lcd210` and `nvt-tve100`: LCD210's picture
+is the `lcd210` console, its frame interrupt is modelled): load with
+`suspend_state=1`, `flcd200 init 0` (CVBS NTSC), `flcd200 bars` (ARGB1555
+bars on plane 1, `/dev/fb1` here), `flcd200_selftest` (0 failures; its
+YUV422 bars on plane 0 under them), whose "=== shot cvbs" screendump
+`tests/qemu-boot.sh` checks pixel by pixel; unload.

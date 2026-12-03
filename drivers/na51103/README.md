@@ -92,6 +92,17 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   building and results, ms object caches, LCD310/LCD210 timings and
   plane registers, HDMI EDID parsing and PHY sequences, TVE100 DAC fields,
   DAI register values and audio job filling, fvideodev command decoding).
+- `tests/qemu-boot.sh QEMU ZIMAGE DTB ROOTDIR [LOG]` boots qemu-bench's
+  `nt98331` (AArch32) on an initramfs of ROOTDIR plus this tree's modules,
+  tools and selftests, runs `tests/qemu-smoke.sh` and, through
+  `tests/qemu-shots.py`, checks the screens the guest announces
+  (`=== shot NAME`): `cvbs`, LCD210 through the TV encoder (qemu-bench's
+  `lcd210` console), must show `flcd200_selftest`'s video bars at NTSC
+  (and `flcd200 bars`' GUI bars over them on a kernel with
+  framebuffers; the OpenIPC 5.10 kernel has none). The guest cannot
+  power off: QEMU is stopped once `SMOKE-RC=` is out. `QEXTRA` adds QEMU
+  options (`-global nvt-h26xdec.hevc-16x2=on` for the H.265 decoder
+  test).
 - `tests/qemu-smoke.sh` on the target: in qemu-bench's `nt98331` machine
   (`-M nt98331,aarch32=on -m 1G -kernel zImage -dtb <board tree> -initrd
   <cpio of the stock AHB80N04R-MH-V3 rootfs plus the modules>`), all the

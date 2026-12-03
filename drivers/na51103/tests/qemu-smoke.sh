@@ -160,8 +160,16 @@ x cat /proc/flcd_codec/hdmi20
 x bin/flcd200 init 0
 x bin/flcd200 info
 x cat /proc/flcd200/statistic
-[ -f flcd200_selftest.ko ] && x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" &&
-	x rmmod flcd200_selftest
+# CVBS: GUI bars on plane 1 (kernels with framebuffers) over the
+# selftest's video bars; it prints "=== shot cvbs" while they are up
+# (qemu-shots.py checks the screendump)
+if [ -e /proc/fb ]; then
+	x bin/flcd200 bars && echo "=== cvbs gui"
+fi
+if [ -f flcd200_selftest.ko ]; then
+	x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" && x rmmod flcd200_selftest
+	dmesg | grep -q "flcd200_selftest: 0 failures" || { echo "flcd200_selftest failed"; fails=$((fails + 1)); }
+fi
 # audio
 x test -c /dev/kflow_audioio
 x cat /proc/nvt_audio/dump_dts

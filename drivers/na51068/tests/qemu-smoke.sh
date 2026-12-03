@@ -333,7 +333,7 @@ if have flcd300-pip; then	# LCD310 + HDMI: qemu-bench's nvt-lcd300 (vtc), nvt-hd
 	x bin/lcd300mp uninit
 	x test ! -e /dev/fb1
 fi
-if have flcd200-pip; then	# LCD210: no model, the driver's timer stands in
+if have flcd200-pip; then	# LCD210 + TVE100 (CVBS): qemu-bench's nvt-lcd210, the lcd210 console
 	x test -c /dev/hdal_lcd200_0
 	x test -c /dev/tve100
 	x test ! -e /dev/fb0	# none until SET_MP_INIT (LCD310's went with its uninit)
@@ -342,8 +342,14 @@ if have flcd200-pip; then	# LCD210: no model, the driver's timer stands in
 	x cat /proc/fb
 	x bin/flcd200 info
 	x cat /proc/flcd200_cmn/vg_info
-	[ -f flcd200_selftest.ko ] && x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" &&
-		x rmmod flcd200_selftest
+	# GUI bars on plane 1 over the selftest's video bars; it prints
+	# "=== shot cvbs" while they are up (qemu-shots.py checks the screendump)
+	x bin/flcd200 bars && echo "=== cvbs gui"
+	if [ -f flcd200_selftest.ko ]; then
+		x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" && x rmmod flcd200_selftest
+		dmesg | grep -q "flcd200_selftest: 0 failures" ||
+			{ echo "flcd200_selftest failed"; fails=$((fails + 1)); }
+	fi
 fi
 if have kflow_audio; then	# qemu-bench nvt-ftssp010: TDM channel k hears 250 (k + 1) Hz
 	x test -c /dev/nvt_audev
