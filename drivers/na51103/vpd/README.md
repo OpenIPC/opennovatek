@@ -150,7 +150,10 @@ ring of 1024 while `/dev/vpd` is open; `read()` returns one (64 bytes) or 0,
 
 `mmap(/dev/vpd, offset = physical address)` maps that memory (the pools);
 `NONCACHE_FLAG` (0x80000000) in the offset makes it uncached. VM_IO,
-VM_DONTEXPAND, VM_DONTDUMP, as the vendor.
+VM_DONTEXPAND, VM_DONTDUMP, as the vendor. The vendor maps any address;
+here the range must lie in a device tree `/hdal-memory` region (the media
+memory the pools are made from), unless the caller has `CAP_SYS_RAWIO`
+(as for `/dev/mem`; libhdal's users run as root): -EPERM otherwise.
 
 ## Tested in qemu
 
@@ -255,4 +258,14 @@ frame request upstream).
 - The notification ring drops the oldest entry when full (the vendor
   overwrote without moving the reader).
 - `VPD_GET_FD` returns 0 and the fd in `get_fd`.
+- A graph set again while applied keeps its applied version's description
+  (pool layouts, lookups and `/proc` use that one) until it is applied
+  again. `VPD_APPLY` commits a graph's new version only once gs switched
+  to it: a version gs refuses (`GS_OLD_VERSION_NOT_FINISH`, the one before
+  is still stopping) is dropped and the ioctl fails (-1, as for any apply
+  failure), where the vendor ignored `gs_apply()`'s result and recorded the
+  version anyway.
+- A `VPD_GET_VG_BUFFER` whose reservation fails half-way, or whose result
+  cannot be copied out, gives back what it reserved.
+- `mmap` is limited to the HDAL memory without `CAP_SYS_RAWIO` (above).
 - Version strings: "open_vpd" / "v2.133" instead of build date and time.

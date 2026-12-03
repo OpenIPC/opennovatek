@@ -6,6 +6,13 @@
  * gs link per line link with the entity's output pools, the entity
  * features as gs modes), sets the pool layouts and applies them together.
  * A version replaced by a newer one is deleted when gs reports it idle.
+ *
+ * A slot keeps the description its applied version was built from
+ * (adesc, an) apart from the latest one VPD_SET_GRAPH stored (desc, n):
+ * a graph may be set again while applied, and everything that looks at
+ * the applied version (pool layouts, lookups, /proc) indexes priv by the
+ * description it was built from. VPD_APPLY builds candidate versions
+ * (cpriv) and commits each one only once gs has switched to it.
  */
 #include <linux/kernel.h>
 #include <linux/mm.h>
@@ -38,11 +45,15 @@ struct vpd_version {
 };
 
 struct vpd_slot {
-	void *desc;			/* the description, vpd_graph_t first */
+	void *desc;			/* the latest description, vpd_graph_t first */
 	unsigned int len;
-	int n;				/* entities */
+	int n;				/* its entities */
+	void *adesc;			/* the applied version's description (may be desc) */
+	int an;				/* its entities: priv[0..an) */
 	struct vpd_epriv *priv;		/* of the applied version */
 	int applied;
+	struct vpd_epriv *cpriv;	/* candidate version during VPD_APPLY: priv[0..n) */
+	int cver_no, cver_id;
 	GRAPH_HDL gs_graph;
 	int ver_no;			/* current version */
 	int ver_id;
@@ -76,12 +87,12 @@ static vpd_graph_t *hdr(struct vpd_slot *s)
 	return s->desc;
 }
 
-static int entity_index(struct vpd_slot *s, vpd_entity_t *e)
+static int entity_index(void *desc, vpd_entity_t *e)
 {
 	vpd_entity_t *p = NULL;
 	int i = 0;
 
-	while ((p = vpd_graph_next_entity(s->desc, p))) {
+	while ((p = vpd_graph_next_entity(desc, p))) {
 		if (p == e)
 			return i;
 		i++;
@@ -146,7 +157,8 @@ static long set_graph(void __user *arg)
 	id = (h.id & 0xffff0000) | idx;
 	((vpd_graph_t *)desc)->id = id;
 	((vpd_graph_t *)desc)->valid = n ? 1 : 0;
-	kvfree(s->desc);
+	if (s->desc != s->adesc)
+		kvfree(s->desc);	/* else the applied version still uses it */
 	s->desc = desc;
 	s->len = h.len;
 	s->n = n;
@@ -330,7 +342,7 @@ static void entity_binfo(vpd_entity_t *e, struct vpd_epriv *p, struct video_bufi
 	}
 }
 
-static int apply_lines(struct vpd_slot *s, int ver_id)
+static int apply_lines(struct vpd_slot *s, struct vpd_epriv *priv, int ver_id)
 {
 	static struct vpd_line line;	/* under vpd_lock */
 	struct video_bufinfo_t binfo;
@@ -340,14 +352,14 @@ static int apply_lines(struct vpd_slot *s, int ver_id)
 		first = 0;
 		for (i = 0; i < (int)line.link_nr; i++) {
 			vpd_entity_t *ein = line.in[i], *eout = line.out[i];
-			int a = entity_index(s, ein), b = entity_index(s, eout);
+			int a = entity_index(s->desc, ein), b = entity_index(s->desc, eout);
 			struct vpd_epriv *pin, *pout;
 			BUFFER_POOL_HDL pools[VPD_MAX_BUFFER_NUM];
 
 			if (a < 0 || b < 0)
 				return -1;
-			pin = &s->priv[a];
-			pout = &s->priv[b];
+			pin = &priv[a];
+			pout = &priv[b];
 			if (!pin->pools[0])
 				continue;	/* no output pool: no link (as the vendor) */
 			entity_binfo(ein, pin, &binfo);
@@ -376,7 +388,7 @@ static void keep_old_version(struct vpd_slot *s)
 		return;
 	v = kzalloc(sizeof(*v), GFP_KERNEL);
 	if (v)
-		v->fds = kcalloc(s->n ? s->n : 1, sizeof(*v->fds), GFP_KERNEL);
+		v->fds = kcalloc(s->an ? s->an : 1, sizeof(*v->fds), GFP_KERNEL);
 	if (!v || !v->fds) {
 		kfree(v);
 		gs_del_graph_version(s->ver_id);	/* cannot track it: drop at once */
@@ -384,13 +396,17 @@ static void keep_old_version(struct vpd_slot *s)
 	}
 	v->ver_no = s->ver_no;
 	v->ver_id = s->ver_id;
-	v->n = s->n;
-	for (i = 0; i < s->n && s->priv; i++)
+	v->n = s->an;
+	for (i = 0; i < s->an && s->priv; i++)
 		v->fds[i] = s->priv[i].fd;
 	list_add_tail(&v->node, &s->old);
 }
 
-/* a new gs version of slot idx; its ver_id, or < 0 */
+/*
+ * A candidate gs version of slot idx from its latest description (cpriv,
+ * cver_no, cver_id); 0, or < 0 with nothing left behind. The applied
+ * version is not touched until commit_candidate().
+ */
 static int apply_graph(int idx)
 {
 	struct vpd_slot *s = &slots[idx];
@@ -427,18 +443,12 @@ static int apply_graph(int idx)
 			goto fail;
 		i++;
 	}
-	keep_old_version(s);
-	kfree(s->priv);
-	s->priv = priv;
-	s->ver_no = ver_no;
-	s->ver_id = ver_id;
-	s->applied = 1;
-	if (apply_lines(s, ver_id) < 0)
+	if (apply_lines(s, priv, ver_id) < 0)
 		vpd_err("%s: bad line\n", s->name);
-	if (!quiet)
-		pr_info("vpd: apply %s version %d\n", s->name, ver_no);
-	printm("VP", "## Apply %s %d ##\n", s->name, ver_no);
-	return ver_id;
+	s->cpriv = priv;
+	s->cver_no = ver_no;
+	s->cver_id = ver_id;
+	return 0;
 fail:
 	while (--i >= 0)
 		em_destroy_param(priv[i].fd, ver_no);
@@ -448,10 +458,43 @@ fail:
 	return -EINVAL;
 }
 
+/* gs runs the candidate: it becomes the applied version, the one before is retired */
+static void commit_candidate(struct vpd_slot *s)
+{
+	keep_old_version(s);
+	kfree(s->priv);
+	s->priv = s->cpriv;
+	s->an = s->n;
+	if (s->adesc != s->desc)
+		kvfree(s->adesc);
+	s->adesc = s->desc;
+	s->ver_no = s->cver_no;
+	s->ver_id = s->cver_id;
+	s->applied = 1;
+	s->cpriv = NULL;
+	if (!quiet)
+		pr_info("vpd: apply %s version %d\n", s->name, s->ver_no);
+	printm("VP", "## Apply %s %d ##\n", s->name, s->ver_no);
+}
+
+/* the candidate was not applied (or gs refused it), its gs version is deleted: its parameters go */
+static void drop_candidate(struct vpd_slot *s)
+{
+	int i;
+
+	for (i = 0; i < s->n; i++)
+		if (s->cpriv[i].fd)
+			em_destroy_param(s->cpriv[i].fd, s->cver_no);
+	kfree(s->cpriv);
+	s->cpriv = NULL;
+	printm("VP", "## Apply refused %s %d ##\n", s->name, s->cver_no);
+}
+
 /*
  * Pool layouts: every pool gets, for each enabled, non-duplicate entity
- * pool of the applied graphs that uses it, one entry of that entity's
- * buffer size and count (window size for variable pools).
+ * pool of the applied graphs (or their candidates) that uses it, one
+ * entry of that entity's buffer size and count (window size for variable
+ * pools).
  */
 static void set_pool_layouts(void)
 {
@@ -466,12 +509,15 @@ static void set_pool_layouts(void)
 				gs_reset_pool_layout(vpd_pool_layout(t, ddr));
 	for (g = 1; g <= VPD_MAX_GRAPH_ID; g++) {
 		struct vpd_slot *s = &slots[g];
+		struct vpd_epriv *priv = s->cpriv ? s->cpriv : s->priv;
+		void *desc = s->cpriv ? s->desc : s->adesc;
+		int max = s->cpriv ? s->n : s->an;
 		vpd_entity_t *e = NULL;
 		int n = 0, i;
 
-		if (!s->applied || !hdr(s)->valid)
+		if ((!s->cpriv && !s->applied) || !((vpd_graph_t *)desc)->valid)
 			continue;
-		while ((e = vpd_graph_next_entity(s->desc, e))) {
+		while (n < max && (e = vpd_graph_next_entity(desc, e))) {
 			for (i = 0; i < VPD_MAX_BUFFER_NUM; i++) {
 				vpd_pool_t *pl = &e->pool[i];
 				void *layout;
@@ -484,7 +530,7 @@ static void set_pool_layouts(void)
 					continue;
 				if (vpd_pool_is_variable(pl->type))
 					gs_change_var_pool_layout_count(layout, pl->size, pl->win_size,
-									s->priv[n].fd,
+									priv[n].fd,
 									idx[pl->type][pl->ddr_id]++,
 									vpd_pool_hybrid_id(pl->type));
 				else
@@ -498,11 +544,17 @@ static void set_pool_layouts(void)
 	}
 }
 
+/*
+ * As the vendor: graphs are applied together, and an apply_graph() failure
+ * fails the ioctl (-1). Unlike the vendor, a version gs refuses to switch
+ * to (GS_OLD_VERSION_NOT_FINISH: the one before is still stopping) is
+ * dropped and fails it too, so VPD's applied version stays the one gs runs.
+ */
 static long apply(void __user *arg)
 {
 	vpd_graph_list_t list;
 	APPLY_LIST_HDL al;
-	int i, ver_id, ret = 0;
+	int i, ret = 0, gret = GS_OK, dropped = 0;
 
 	if (copy_from_user(&list, arg, sizeof(list)))
 		return -EFAULT;
@@ -520,17 +572,41 @@ static long apply(void __user *arg)
 			ret = -EFAULT;
 			goto out;
 		}
-		ver_id = apply_graph(i);
-		if (ver_id < 0) {
+		if (slots[i].cpriv || apply_graph(i) < 0) {
 			ret = -1;
 			goto out;
 		}
-		gs_add_graph_to_apply_list(al, ver_id);
+		gs_add_graph_to_apply_list(al, slots[i].cver_id);
 	}
 	set_pool_layouts();
-	gs_apply(al);
+	gret = gs_apply(al);
 out:
 	gs_destroy_apply_list(al);
+	for (i = 0; i <= VPD_MAX_GRAPH_ID; i++) {
+		struct vpd_slot *s = &slots[i];
+
+		if (!s->cpriv)
+			continue;
+		if (!ret && gret == GS_OK) {
+			commit_candidate(s);
+			continue;
+		}
+		/* deletes the version unless gs switched to it (GS_WRONG_GRAPH: it is current) */
+		if (gs_del_graph_version(s->cver_id) == GS_WRONG_GRAPH && !ret) {
+			commit_candidate(s);
+			continue;
+		}
+		drop_candidate(s);
+		dropped = 1;
+	}
+	if (!ret && gret != GS_OK) {
+		vpd_err("apply: gs refused a version switch (%d)\n", gret);
+		ret = -1;
+	}
+	if (dropped && !ret)
+		ret = -1;
+	if (dropped)
+		set_pool_layouts();	/* back to the versions that run */
 	mutex_unlock(&vpd_lock);
 	return ret;
 }
@@ -556,7 +632,7 @@ static unsigned int line_fd(int id, int line_idx, unsigned int type, int *ver)
 	s = &slots[g];
 	if (!s->applied)
 		return 0;
-	while (vpd_graph_next_line(s->desc, &line, first)) {
+	while (vpd_graph_next_line(s->adesc, &line, first)) {
 		first = 0;
 		if ((int)line.line_idx != line_idx)
 			continue;
@@ -565,9 +641,9 @@ static unsigned int line_fd(int id, int line_idx, unsigned int type, int *ver)
 
 			for (k = 0; k < 2; k++)
 				if (type_matches(es[k]->type, type)) {
-					int n = entity_index(s, es[k]);
+					int n = entity_index(s->adesc, es[k]);
 
-					if (n < 0)
+					if (n < 0 || n >= s->an)
 						return 0;
 					if (ver)
 						*ver = s->priv[n].ver;
@@ -768,7 +844,8 @@ int vpd_proc_graph_show(struct seq_file *m, void *v)
 		while ((e = vpd_graph_next_entity(s->desc, e))) {
 			seq_printf(m, "      %-9s sn %#010x fd %#010x feature %#x pool %s\n",
 				   vpd_entity_type_name(e->type), e->sn,
-				   s->applied && s->priv ? s->priv[j].fd : 0, e->feature,
+				   s->applied && s->desc == s->adesc && j < s->an ? s->priv[j].fd : 0,
+				   e->feature,
 				   e->pool[0].enable ? e->pool[0].name : "-");
 			j++;
 		}
@@ -814,6 +891,8 @@ void vpd_graph_exit(void)
 		if (s->gs_graph)
 			gs_destroy_graph(s->gs_graph);
 		kfree(s->priv);
+		if (s->adesc != s->desc)
+			kvfree(s->adesc);
 		kvfree(s->desc);
 		memset(s, 0, sizeof(*s));
 	}

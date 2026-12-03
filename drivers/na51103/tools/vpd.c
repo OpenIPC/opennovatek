@@ -6,7 +6,8 @@
  *	vpd info	version, debug mode, spec/platform info, time, limits, notifications
  *	vpd graph	a datain -> dataout graph: set, apply, query, get fd, release
  *	vpd queue	user-trigger result queue: create, status, receive, destroy
- *	vpd mem		VPD_SET_MEM_INIT with one pool (needs gs), state, info, uninit
+ *	vpd mem		VPD_SET_MEM_INIT with one pool (needs gs), state, info, uninit;
+ *			mmap: the HDAL area only, other memory needs CAP_SYS_RAWIO
  *	vpd pipe	the pool, then the graph over it (a gs link), released, uninit
  *	vpd cap		capture -> jpeg over a capture pool (needs entities registered
  *			for capture 0x10 engine 1 and jpeg 0x33 minor 2, e.g. em_selftest.ko),
@@ -25,7 +26,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+#include <linux/capability.h>
 #include <kflow_common/vpd.h>
 #include <kflow_common/em.h>
 
@@ -709,6 +713,45 @@ static void test_trig(void)
 	CHECK(mem_uninit_wait() == 0);
 }
 
+/* drops CAP_SYS_RAWIO from the effective set (root keeps the others) */
+static int drop_rawio(void)
+{
+	struct __user_cap_header_struct h = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct d[2];
+
+	if (syscall(SYS_capget, &h, d))
+		return -1;
+	d[CAP_SYS_RAWIO / 32].effective &= ~(1u << (CAP_SYS_RAWIO % 32));
+	return (int)syscall(SYS_capset, &h, d);
+}
+
+/* mmap of /dev/vpd: the HDAL area (0x06e00000 in qemu's tree) always, kernel memory not */
+static void test_mmap(void)
+{
+	void *m;
+
+	m = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0x06e00000);
+	CHECK(m != MAP_FAILED);
+	if (m != MAP_FAILED)
+		munmap(m, 0x2000);
+	if (drop_rawio()) {
+		printf("mmap: cannot drop CAP_SYS_RAWIO, restriction not checked\n");
+		return;
+	}
+	errno = 0;
+	m = mmap(NULL, 0x1000, PROT_READ, MAP_SHARED, fd, 0x00008000);	/* kernel text */
+	CHECK(m == MAP_FAILED && errno == EPERM);
+	if (m != MAP_FAILED)
+		munmap(m, 0x1000);
+	/* past the area's end (0x06e00000 + 0x1200000) */
+	m = mmap(NULL, 0x2000, PROT_READ, MAP_SHARED, fd, 0x07fff000);
+	CHECK(m == MAP_FAILED);
+	m = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0x06e00000 | 0x80000000);
+	CHECK(m != MAP_FAILED);		/* uncached (NONCACHE_FLAG) */
+	if (m != MAP_FAILED)
+		munmap(m, 0x2000);
+}
+
 static void test_mem(void)
 {
 	static vpd_mem_init_t m;
@@ -739,6 +782,7 @@ static void test_mem(void)
 	v = 0;
 	CHECK(ioctl(fd, VPD_SET_MEM_UNINIT, &v) == 0);
 	CHECK(ioctl(fd, VPD_GET_MEM_INIT_STATE, &v) == 0 && v == 0);
+	test_mmap();	/* last: it drops CAP_SYS_RAWIO */
 }
 
 int main(int argc, char **argv)

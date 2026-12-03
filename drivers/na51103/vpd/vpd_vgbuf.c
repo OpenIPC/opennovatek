@@ -54,26 +54,64 @@ static int is_varlen(unsigned int t)
 	return (t & ~2u) == TYPE_H26X_ENC || t == 0x30 || t == TYPE_DATAOUT;
 }
 
-/* reserve what the hook took; 0, or -1 (the vendor: state 3) */
+/* gives back buffer i's ms reservation */
+static int ms_unreserve(unsigned int fd, const struct vpd_vgbuf *b, int i)
+{
+	if (is_varlen(EM_FD_TYPE(fd)))
+		return ms_release_varlen_buffer((void *)(unsigned long)b->pa[i], MS_USR);
+	if (b->mtype[i] == TYPE_FIX_MEM)
+		return ms_release_buffer((void *)(unsigned long)b->pa[i], MS_USR, b->ddr[i]);
+	return 0;
+}
+
+/*
+ * Tags buffer i in gs and reserves it in ms (fixed buffers only as the
+ * first one); 0, or -1 with neither left held. *tagged: this call set the
+ * gs tag (sch_set_reserve_tag() gives 1 for a buffer someone else tagged,
+ * ~0 for one gs does not know).
+ */
+static int reserve_one(struct vg_slot *s, int i, int *tagged)
+{
+	struct vpd_vgbuf *b = &s->buf;
+	unsigned int tag = sch_set_reserve_tag(b->pa[i], 1);
+	int r = 0;
+
+	*tagged = 0;
+	if (tag == 1)
+		return -1;
+	if (b->mtype[i] == 0x2001)
+		r = ms_reserve_varlen_buffer((void *)(unsigned long)b->hdr[i], MS_USR);
+	else if (!i && b->mtype[i] == TYPE_FIX_MEM)
+		r = ms_reserve_buffer((void *)(unsigned long)b->pa[i], MS_USR, b->ddr[i], s->fd);
+	if (r < 0) {
+		if (!tag)
+			sch_set_reserve_tag(b->pa[i], 0);
+		return -1;
+	}
+	*tagged = !tag;
+	return 0;
+}
+
+/* reserve what the hook took; 0, or -1 with nothing held (the vendor: state 3) */
 static int reserve(struct vg_slot *s)
 {
 	struct vpd_vgbuf *b = &s->buf;
-	int k;
+	int tagged0, tagged1;
 
-	if (sch_set_reserve_tag(b->pa[0], 1) == 1)
-		return -1;
-	if (b->mtype[0] == 0x2001 && ms_reserve_varlen_buffer((void *)(unsigned long)b->hdr[0],
-							      MS_USR) < 0)
-		return -1;
-	if (b->mtype[0] == TYPE_FIX_MEM &&
-	    ms_reserve_buffer((void *)(unsigned long)b->pa[0], MS_USR, b->ddr[0], s->fd) < 0)
+	if (reserve_one(s, 0, &tagged0) < 0)
 		return -1;
 	/* an encoder bitstream that wrapped: the second buffer too */
-	k = b->size[1] && (EM_FD_TYPE(s->fd) & ~2u) == TYPE_H26X_ENC;
-	if (k && (sch_set_reserve_tag(b->pa[1], 1) == 1 ||
-		  (b->mtype[1] == 0x2001 &&
-		   ms_reserve_varlen_buffer((void *)(unsigned long)b->hdr[1], MS_USR) < 0)))
+	if (b->size[1] && (EM_FD_TYPE(s->fd) & ~2u) == TYPE_H26X_ENC &&
+	    reserve_one(s, 1, &tagged1) < 0) {
+		/* undo reserve_one(s, 0) */
+		if (b->mtype[0] == 0x2001)
+			ms_release_varlen_buffer((void *)(unsigned long)b->pa[0], MS_USR);
+		else if (b->mtype[0] == TYPE_FIX_MEM)
+			ms_release_buffer((void *)(unsigned long)b->pa[0], MS_USR, b->ddr[0]);
+		if (tagged0)
+			sch_set_reserve_tag(b->pa[0], 0);
 		return -1;
+	}
 	return 0;
 }
 
@@ -123,14 +161,33 @@ static void unhook(unsigned int fd, int post)
 	em_dequeue_postprocess(fd, post ? hook : hook_pre);	/* no-op if it already ran */
 }
 
+/* untags and gives back a reserved buffer (and the wrapped second one) */
+static int release_buf(unsigned int fd, const struct vpd_vgbuf *b)
+{
+	unsigned int t = EM_FD_TYPE(fd);
+	int ret = 0, i;
+
+	for (i = 0; i < 2; i++) {
+		if (!b->pa[i] || (i && !b->size[i]))
+			continue;
+		sch_set_reserve_tag(b->pa[i], 0);
+		ret = ms_unreserve(fd, b, i);
+		if (ret < 0)
+			vpd_err("fd %#x: release of %#x failed (%d)\n", fd, b->pa[i], ret);
+		if (!is_varlen(t) || !b->size[1])
+			break;
+	}
+	return ret;
+}
+
 /* the vendor registers both as postprocess hooks; the "pre" one reads the input buffer */
 static long get_vg_buffer(void __user *arg)
 {
 	vpd_vg_buffer_t v;
 	struct vg_slot *s = NULL;
+	struct vpd_vgbuf b;
 	unsigned long flags, deadline;
 	int i, state;
-	long ret;
 
 	if (copy_from_user(&v, arg, sizeof(v)))
 		return -1;
@@ -182,8 +239,16 @@ static long get_vg_buffer(void __user *arg)
 		return state == VG_WAIT ? -15 : -1;
 	}
 	/* the slot stays (reserved buffer) until the release */
-	ret = copy_to_user(arg, &v, sizeof(v)) ? -EFAULT : 1;
-	return ret;
+	if (!copy_to_user(arg, &v, sizeof(v)))
+		return 1;
+	/* no one can release a buffer it was not told about */
+	spin_lock_irqsave(&vg_lock, flags);
+	b = s->buf;
+	slot_free(s);
+	spin_unlock_irqrestore(&vg_lock, flags);
+	unhook(v.entity_fd, v.post_handling ? 1 : 0);
+	release_buf(v.entity_fd, &b);
+	return -EFAULT;
 }
 
 static long release_vg_buffer(void __user *arg)
@@ -192,8 +257,7 @@ static long release_vg_buffer(void __user *arg)
 	struct vg_slot *s;
 	struct vpd_vgbuf b;
 	unsigned long flags;
-	unsigned int t;
-	int ret = 0, i;
+	int i;
 
 	if (copy_from_user(&v, arg, sizeof(v)))
 		return 0;
@@ -208,21 +272,7 @@ static long release_vg_buffer(void __user *arg)
 	slot_free(s);
 	spin_unlock_irqrestore(&vg_lock, flags);
 	unhook(v.entity_fd, i);
-	t = EM_FD_TYPE(v.entity_fd);
-	for (i = 0; i < 2; i++) {
-		if (!b.pa[i] || (i && !b.size[i]))
-			continue;
-		sch_set_reserve_tag(b.pa[i], 0);
-		if (is_varlen(t))
-			ret = ms_release_varlen_buffer((void *)(unsigned long)b.pa[i], MS_USR);
-		else if (b.mtype[i] == TYPE_FIX_MEM)
-			ret = ms_release_buffer((void *)(unsigned long)b.pa[i], MS_USR, b.ddr[i]);
-		if (ret < 0)
-			vpd_err("fd %#x: release of %#x failed (%d)\n", v.entity_fd, b.pa[i], ret);
-		if (!is_varlen(t) || !b.size[1])
-			break;
-	}
-	return ret;
+	return release_buf(v.entity_fd, &b);
 }
 
 /* ---- pull / release a dataout bitstream ---- */
