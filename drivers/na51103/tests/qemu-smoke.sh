@@ -119,6 +119,21 @@ if [ -f open_vcap316_common.ko ]; then
 	x rmmod open_vcap316_host0
 	x rmmod open_vcap316_common
 fi
+# encoders (after em_selftest: its test JPEG entity is gone)
+x insmod open_kdrv_jpg.ko jpeg_enc_max_chn=18 jpeg_dec_max_chn=8
+x insmod open_kdrv_venc.ko h26x_enc_max_width=1920 h26x_enc_max_height=1920 max_total_cam_ch=10 h26x_enc_set_info_pool=0 h26xe_clk=285000000 h26xe_clk=380000000
+[ -f jpg_selftest.ko ] && x insmod jpg_selftest.ko && dmesg | grep "jpg_selftest:" && x rmmod jpg_selftest
+[ -f venc_selftest.ko ] && x insmod venc_selftest.ko && dmesg | grep "venc_selftest:" && x rmmod venc_selftest
+x insmod open_nvt_vencrc.ko
+x insmod open_kflow_videoenc.ko
+x test -c /dev/videoenc
+[ -f venc_e2e.ko ] && x insmod venc_e2e.ko && dmesg | grep "venc_e2e:" && x rmmod venc_e2e
+x bin/videoenc test
+x cat /proc/kdrv_venc/info
+x cat /proc/kdrv_jpeg/job
+x cat /proc/vencrc/info
+x cat /proc/videograph/kflow_videoenc/h26x_job
+for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
 for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do x rmmod open_$m; done
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)

@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_kflow_videoenc (vendor hdal/kflow_videoenc/kflow_videoenc.ko): the
+ * encode flow. Registers the H.26x ("h26xenc") and JPEG ("mje") entities
+ * with em, runs their jobs on open_kdrv_venc and open_kdrv_jpg, and gives
+ * HDAL /dev/videoenc and /proc/videograph/kflow_videoenc.
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/miscdevice.h>
+#include <linux/fs.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <linux/delay.h>
+#include <comm/log.h>
+#include "venc_int.h"
+
+int kflow_venc_dbg_bs;
+module_param(kflow_venc_dbg_bs, int, 0644);
+MODULE_PARM_DESC(kflow_venc_dbg_bs, "kflow_venc_dbg_bs");
+
+#define KFLOW_VENC_VER_MAJOR	1
+#define KFLOW_VENC_VER_MINOR	0
+#define KFLOW_VENC_VER_PATCH	0
+
+/* ---- /dev/videoenc ---- */
+
+static long fd_open_close(void __user *arg, int open)
+{
+	KFLOW_VIDEOENC_FD_INFO fi;
+	struct venc_chn *c;
+	long r = 0;
+
+	if (copy_from_user(&fi, arg, sizeof(fi)))
+		return -EFAULT;
+	if (fi.h26x_fd) {
+		c = EM_FD_TYPE(fi.h26x_fd) == TYPE_H26X_ENC ? venc_chn_of(&venc_h26x, fi.h26x_fd) : NULL;
+		if (!c)
+			return -EINVAL;
+		mutex_lock(&venc_h26x.cfg_lock);
+		if (open) {
+			c->stopping = 0;
+			r = venc_chn_open(c, fi.h26x_fd);
+		} else {
+			venc_chn_close(c);
+		}
+		mutex_unlock(&venc_h26x.cfg_lock);
+	}
+	if (!r && fi.jpeg_fd) {
+		c = EM_FD_TYPE(fi.jpeg_fd) == TYPE_JPEG_ENC ? venc_chn_of(&venc_jpeg, fi.jpeg_fd) : NULL;
+		if (!c)
+			return -EINVAL;
+		mutex_lock(&venc_jpeg.cfg_lock);
+		if (open)
+			r = venc_chn_open(c, fi.jpeg_fd);
+		else
+			venc_chn_close(c);
+		mutex_unlock(&venc_jpeg.cfg_lock);
+	}
+	if (r < 0)
+		pr_err("kflow_videoenc: KFLOW_VIDEOENC_IOC_FD_%s fail, result(%#lx)\n",
+		       open ? "OPEN" : "CLOSE", r);
+	return r < 0 ? -EIO : 0;
+}
+
+static long get_hw_spec(void __user *arg, unsigned int size)
+{
+	KFLOW_VIDEOENC_HW_SPEC_INFO *s;
+	long r = 0;
+
+	s = kzalloc(max_t(size_t, sizeof(*s), size), GFP_KERNEL);
+	if (!s)
+		return -ENOMEM;
+	/* the NA51103 encoders: 16-aligned sizes, NV12, 4 KiB .. 4K */
+	s->h264.min_dim = (venc_dim_t){ 208, 144 };	/* kdrv_venc refuses smaller */
+	s->h264.max_dim = (venc_dim_t){ 4096, 4096 };
+	s->h264.align = (venc_dim_t){ 16, 2 };
+	s->h264.align_compress = (venc_dim_t){ 16, 16 };
+	s->h265 = *(typeof(s->h265) *)&s->h264;
+	s->h26x.in_buf_addr_align_level = 16;
+	s->h26x.out_bs_addr_align_level = 16;
+	s->h26x.qp_map_unit = 16;
+	s->h26x.roi_win_max_num = VG_H26XENC_ROI_WIN_COUNT;
+	s->h26x.osg_win_max_num = VENC_OSG_WINS;
+	s->jpeg.min_dim = (venc_dim_t){ 16, 16 };
+	s->jpeg.max_dim = (venc_dim_t){ 8192, 8192 };
+	s->jpeg.align = (venc_dim_t){ 16, 16 };
+	s->jpeg.in_buf_addr_align_level = 16;
+	s->jpeg.out_bs_addr_align_level = 16;
+	if (copy_to_user(arg, s, size))
+		r = -EFAULT;
+	kfree(s);
+	return r;
+}
+
+static long get_h26x_param(void __user *arg, unsigned int size)
+{
+	KFLOW_VIDEOENC_H26X_PARAM *p;
+	struct venc_chn *c;
+	const h26x_param_set *ps;
+	long r = 0;
+
+	if (size < offsetof(KFLOW_VIDEOENC_H26X_PARAM, param_union))
+		return -EINVAL;
+	p = kzalloc(max_t(size_t, sizeof(*p), size), GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+	if (copy_from_user(p, arg, offsetof(KFLOW_VIDEOENC_H26X_PARAM, param_union))) {
+		r = -EFAULT;
+		goto out;
+	}
+	c = EM_FD_TYPE(p->fd) == TYPE_H26X_ENC ? venc_chn_of(&venc_h26x, p->fd) : NULL;
+	if (!c || !c->cfg.have_ps) {
+		r = -EINVAL;
+		goto out;
+	}
+	ps = &c->cfg.ps;
+	switch (p->param_id) {
+	case VDOENC_ENC_PARAM:		p->enc_buf_param = ps->enc_buf_param; break;
+	case VDOENC_H26X_FEATURE:	p->enc_feature = ps->enc_feature; break;
+	case VDOENC_VUI_PARAM:		p->vui = ps->vui; break;
+	case VDOENC_DEBLOCK_PARAM:	p->deblock = ps->deblock; break;
+	case VDOENC_RATE_CONTROL:	p->rate_control = ps->rate_control; break;
+	case VDOENC_USR_QP_CONFIG:	p->usr_qp = ps->usr_qp; break;
+	case VDOENC_SLICE_SPLIT_CONFIG:	p->slice_split = ps->slice_split; break;
+	case VDOENC_ENC_GDR_CONFIG:	p->gdr = ps->gdr; break;
+	case VDOENC_ROI_CONFIG:		p->roi = ps->roi; break;
+	case VDOENC_ROW_RC_CONFIG:	p->row_rc = ps->row_rc; break;
+	case VDOENC_AQ_CONFIG:		p->aq = ps->aq; break;
+	case VDOENC_LPM_CONFIG:		p->lpm = ps->lpm; break;
+	case VDOENC_RND_CONFIG:		p->rnd = ps->rnd; break;
+	case VDOENC_MOTION_AQ_CONFIG:	p->motion_aq = ps->motion_aq; break;
+	default:
+		pr_warn_ratelimited("kflow_videoenc: h26xenc_get_kdrv_h26xe_param, Doesn't implement for param_id(%#x).\n",
+				    p->param_id);
+		r = -EINVAL;
+		goto out;
+	}
+	if (copy_to_user(arg, p, min_t(size_t, size, sizeof(*p))))
+		r = -EFAULT;
+out:
+	kfree(p);
+	return r;
+}
+
+static long ref_buffer(unsigned int cmd, void __user *arg)
+{
+	H26XENC_REF_BUFFER_INFO b;
+	KDRV_VDOENC_SET_PARAM_ID id;
+	int r;
+
+	BUILD_BUG_ON(sizeof(b) != sizeof(KDRV_VDOENC_REF_BUF_INFO));
+	if (copy_from_user(&b, arg, sizeof(b)))
+		return -EFAULT;
+	if (_IOC_NR(cmd) == 141) {
+		id = VDOENC_SET_RELEASE_REF_BUF;
+	} else if (_IOC_DIR(cmd) == _IOC_WRITE) {
+		id = VDOENC_SET_REF_BUF;
+	} else {
+		r = kdrv_videoenc_get(0, VDOENC_GET_REF_BUF, &b);
+		if (r < 0)
+			return -EIO;
+		return copy_to_user(arg, &b, sizeof(b)) ? -EFAULT : 0;
+	}
+	r = kdrv_videoenc_set(0, id, &b);
+	if (r < 0) {
+		pr_err_ratelimited("kflow_videoenc: reference buffer %u: kdrv refuses (%d)\n",
+				   b.buf_id, r);
+		return -EIO;
+	}
+	return 0;
+}
+
+/* 150 with 12 bytes: the info buffer pool; 150 / 151 with 48: JPEG OSG */
+static long ioctl_150_151(unsigned int cmd, void __user *arg)
+{
+	H26XENC_INFO_BUFFER_INFO ib;
+	KDRV_VDOENC_INFO_BUF_INFO k;
+	int r;
+
+	if (_IOC_NR(cmd) == 150 && _IOC_SIZE(cmd) == sizeof(ib)) {
+		if (copy_from_user(&ib, arg, sizeof(ib))) {
+			pr_err("kflow_videoenc: H26X_ENC_IOC_SET_INFO_BUFFER_INFO copy_from_user error\n");
+			return -EFAULT;
+		}
+		k.addr_pa = ib.addr_pa;
+		k.size = ib.size;
+		r = kdrv_videoenc_set(ib.chip_id, VDOENC_SET_INFO_BUF, &k);
+		if (r < 0) {
+			pr_err_ratelimited("kflow_videoenc: info buffer %#x+%#x: kdrv refuses (%d)\n",
+					   ib.addr_pa, ib.size, r);
+			return -EIO;
+		}
+		return 0;
+	}
+	pr_warn_ratelimited("kflow_videoenc: jpeg osg not support\n");
+	return -EINVAL;
+}
+
+static long videoenc_ioctl(struct file *file, unsigned int cmd, unsigned long a)
+{
+	void __user *arg = (void __user *)a;
+	long r;
+
+	if (_IOC_TYPE(cmd) != H26X_ENC_MAGIC)
+		goto unknown;
+	switch (_IOC_NR(cmd)) {
+	case 100:
+		return fd_open_close(arg, 1);
+	case 101:
+		return fd_open_close(arg, 0);
+	case 102:
+		return get_hw_spec(arg, _IOC_SIZE(cmd));
+	case 104:
+		return get_h26x_param(arg, _IOC_SIZE(cmd));
+	case 140:
+	case 141:
+		return ref_buffer(cmd, arg);
+	case 150:
+	case 151:
+		return ioctl_150_151(cmd, arg);
+	}
+	r = venc_h26x_ioctl(cmd, arg);
+	if (r != -ENOIOCTLCMD)
+		return r;
+unknown:
+	pr_warn_ratelimited("kflow_videoenc: Unknow venc command(%#x)\n", cmd);
+	return -ENOTTY;
+}
+
+static int videoenc_open(struct inode *inode, struct file *file)
+{
+	return 0;
+}
+
+static int videoenc_release(struct inode *inode, struct file *file)
+{
+	return 0;
+}
+
+static const struct file_operations videoenc_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = videoenc_ioctl,
+	.compat_ioctl = videoenc_ioctl,
+	.open = videoenc_open,
+	.release = videoenc_release,
+};
+
+static struct miscdevice videoenc_misc = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "videoenc",
+	.fops = &videoenc_fops,
+};
+
+/* ---- module ---- */
+
+static int registered_misc;
+
+static void engine_down(struct venc_engine *e)
+{
+	unsigned int i;
+	int t;
+
+	if (!e->chns)
+		return;
+	if (e->registered)
+		video_entity_deregister(&e->entity);
+	e->registered = 0;
+	flush_work(&e->work);
+	/* jobs still with the hardware complete through kdrv: wait for them */
+	for (t = 0; t < 300; t++) {
+		unsigned long flags;
+		int idle;
+
+		spin_lock_irqsave(&e->lock, flags);
+		idle = list_empty(&e->active) && list_empty(&e->queue);
+		spin_unlock_irqrestore(&e->lock, flags);
+		if (idle)
+			break;
+		msleep(10);
+	}
+	flush_work(&e->work);
+	mutex_lock(&e->cfg_lock);
+	for (i = 0; i < e->max_chip * e->max_chn; i++)
+		venc_chn_close(&e->chns[i]);
+	mutex_unlock(&e->cfg_lock);
+	venc_engine_exit(e);
+}
+
+static int engine_up(struct venc_engine *e, int (*setup)(void))
+{
+	int r = setup();
+
+	if (r) {
+		pr_err("kflow_videoenc: Fail to do %s init. ret(%d)\n", e->name, r);
+		return r;
+	}
+	r = video_entity_register(&e->entity);
+	if (r) {
+		pr_err("kflow_videoenc: %s entity register failed (%d)\n", e->name, r);
+		venc_engine_exit(e);
+		return r;
+	}
+	e->registered = 1;
+	return 0;
+}
+
+static void kflow_videoenc_cleanup(void)
+{
+	if (registered_misc)
+		misc_deregister(&videoenc_misc);
+	registered_misc = 0;
+	venc_proc_exit();
+	engine_down(&venc_jpeg);
+	engine_down(&venc_h26x);
+	if (venc_wq)
+		destroy_workqueue(venc_wq);
+	venc_wq = NULL;
+}
+
+static int __init kflow_videoenc_init(void)
+{
+	int r;
+
+	venc_wq = alloc_workqueue("kflow_venc", WQ_HIGHPRI | WQ_UNBOUND, 0);
+	if (!venc_wq)
+		return -ENOMEM;
+	r = engine_up(&venc_h26x, venc_h26x_setup);
+	if (!r)
+		r = engine_up(&venc_jpeg, venc_jpeg_setup);
+	if (!r)
+		r = venc_proc_init();
+	if (!r) {
+		r = misc_register(&videoenc_misc);
+		if (r)
+			pr_err("kflow_videoenc: encoder dev misc-register fail, ret(%d)\n", r);
+		else
+			registered_misc = 1;
+	}
+	if (r) {
+		kflow_videoenc_cleanup();
+		return r;
+	}
+	pr_info("[VE]Encoder flow v%d.%d.%d (open_kflow_videoenc), h26x %ux%u, jpeg %ux%u channels\n",
+		KFLOW_VENC_VER_MAJOR, KFLOW_VENC_VER_MINOR, KFLOW_VENC_VER_PATCH,
+		venc_h26x.max_chip, venc_h26x.max_chn, venc_jpeg.max_chip, venc_jpeg.max_chn);
+	return 0;
+}
+
+static void __exit kflow_videoenc_exit(void)
+{
+	kflow_videoenc_cleanup();
+}
+
+module_init(kflow_videoenc_init);
+module_exit(kflow_videoenc_exit);
+
+MODULE_DESCRIPTION("HDAL encode flow: em entities for open_kdrv_venc and open_kdrv_jpg");
+MODULE_AUTHOR("OpenIPC");
+MODULE_LICENSE("GPL");
+MODULE_VERSION("1.0.0");

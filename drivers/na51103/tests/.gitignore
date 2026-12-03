@@ -8,3 +8,6 @@
 !vcap_selftest/
 !Kbuild
 *.mod.c
+!venc_e2e/
+!venc_selftest/
+!jpg_selftest/
