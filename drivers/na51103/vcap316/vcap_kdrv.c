@@ -96,62 +96,14 @@ EXPORT_SYMBOL(vcap_kdrv_get_version);
 
 int vcap_kdrv_get_hw_ability(struct vcap_ioc_hw_ability_t *a)
 {
-	a->vi_max = 4;
-	a->vi_ch_max = 4;
-	a->scaler_max = 4;
-	a->scaler_h_size_max = 4088;
-	a->scaler_h_ratio_max = 16;
-	a->scaler_v_ratio_max = 16;
-	a->scaler_h_ratio_qty_max = 8;
-	a->scaler_v_ratio_qty_max = 4;
-	a->scaler_ability = 0xf;
-	a->mask_win_max = 8;
-	a->palette_max = 8;
-	a->md_mb_x_num_max = 256;
-	a->md_mb_y_num_max = 256;
-	a->patgen_ability = 1;
-	a->dma_out_fmt_ability = 0xf;
+	vcap_plat_hw_ability(a);
 	return 0;
 }
 EXPORT_SYMBOL(vcap_kdrv_get_hw_ability);
 
-static void lim(struct vcap_ioc_limit_xywh_t *l, u8 xa, u8 ya, u8 wa, u8 ha, u16 wmin, u16 hmin,
-		u16 wmax, u16 hmax)
-{
-	l->x_align = xa; l->y_align = ya; l->w_align = wa; l->h_align = ha;
-	l->w_min = wmin; l->h_min = hmin; l->w_max = wmax; l->h_max = hmax;
-}
-
 int vcap_kdrv_get_hw_limit(struct vcap_ioc_hw_limit_t *l)
 {
-	int i;
-
-	l->vi_ch.w_align = 4; l->vi_ch.h_align = 1;
-	l->vi_ch.w_min = 64; l->vi_ch.h_min = 1; l->vi_ch.w_max = 4096; l->vi_ch.h_max = 4096;
-	l->md.mb_x_align = 8; l->md.mb_y_align = 1;
-	l->md.mb_x_size_align = 16; l->md.mb_y_size_align = 16;
-	l->md.mb_x_size_min = 16; l->md.mb_y_size_min = 16;
-	l->md.mb_x_size_max = 32; l->md.mb_y_size_max = 32;
-	lim(&l->mask_win, 2, 1, 4, 1, 4, 1, 4096, 4096);
-	lim(&l->sc, 2, 1, 4, 1, 64, 1, 4096, 4096);
-	lim(&l->tc, 2, 1, 4, 1, 64, 1, 4096, 4096);
-	l->scaler.w_align = 4; l->scaler.h_align = 1;
-	l->scaler.w_min = 64; l->scaler.h_min = 1; l->scaler.w_max = 4088; l->scaler.h_max = 4096;
-	l->dma.md_addr_align = 16; l->dma.yuv_addr_align = 8;
-	l->dma.ext_hori_align = 2; l->dma.ext_vert_align = 1;
-	l->dma.ext_hori_max = 65535; l->dma.ext_vert_max = 255;
-	for (i = 0; i < 2; i++) {	/* [0] YUV420, [1] YUV422 */
-		l->dma.yuv_w_align[i] = i ? 4 : 8;
-		l->dma.yuv_h_align[i] = i ? 1 : 2;
-		l->dma.yuv_w_min[i] = 64; l->dma.yuv_h_min[i] = i ? 1 : 2;
-		l->dma.yuv_w_max[i] = 8184; l->dma.yuv_h_max[i] = 4592;
-		l->dma.yuv_sce_w_align[i] = 32; l->dma.yuv_sce_h_align[i] = i ? 1 : 2;
-		l->dma.yuv_sce_w_min[i] = 64; l->dma.yuv_sce_h_min[i] = i ? 1 : 2;
-		l->dma.yuv_sce_w_max[i] = 8160; l->dma.yuv_sce_h_max[i] = 4592;
-		l->dma.yuv_mb_w_align[i] = 16; l->dma.yuv_mb_h_align[i] = 16;
-		l->dma.yuv_mb_w_min[i] = 64; l->dma.yuv_mb_h_min[i] = 16;
-		l->dma.yuv_mb_w_max[i] = 8176; l->dma.yuv_mb_h_max[i] = 4592;
-	}
+	vcap_plat_hw_limit(l);
 	return 0;
 }
 EXPORT_SYMBOL(vcap_kdrv_get_hw_limit);
@@ -578,7 +530,9 @@ int vcap_kdrv_get_vi_ch_param(u8 chip, u8 vcap, u8 vi, u8 ch, u32 pid,
 	case VCAP_IOC_VI_CH_PARAM_TIMEOUT_MS: p->value = x->timeout_ms; break;
 	case VCAP_IOC_VI_CH_PARAM_VCH_ID: p->value = x->vch_id; break;
 	case VCAP_IOC_VI_CH_PARAM_VLOS: p->value = x->vlos; break;
+#if VCAP_IOC_HAS_CSI
 	case VCAP_IOC_VI_CH_PARAM_CSI_VC: p->value = x->csi_ch_src; break;
+#endif
 	default: return -1;
 	}
 	return 0;
@@ -634,11 +588,13 @@ static int set_ch_param(u8 vi, u8 ch, u32 pid, struct vcap_ioc_vi_ch_param_t *p)
 		vcap_input_device_notify(vi, ch, p->value ? VCAP_INPUT_NOTIFY_SIGNAL_LOSS :
 					 VCAP_INPUT_NOTIFY_SIGNAL_PRESENT);
 		return 0;
+#if VCAP_IOC_HAS_CSI
 	case VCAP_IOC_VI_CH_PARAM_CSI_VC:
 		if (p->value > 3)
 			return -1;
 		x->csi_ch_src = p->value;
 		return 0;
+#endif
 	}
 	return -1;
 }
@@ -804,6 +760,7 @@ EXPORT_SYMBOL(vcap_kdrv_get_md_info);
 
 int vcap_kdrv_get_md_param(u8 chip, u8 vcap, u8 vi, u8 ch, u32 pid, struct vcap_ioc_md_param_t *p)
 {
+	pid = VCAP_IOC_MD_PID_IN(pid);	/* the chip's ABI numbering to the driver's */
 	if (!MD_ARGS_OK(chip, vcap, vi, ch) || pid >= VCAP_MD_PARAM_MAX)
 		return -1;
 	return vcap_md_param(host0(), vi * 4 + ch, false, false, pid, p->level, &p->value);
@@ -812,6 +769,7 @@ EXPORT_SYMBOL(vcap_kdrv_get_md_param);
 
 int vcap_kdrv_set_md_param(u8 chip, u8 vcap, u8 vi, u8 ch, u32 pid, struct vcap_ioc_md_param_t *p)
 {
+	pid = VCAP_IOC_MD_PID_IN(pid);
 	if (!MD_ARGS_OK(chip, vcap, vi, ch) || pid >= VCAP_MD_PARAM_MAX)
 		return -1;
 	return vcap_md_param(host0(), vi * 4 + ch, true, false, pid, p->level, &p->value);
@@ -1073,9 +1031,9 @@ int vcap_kdrv_set_patgen_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_p
 	if (chip || vcap || !d)
 		return -1;
 	switch (pid) {
-	case VCAP_IOC_PATGEN_PARAM_NORM: if (p->value > 8) return -1; d->pg_norm = p->value; break;
+	case VCAP_IOC_PATGEN_PARAM_NORM: if (p->value > VCAP_IOC_PATGEN_NORM_LAST) return -1; d->pg_norm = p->value; break;
 	case VCAP_IOC_PATGEN_PARAM_ENABLE: d->pg_enable = !!p->value; break;
-	case VCAP_IOC_PATGEN_PARAM_MODE: if (p->value > 2) return -1; d->pg_mode = p->value; break;
+	case VCAP_IOC_PATGEN_PARAM_MODE: if (p->value > VCAP_IOC_PATGEN_MODE_LAST) return -1; d->pg_mode = p->value; break;
 	case VCAP_IOC_PATGEN_PARAM_FIX_PATTERN: d->pg_fix = p->value; break;
 	case VCAP_IOC_PATGEN_PARAM_LFSR_INIT_TAP: d->pg_seed = p->value; break;
 	default: return -1;
@@ -1087,6 +1045,7 @@ int vcap_kdrv_set_patgen_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_p
 }
 EXPORT_SYMBOL(vcap_kdrv_set_patgen_param);
 
+#if VCAP_IOC_HAS_MISC
 /* pid 0: MD timestamp (0x6400 bit 27) */
 int vcap_kdrv_get_misc_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_param_t *p)
 {
@@ -1111,6 +1070,7 @@ int vcap_kdrv_set_misc_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_par
 	return 0;
 }
 EXPORT_SYMBOL(vcap_kdrv_set_misc_param);
+#endif
 
 int vcap_kdrv_init(void)
 {

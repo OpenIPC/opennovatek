@@ -19,6 +19,7 @@ introduced the interface, so on 5.10 it compiles to nothing:
 | `platform_get_irq_optional()` | 5.4 | `platform_get_irq()` |
 | `i2c_new_dummy_device()` | 5.3 | `i2c_new_dummy()`, NULL → `ERR_PTR(-ENODEV)` |
 | `devm_clk_get_optional()` | 4.20 | `devm_clk_get()`, -ENOENT → NULL |
+| `bitmap_zalloc()`, `bitmap_free()` | 4.19 | `kcalloc()` / `kfree()` |
 | `array_size()`, `struct_size()` | 4.18 | saturating helpers |
 | `proc_create_single()` | 4.17 | `proc_create_data()` + a seq_file open |
 | `sched_setattr_nocheck()` | 4.16 | `sched_setscheduler_nocheck()` (policy and priority only) |

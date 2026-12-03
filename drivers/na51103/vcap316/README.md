@@ -246,6 +246,18 @@ SCE compression, the clocks' real rates, group jobs (HDAL's gs sets
 - Per-channel measure results and the 0x6440/0x6668 per-path bits the
   vendor tasklet mirrors (meaning unknown).
 
+## Shared with NA51068
+
+NA51068 (`../../na51068/vcap316`) compiles these sources with its own
+`kflow_videocapture/vcap316_chip.h` and `vcap_plat.c`. So: what differs
+between the chips is in `include/kflow_videocapture/vcap316_chip.h`
+(versions, the per-channel register layout behind `vcap_reg.h`'s
+`CH_*` macros, the window size, the ABI choices: `HOST_INIT`'s VI count,
+mask windows, MISC and CSI, pattern-generator and MD parameter ranges)
+and in `vcap_plat.c` (eFuse, clocks, SRAM, pinmux, the VI input mux,
+HW_ABILITY / HW_LIMIT). Channel register offsets are written as
+NA51103's through `CH_*` / `CH_MD()`, never as literals.
+
 ## Deliberate differences from the vendor modules
 
 - The log.ko notifiers are unregistered on unload (the vendor left them

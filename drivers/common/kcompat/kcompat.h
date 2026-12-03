@@ -217,6 +217,18 @@ static inline ssize_t kc_kernel_read(struct file *f, void *buf, size_t count, lo
 #define kernel_write(f, buf, count, pos)	__kernel_write(f, buf, count, pos)
 #endif
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
+#include <linux/bitmap.h>
+#include <linux/slab.h>
+/* bitmap_zalloc() / bitmap_free() (4.19) */
+static inline unsigned long *kc_bitmap_zalloc(unsigned int nbits, gfp_t flags)
+{
+	return kcalloc(BITS_TO_LONGS(nbits), sizeof(unsigned long), flags);
+}
+#define bitmap_zalloc(nbits, flags)	kc_bitmap_zalloc(nbits, flags)
+#define bitmap_free(map)		kfree(map)
+#endif
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
 /* kvmalloc() (4.12): vmalloc for whatever kmalloc cannot give */
 static inline void *kc_kvmalloc(size_t size, gfp_t flags)

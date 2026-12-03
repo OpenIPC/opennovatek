@@ -11,8 +11,7 @@
 
 #include <kflow_videocapture/vcap_ioctl.h>
 
-#define VCAP_INPUT_VERSION		0x000301
-#define VCAP_KDRV_VERSION		0x000301
+/* VCAP_INPUT_VERSION, VCAP_KDRV_VERSION: vcap316_chip.h */
 
 #define VCAP_INPUT_DEV_MAX		32	/* registry slots: vcap * 4 + vi */
 #define VCAP_INPUT_CH_MAX		4
@@ -137,7 +136,9 @@ int vcap_input_device_set_data_swap(int id, int vport, int swap);
 int vcap_input_device_set_clk_inv(int id, int vport, int inv);
 int vcap_input_device_set_clk_delay(int id, int vport, int dly);
 int vcap_input_device_set_clk_divider(int id, int vport, int div);
+#if VCAP_IOC_HAS_CSI
 int vcap_input_device_set_csi_ch_src(int id, int ch, int src);
+#endif
 struct proc_dir_entry *vcap_input_proc_create_entry(const char *name, umode_t mode,
 						    struct proc_dir_entry *parent,
 						    const struct proc_ops *fops, void *data);
@@ -207,8 +208,10 @@ int vcap_kdrv_set_mask_win(u8 chip, u8 vcap, u8 vi, u8 ch, struct vcap_ioc_mask_
 int vcap_kdrv_get_patgen_info(u8 chip, u8 vcap, struct vcap_ioc_patgen_info_t *p);
 int vcap_kdrv_get_patgen_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_param_t *p);
 int vcap_kdrv_set_patgen_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_param_t *p);
+#if VCAP_IOC_HAS_MISC
 int vcap_kdrv_get_misc_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_param_t *p);
 int vcap_kdrv_set_misc_param(u8 chip, u8 vcap, u32 pid, struct vcap_ioc_chip_param_t *p);
+#endif
 
 #if !defined(CONFIG_64BIT)
 _Static_assert(sizeof(struct vcap_input_ch_t) == 0x4c, "vcap_input_ch_t");

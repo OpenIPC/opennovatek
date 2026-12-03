@@ -119,7 +119,7 @@ static int vi(int n)
 	EXPECT(ioctl(fd, VCAP_IOC_VG_FD_CONVERT, &f) == 0 && f.vi == n && f.ch == 3 && f.path == 1);
 
 	/* a wrong version is -EFAULT, an unknown 'V' command -ENOTTY */
-	cp.version = 0x203;
+	cp.version = VCAP_IOC_VERSION ^ 0x100;	/* another build's (0x201 here, 0x303 on NA51068) */
 	EXPECT(ioctl(fd, VCAP_IOC_VI_CH_GET_PARAM, &cp) < 0 && errno == EFAULT);
 	EXPECT(ioctl(fd, 0x80045609, &cp) < 0 && errno == ENOTTY);
 

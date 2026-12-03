@@ -591,8 +591,10 @@ int vcap_norm_format(u32 ioc_format, u32 latch_dual, int tdm, int ch)
 		return latch_dual ? VCAP_INPUT_FMT_BT1120DE : VCAP_INPUT_FMT_BT1120;
 	case VCAP_IOC_VI_CH_FMT_BT656DH:
 		return VCAP_INPUT_FMT_BT656DH;
+#if VCAP_IOC_HAS_CSI
 	case VCAP_IOC_VI_CH_FMT_CSI_16BIT:
 		return VCAP_INPUT_FMT_CSI_16BIT;
+#endif
 	default:
 		if (latch_dual &&
 		    (tdm == VCAP_IOC_VI_TDM_1CH_BYPASS || tdm == VCAP_IOC_VI_TDM_2CH_2P_BYPASS ||
@@ -670,14 +672,14 @@ struct md_field {
 
 static int md_field(u32 pid, u32 level, struct md_field *f)
 {
-	u16 l = 0x150 + (level & 3) * 0x10;
+	u16 l = CH_MD(0x150) + (level & 3) * 0x10;
 
 	switch (pid) {
-	case 0: *f = (struct md_field){ 0x144, 8, 4 }; return 0;	/* time period */
-	case 1: *f = (struct md_field){ 0x140, 0, 16 }; return 0;	/* DxDy */
-	case 2: *f = (struct md_field){ 0x140, 16, 15 }; return 0;	/* TBG */
-	case 3: *f = (struct md_field){ 0x144, 24, 8 }; return 0;	/* scene change */
-	case 4: *f = (struct md_field){ 0x14c, 0, 2 }; return 0;	/* output mode */
+	case 0: *f = (struct md_field){ CH_MD(0x144), 8, 4 }; return 0;	/* time period */
+	case 1: *f = (struct md_field){ CH_MD(0x140), 0, 16 }; return 0;	/* DxDy */
+	case 2: *f = (struct md_field){ CH_MD(0x140), 16, 15 }; return 0;	/* TBG */
+	case 3: *f = (struct md_field){ CH_MD(0x144), 24, 8 }; return 0;	/* scene change */
+	case 4: *f = (struct md_field){ CH_MD(0x14c), 0, 2 }; return 0;	/* output mode */
 	case 5: *f = (struct md_field){ l, 0, 15 }; return 0;		/* alpha */
 	case 6: *f = (struct md_field){ l, 16, 15 }; return 0;		/* one minus alpha */
 	case 7: *f = (struct md_field){ l + 0xc, 18, 14 }; return 0;	/* init weight */
@@ -714,7 +716,7 @@ int vcap_md_param_set(u32 *chreg, u32 pid, u32 level, u32 val)
 	if (level > 3)
 		return -1;
 	if (pid == 15) {
-		u16 l = 0x150 + level * 0x10;
+		u16 l = CH_MD(0x150) + level * 0x10;
 
 		if (val > 0x7ff)
 			return -1;
@@ -738,7 +740,7 @@ int vcap_md_param_get(const u32 *chreg, u32 pid, u32 level, u32 *val)
 	if (level > 3)
 		return -1;
 	if (pid == 15) {
-		u16 l = 0x150 + level * 0x10;
+		u16 l = CH_MD(0x150) + level * 0x10;
 
 		*val = field_get(chreg, (struct md_field){ l + 8, 27, 5 }) |
 		       field_get(chreg, (struct md_field){ l + 0xc, 0, 6 }) << 5;
@@ -751,11 +753,11 @@ int vcap_md_param_get(const u32 *chreg, u32 pid, u32 level, u32 *val)
 }
 
 static const struct md_field td_fields[VCAP_TD_PARAM_MAX] = {
-	{ 0x144, 16, 1 },	/* type: 0 edge, 1 intensity */
-	{ 0x148, 0, 8 },	/* edge texture threshold */
-	{ 0x148, 8, 8 },	/* edge window threshold */
-	{ 0x148, 16, 8 },	/* average texture threshold */
-	{ 0x148, 24, 8 },	/* average window threshold */
+	{ CH_MD(0x144), 16, 1 },	/* type: 0 edge, 1 intensity */
+	{ CH_MD(0x148), 0, 8 },	/* edge texture threshold */
+	{ CH_MD(0x148), 8, 8 },	/* edge window threshold */
+	{ CH_MD(0x148), 16, 8 },	/* average texture threshold */
+	{ CH_MD(0x148), 24, 8 },	/* average window threshold */
 };
 
 int vcap_td_param_set(u32 *chreg, u32 pid, u32 val)
@@ -783,15 +785,15 @@ void vcap_md_defaults(u32 *chreg)
 {
 	int l;
 
-	chreg[0x140 / 4] = 0x73320020;
-	chreg[0x144 / 4] = 0x40000a00;
-	chreg[0x148 / 4] = 0x4646401e;
-	chreg[0x14c / 4] = 0;
+	chreg[CH_MD(0x140) / 4] = 0x73320020;
+	chreg[CH_MD(0x144) / 4] = 0x40000a00;
+	chreg[CH_MD(0x148) / 4] = 0x4646401e;
+	chreg[CH_MD(0x14c) / 4] = 0;
 	for (l = 0; l < 4; l++) {
-		chreg[(0x150 + l * 0x10) / 4] = 0x7fe00020;
-		chreg[(0x154 + l * 0x10) / 4] = 0x00334e72;
-		chreg[(0x158 + l * 0x10) / 4] = 0x00007f00;
-		chreg[(0x15c + l * 0x10) / 4] = 0x00800c80;
+		chreg[(CH_MD(0x150) + l * 0x10) / 4] = 0x7fe00020;
+		chreg[(CH_MD(0x154) + l * 0x10) / 4] = 0x00334e72;
+		chreg[(CH_MD(0x158) + l * 0x10) / 4] = 0x00007f00;
+		chreg[(CH_MD(0x15c) + l * 0x10) / 4] = 0x00800c80;
 	}
 }
 
