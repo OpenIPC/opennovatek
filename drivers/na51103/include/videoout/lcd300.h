@@ -1,0 +1,315 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * LCD310 (the SDK's "LCD300"; vendor flcd300-{common,drv,pip}.ko, open
+ * open_flcd300-*.ko here): the user-space ABI.
+ *
+ * - /dev/fb0../dev/fb2: the three planes of LCD310 #0 (fb0 video, fb1 GUI,
+ *   fb2 cursor as the NVR firmware uses them). Their ioctls are the
+ *   LCD300_IOC_* below ('g'), next to the standard fbdev ones.
+ * - /dev/hdal_lcd300_0: the HDAL's module-parameter interface
+ *   (LCD300_IOC_SET_MP_INIT and friends, the pixel clock).
+ *
+ * Numbers and layouts are the vendor's: the NA51068 SDK's lcd300_fb.h and
+ * lcd300_api.h, checked against the NA51103 flcd300-pip.ko's handler (the
+ * sizes in its ioctl numbers) and the codes the stock App uses. Plain C
+ * types: tools include it too.
+ */
+#ifndef _VIDEOOUT_LCD300_H_
+#define _VIDEOOUT_LCD300_H_
+
+#ifdef __KERNEL__
+#include <linux/ioctl.h>
+#else
+#include <sys/ioctl.h>
+#endif
+
+/* desktop (input) resolution */
+enum lcd300_indim {
+	LCD300_INDIM_NTSC = 0,
+	LCD300_INDIM_PAL,
+	LCD300_INDIM_640x480,
+	LCD300_INDIM_1024x768,
+	LCD300_INDIM_1280x1024,
+	LCD300_INDIM_720P,
+	LCD300_INDIM_1600x1200,
+	LCD300_INDIM_2560x720,
+	LCD300_INDIM_1920x1080,
+	LCD300_INDIM_2560x1440,
+	LCD300_INDIM_3840x1080,
+	LCD300_INDIM_3840x2160,
+	LCD300_INDIM_1440x900,
+	LCD300_INDIM_1680x1050,
+	LCD300_INDIM_1920x1200,
+	LCD300_INDIM_800x600,
+	LCD300_INDIM_MAX,
+};
+
+/* output type: the interface and its timing */
+enum lcd300_otype {
+	LCD300_OTYPE_CVBS_NTSC = 0,
+	LCD300_OTYPE_CVBS_PAL,
+	LCD300_OTYPE_VGA_800x600x60,
+	LCD300_OTYPE_VGA_1024x768x60,
+	LCD300_OTYPE_VGA_1280x720x60,
+	LCD300_OTYPE_VGA_1280x1024x60,
+	LCD300_OTYPE_VGA_1600x1200x60,
+	LCD300_OTYPE_VGA_1920x1080x60,
+	LCD300_OTYPE_HDMI_720x480x60,
+	LCD300_OTYPE_HDMI_720x576x50,
+	LCD300_OTYPE_HDMI_1024x768x60,
+	LCD300_OTYPE_HDMI_1280x720x60,
+	LCD300_OTYPE_HDMI_1280x1024x60,
+	LCD300_OTYPE_HDMI_1600x1200x60,
+	LCD300_OTYPE_HDMI_1920x1080x60,
+	LCD300_OTYPE_HDMI_2560x1440x30,
+	LCD300_OTYPE_HDMI_3840x2160x30,
+	LCD300_OTYPE_HDMI_2560x1440x60,
+	LCD300_OTYPE_VGA_1440x900x60,
+	LCD300_OTYPE_VGA_1680x1050x60,
+	LCD300_OTYPE_VGA_1920x1200x60,
+	LCD300_OTYPE_HDMI_1440x900x60,
+	LCD300_OTYPE_HDMI_1680x1050x60,
+	LCD300_OTYPE_HDMI_1920x1200x60,
+	LCD300_OTYPE_1080P,		/* BT.1120 1080p60 */
+	LCD300_OTYPE_HDMI_1920x1080x50,
+	LCD300_OTYPE_HDMI_3840x2160x25,
+	LCD300_OTYPE_HDMI_1280x720x50,
+	LCD300_OTYPE_HDMI_1920x1080x24,
+	LCD300_OTYPE_HDMI_1920x1080x25,
+	LCD300_OTYPE_HDMI_1920x1080x30,
+	LCD300_OTYPE_HDMI_800x600x60,
+	LCD300_OTYPE_BT656_1280x720x30,
+	LCD300_OTYPE_BT656_1280x720x25,
+	LCD300_OTYPE_MAX,
+};
+
+/* plane input format */
+enum lcd300_infmt {
+	LCD300_INFMT_YUV422 = 0,
+	LCD300_INFMT_YUV422_DPCM,
+	LCD300_INFMT_YUV422_SCE,
+	LCD300_INFMT_YUV420,
+	LCD300_INFMT_YUV420_DPCM,
+	LCD300_INFMT_YUV420_SCE,
+	LCD300_INFMT_ARGB8888,
+	LCD300_INFMT_ARGB8888_RLE,
+	LCD300_INFMT_RGB888,
+	LCD300_INFMT_RGB888_RLE,
+	LCD300_INFMT_RGB565,
+	LCD300_INFMT_RGB565_RLE,
+	LCD300_INFMT_ARGB1555,
+	LCD300_INFMT_ARGB1555_RLE,
+	LCD300_INFMT_ARGB5551,
+	LCD300_INFMT_ARGB5551_RLE,
+	LCD300_INFMT_RGB1BPP,
+	LCD300_INFMT_RGB2BPP,
+	LCD300_INFMT_RGB4BPP,
+	LCD300_INFMT_RGB8BPP,
+	LCD300_INFMT_MAX,
+};
+
+/* lcd300_drv_set_dispdev() bits: where LCD310's outputs go */
+#define HDMI_LCD300_RGB0	0x1
+#define HDMI_LCD300_RGB1	0x2
+#define VGA_LCD300_RGB0		0x10
+#define VGA_LCD300_RGB1		0x20
+#define EXT0_LCD300_RGB0	0x100
+#define EXT0_LCD300_RGB1	0x200
+#define EXT0_LCD300_BT1120	0x400
+#define EXT1_LCD300_RGB0	0x1000
+#define EXT1_LCD300_RGB1	0x2000
+#define EXT1_LCD300_BT1120	0x4000
+
+#define LCD300_PLANES		3
+#define LCD300_EDID_TABLE_MAX	20
+
+struct lcd300_edid {				/* 84 bytes */
+	int otype[LCD300_EDID_TABLE_MAX];	/* enum lcd300_otype */
+	int valid_num;
+};
+
+struct lcd300_indim_otype {			/* 8 bytes */
+	int indim;
+	int otype;
+};
+
+struct lcd300_ckey {				/* 20 bytes */
+	int fb_idx;
+	int enable;
+	int ckey_r, ckey_g, ckey_b;
+};
+
+struct lcd300_alpha_argb1555 {			/* 8 bytes */
+	int alpha0_value;
+	int alpha1_value;
+};
+
+struct lcd300_plane_state {			/* 12 bytes */
+	int plane_state[LCD300_PLANES];
+};
+
+struct lcd300_layer_mapping {			/* 12 bytes: the layer of each plane */
+	int layerid[LCD300_PLANES];
+};
+
+struct lcd300_blending {			/* 12 bytes, 0..255 */
+	int blend[LCD300_PLANES];
+};
+
+struct lcd300_palette {				/* 8 bytes */
+	int index;				/* 0..255 */
+	int rgb565;
+};
+
+struct lcd300_sysinfo {				/* 20 bytes */
+	int fps;
+	int idim_xres, idim_yres;
+	int odim_xres, odim_yres;
+};
+
+struct lcd300_chan_scale {			/* 28 bytes */
+	int plane_idx;
+	int src_width, src_height;
+	int dst_width, dst_height;
+	int desk_x, desk_y;
+};
+
+struct lcd300_iq {				/* 84 bytes */
+	int brightness;				/* -127..127 */
+	struct {
+		int state;
+		int strength;			/* 0..1023 */
+	} ce;
+	struct {
+		int state;
+		int hpf0_5x5_gain;
+		int hpf1_5x5_gain;
+	} sharpness;
+	struct {
+		unsigned int contrast;		/* 0..255 */
+		unsigned int contrast_mode;
+	} contrast;
+	struct {
+		unsigned int hue_sat_enable;
+		unsigned int saturation[6];
+		int hue[6];
+	} hue_sat;
+};
+
+struct lcd300_fhd_wb {				/* 32 bytes */
+	int enable;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	unsigned int wb_ba;
+};
+
+struct lcd300_hue_sat {				/* 28 bytes */
+	int hue_sat_enable;
+	unsigned int hue_sat[6];
+};
+
+struct lcd300_ygamma {				/* 196 bytes */
+	int gamma_state;
+	unsigned int index[16];
+	unsigned int y_gm[32];
+};
+
+struct lcd300_wbaddr_ex {			/* 64 bytes */
+	int enable;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	unsigned int wb_ba[5];
+	unsigned int piece_buffer_sz;
+	unsigned int num_of_piece;
+	unsigned int share_mem_ba;
+	unsigned int share_mem_sz;
+};
+
+/* the monitor's modes, as /dev/hdmi20's HDMI_IOC_GET_EDID fills it */
+#define MAX_EDID_NU 256
+struct edid_info {				/* 0x1408 bytes */
+	unsigned int is_valid[MAX_EDID_NU];	/* 0x000 */
+	unsigned int w[MAX_EDID_NU];		/* 0x400 */
+	unsigned int h[MAX_EDID_NU];		/* 0x800 */
+	unsigned char refresh_rate[MAX_EDID_NU];	/* 0xc00 */
+	unsigned char is_progress[MAX_EDID_NU];	/* 0xd00 */
+	unsigned int aspect_rate[MAX_EDID_NU];	/* 0xe00 ratio_w << 16 | ratio_h */
+	unsigned int bEdidValid;		/* 0x1200 */
+	unsigned int u32Edidlength;		/* 0x1204 */
+	unsigned char u8Edid[512];		/* 0x1208 */
+};
+
+/* the HDAL's module parameters (208 bytes) */
+struct lcd300_mp {
+	int indim;				/* enum lcd300_indim */
+	int otype;				/* enum lcd300_otype */
+	struct {
+		int max_w, max_h, max_bpp;
+		int gui_rld_enable;
+		int gui_pan_display;
+		unsigned int buf_paddr;		/* the plane's memory, from the caller */
+		unsigned int buf_len;
+		unsigned int rle_buf_paddr;
+		unsigned int rle_buf_len;
+		int rle_buf_ratio;
+		int src_width, src_height;
+		int reserved[3];
+	} plane[LCD300_PLANES];
+	int reserved[5];
+};
+
+#define LCD300_IOC_MAGIC	'g'
+
+/* on /dev/fbN */
+#define LCD300_IOC_GET_EDID		_IOR(LCD300_IOC_MAGIC, 1, struct lcd300_edid)
+#define LCD300_IOC_SET_EDID		_IOW(LCD300_IOC_MAGIC, 2, unsigned int)
+#define LCD300_IOC_GET_FBPADDR		_IOR(LCD300_IOC_MAGIC, 3, unsigned int)
+#define LCD300_IOC_GET_INDIM_OTYPE	_IOR(LCD300_IOC_MAGIC, 4, struct lcd300_indim_otype)
+#define LCD300_IOC_SET_INDIM_OTYPE	_IOW(LCD300_IOC_MAGIC, 5, struct lcd300_indim_otype)
+#define LCD300_IOC_SET_IOCURSOR		_IOW(LCD300_IOC_MAGIC, 7, unsigned int)
+#define LCD300_IOC_RLE_FORCE_REFRESH	_IOW(LCD300_IOC_MAGIC, 8, unsigned int)
+#define LCD300_IOC_RLE_SET_INTVAL	_IOW(LCD300_IOC_MAGIC, 9, unsigned int)
+#define LCD300_IOC_RLE_GET_INTVAL	_IOR(LCD300_IOC_MAGIC, 10, unsigned int)
+#define LCD300_IOC_SET_COLOR_KEY	_IOW(LCD300_IOC_MAGIC, 12, struct lcd300_ckey)
+#define LCD300_IOC_GET_INFMT		_IOR(LCD300_IOC_MAGIC, 14, unsigned int)
+#define LCD300_IOC_SET_INFMT		_IOW(LCD300_IOC_MAGIC, 15, unsigned int)
+#define LCD300_IOC_GET_ALPHA_ARGB1555	_IOR(LCD300_IOC_MAGIC, 16, struct lcd300_alpha_argb1555)
+/* _IOR, not _IOW, in the vendor's header: the number is what counts */
+#define LCD300_IOC_SET_ALPHA_ARGB1555	_IOR(LCD300_IOC_MAGIC, 17, struct lcd300_alpha_argb1555)
+#define LCD300_IOC_GET_PLANE_STATE	_IOR(LCD300_IOC_MAGIC, 20, struct lcd300_plane_state)
+#define LCD300_IOC_SET_PLANE_STATE	_IOW(LCD300_IOC_MAGIC, 21, struct lcd300_plane_state)
+#define LCD300_IOC_SET_WRITEBACK	_IOW(LCD300_IOC_MAGIC, 22, char[0x34])	/* XM: 52 bytes */
+#define LCD300_IOC_GET_LAYER_MAPPING	_IOR(LCD300_IOC_MAGIC, 24, struct lcd300_layer_mapping)
+#define LCD300_IOC_SET_LAYER_MAPPING	_IOW(LCD300_IOC_MAGIC, 25, struct lcd300_layer_mapping)
+#define LCD300_IOC_GET_BLENDING		_IOR(LCD300_IOC_MAGIC, 28, struct lcd300_blending)
+#define LCD300_IOC_SET_BLENDING		_IOW(LCD300_IOC_MAGIC, 29, struct lcd300_blending)
+#define LCD300_IOC_SET_PALETTE		_IOW(LCD300_IOC_MAGIC, 30, struct lcd300_palette)
+#define LCD300_IOC_GET_INFO		_IOR(LCD300_IOC_MAGIC, 31, struct lcd300_sysinfo)
+#define LCD300_IOC_SET_DISPDEV		_IOW(LCD300_IOC_MAGIC, 32, int)
+#define LCD300_IOC_GET_CHSCALE		_IOWR(LCD300_IOC_MAGIC, 38, struct lcd300_chan_scale)
+#define LCD300_IOC_SET_CHSCALE		_IOW(LCD300_IOC_MAGIC, 39, struct lcd300_chan_scale)
+#define LCD300_IOC_GET_IQ		_IOR(LCD300_IOC_MAGIC, 40, struct lcd300_iq)
+#define LCD300_IOC_SET_IQ		_IOW(LCD300_IOC_MAGIC, 41, struct lcd300_iq)
+#define LCD300_IOC_GET_FHD_WB		_IOR(LCD300_IOC_MAGIC, 42, struct lcd300_fhd_wb)
+#define LCD300_IOC_SET_FHD_WB		_IOW(LCD300_IOC_MAGIC, 43, struct lcd300_fhd_wb)
+#define LCD300_IOC_GET_HUESAT		_IOR(LCD300_IOC_MAGIC, 44, struct lcd300_hue_sat)
+#define LCD300_IOC_SET_HUESAT		_IOW(LCD300_IOC_MAGIC, 45, struct lcd300_hue_sat)
+#define LCD300_IOC_GET_YGAMMA		_IOR(LCD300_IOC_MAGIC, 46, struct lcd300_ygamma)
+#define LCD300_IOC_SET_YGAMMA		_IOW(LCD300_IOC_MAGIC, 47, struct lcd300_ygamma)
+#define LCD300_IOC_SET_VGADAC_STATE	_IOW(LCD300_IOC_MAGIC, 48, int)
+#define LCD300_IOC_GET_DEVICE_CAPABILITY _IOR(LCD300_IOC_MAGIC, 49, struct edid_info)
+#define LCD300_IOC_SET_WBADDR_EX	_IOW(LCD300_IOC_MAGIC, 50, struct lcd300_wbaddr_ex)
+#define LCD300_IOC_GET_WBADDR_EX	_IOR(LCD300_IOC_MAGIC, 51, struct lcd300_wbaddr_ex)
+#define LCD300_IOC_WB_52		_IOW(LCD300_IOC_MAGIC, 52, char[0x2c])	/* write-back job (XM) */
+#define LCD300_IOC_WB_53		_IOW(LCD300_IOC_MAGIC, 53, char[0x2c])
+#define LCD300_IOC_WB_56		_IOW(LCD300_IOC_MAGIC, 56, char[0x10])
+
+/* on /dev/hdal_lcd300_0 */
+#define LCD300_IOC_SET_MP_INIT		_IOW(LCD300_IOC_MAGIC, 35, struct lcd300_mp)
+#define LCD300_IOC_SET_MP_UNINIT	_IOW(LCD300_IOC_MAGIC, 36, int)
+#define LCD300_IOC_GET_MP		_IOR(LCD300_IOC_MAGIC, 37, struct lcd300_mp)
+#define LCD300_IOC_GET_MP_INIT_DONE	_IOR(LCD300_IOC_MAGIC, 38, int)
+#define LCD300_IOC_SET_CLK		_IOWR(LCD300_IOC_MAGIC, 54, int)	/* kHz in, kHz set out */
+#define LCD300_IOC_GET_CLK		_IOR(LCD300_IOC_MAGIC, 55, int)
+
+#endif /* _VIDEOOUT_LCD300_H_ */

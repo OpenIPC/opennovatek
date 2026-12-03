@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * LCD310: the interface between the open flcd300 modules (not a vendor
+ * ABI: nothing outside them uses it).
+ *
+ * open_flcd300-common   output timings and formats (lcd310_logic.h), the
+ *                       pixel clock, /proc/flcd300 and /proc/flcd300_1
+ * open_flcd300-drv      the controllers (lcd3@f0800000, lcd3@f0810000):
+ *                       registers, frame-end interrupt, the IQ files
+ * open_flcd300-pip      what user space sees: /dev/fbN, /dev/hdal_lcd300_0,
+ *                       the em display entity, the encoders (lcd_codec)
+ */
+#ifndef _VIDEOOUT_LCD310_H_
+#define _VIDEOOUT_LCD310_H_
+
+#include <videoout/lcd300.h>
+
+#define LCD310_MAX_DEV	2
+
+struct lcd310;
+struct l3_plane;
+struct l3_timing;
+struct proc_dir_entry;
+
+/* open_flcd300-common */
+struct proc_dir_entry *flcd300_proc_root(int idx);	/* /proc/flcd300, /proc/flcd300_1 */
+int platform_chg_clk(int idx, int khz);		/* pixel clock: the rate set, kHz, or 0 */
+int platform_get_clk(int idx);
+
+/* open_flcd300-drv */
+struct lcd310 *lcd310_get(int idx);		/* NULL if that controller is not there */
+/*
+ * Start the output at timing t with a desk_w x desk_h desktop (scaled to
+ * the screen by the output scaler). Planes keep their configuration.
+ */
+int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
+		    unsigned int desk_w, unsigned int desk_h);
+void lcd310_stop(struct lcd310 *l);		/* timing generator off, planes off */
+int lcd310_is_running(struct lcd310 *l);
+/* the whole plane; taken at the next frame */
+int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p);
+/* only the buffer address of an enabled plane; taken at the next frame */
+int lcd310_flip(struct lcd310 *l, int n, unsigned int pa);
+int lcd310_set_mixer(struct lcd310 *l, const int map[LCD300_PLANES]);
+int lcd310_set_blend(struct lcd310 *l, const int blend[LCD300_PLANES]);
+int lcd310_set_ckey(struct lcd310 *l, int plane, int enable, int r, int g, int b);
+/* called from the IRQ thread after each frame end */
+int lcd310_set_vsync_cb(struct lcd310 *l, void (*cb)(void *data), void *data);
+unsigned int lcd310_frame_count(struct lcd310 *l);
+/* the current output: screen size, desktop size, frames per second */
+void lcd310_get_info(struct lcd310 *l, struct lcd300_sysinfo *info);
+
+#endif /* _VIDEOOUT_LCD310_H_ */

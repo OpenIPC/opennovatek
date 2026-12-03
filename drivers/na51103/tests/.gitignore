@@ -18,3 +18,4 @@
 !kdrv_jpgdec_host/
 !kdrv_jpgdec_host/linux/
 !h26xdec_selftest/
+!*_selftest/

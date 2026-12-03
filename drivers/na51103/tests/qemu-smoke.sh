@@ -28,6 +28,19 @@ w /var /proc/videograph/dumplog
 x insmod open_ms.ko max_channels=4
 x insmod open_em.ko max_channels=4
 x insmod open_gs.ko max_channels=4 preset_frame_width=0 preset_frame_height=0
+# display: the encoders, LCD310, LCD210 (Load_NT98331's order and parameters)
+x insmod open_lcd_codec.ko
+x insmod open_nvt_tve100.ko vga_dac_skip_ctrl=1 hotplug_enable=0
+x insmod open_nvt_hdmi20.ko
+x insmod open_flcd300-common.ko vga_dac_bootlogo=1
+x insmod open_flcd300-drv.ko
+x insmod open_flcd300-pip.ko gui_ddr=0 suspend_state=1
+x insmod open_flcd200-common.ko
+x insmod open_flcd200-drv.ko
+x insmod open_flcd200-pip.ko gui_ddr=0 suspend_state=1
+# audio
+x insmod open_nvt_audio.ko
+x insmod open_kflow_audio.ko
 x insmod open_usr_proc.ko
 [ -f em_selftest.ko ] && x insmod em_selftest.ko && dmesg | grep "em_selftest:"
 x insmod open_vpd.ko quiet=1 max_channels=16
@@ -79,13 +92,14 @@ w "w dy_pri 5 1 0" /proc/nvt_drv_sys/dram_info
 x cat /proc/nvt_drv_sys/dram_info
 # Xiongmai drivers, in loadpublic's order
 for m in XmCommon XmDemux XmGpio XmGpioI2c; do x insmod open_$m.ko; done
+x insmod open_XmVideo.ko g_aResetGpio=2,26 g_I2C=1
 x insmod open_XmE2prom.ko g_aSCL=2,20 g_aSDA=2,21
 x insmod open_XmPse.ko
 x insmod open_XmLT8612C.ko
 x insmod open_mtprealloc.ko
 x insmod open_XmDs18b20.ko
 cat /proc/modules
-ls -l /dev | grep -E "kdrv_|kflow_|nvt_vos|log_vg|dma_util|usr_proc| em$| ms$|xm_|at24|XmDs|pse|lt86"
+ls -l /dev | grep -E "kdrv_|kflow_|nvt_vos|log_vg|dma_util|usr_proc| em$| ms$|xm_|at24|XmDs|pse|lt86|fvideodev|hdal_lcd|hdmi20|tve100|fb[0-9]"
 ls /proc/videograph /proc/hdal /proc/nvt_vos /proc/kdrv_hwcopy 2>&1
 x cat /proc/hdal/version
 x cat /proc/videograph/em/entity
@@ -111,6 +125,42 @@ t bin/xm_e2prom dump
 t bin/xm_pse info
 t cat /proc/pseinfo
 w t /proc/nvt_jiffies/nvt_jiffies_cmd
+# display
+x test -c /dev/hdal_lcd300_0
+x test -c /dev/hdmi20
+x test -c /dev/tve100
+x test -c /dev/hdal_lcd200_0
+x cat /proc/flcd_codec/codec_reg_info
+x bin/flcd300 hdal
+x bin/flcd300 edid
+if [ -c /dev/fb1 ]; then	# kernels with CONFIG_FB
+	x bin/flcd300 mode 8 14 /dev/fb1
+	x bin/flcd300 selftest /dev/fb1
+	t bin/flcd300 bars /dev/fb1	# memory only after the HDAL's MP_INIT
+	[ -f flcd300_selftest.ko ] && x insmod flcd300_selftest.ko hold_ms=200 &&
+		dmesg | grep "flcd300_selftest:" && x rmmod flcd300_selftest
+fi
+x cat /proc/flcd300/lcdc_state
+x cat /proc/flcd300/pip
+x cat /proc/flcd_codec/hdmi20
+x bin/flcd200 init 0
+x bin/flcd200 info
+x cat /proc/flcd200/statistic
+[ -f flcd200_selftest.ko ] && x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" &&
+	x rmmod flcd200_selftest
+# audio
+x test -c /dev/kflow_audioio
+x cat /proc/nvt_audio/dump_dts
+x cat /proc/videograph/kflow_audioio/param
+x bin/kflow_audioio test 1 1
+if [ -f au_selftest.ko ]; then
+	x bin/kflow_audioio open rx 1; x bin/kflow_audioio open tx 1
+	x insmod au_selftest.ko && dmesg | grep "au_selftest:"; x rmmod au_selftest
+	x bin/kflow_audioio close tx 1; x bin/kflow_audioio close rx 1
+fi
+# video input chips
+x test -c /dev/fvideodev
+x bin/xm_video selftest
 x rmmod open_vpd
 [ -f em_selftest.ko ] && x rmmod em_selftest
 # capture (AHB80N04R-MH-V3), as Load_NT98331 loads it; after em_selftest,
@@ -176,7 +226,11 @@ for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
 for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
 grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
 for m in kflow_gfx kdrv_age kdrv_ssca kflow_osg kdrv_osg kflow_vpe kdrv_vpe; do x rmmod open_$m; done
-for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do x rmmod open_$m; done
+for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc \
+	 kflow_audio nvt_audio flcd200-pip flcd200-drv flcd200-common flcd300-pip flcd300-drv \
+	 flcd300-common nvt_hdmi20 nvt_tve100 lcd_codec gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
+	x rmmod open_$m
+done
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)
 if dmesg | grep -E "Oops|BUG:|WARNING:|Unable to handle|Internal error|Call trace|refcount_t|list_(add|del) corruption"; then

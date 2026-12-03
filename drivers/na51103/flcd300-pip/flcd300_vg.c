@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_flcd300-pip: the em display entity "lcd0vg" (TYPE_DISPLAY0, one
+ * chip, engine, minor, as the vendor's): the HDAL's graph puts a job per
+ * video frame; the frame goes on plane 0.
+ *
+ * A job holds its frame until the screen no longer shows it, so the
+ * graph does not reuse the buffer while it is scanned out. At each frame
+ * end (the LCD's interrupt thread):
+ *  - the job shown until now finishes (the one programmed one frame
+ *    earlier has been latched in its place);
+ *  - the newest queued job is programmed; older queued ones finish
+ *    without being shown (frame drop).
+ * Stopping finishes everything and takes plane 0 off. A job of a format
+ * plane 0 cannot show fails (JOB_STATUS_FAIL).
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/seq_file.h>
+#include <linux/spinlock.h>
+#include <kflow_common/em.h>
+#include "flcd300_pip.h"
+
+#define VG_QUEUE	8
+
+/* the input properties the graph sets on a display job */
+#define VG_ID_DST_XY	0x600
+#define VG_ID_DST_DIM	0x601
+
+static struct video_entity_ops_t vg_ops;
+static struct video_entity_t vg_entity = {
+	.type = TYPE_DISPLAY0,
+	.name = "lcd0vg",
+	.chips = 1,
+	.engines = 1,
+	.minors = 1,
+	.ops = &vg_ops,
+};
+
+static DEFINE_SPINLOCK(vg_lock);
+static struct video_entity_job_t *vg_q[VG_QUEUE];
+static unsigned int vg_head, vg_count;
+static struct video_entity_job_t *vg_pending, *vg_shown;
+static int vg_registered;
+static struct {
+	unsigned int put, shown, dropped, failed, stopped;
+} vg_stat;
+
+static void vg_finish(struct video_entity_job_t *job, int status)
+{
+	job->status = status;
+	if (job->callback)
+		job->callback(job);
+}
+
+static int vg_putjob(void *data)
+{
+	struct video_entity_job_t *job = data, *old = NULL;
+	unsigned long flags;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	vg_stat.put++;
+	if (vg_count == VG_QUEUE) {
+		old = vg_q[vg_head];
+		vg_head = (vg_head + 1) % VG_QUEUE;
+		vg_count--;
+		vg_stat.dropped++;
+	}
+	vg_q[(vg_head + vg_count) % VG_QUEUE] = job;
+	vg_count++;
+	spin_unlock_irqrestore(&vg_lock, flags);
+	if (old)
+		vg_finish(old, JOB_STATUS_FINISH);
+	return 0;
+}
+
+static int vg_stop(unsigned int fd)
+{
+	struct video_entity_job_t *jobs[VG_QUEUE + 2];
+	struct l3_plane off = { 0 };
+	unsigned long flags;
+	int n = 0, i;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	if (vg_shown)
+		jobs[n++] = vg_shown;
+	if (vg_pending)
+		jobs[n++] = vg_pending;
+	vg_shown = vg_pending = NULL;
+	for (; vg_count; vg_count--) {
+		jobs[n++] = vg_q[vg_head];
+		vg_head = (vg_head + 1) % VG_QUEUE;
+	}
+	vg_stat.stopped += n;
+	spin_unlock_irqrestore(&vg_lock, flags);
+	/* the frames go back to the graph: off the screen first */
+	if (pip0.vg_active && pip0.lcd)
+		lcd310_set_plane(pip0.lcd, 0, &off);
+	pip0.vg_active = 0;	/* plane 0 back to its fb settings at the next change */
+	for (i = 0; i < n; i++)
+		vg_finish(jobs[i], JOB_STATUS_FINISH);
+	return 0;
+}
+
+/* plane 0 from a job's properties and buffer; 0 or -EINVAL */
+static int vg_plane(struct pip *p, struct video_entity_job_t *job, struct l3_plane *hw)
+{
+	struct video_property_t *pr = job->in_prop.p;
+	unsigned int dw, dh, i, fmt = 0;
+
+	memset(hw, 0, sizeof(*hw));
+	if (p->otype < 0 || !l3_indim_size(p->indim, &dw, &dh))
+		return -EINVAL;
+	hw->dst_w = dw;
+	hw->dst_h = dh;
+	for (i = 0; pr && i < job->in_prop.max_p_num && pr[i].id; i++) {
+		unsigned int v = pr[i].value;
+
+		switch (pr[i].id) {
+		case ID_SRC_FMT:	fmt = v; break;
+		case ID_SRC_BG_DIM:	hw->bg_w = v >> 16; hw->bg_h = v & 0xFFFF; break;
+		case ID_SRC_DIM:	hw->w = v >> 16; hw->h = v & 0xFFFF; break;
+		case ID_SRC_XY:		hw->x = v >> 16; hw->y = v & 0xFFFF; break;
+		case VG_ID_DST_XY:	hw->dst_x = v >> 16; hw->dst_y = v & 0xFFFF; break;
+		case VG_ID_DST_DIM:
+		case ID_DST_DIM:	hw->dst_w = v >> 16; hw->dst_h = v & 0xFFFF; break;
+		}
+	}
+	switch (fmt) {
+	case 0x10:		/* VPD_BUFTYPE_YUV420_SP */
+		hw->fmt = L3_FMT_YUV420;
+		hw->bpp = 12;
+		break;
+	case 0x20:		/* VPD_BUFTYPE_YUV422 */
+		hw->fmt = L3_FMT_YUV422;
+		hw->bpp = 16;
+		break;
+	default:		/* compressed (SCE) and the rest */
+		return -EINVAL;
+	}
+	if (!hw->bg_w || !hw->bg_h) {
+		hw->bg_w = hw->w;
+		hw->bg_h = hw->h;
+	}
+	if (!hw->w || !hw->h) {
+		hw->w = hw->bg_w;
+		hw->h = hw->bg_h;
+	}
+	if (job->in_buf.count < 1 || !job->in_buf.buf[0].addr_pa)
+		return -EINVAL;
+	hw->pa = job->in_buf.buf[0].addr_pa;
+	if (hw->dst_x + hw->dst_w > dw)
+		hw->dst_w = dw - min(hw->dst_x, dw);
+	if (hw->dst_y + hw->dst_h > dh)
+		hw->dst_h = dh - min(hw->dst_y, dh);
+	hw->enable = p->plane[0].state && hw->dst_w && hw->dst_h;
+	hw->alpha1 = 255;
+	hw->global_alpha = p->blend[0];
+	return 0;
+}
+
+/* frame end, from the LCD's interrupt thread */
+void pip_vg_vsync(void *data)
+{
+	struct pip *p = data;
+	struct video_entity_job_t *job = NULL, *done[VG_QUEUE + 1];
+	struct l3_plane hw;
+	unsigned long flags;
+	int ndone = 0, i, ret;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	if (vg_pending) {
+		/* latched at this frame end: the one it replaced is free */
+		if (vg_shown)
+			done[ndone++] = vg_shown;
+		vg_shown = vg_pending;
+		vg_pending = NULL;
+	}
+	while (vg_count > 1) {
+		done[ndone++] = vg_q[vg_head];
+		vg_head = (vg_head + 1) % VG_QUEUE;
+		vg_count--;
+		vg_stat.dropped++;
+	}
+	if (vg_count) {
+		job = vg_q[vg_head];
+		vg_head = (vg_head + 1) % VG_QUEUE;
+		vg_count--;
+	}
+	spin_unlock_irqrestore(&vg_lock, flags);
+
+	for (i = 0; i < ndone; i++)
+		vg_finish(done[i], JOB_STATUS_FINISH);
+	if (!job)
+		return;
+
+	video_preprocess(job, NULL);
+	mutex_lock(&p->lock);
+	ret = vg_plane(p, job, &hw);
+	if (!ret && p->lcd)
+		ret = lcd310_set_plane(p->lcd, 0, &hw);
+	if (!ret)
+		p->vg_active = 1;
+	mutex_unlock(&p->lock);
+	video_postprocess(job, NULL);
+	if (ret) {
+		vg_stat.failed++;
+		vg_finish(job, JOB_STATUS_FAIL);
+		return;
+	}
+	spin_lock_irqsave(&vg_lock, flags);
+	vg_pending = job;
+	vg_stat.shown++;
+	spin_unlock_irqrestore(&vg_lock, flags);
+}
+
+void pip_vg_proc(struct seq_file *m)
+{
+	seq_printf(m, "lcd0vg: put %u shown %u dropped %u failed %u flushed %u queued %u\n",
+		   vg_stat.put, vg_stat.shown, vg_stat.dropped, vg_stat.failed, vg_stat.stopped,
+		   vg_count);
+}
+
+int pip_vg_init(struct pip *p)
+{
+	int ret;
+
+	vg_ops.putjob = vg_putjob;
+	vg_ops.stop = vg_stop;
+	ret = video_entity_register(&vg_entity);
+	if (ret) {
+		/* without open_em the display still works, without video */
+		pr_warn("flcd300-pip: em entity not registered (%d)\n", ret);
+		return 0;
+	}
+	vg_registered = 1;
+	if (p->lcd)
+		lcd310_set_vsync_cb(p->lcd, pip_vg_vsync, p);
+	return 0;
+}
+
+void pip_vg_exit(struct pip *p)
+{
+	if (p->lcd)
+		lcd310_set_vsync_cb(p->lcd, NULL, NULL);
+	if (!vg_registered)
+		return;
+	vg_stop(0);
+	video_entity_deregister(&vg_entity);
+	vg_registered = 0;
+}

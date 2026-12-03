@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0
+/* Host test of LCD310's register logic (flcd300-common/lcd310_logic.h). */
+#include "host.h"
+#include <errno.h>
+#include "../flcd300-common/lcd310_logic.h"
+
+static unsigned int regs[0x1000 / 4 * 4];	/* 16 KiB window */
+static unsigned int writes;
+
+static void fw(void *ctx, unsigned int off, unsigned int val)
+{
+	(void)ctx;
+	regs[off / 4] = val;
+	writes++;
+}
+
+static unsigned int fr(void *ctx, unsigned int off)
+{
+	(void)ctx;
+	return regs[off / 4];
+}
+
+static const struct l3_io io = { NULL, fw, fr };
+
+static void test_timings(void)
+{
+	enum l3_out out;
+	const struct l3_timing *t;
+	int o, n = 0;
+
+	t = l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x60, &out);
+	CHECK(t && out == L3_OUT_HDMI && t->pclk_khz == 148500 && t->vic == 16);
+	/* every timing: the frame rate it claims, within 1 % (VESA 800x600 is 60.3 Hz) */
+	for (o = 0; o < LCD300_OTYPE_MAX; o++) {
+		unsigned long long tot;
+
+		t = l3_otype_timing(o, &out);
+		if (!t)
+			continue;
+		n++;
+		tot = (unsigned long long)(t->w + t->hsync + t->hbp + t->hfp) *
+		      (t->h + t->vsync + t->vbp + t->vfp);
+		CHECK(t->pclk_khz * 1000ULL * 1000 / tot > t->fps * 990ULL);
+		CHECK(t->pclk_khz * 1000ULL * 1000 / tot < t->fps * 1010ULL);
+	}
+	CHECK_EQ(n, 30);
+	t = l3_otype_timing(LCD300_OTYPE_VGA_1024x768x60, &out);
+	CHECK(t && out == L3_OUT_VGA && t->w == 1024 && !t->vic);
+	CHECK(!l3_otype_timing(LCD300_OTYPE_CVBS_NTSC, &out));
+	CHECK(!l3_otype_timing(LCD300_OTYPE_MAX, &out));
+}
+
+static void test_indim_fmt_ids(void)
+{
+	unsigned int w = 0, h = 0, bpp = 0;
+	int hd, vg;
+
+	CHECK(l3_indim_size(LCD300_INDIM_1920x1080, &w, &h) && w == 1920 && h == 1080);
+	CHECK(l3_indim_size(LCD300_INDIM_800x600, &w, &h) && w == 800 && h == 600);
+	CHECK(!l3_indim_size(LCD300_INDIM_MAX, &w, &h));
+	CHECK_EQ(l3_infmt(LCD300_INFMT_ARGB1555, &bpp), L3_FMT_ARGB1555);
+	CHECK_EQ(bpp, 16);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_YUV420, &bpp), L3_FMT_YUV420);
+	CHECK_EQ(bpp, 12);
+	CHECK_EQ(l3_infmt(LCD300_INFMT_ARGB8888_RLE, &bpp), -EINVAL);
+	l3_codec_ids(l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x60, NULL), &hd, &vg);
+	CHECK(hd == 51 && vg == 11);
+	l3_codec_ids(l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x50, NULL), &hd, &vg);
+	CHECK(hd == 92 && vg == -1);
+	l3_codec_ids(l3_otype_timing(LCD300_OTYPE_VGA_1024x768x60, NULL), &hd, &vg);
+	CHECK(hd == 46 && vg == 8);
+}
+
+static void test_scaler(void)
+{
+	CHECK_EQ(l3_hdiv(1920, 1920), 0x1000);
+	CHECK_EQ(l3_hdiv(720, 1920), 0x1000);		/* up */
+	CHECK_EQ(l3_hdiv(1920, 1280), 0x800);
+	CHECK_EQ(l3_hdiv(1920, 960), 0x800);
+	CHECK_EQ(l3_hdiv(1920, 900), 0x555);
+	CHECK_EQ(l3_hdiv(1920, 640), 0x555);
+	CHECK_EQ(l3_hdiv(1920, 480), 0x400);
+	CHECK_EQ(l3_hdiv(1920, 320), 0x2ab);
+	CHECK_EQ(l3_hdiv(1920, 240), 0x200);
+	CHECK_EQ(l3_hdiv(1920, 200), -1);
+	CHECK_EQ(l3_havg(1920, 960), 0x18);
+	CHECK_EQ(l3_havg(1920, 640), 0x1c);
+	CHECK_EQ(l3_havg(1920, 700), 0x38);
+	CHECK_EQ(l3_havg(1920, 1920), 8);
+	CHECK_EQ(l3_vdiv(1080, 540), 0x800);
+	CHECK_EQ(l3_vdiv(1080, 360), 0x555);
+	CHECK_EQ(l3_vdiv(1080, 400), 0x400);
+	CHECK_EQ(l3_vavg(1080, 540), 6);
+	CHECK_EQ(l3_vavg(1080, 360), 7);
+	CHECK_EQ(l3_vavg(1080, 1080), 2);
+}
+
+static void test_plane(void)
+{
+	struct l3_plane p = { 0 };
+	struct l3_plane_regs r;
+
+	/* GUI: ARGB1555 1280x720 full screen on a 1920x1080 desktop */
+	p.enable = 1;
+	p.fmt = L3_FMT_ARGB1555;
+	p.bpp = 16;
+	p.pa = 0x1400000;
+	p.bg_w = p.w = 1280;
+	p.bg_h = p.h = 720;
+	p.dst_w = 1920;
+	p.dst_h = 1080;
+	p.alpha1 = 255;
+	p.global_alpha = 255;
+	CHECK_EQ(l3_plane_regs(&p, &r), 0);
+	CHECK_EQ(r.addr0, 0x1400000);
+	CHECK_EQ(r.size, 720u << 16 | 1280);
+	CHECK_EQ(r.sc_size, 1080u << 16 | 1920);
+	CHECK_EQ(r.y_xy, 0);
+	CHECK_EQ(r.y_ofs, 0);
+	CHECK_EQ(r.alpha, 0xFF00FF00);
+	CHECK_EQ(r.ctrl, CH_EN | CH_CTRL_FIXED | L3_FMT_ARGB1555);
+	CHECK_EQ(r.bypass, 0);
+	CHECK_EQ(r.sdi_step, (720u * 4096 / 1080) << 16 | 1280u * 4096 / 1920);
+
+	/* video: a 704x576 crop of a 720x576 4:2:0 frame, 1:1 */
+	memset(&p, 0, sizeof(p));
+	p.enable = 1;
+	p.fmt = L3_FMT_YUV420;
+	p.bpp = 12;
+	p.pa = 0x8000000;
+	p.bg_w = 720;
+	p.bg_h = 576;
+	p.x = 16;
+	p.y = 2;
+	p.w = 704 - 16;
+	p.h = 574;
+	CHECK_EQ(l3_plane_regs(&p, &r), 0);
+	CHECK_EQ(r.addr1, 0x8000000 + 720 * 576);
+	CHECK_EQ(r.y_xy, 2 * 720 + 16);
+	CHECK_EQ(r.cbr_xy, 720 + 16);
+	CHECK_EQ(r.y_ofs, 720 - 688);
+	CHECK_EQ(r.bypass, 1);
+
+	/* not 128-bit aligned, out of the buffer, too much scaling */
+	p.x = 3;
+	CHECK_EQ(l3_plane_regs(&p, &r), -EINVAL);
+	p.x = 16;
+	p.w = 720;
+	CHECK_EQ(l3_plane_regs(&p, &r), -EINVAL);
+	p.w = 688;
+	p.dst_w = 4 * 688 + 16;
+	CHECK_EQ(l3_plane_regs(&p, &r), -EINVAL);
+	p.enable = 0;
+	CHECK_EQ(l3_plane_regs(&p, &r), 0);
+	CHECK(r.bypass);
+}
+
+static void test_mode(void)
+{
+	const struct l3_timing *t = l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x60, NULL);
+	int map[3] = { 0, 1, 2 };
+
+	memset(regs, 0, sizeof(regs));
+	regs[L3_VTC_CTRL / 4] = VTC_EN;
+	CHECK_EQ(l3_write_mode(&io, t, 1280, 720), 0);
+	CHECK_EQ(regs[L3_BG_SIZE / 4], 720u << 16 | 1280);
+	CHECK_EQ(regs[L3_VTC_H1 / 4], 148u << 16 | 88);
+	CHECK_EQ(regs[L3_VTC_H2 / 4], 44u << 16 | 1920);
+	CHECK_EQ(regs[L3_VTC_V1 / 4], 36u << 16 | 4);
+	CHECK_EQ(regs[L3_VTC_V2 / 4], 5u << 16 | 1080);
+	CHECK_EQ(regs[L3_TV_SIZE / 4], 1125u << 16 | 2200);
+	CHECK_EQ(regs[L3_VTC_CTRL / 4], VTC_MODE | VTC_EN);
+	CHECK_EQ(regs[L3_INT_EN / 4], L3_INT_FRAME);
+	CHECK(regs[L3_CTRL / 4] & L3_UPDATE);
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8);	/* scaling 720p up to 1080p */
+	CHECK_EQ(regs[L3_SDO_SRC / 4], 720u << 16 | 1280);
+	CHECK_EQ(regs[L3_SDO_DST / 4], 1080u << 16 | 1920);
+	/* the vendor's YUV-to-RGB coefficients, packed in pairs */
+	CHECK_EQ(regs[L3_VTC_CSC / 4], (unsigned int)((-2048 & 0xFFFF) << 16 | (-256 & 0xFFFF)));
+	CHECK_EQ(regs[L3_VTC_CSC_EN / 4], 1);
+	/* the desktop equal to the screen: bypass */
+	CHECK_EQ(l3_write_mode(&io, t, 1920, 1080), 0);
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | 3);
+	/* more than the scalers do */
+	CHECK_EQ(l3_write_mode(&io, t, 320, 200), -EINVAL);
+	CHECK_EQ(l3_mixer(map), 0x24);
+}
+
+static void test_write_plane(void)
+{
+	struct l3_plane p = { 0 };
+	struct l3_plane_regs r;
+
+	memset(regs, 0, sizeof(regs));
+	p.enable = 1;
+	p.fmt = L3_FMT_ARGB8888;
+	p.bpp = 32;
+	p.pa = 0x2000000;
+	p.bg_w = p.w = 64;
+	p.bg_h = p.h = 64;
+	p.dst_x = 100;
+	p.dst_y = 200;
+	CHECK_EQ(l3_plane_regs(&p, &r), 0);
+	l3_write_plane(&io, 2, &p, &r);
+	CHECK_EQ(regs[(L3_CH(2) + CH_ADDR0) / 4], 0x2000000);
+	CHECK_EQ(regs[(L3_CH(2) + CH_CTRL) / 4], CH_EN | CH_CTRL_FIXED | L3_FMT_ARGB8888);
+	CHECK_EQ(regs[L3_CH_XY(2) / 4], 200u << 16 | 100);
+	CHECK_EQ(regs[L3_SDI_BYPASS / 4], 1u << 2);
+	CHECK_EQ(regs[L3_SDI_CROP(2) / 4], 64u << 16);
+	/* RGB planes get the RGB-to-YUV conversion */
+	CHECK_EQ(regs[(L3_CH_CSC(2) + 4) / 4], 0);
+	CHECK_EQ(regs[(L3_CH_CSC(2) + 8) / 4], 2048u << 16 | 256);
+	p.enable = 0;
+	l3_write_plane(&io, 2, &p, &r);
+	CHECK_EQ(regs[(L3_CH(2) + CH_CTRL) / 4] & CH_EN, 0);
+}
+
+int main(void)
+{
+	test_timings();
+	test_indim_fmt_ids();
+	test_scaler();
+	test_plane();
+	test_mode();
+	test_write_plane();
+	TEST_DONE();
+}

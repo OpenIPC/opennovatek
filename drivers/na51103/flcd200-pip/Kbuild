@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_flcd200-pip.o
+open_flcd200-pip-y := lcd200_pip.o
+ccflags-y += -I$(src)/../include -Werror

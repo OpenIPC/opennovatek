@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmVideo.o
+open_XmVideo-y := xm_video.o
+ccflags-y += -I$(src)/../include -Werror

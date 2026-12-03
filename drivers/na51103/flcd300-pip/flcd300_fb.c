@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * open_flcd300-pip: /dev/fb0../dev/fb2, the three planes of LCD310 #0, and
+ * the LCD300_IOC_* ioctls on them. The memory is the HDAL's (handed over by
+ * LCD300_IOC_SET_MP_INIT) or, with suspend_state=0, the module's own.
+ *
+ * Needs CONFIG_FB in the kernel; without it there are no /dev/fbN and the
+ * planes are still driven through /dev/hdal_lcd300_0 and the em entity.
+ */
+#include <linux/fb.h>
+#include <linux/io.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include "flcd300_pip.h"
+
+/* ---- the ioctls (used without CONFIG_FB too: nothing calls them then) ---- */
+
+static int bits_infmt(int infmt)
+{
+	unsigned int bpp = 0;
+
+	return l3_infmt(infmt, &bpp) < 0 ? 0 : bpp;
+}
+
+long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
+{
+	void __user *up = (void __user *)arg;
+	struct pip_plane *pl = &p->plane[n];
+	union {
+		struct lcd300_edid edid;
+		struct lcd300_indim_otype io;
+		struct lcd300_ckey ckey;
+		struct lcd300_alpha_argb1555 alpha;
+		struct lcd300_plane_state ps;
+		struct lcd300_layer_mapping lm;
+		struct lcd300_blending bl;
+		struct lcd300_palette pal;
+		struct lcd300_sysinfo info;
+		struct lcd300_chan_scale cs;
+		struct lcd300_iq iq;
+		unsigned int u;
+		int i;
+	} a;
+	struct edid_info *cap;
+	long ret = 0;
+	int i;
+
+	if (_IOC_TYPE(cmd) != LCD300_IOC_MAGIC)
+		return -ENOTTY;
+	if ((_IOC_DIR(cmd) & _IOC_WRITE) && _IOC_SIZE(cmd) <= sizeof(a) &&
+	    copy_from_user(&a, up, _IOC_SIZE(cmd)))
+		return -EFAULT;
+
+	mutex_lock(&p->lock);
+	switch (cmd) {
+	case LCD300_IOC_GET_EDID:
+		pip_get_edid(p, &a.edid);
+		break;
+	case LCD300_IOC_SET_EDID:
+		break;			/* the vendor's table override: not kept */
+	case LCD300_IOC_GET_FBPADDR:
+		a.u = pl->pa;
+		break;
+	case LCD300_IOC_GET_INDIM_OTYPE:
+		a.io.indim = p->indim;
+		a.io.otype = p->otype;
+		break;
+	case LCD300_IOC_SET_INDIM_OTYPE:
+		ret = pip_set_mode(p, a.io.indim, a.io.otype);
+		break;
+	case LCD300_IOC_SET_IOCURSOR:
+		p->cursor = a.u;
+		ret = pip_plane_apply(p, 2);
+		break;
+	case LCD300_IOC_RLE_FORCE_REFRESH:
+	case LCD300_IOC_RLE_SET_INTVAL:
+		break;			/* no RLE compression: the GUI is read as is */
+	case LCD300_IOC_RLE_GET_INTVAL:
+		a.u = 0;
+		break;
+	case LCD300_IOC_SET_COLOR_KEY:
+		if (a.ckey.fb_idx < 0 || a.ckey.fb_idx >= LCD300_PLANES) {
+			ret = -EINVAL;
+			break;
+		}
+		p->plane[a.ckey.fb_idx].ckey = a.ckey;
+		if (p->lcd)
+			ret = lcd310_set_ckey(p->lcd, a.ckey.fb_idx, a.ckey.enable, a.ckey.ckey_r,
+					      a.ckey.ckey_g, a.ckey.ckey_b);
+		break;
+	case LCD300_IOC_GET_INFMT:
+		a.u = pl->infmt;
+		break;
+	case LCD300_IOC_SET_INFMT:
+		if (!bits_infmt(a.u)) {
+			ret = -EINVAL;
+			break;
+		}
+		pl->infmt = a.u;
+		ret = pip_plane_apply(p, n);
+		pip_fb_update(p, n);
+		break;
+	case LCD300_IOC_GET_ALPHA_ARGB1555:
+		a.alpha = pl->alpha;
+		break;
+	case LCD300_IOC_SET_ALPHA_ARGB1555:
+		pl->alpha = a.alpha;
+		ret = pip_plane_apply(p, n);
+		break;
+	case LCD300_IOC_GET_PLANE_STATE:
+		for (i = 0; i < LCD300_PLANES; i++)
+			a.ps.plane_state[i] = p->plane[i].state;
+		break;
+	case LCD300_IOC_SET_PLANE_STATE:
+		for (i = 0; i < LCD300_PLANES; i++) {
+			p->plane[i].state = !!a.ps.plane_state[i];
+			pip_plane_apply(p, i);
+		}
+		break;
+	case LCD300_IOC_GET_LAYER_MAPPING:
+		memcpy(a.lm.layerid, p->layer, sizeof(p->layer));
+		break;
+	case LCD300_IOC_SET_LAYER_MAPPING:
+		ret = p->lcd ? lcd310_set_mixer(p->lcd, a.lm.layerid) : -ENODEV;
+		if (!ret)
+			memcpy(p->layer, a.lm.layerid, sizeof(p->layer));
+		break;
+	case LCD300_IOC_GET_BLENDING:
+		memcpy(a.bl.blend, p->blend, sizeof(p->blend));
+		break;
+	case LCD300_IOC_SET_BLENDING:
+		for (i = 0; i < LCD300_PLANES; i++)
+			p->blend[i] = clamp(a.bl.blend[i], 0, 255);
+		ret = p->lcd ? lcd310_set_blend(p->lcd, p->blend) : -ENODEV;
+		break;
+	case LCD300_IOC_SET_PALETTE:
+		break;			/* palette formats are not supported */
+	case LCD300_IOC_GET_INFO:
+		lcd310_get_info(p->lcd, &a.info);
+		break;
+	case LCD300_IOC_SET_DISPDEV:
+		p->dispdev = a.u;
+		if (p->otype >= 0)
+			ret = pip_set_mode(p, p->indim, p->otype);
+		break;
+	case LCD300_IOC_GET_CHSCALE:
+		i = a.cs.plane_idx;
+		if (i < 0 || i >= LCD300_PLANES) {
+			ret = -EINVAL;
+			break;
+		}
+		a.cs.src_width = p->plane[i].src_w;
+		a.cs.src_height = p->plane[i].src_h;
+		a.cs.dst_width = p->plane[i].dst_w;
+		a.cs.dst_height = p->plane[i].dst_h;
+		a.cs.desk_x = p->plane[i].dst_x;
+		a.cs.desk_y = p->plane[i].dst_y;
+		break;
+	case LCD300_IOC_SET_CHSCALE:
+		i = a.cs.plane_idx;
+		if (i < 0 || i >= LCD300_PLANES) {
+			ret = -EINVAL;
+			break;
+		}
+		p->plane[i].src_w = a.cs.src_width;
+		p->plane[i].src_h = a.cs.src_height;
+		p->plane[i].dst_w = a.cs.dst_width;
+		p->plane[i].dst_h = a.cs.dst_height;
+		p->plane[i].dst_x = a.cs.desk_x;
+		p->plane[i].dst_y = a.cs.desk_y;
+		ret = pip_plane_apply(p, i);
+		pip_fb_update(p, i);
+		break;
+	case LCD300_IOC_GET_IQ:
+		a.iq = p->iq;
+		break;
+	case LCD300_IOC_SET_IQ:
+		p->iq = a.iq;		/* kept; see the README (IQ registers) */
+		break;
+	case LCD300_IOC_SET_VGADAC_STATE:
+		p->vgadac = !!a.i;
+		if (p->otype >= 0)
+			ret = pip_set_mode(p, p->indim, p->otype);
+		break;
+	case LCD300_IOC_GET_DEVICE_CAPABILITY:
+		mutex_unlock(&p->lock);
+		cap = kmalloc(sizeof(*cap), GFP_KERNEL);
+		if (!cap)
+			return -ENOMEM;
+		pip_get_device_capability(cap);
+		ret = copy_to_user(up, cap, sizeof(*cap)) ? -EFAULT : 0;
+		kfree(cap);
+		return ret;
+	case LCD300_IOC_GET_HUESAT:
+	case LCD300_IOC_GET_YGAMMA:
+	case LCD300_IOC_GET_FHD_WB:
+	case LCD300_IOC_GET_WBADDR_EX:
+		mutex_unlock(&p->lock);
+		/* nothing set: all zero (disabled) */
+		return clear_user(up, _IOC_SIZE(cmd)) ? -EFAULT : 0;
+	case LCD300_IOC_SET_HUESAT:
+	case LCD300_IOC_SET_YGAMMA:
+		break;			/* accepted, not applied: see the README */
+	case LCD300_IOC_SET_WRITEBACK:
+	case LCD300_IOC_SET_FHD_WB:
+	case LCD300_IOC_SET_WBADDR_EX:
+	case LCD300_IOC_WB_52:
+	case LCD300_IOC_WB_53:
+	case LCD300_IOC_WB_56:
+		ret = -EOPNOTSUPP;	/* write-back (display capture) is not implemented */
+		break;
+	default:
+		ret = -ENOTTY;
+	}
+	mutex_unlock(&p->lock);
+	if (!ret && (_IOC_DIR(cmd) & _IOC_READ) && _IOC_SIZE(cmd) <= sizeof(a) &&
+	    copy_to_user(up, &a, _IOC_SIZE(cmd)))
+		ret = -EFAULT;
+	return ret;
+}
+
+#if IS_ENABLED(CONFIG_FB)
+
+struct pip_fb {
+	struct pip *p;
+	int n;
+	u32 pseudo[16];
+	void *map;		/* memremap of HDAL memory */
+};
+
+static void set_bitfields(struct fb_var_screeninfo *v, int infmt)
+{
+	memset(&v->red, 0, sizeof(v->red) * 4);
+	switch (infmt) {
+	case LCD300_INFMT_ARGB1555:
+		v->bits_per_pixel = 16;
+		v->blue = (struct fb_bitfield){ 0, 5, 0 };
+		v->green = (struct fb_bitfield){ 5, 5, 0 };
+		v->red = (struct fb_bitfield){ 10, 5, 0 };
+		v->transp = (struct fb_bitfield){ 15, 1, 0 };
+		break;
+	case LCD300_INFMT_RGB565:
+		v->bits_per_pixel = 16;
+		v->blue = (struct fb_bitfield){ 0, 5, 0 };
+		v->green = (struct fb_bitfield){ 5, 6, 0 };
+		v->red = (struct fb_bitfield){ 11, 5, 0 };
+		break;
+	case LCD300_INFMT_ARGB8888:
+	case LCD300_INFMT_RGB888:
+		v->bits_per_pixel = 32;
+		v->blue = (struct fb_bitfield){ 0, 8, 0 };
+		v->green = (struct fb_bitfield){ 8, 8, 0 };
+		v->red = (struct fb_bitfield){ 16, 8, 0 };
+		if (infmt == LCD300_INFMT_ARGB8888)
+			v->transp = (struct fb_bitfield){ 24, 8, 0 };
+		break;
+	default:		/* YUV: 4:2:2 packed 16 bits, 4:2:0 shown as 8 */
+		v->bits_per_pixel = infmt == LCD300_INFMT_YUV422 ? 16 : 8;
+		break;
+	}
+}
+
+static int var_infmt(const struct fb_var_screeninfo *v, int cur)
+{
+	if (cur == LCD300_INFMT_YUV420 || cur == LCD300_INFMT_YUV422)
+		return cur;	/* the video plane keeps its YUV format */
+	switch (v->bits_per_pixel) {
+	case 16:
+		return v->green.length == 6 ? LCD300_INFMT_RGB565 : LCD300_INFMT_ARGB1555;
+	case 32:
+		return v->transp.length ? LCD300_INFMT_ARGB8888 : LCD300_INFMT_RGB888;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int pip_fb_check_var(struct fb_var_screeninfo *v, struct fb_info *info)
+{
+	struct pip_fb *f = info->par;
+	struct pip_plane *pl = &f->p->plane[f->n];
+	int infmt = var_infmt(v, pl->infmt);
+	unsigned int bpp;
+
+	if (infmt < 0)
+		return -EINVAL;
+	set_bitfields(v, infmt);
+	l3_infmt(infmt, &bpp);
+	if (!v->xres || !v->yres || v->xres > 4095 || v->yres > 4095)
+		return -EINVAL;
+	v->xres_virtual = v->xres;
+	if (v->yres_virtual < v->yres)
+		v->yres_virtual = v->yres;
+	if (pl->len && (u64)v->xres * v->yres_virtual * bpp / 8 > pl->len)
+		v->yres_virtual = v->yres;
+	if (pl->len && (u64)v->xres * v->yres * bpp / 8 > pl->len)
+		return -ENOMEM;
+	v->xoffset = 0;
+	if (v->yoffset + v->yres > v->yres_virtual)
+		v->yoffset = 0;
+	return 0;
+}
+
+static int pip_fb_set_par(struct fb_info *info)
+{
+	struct pip_fb *f = info->par;
+	struct pip *p = f->p;
+	struct pip_plane *pl = &p->plane[f->n];
+	int infmt, ret;
+
+	mutex_lock(&p->lock);
+	infmt = var_infmt(&info->var, pl->infmt);
+	if (infmt >= 0)
+		pl->infmt = infmt;
+	pl->src_w = info->var.xres;
+	pl->src_h = info->var.yres;
+	pl->yoffset = info->var.yoffset;
+	info->fix.line_length = info->var.xres * info->var.bits_per_pixel / 8;
+	ret = pip_plane_apply(p, f->n);
+	mutex_unlock(&p->lock);
+	return ret;
+}
+
+static int pip_fb_pan(struct fb_var_screeninfo *v, struct fb_info *info)
+{
+	struct pip_fb *f = info->par;
+	struct pip *p = f->p;
+	int ret;
+
+	if (v->yoffset + info->var.yres > info->var.yres_virtual)
+		return -EINVAL;
+	mutex_lock(&p->lock);
+	p->plane[f->n].yoffset = v->yoffset;
+	ret = pip_plane_apply(p, f->n);
+	mutex_unlock(&p->lock);
+	return ret;
+}
+
+static int pip_fb_setcolreg(unsigned int regno, unsigned int r, unsigned int g, unsigned int b,
+			    unsigned int transp, struct fb_info *info)
+{
+	struct pip_fb *f = info->par;
+	const struct fb_var_screeninfo *v = &info->var;
+
+	if (regno >= 16)
+		return -EINVAL;
+	f->pseudo[regno] = (r >> (16 - v->red.length)) << v->red.offset |
+			   (g >> (16 - v->green.length)) << v->green.offset |
+			   (b >> (16 - v->blue.length)) << v->blue.offset |
+			   (v->transp.length ? ((1u << v->transp.length) - 1) << v->transp.offset : 0);
+	return 0;
+}
+
+static int pip_fb_blank(int blank, struct fb_info *info)
+{
+	struct pip_fb *f = info->par;
+	struct pip *p = f->p;
+
+	mutex_lock(&p->lock);
+	p->plane[f->n].state = blank == FB_BLANK_UNBLANK;
+	pip_plane_apply(p, f->n);
+	mutex_unlock(&p->lock);
+	return 0;
+}
+
+static int pip_fb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
+{
+	struct pip_fb *f = info->par;
+
+	return pip_ioctl(f->p, f->n, cmd, arg);
+}
+
+static int pip_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)
+{
+	if (!info->fix.smem_len)
+		return -ENOMEM;
+	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+	return vm_iomap_memory(vma, info->fix.smem_start, info->fix.smem_len);
+}
+
+static const struct fb_ops pip_fb_ops = {
+	.owner		= THIS_MODULE,
+	.fb_check_var	= pip_fb_check_var,
+	.fb_set_par	= pip_fb_set_par,
+	.fb_setcolreg	= pip_fb_setcolreg,
+	.fb_blank	= pip_fb_blank,
+	.fb_pan_display	= pip_fb_pan,
+	.fb_ioctl	= pip_fb_ioctl,
+	.fb_mmap	= pip_fb_mmap,
+};
+
+/* the fb's description from the plane: after a mode, MP_INIT or format change */
+void pip_fb_update(struct pip *p, int n)
+{
+	struct pip_plane *pl = &p->plane[n];
+	struct fb_info *info = pl->fb;
+	struct pip_fb *f;
+	unsigned int bpp;
+
+	if (!info)
+		return;
+	f = info->par;
+	if (f->map) {
+		memunmap(f->map);
+		f->map = NULL;
+	}
+	l3_infmt(pl->infmt, &bpp);
+	info->fix.smem_start = pl->pa;
+	info->fix.smem_len = pl->len;
+	if (pl->own)
+		info->screen_base = pl->va;
+	else if (pl->pa && pl->len)
+		info->screen_base = f->map = memremap(pl->pa, pl->len, MEMREMAP_WC);
+	else
+		info->screen_base = NULL;
+	info->screen_size = pl->len;
+	set_bitfields(&info->var, pl->infmt);
+	info->var.xres = info->var.xres_virtual = pl->src_w ? pl->src_w : 64;
+	info->var.yres = pl->src_h ? pl->src_h : 64;
+	info->var.yres_virtual = info->var.yres;
+	if (pl->len && pl->src_w && bpp && pl->src_h)
+		info->var.yres_virtual = max_t(u32, info->var.yres,
+					       pl->len / (pl->src_w * bpp / 8 ? : 1));
+	info->var.yoffset = pl->yoffset;
+	info->fix.line_length = info->var.xres * info->var.bits_per_pixel / 8;
+	info->fix.visual = FB_VISUAL_TRUECOLOR;
+}
+
+int pip_fb_init(struct pip *p)
+{
+	int n, ret;
+
+	for (n = 0; n < LCD300_PLANES; n++) {
+		struct fb_info *info = framebuffer_alloc(sizeof(struct pip_fb), NULL);
+		struct pip_fb *f;
+
+		if (!info) {
+			ret = -ENOMEM;
+			goto err;
+		}
+		f = info->par;
+		f->p = p;
+		f->n = n;
+		info->fbops = &pip_fb_ops;
+		info->pseudo_palette = f->pseudo;
+		info->flags = FBINFO_DEFAULT;
+		snprintf(info->fix.id, sizeof(info->fix.id), "lcd300:0_fb%d", n);
+		info->fix.type = FB_TYPE_PACKED_PIXELS;
+		info->fix.ypanstep = 1;
+		info->var.activate = FB_ACTIVATE_NOW;
+		info->var.height = info->var.width = -1;
+		p->plane[n].fb = info;
+		pip_fb_update(p, n);
+		ret = register_framebuffer(info);
+		if (ret) {
+			p->plane[n].fb = NULL;
+			framebuffer_release(info);
+			goto err;
+		}
+	}
+	return 0;
+err:
+	pip_fb_exit(p);
+	return ret;
+}
+
+void pip_fb_exit(struct pip *p)
+{
+	int n;
+
+	for (n = 0; n < LCD300_PLANES; n++) {
+		struct fb_info *info = p->plane[n].fb;
+		struct pip_fb *f;
+
+		if (!info)
+			continue;
+		unregister_framebuffer(info);
+		f = info->par;
+		if (f->map)
+			memunmap(f->map);
+		framebuffer_release(info);
+		p->plane[n].fb = NULL;
+	}
+}
+
+#else /* !CONFIG_FB */
+
+void pip_fb_update(struct pip *p, int n) { }
+int pip_fb_init(struct pip *p)
+{
+	pr_info("flcd300-pip: kernel without CONFIG_FB: no /dev/fbN\n");
+	return 0;
+}
+void pip_fb_exit(struct pip *p) { }
+
+#endif

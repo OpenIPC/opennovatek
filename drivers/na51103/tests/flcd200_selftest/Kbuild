@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: drives open_flcd200-pip's em entity (see flcd200_selftest.c).
+obj-m += flcd200_selftest.o
+ccflags-y += -I$(src)/../../include -Werror

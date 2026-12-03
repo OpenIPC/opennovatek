@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * flcd200_selftest: puts video frames through open_em to open_flcd200-pip's
+ * "lcd200vg" entity (TYPE_DISPLAY2) and checks the display semantics: a
+ * frame's job finishes when the next frame replaces it, frames replaced
+ * before a vsync finish too, the shown one finishes when the fd stops.
+ * Works without an LCD210 interrupt (open_flcd200-drv's timer stands in).
+ * Prints "flcd200_selftest: N failures"; load after the LCD210 modules.
+ */
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/module.h>
+#include <linux/slab.h>
+#include <kflow_common/em.h>
+
+static int failures;
+#define ST_CHECK(c) do { if (!(c)) { failures++; \
+	pr_err("flcd200_selftest: %d: %s\n", __LINE__, #c); } } while (0)
+
+struct st_job {
+	struct video_entity_job_t job;
+	struct video_property_t in[8], out[8], bp[8];
+};
+
+static atomic_t done;
+static int order[8], n_order;
+static DEFINE_SPINLOCK(order_lock);
+
+static int src_cb(void *data)
+{
+	struct video_entity_job_t *j = data;
+	unsigned long f;
+
+	spin_lock_irqsave(&order_lock, f);
+	if (n_order < 8)
+		order[n_order++] = j->id;
+	spin_unlock_irqrestore(&order_lock, f);
+	atomic_inc(&done);
+	return 0;
+}
+
+static struct st_job *new_job(unsigned int fd, int id)
+{
+	struct st_job *s = kzalloc(sizeof(*s), GFP_KERNEL);
+
+	if (!s)
+		return NULL;
+	s->job.fd = fd;
+	s->job.ver = 1;
+	s->job.id = id;
+	s->job.src_callback = src_cb;
+	s->job.in_prop.max_p_num = 8;
+	s->job.in_prop.p = s->in;
+	s->job.out_prop.max_p_num = 8;
+	s->job.out_prop.p = s->out;
+	s->job.in_buf.count = 1;
+	s->job.in_buf.buf[0].addr_pa = 0x9800000 + id * 0x100000;
+	s->job.out_buf.buf[0].buf_prop.max_p_num = 8;
+	s->job.out_buf.buf[0].buf_prop.p = s->bp;
+	return s;
+}
+
+static int __init st_init(void)
+{
+	struct video_property_t p[3] = {
+		{ .id = ID_SRC_FMT, .value = 0x20 },
+		{ .id = ID_SRC_DIM, .value = 720 << 16 | 480 },
+	};
+	struct video_properties_t props = { 3, p };
+	struct st_job *s[4];
+	unsigned int fd;
+	int i, t;
+
+	fd = em_alloc_fd(TYPE_DISPLAY2, 0, 0, 0);
+	ST_CHECK(fd == EM_FD(TYPE_DISPLAY2, 0, 0, 0));
+	ST_CHECK(em_set_property(fd, 1, &props) == 0);
+	for (i = 0; i < 4; i++)
+		s[i] = new_job(fd, i + 1);
+	for (i = 0; i < 4; i++)
+		if (!s[i])
+			goto out;
+
+	/* one frame: shown, not finished */
+	ST_CHECK(em_putjob(&s[0]->job) == 0);
+	msleep(200);
+	ST_CHECK(atomic_read(&done) == 0);
+	/* two at once: by the next vsyncs 1 and 2 are finished (2 maybe unshown), 3 shown */
+	ST_CHECK(em_putjob(&s[1]->job) == 0);
+	ST_CHECK(em_putjob(&s[2]->job) == 0);
+	for (t = 0; t < 50 && atomic_read(&done) < 2; t++)
+		msleep(20);
+	ST_CHECK(atomic_read(&done) == 2);
+	/* stop: the shown frame finishes */
+	em_stopjob(fd);
+	for (t = 0; t < 50 && atomic_read(&done) < 3; t++)
+		msleep(20);
+	ST_CHECK(atomic_read(&done) == 3);
+	ST_CHECK(n_order == 3 && order[2] == 3);	/* 1 and 2 in either order */
+	for (i = 0; i < 3; i++)
+		ST_CHECK(s[i]->job.status == JOB_STATUS_FINISH);
+	em_free_fd(fd);
+out:
+	for (i = 0; i < 4; i++)
+		kfree(s[i]);
+	pr_info("flcd200_selftest: %d failures\n", failures);
+	return 0;
+}
+
+static void __exit st_exit(void)
+{
+}
+
+module_init(st_init);
+module_exit(st_exit);
+MODULE_LICENSE("GPL");
