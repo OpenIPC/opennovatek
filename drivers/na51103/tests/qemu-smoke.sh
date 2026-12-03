@@ -36,6 +36,16 @@ x bin/vpd all
 x bin/vpd mem
 # a capture -> jpeg graph through /dev/vpd over em_selftest's test entities
 [ -f em_selftest.ko ] && x bin/vpd cap
+# decoders (Load_NT98332's order); h26xdec_selftest.ko (make selftest)
+# decodes H.264 / H.265 streams through open_h26xdec and checks them against
+# ffmpeg (qemu-bench's nvt-h26xdec with -global nvt-h26xdec.hevc-16x2=on)
+x insmod open_kdrv_jpgdec.ko
+x insmod open_h26xdec.ko h26xd_max_width=5120 h26xd_max_height=4096 max_total_cam_ch=32 h264_max_support_sps=2
+x insmod open_kflow_videodec.ko
+if [ -f h26xdec_selftest.ko ]; then
+	x insmod h26xdec_selftest.ko; dmesg | grep "h26xdec_selftest:"
+	dmesg | grep -q "h26xdec_selftest: PASS" || { echo "h26xdec_selftest failed"; fails=$((fails + 1)); }
+fi
 x insmod open_ddr_arb.ko
 w "w dy_pri 5 1 0" /proc/nvt_drv_sys/dram_info
 x cat /proc/nvt_drv_sys/dram_info
@@ -134,6 +144,8 @@ x cat /proc/kdrv_jpeg/job
 x cat /proc/vencrc/info
 x cat /proc/videograph/kflow_videoenc/h26x_job
 for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
+[ -f h26xdec_selftest.ko ] && x rmmod h26xdec_selftest
+for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
 for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do x rmmod open_$m; done
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)

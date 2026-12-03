@@ -18,6 +18,7 @@ ARCH          ?= arm
 SELFTESTS := em_selftest
 SELFTESTS += vcap_selftest
 SELFTESTS += venc_selftest jpg_selftest venc_e2e
+SELFTESTS += h26xdec_selftest
 
 all:
 	$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) M=$(CURDIR) modules

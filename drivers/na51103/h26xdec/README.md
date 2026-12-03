@@ -1,0 +1,148 @@
+# open_h26xdec (vendor `hdal/kdrv_videodec/h26xdec.ko`)
+
+The H.264 / H.265 decoder driver. `kflow_videodec` (open_kflow_videodec)
+hands it one picture at a time through `kdrv_videodec_h26x_*()`; it
+parses what software has to parse, programs the decoder hardware with a
+link list and reports the decoded picture back. Registers and sequences:
+[docs/h26xdec.md](../docs/h26xdec.md).
+
+Load (`Load_NT98332`):
+
+    insmod open_h26xdec.ko h26xd_max_width=5120 h26xd_max_height=4096 max_total_cam_ch=32 h264_max_support_sps=2
+
+## Status
+
+- **H.264**: I, P and B frame pictures, CAVLC and CABAC, Baseline / Main /
+  High 8-bit 4:2:0, reference marking (sliding window and MMCO, long-term
+  references), list 0/1 initialisation and modification, output in POC
+  order (below).
+- Refused (the job fails, status -1): field pictures (MBAFF frames are
+  passed on, untested), FMO, 4:2:2 / 4:4:4, more than 8 bits, a picture
+  before the first IDR.
+- A bitstream in two pieces (a wrapped ring buffer, `in_bs_buffer2`) is
+  parsed from a joined copy and given to the hardware as one descriptor
+  with chunks from both.
+- **H.265**: Main (8-bit 4:2:0): VPS/SPS/PPS and first slice segment
+  header parsing, POC, short- and long-term reference picture sets (also
+  inter-RPS prediction), the reference picture table and initial lists
+  the hardware wants (it parses slice headers and list modifications
+  itself), scaling lists, PCM, tiles and WPP flags as the vendor passes
+  them, CRA/RASL handling, output bumping with
+  `sps_max_num_reorder_pics`, the reduced copy. Needs the CABAC buffer
+  from user space (`VDODEC_IOCTL_SET_H265D_CABAC_BUF` via kflow). Register
+  image: [docs/h26xdec-h265.md](../docs/h26xdec-h265.md), which lists the
+  words and choices not confirmed.
+- Not verified on hardware. The register fields come from the NA51068
+  SDK's GPL register header, the offsets and sequences from the vendor
+  module; in qemu-bench the model decodes with libavcodec what the list
+  points it at, so qemu proves the list, buffers, strides and interrupt,
+  not the sequence/picture words, POCs, reference tables or scaling
+  matrix. The doc marks what is unverified.
+
+## Interface (`include/kdrv_videodec/kdrv_videodec.h`)
+
+| Export | |
+|---|---|
+| `kdrv_videodec_h26x_open(chip, engine)` | engine `0x3100` H.264, `0x3200` H.265; returns `chip << 24 \| engine << 8 \| slot`, slots `0..max_total_cam_ch-1` |
+| `kdrv_videodec_h26x_close(handle)` | fails its queued pictures, frees its references (`free_buf`) |
+| `kdrv_videodec_h26x_set(handle, id, p)` | `0` queue a picture (`KDRV_VDODEC_H26X_DATA *`), `1` callbacks (`KDRV_VDODEC_H26X_CB_OPS *`, once for all handles), `2`/`3` set / release the H.265 CABAC buffer (one for the engine) |
+| `kdrv_videodec_h26x_get(handle, id, p)` | `4` chip info `{1, 1, max_total_cam_ch}`, `5` H.265 CABAC buffer size for `{size, w, h}` (the vendor's formula) |
+| `kdrv_videodec_h26x_trigger(handle, data)` | start the queued picture `data` |
+
+Started pictures are decoded in order by one worker (one engine). For each:
+the access unit's SPS/PPS update the channel's tables; the first slice
+header gives frame_num, POC, list modifications and marking; the
+picture goes to the caller's output buffer (Y at `addr_pa`, UV after
+`bg_w * bg_h`, line offset `bg_w`, `bg_w x bg_h` from `hdal_rec_bg_dim`)
+and, when asked for and wider than `yuv_width_thrd`, a reduced copy to
+`sub_out_frame_buffer`. Afterwards `reserve_buf(out pa, handle,
+frame_id)` if the picture is kept as a reference, `free_buf` for the
+references it displaced. The job is called back (`callback(&data->result)`,
+status 0) when its picture is output: pictures wait in the DPB and leave
+in POC order once more than `max_num_reorder_frames` (SPS VUI) wait; with
+no VUI value, Baseline and streams without B slices so far output at
+once, others keep up to `max_num_ref_frames`. An IDR, MMCO 5 or close
+outputs everything waiting first. So with B-frames the callbacks come in
+display order, not in the order the pictures were triggered; each job's
+buffer holds its own picture.
+
+## Module parameters
+
+All of the vendor's are accepted. Used: `max_total_cam_ch` (1..128),
+`h26xd_max_width`, `h26xd_max_height`, `h264_max_support_sps` (<= 32),
+`h264_max_support_pps` (<= 256), `h265_max_support_sps` (<= 16),
+`h265_max_support_pps` (<= 64), `h26xd_dbglevel`, `h26xd_fail_damnit`
+(prints every failed job; the vendor stops the flow). Accepted and not
+used: `h26xd_max_buf_num`, `h265_max_support_vps`, `h265_max_support_st`, `h26xd_dbgpos`,
+`h26xd_dbg_mode`, `h26xd_hw_gate`, `h26xd_err_count_thd`,
+`address_check`, `disable_mv_wo`, `lose_pic_handle_flags`, `save_bs_cnt`,
+`h264_gap_drop_counter`, `h265_gap_drop_counter`, `h265_fifo_mode`,
+`h264d_print_addr`, `h264d_auto_sw_reset`, `callback_wq`, `h264d_clk`,
+`h265d_clk`, `dump_bs_msg`, `dump_file_path`.
+
+## /proc/videograph/h26xd
+
+| File | |
+|---|---|
+| `param`, `mod_param` | the limits in use |
+| `counter` | jobs, failures, timeouts, hardware errors; per channel |
+| `utilization` | total engine busy time |
+| `job` | queued and started pictures |
+| `h26xd_dbglevel` | read / write the log level |
+
+The vendor's `h26xd_dbg_mode`, `h26xd_dbgpos`, `local_buf_param`,
+`wakeup`, `joblog`, `perf` and `gating_en` are not provided. Without
+`open_log` (no `/proc/videograph`) the module loads without proc files.
+
+## Files
+
+| File | |
+|---|---|
+| `h26xd_main.c` | platform driver, exports, channels, worker, interrupt, proc |
+| `h264_ps.c` | NAL scanning, Exp-Golomb, SPS / PPS / slice header (host-buildable) |
+| `h264_dpb.c` | POC, list 0, reference marking (host-buildable) |
+| `h26xd_hw.c` | link-list commands, H.264 register words, tables, the picture's list (host-buildable) |
+| `h265_ps.c` | H.265 VPS/SPS/PPS / slice segment header (host-buildable) |
+| `h265_dpb.c` | H.265 POC, RPS, lists (host-buildable; pictures share H.264's slot array and bumping) |
+| `h265_hw.c` | the H.265 register image, tables, list (host-buildable) |
+
+## Tests
+
+- `tests/h26xdec_test.c` (`make test`): libx264 streams
+  (`tests/gen_h26xdec_data.py`) parsed against ffmpeg's `trace_headers`
+  values, x264's weighted-prediction list modifications, B detection,
+  sliding window, MMCO 1/3/4, long-term ordering and modification, POC
+  type 0 wrap, B lists and output order, link-list encoding, descriptor
+  chunking (also two pieces), tables; libx265 streams (IP and B-pyramid):
+  SPS/PPS values against `trace_headers`, POCs, RPS and lists, output in
+  POC order, inter-RPS prediction, the H.265 register image, tables and
+  list.
+- `tests/h26xdec_selftest/` (`make selftest`): decodes streams through the
+  exports and compares every picture with ffmpeg's decode (FNV-1a of Y and
+  of interleaved UV), in callback order against ffmpeg's display order,
+  and checks that every reference reserved is freed: the 176x144 H.264
+  IDR + 5 P stream, the same IDR as a wrapped bitstream (two pieces), an
+  H.264 IPBBPB stream, an x265 IDR + 5 P stream and an x265 B-pyramid
+  stream (H.265 output read as 16x2 tiles). It needs qemu-bench's
+  `nvt-h26xdec` with per-job output, replays for held pictures, the
+  whole bitstream block and `hevc-16x2` (branch `na51103-dec-model`):
+  `-M nt98332,aarch32=on -global nvt-h26xdec.hevc-16x2=on`. There all
+  pass. What qemu still does not check: the sequence/picture words,
+  POCs, reference tables, lists and scaling matrices (libavcodec decodes
+  the access unit by itself), and the 16x2 byte order (the model's
+  guess).
+
+## Differences from the vendor module
+
+- Clean-room, written for this description; nothing of the vendor's code.
+- Output order: the vendor appears to call a channel's jobs back in trigger
+  order (its callback scheduler walks the job list and stops at the first
+  unfinished one); open_h26xdec
+  calls them back in display (POC) order (above). Unverified which one the
+  HDAL user space expects for B-frame streams.
+- One engine, synchronous worker: the vendor pipelines up to two link
+  lists and, for H.265, overlaps AD and BIN of consecutive pictures.
+- A picture before the first IDR fails instead of being decoded with
+  concealment.
+- One H.265 picture per list (the vendor's default mode); the vendor can
+  also batch several and overlap one picture's BIN with the next's AD.

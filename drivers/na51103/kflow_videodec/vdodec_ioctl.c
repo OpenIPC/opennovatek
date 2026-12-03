@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0
+/* open_kflow_videodec: /dev/vdodec_ioctl (see include/kflow_videodec/kflow_videodec.h) */
+#include <linux/kernel.h>
+#include <linux/miscdevice.h>
+#include <linux/fs.h>
+#include <linux/uaccess.h>
+#include "vdodec_int.h"
+
+static int cabac_buf(unsigned int cmd, unsigned long arg)
+{
+	KDRV_VDODEC_H265_CABAC_BUF cb;
+	VDODEC_BUFFER_INFO in;
+	int ret;
+
+	if (copy_from_user(&in, (void __user *)arg, sizeof(in))) {
+		vd_err("copy_from_user error\n");
+		return -EFAULT;
+	}
+	memset(&cb, 0, sizeof(cb));
+	cb.cabac_buffer.ddr_id = (int)in.ddr_no;
+	cb.cabac_buffer.addr_pa = (int)in.addr_pa;
+	cb.cabac_buffer.size = (int)in.size;
+	cb.chip_id = in.chip_id;
+	cb.ddr_no = in.ddr_no;
+	/* the vendor passes the chip id where a handle goes */
+	if (cmd == VDODEC_IOCTL_SET_H265D_CABAC_BUF) {
+		ret = kdrv_videodec_h26x_set(in.chip_id, H265D_SET_CABAC_BUF, &cb);
+		if (ret < 0) {
+			vd_err("set cabac buffer error\n");
+			return -EFAULT;
+		}
+	} else {
+		ret = kdrv_videodec_h26x_set(in.chip_id, H265D_RELEASE_CABAC_BUF, &cb);
+		if (ret < 0) {
+			vd_err("release cabac buffer fail\n");
+			return -EFAULT;
+		}
+	}
+	return 0;
+}
+
+static int user_info(unsigned long arg)
+{
+	VDODEC_USER_INFO u;
+	struct vdodec_chn *c;
+
+	if (copy_from_user(&u, (void __user *)arg, sizeof(u))) {
+		vd_err("vdodec_get_user_info: copy_from_user error\n");
+		return -EFAULT;
+	}
+	if (vdodec_user_info_check(u.fd)) {
+		vd_err("vdodec_get_user_info: fd 0x%x out of range (chip %u, engine %u, chn %u)\n",
+		       u.fd, EM_FD_CHIP(u.fd), EM_FD_ENGINE(u.fd), EM_FD_MINOR(u.fd));
+		return -EFAULT;
+	}
+	c = vdodec_chn_of(EM_FD_CHIP(u.fd), EM_FD_MINOR(u.fd));
+	if (!c) {
+		vd_err("p_chn_data == NULL\n");
+		return -EFAULT;
+	}
+	u.value = c->user_flag;
+	u.fd = 0;
+	if (copy_to_user((void __user *)arg, &u, sizeof(u))) {
+		vd_err("vdodec_get_user_info: VDODEC_USER_INFO copy_to_user error\n");
+		return -EFAULT;
+	}
+	return 0;
+}
+
+static long vdodec_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	KFLOW_VIDEODEC_HW_SPEC_INFO spec;
+
+	switch (cmd) {
+	case KFLOW_VIDEODEC_IOC_GET_HW_SPEC_INFO:
+		vdodec_fill_hw_spec(&spec);
+		if (copy_to_user((void __user *)arg, &spec, sizeof(spec))) {
+			vd_err("KFLOW_VIDEODEC_HW_SPEC_INFO copy_to_user error\n");
+			return -EFAULT;
+		}
+		return 0;
+	case VDODEC_IOCTL_SET_H265D_CABAC_BUF:
+	case VDODEC_IOCTL_RELEASE_H265D_CABAC_BUF:
+		return cabac_buf(cmd, arg);
+	case VDODEC_IOCTL_GET_USER_INFO:
+		return user_info(arg);
+	}
+	/* INIT/UNINIT_MODULE_PARAM and anything else: accepted, as the vendor does */
+	return 0;
+}
+
+static int vdodec_open(struct inode *inode, struct file *f)
+{
+	return 0;
+}
+
+static int vdodec_release(struct inode *inode, struct file *f)
+{
+	return 0;
+}
+
+static const struct file_operations vdodec_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = vdodec_ioctl,
+	.compat_ioctl = vdodec_ioctl,
+	.open = vdodec_open,
+	.release = vdodec_release,
+};
+
+static struct miscdevice vdodec_dev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = VDODEC_DEV_NAME,
+	.fops = &vdodec_fops,
+};
+
+static int registered;
+
+int vdodec_ioctl_init(void)
+{
+	if (misc_register(&vdodec_dev) < 0) {
+		vd_err("vdodec ioctl dev misc-register fail\n");
+		return -1;
+	}
+	registered = 1;
+	return 0;
+}
+
+void vdodec_ioctl_exit(void)
+{
+	if (registered)
+		misc_deregister(&vdodec_dev);
+	registered = 0;
+}

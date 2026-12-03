@@ -11,3 +11,7 @@
 !venc_e2e/
 !venc_selftest/
 !jpg_selftest/
+!*.py
+!kdrv_jpgdec_host/
+!kdrv_jpgdec_host/linux/
+!h26xdec_selftest/

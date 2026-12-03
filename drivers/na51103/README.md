@@ -148,6 +148,9 @@ from the vendor module.
 | `hdal/kdrv_videoenc/kdrv_venc.ko` | [`open_kdrv_venc.ko`](kdrv_venc/) | H.264/H.265 encoder (kdrv_videoenc API, rate control hooks) | both |
 | `hdal/nvt_vencrc/nvt_vencrc.ko` | [`open_nvt_vencrc.ko`](nvt_vencrc/) | H.26x rate control (own algorithm), `/proc/vencrc` | both |
 | `hdal/kflow_videoenc/kflow_videoenc.ko` | [`open_kflow_videoenc.ko`](kflow_videoenc/) | encode flow: em entities `h26xenc`, `mje`; `/dev/videoenc` | both |
+| `hdal/kdrv_videodec/h26xdec.ko` | [`open_h26xdec.ko`](h26xdec/) | H.264 / H.265 Main decoder hardware, [registers](docs/h26xdec.md) | both |
+| `hdal/kflow_videodec/kflow_videodec.ko` | [`open_kflow_videodec.ko`](kflow_videodec/) | decoder entity (em), `/dev/vdodec_ioctl` | both |
+| `hdal/kdrv_videojpeg/decoder_lib/kdrv_jpgdec.ko` | [`open_kdrv_jpgdec.ko`](kdrv_jpgdec/) | JPEG software decoder for kdrv_jpg (NS02501 SDK port, IJG libjpeg) | both |
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_h26xdec.o
+open_h26xdec-y := h26xd_main.o h264_ps.o h264_dpb.o h26xd_hw.o h265_ps.o h265_dpb.o h265_hw.o
+ccflags-y += -I$(src)/../include -Werror

@@ -1,0 +1,85 @@
+# open_kflow_videodec (vendor `hdal/kflow_videodec/kflow_videodec.ko`, v1.30)
+
+The HDAL **video decoder flow**: the em entity of type `TYPE_DECODER`
+(0x20, `"decode"`) that gs and usr_proc hand playback jobs to. H.264 and
+H.265 jobs go to `open_h26xdec` (`kdrv_videodec_h26x_*`), JPEG jobs to the
+JPEG decoder of `kdrv_jpg.ko` (`kdrv_videodec_jpeg_*`); the result comes
+back as the job's output properties. On the NT98332 NVR this is the path
+of all 32 playback channels.
+
+Load order (`Load_NT98332`): after `open_em`, `kdrv_jpg`, `kdrv_jpgdec` and
+`open_h26xdec`: `insmod open_kflow_videodec.ko`. It links against
+open_h26xdec, open_em and open_log; the kdrv_jpg functions are taken with
+`symbol_get()` when first needed, so the module loads (and decodes
+H.26x) without kdrv_jpg; JPEG jobs then fail.
+
+The behaviour, worked out from the vendor binary, is described in
+[docs/kflow_videodec.md](../docs/kflow_videodec.md); structure names are
+those of the NA51068 SDK's GPL `vdodec_main.h` / `kflow_videodec.h`.
+
+## Files
+
+| File | |
+|---|---|
+| `vdodec_main.c` | module init, entity, putjob / stop, kdrv callbacks, reference buffers, failed-job work, `kflow_videodec_jpeg_get` |
+| `vdodec_ioctl.c` | `/dev/vdodec_ioctl` |
+| `vdodec_proc.c` | `/proc/videograph/kflow_videodec/*` |
+| `vdodec_prop.c` | host-buildable: codec detection, properties to kdrv parameters, results to output properties, hardware spec (tested by `tests/kflow_videodec_test.c`) |
+
+Interfaces: [`include/kflow_videodec/kflow_videodec.h`](../include/kflow_videodec/kflow_videodec.h)
+(ioctls), [`include/kdrv_videodec/kdrv_videodec.h`](../include/kdrv_videodec/kdrv_videodec.h)
+(h26xdec), [`include/kdrv_videojpeg/kdrv_videodec_jpeg.h`](../include/kdrv_videojpeg/kdrv_videodec_jpeg.h)
+(kdrv_jpg's decoder).
+
+## Module parameters
+
+| Name | Default | |
+|---|---|---|
+| `max_minor_num` | 128 | the entity's minors |
+| `max_job_array` | 2048 | entries of the failed-job list |
+| `en_h264`, `en_h265`, `en_jpeg` | 1 | 0: jobs of that codec fail |
+| `dec_dump_error_bs` | 0 | print the first 32 bytes of a job that fails to start |
+
+## Device `/dev/vdodec_ioctl`
+
+| cmd | arg | |
+|---|---|---|
+| `0xc0a06466` `KFLOW_VIDEODEC_IOC_GET_HW_SPEC_INFO` | `KFLOW_VIDEODEC_HW_SPEC_INFO` (0xa0) out | limits and alignments per codec |
+| `0x40106482` `VDODEC_IOCTL_SET_H265D_CABAC_BUF` | `VDODEC_BUFFER_INFO` in | the H.265 work buffer to h26xdec |
+| `0x40106483` `VDODEC_IOCTL_RELEASE_H265D_CABAC_BUF` | same | |
+| `0x40086484` `VDODEC_IOCTL_GET_USER_INFO` | `VDODEC_USER_INFO` in/out | {fd} in, {0, the channel's last property 0x40c} out |
+| `0x401c6480` / `0x401c6481` (module param) and others | | accepted, nothing done |
+
+## /proc/videograph/kflow_videodec
+
+`engine_spec`, `dbglevel` (r/w 0..2), `job` (jobs in flight per chip),
+`chn` (channels with a kdrv handle), `kdrv_set` (the last parameters per
+channel), `cb_data` (the last results), `dump_bs` (r/w: print each H.26x
+bitstream's first bytes to the log), `max_ref` (reference frames held per
+channel; reading resets the maximum).
+
+## Exports
+
+`kflow_videodec_jpeg_get(fd, 0, KFLOW_VDODEC_JPEG_SHIFT *)`: the shift
+offset of a JPEG header from kdrv_jpg (opens the channel if needed). No
+module of the stock firmware imports it.
+
+## Differences from the vendor module
+
+- Where the vendor panics (`damnit`) on a channel index past its table, on
+  an H.26x result with a sub-copy ratio it has no fraction for (8, 16) or
+  with a zero sub size, the job fails instead; in the second case the
+  vendor never calls the job back.
+- A reference buffer released by h26xdec before the job's callback keeps
+  its job item until the callback (the vendor frees the item and then
+  cannot find the job).
+- `GET_USER_INFO` bounds the channel index (the vendor accepts chip 4 and
+  reads past its table).
+- Unload closes the kdrv channels still open.
+- JPEG: kdrv_jpg is optional at load time (see above).
+- The AHB build (v1.31) passes a bitstream that wraps around the end of
+  its ring buffer as two pieces (in bufs 0 and 1). Here the second piece
+  goes to the decoder in the parameter block's `in_bs_buffer2` (a word
+  block the NBD layout leaves unused); open_h26xdec parses a joined copy
+  and hands the hardware both pieces in one bitstream descriptor. A job
+  whose bitstream does not fit both buffers fails with a message.
