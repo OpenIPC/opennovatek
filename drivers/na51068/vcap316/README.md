@@ -58,15 +58,25 @@ As NA51103's (device `/dev/vcap0`, the em entity `vcap0`, `/proc/vcap316`,
   (YUV422 whole frame, YUV420 scaled and placed, a border, interlaced),
   motion detection (EVT map of the model's moving square, MB levels,
   parameters, tamper), up-conversion, the fatal reset and VI duplication
-  all pass there.
+  all pass there. With `ahd=1 ahd_bus=N` the source is the board's first
+  AHD decoder instead (qemu-bench branch `na51068-ahd-capture`: the AHB
+  boards' NVP6158Cs feed the model, chip k's port 1 on XCAP k): VI0 is a
+  BT.656 input on XCAP0, the selftest programs the decoder's port as the
+  boards' Sofia does (4-mux, slot n = input n) over I2C, the same checks
+  run on the camera's picture, and `test_ahd` moves an input without a
+  camera into slot 0 (black) and back. `dup=1` has no twin VI for a
+  single-port BT.656 input and says so.
 - `tests/qemu-smoke.sh` loads both modules as `vg_boot.sh` does, writes
   the four scaler rules, runs `vcap_ioctl info|vi|host` and the selftests
   (with `repeat_dummy`, then `fatal=1` around `dbg_mode` 99), loads again
-  with `sys_mode=0 vi_mode=3,1` and with `vi_dup=1`. Passes on `nt98323`
-  (AHB80N16T-LM-V2) and `nt98321` (AHB80N04R-MH).
+  with `sys_mode=0 vi_mode=3,1` and with `vi_dup=1`. On the AHB boards
+  (`BOARD` AHB*) the selftests run with `ahd=1` on the decoder's bus (I2C
+  0 on AHB80N16T-LM-V2, 1 on the NT98321 boards). Passes on `nt98323`
+  (AHB80N16T-LM-V2; `board=nbd80n32ra-kl` for the NVR) and `nt98321`
+  (AHB80N04R-MH, AHB88N04R-LM).
 
-Not testable in QEMU: the real VI path (pads, input mux, clocks, the
-decoders' video), the scaler's pixel work, the MD algorithm. The SD_CTRL
+Not testable in QEMU: the real VI path (pad timing, clocks, the
+decoders' analog side), the scaler's pixel work, the MD algorithm. The SD_CTRL
 / SD_STEP field widths are taken from NA51103 (only the offsets were
 checked against 0.2.12). The two-port input-mux bits (port-1 clock and
 data sources) stay 0.

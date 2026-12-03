@@ -25,6 +25,17 @@ if [ -z "${BOARD:-}" ]; then
 	esac
 fi
 echo "board $BOARD"
+# nd: a driver for a chip the board does not fit -- it must refuse to load
+# with -ENODEV, as on the real boards.
+nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
+	case "$out" in *"No such device"*) [ $rc -ne 0 ] && return 0 ;; esac; fails=$((fails + 1)); return 1; }
+# vcap_selftest's source: on the AHB DVRs the first NVP6158C's BT.656 stream
+# on XCAP0 (its I2C bus: fvideo's), on the NVR the BT.1120 pair
+case "$BOARD" in
+AHB80N16T-LM-V2)	vst="ahd=1 ahd_bus=0";;
+AHB*)			vst="ahd=1 ahd_bus=1";;
+*)			vst=;;
+esac
 loaded=
 ld() { m=$1; shift; have "$m" || { echo "- open_$m.ko not built, skipped"; return 0; }
 	x insmod "open_$m.ko" "$@" && loaded="open_$m $loaded"; }
@@ -96,13 +107,14 @@ fi
 ld vpd quiet=0 max_channels=8
 ld ddr_arb
 ld kdrv_irdet
-# board drivers (extdrv). qemu-bench's nt98323 has a 24C02 at 0x50 on I2C 2,
-# so open_at24c loads; it models no RTC, codec or video decoder chips, so
-# open_rtc_BM and open_es8310 (NBD only) refuse to load there: not counted.
+# board drivers (extdrv). vg_boot.sh loads at24c on every board, but none
+# fits an EEPROM (the hardware ID is the crypto HWID in the SPI NOR): it
+# must refuse to load with -ENODEV. open_rtc_BM and open_es8310 (NBD only)
+# need qemu-bench's board chips (its novatek-board-chips models): not counted.
 ldt() { m=$1; shift; have "$m" || return 0
 	t insmod "open_$m.ko" "$@"; grep -q "^open_$m " /proc/modules && loaded="open_$m $loaded"; }
 ld fvideo
-ld at24c
+have at24c && nd insmod open_at24c.ko
 ldt rtc_BM
 ldt es8310
 ld mtprealloc7601Usta
@@ -112,8 +124,11 @@ ld mtprealloc7601Usta
 # which em_selftest's test entity holds: it and venc_e2e (usr_proc, em, the
 # flow, the drivers) come at the end, once em_selftest is out.
 # A selftest fails its insmod when a check fails.
+# Their coded pictures ("$t: bs" lines, venc_bs_dump.h) go out whole, for
+# qemu-boot.sh's venc_psnr.py.
 st() { t=$1; shift; [ -f "$t.ko" ] || return 0; x insmod "$t.ko" "$@"
-	dmesg | grep "$t:" | tail -60; grep -q "^$t " /proc/modules && x rmmod "$t"; }
+	dmesg | grep "$t:" | grep -v "$t: bs " | tail -60; dmesg | grep "$t: bs "
+	grep -q "^$t " /proc/modules && x rmmod "$t"; }
 ld kdrv_jpg
 st jpg68_selftest
 ld h26xenc h26x_enc_max_width=3840 h26x_enc_max_height=2160 h26x_enc_max_chn=36 max_total_cam_ch=36
@@ -164,14 +179,7 @@ if have fvideo; then	# absent decoders read 0xff; unknown command and bad pointe
 	x test -c /dev/fvideodev
 	x bin/xm_video selftest
 fi
-if have at24c; then	# the 24C02's first 256 bytes, the signature at 0/1, a byte round trip
-	x test -c /dev/at24c16
-	x bin/xm_e2prom rb 0
-	x bin/xm_e2prom rb 1
-	x bin/xm_e2prom wb 0x20 0x5a
-	x sh -c 'bin/xm_e2prom rb 0x20 | grep -qi 5a'
-	t bin/xm_e2prom dump
-fi
+have at24c && x test ! -e /dev/at24c16	# no EEPROM, no device
 grep -q "^open_rtc_BM " /proc/modules && x test -c /dev/rtc_BM8563
 grep -q "^open_es8310 " /proc/modules && x test -c /dev/ES8310dev
 x test -c /dev/nvt_vos
@@ -272,10 +280,10 @@ if have vcap316_common; then
 	x bin/vcap_ioctl host
 	if [ -f vcap_selftest.ko ]; then
 		w 1 /proc/videograph/vcap0/repeat_dummy
-		x insmod vcap_selftest.ko updummy=1 && x rmmod vcap_selftest
+		x insmod vcap_selftest.ko updummy=1 $vst && x rmmod vcap_selftest
 		dmesg | grep "vcap_selftest:"
 		w 0 /proc/videograph/vcap0/repeat_dummy
-		x insmod vcap_selftest.ko fatal=1
+		x insmod vcap_selftest.ko fatal=1 $vst
 		w 99 /proc/vcap316/vcap0/vcap0.0/dbg_mode
 		x grep "Fatal reset: 1" /proc/vcap316/vcap0/vcap0.0/diagnostic/global
 		x rmmod vcap_selftest
@@ -296,7 +304,7 @@ if have vcap316_common; then
 	x insmod open_vcap316_common.ko vi_dup=1
 	x insmod open_vcap316_host0.ko
 	if [ -f vcap_selftest.ko ]; then
-		x insmod vcap_selftest.ko dup=1 && x rmmod vcap_selftest
+		x insmod vcap_selftest.ko dup=1 $vst && x rmmod vcap_selftest
 		x sh -c 'dmesg | grep "vcap_selftest: vi_dup"'
 	fi
 	x rmmod open_vcap316_host0
@@ -332,7 +340,7 @@ if have flcd300-pip; then	# LCD310 + HDMI: qemu-bench's nvt-lcd300 (vtc), nvt-hd
 	x bin/lcd300mp uninit
 	x test ! -e /dev/fb1
 fi
-if have flcd200-pip; then	# LCD210: no model, the driver's timer stands in
+if have flcd200-pip; then	# LCD210 + TVE100 (CVBS): qemu-bench's nvt-lcd210, the lcd210 console
 	x test -c /dev/hdal_lcd200_0
 	x test -c /dev/tve100
 	x test ! -e /dev/fb0	# none until SET_MP_INIT (LCD310's went with its uninit)
@@ -341,8 +349,14 @@ if have flcd200-pip; then	# LCD210: no model, the driver's timer stands in
 	x cat /proc/fb
 	x bin/flcd200 info
 	x cat /proc/flcd200_cmn/vg_info
-	[ -f flcd200_selftest.ko ] && x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" &&
-		x rmmod flcd200_selftest
+	# GUI bars on plane 1 over the selftest's video bars; it prints
+	# "=== shot cvbs" while they are up (qemu-shots.py checks the screendump)
+	x bin/flcd200 bars && echo "=== cvbs gui"
+	if [ -f flcd200_selftest.ko ]; then
+		x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" && x rmmod flcd200_selftest
+		dmesg | grep -q "flcd200_selftest: 0 failures" ||
+			{ echo "flcd200_selftest failed"; fails=$((fails + 1)); }
+	fi
 fi
 if have kflow_audio; then	# qemu-bench nvt-ftssp010: TDM channel k hears 250 (k + 1) Hz
 	x test -c /dev/nvt_audev
@@ -368,7 +382,7 @@ fi
 if have vpe321_drv; then	# VPE321: list engine and the scaler model's pixels
 	x cat /proc/kdrv_vpe321/gating_en
 	if [ -f vpe321_selftest.ko ]; then
-		x insmod vpe321_selftest.ko pixels=1 && x rmmod vpe321_selftest
+		x insmod vpe321_selftest.ko pixels=3 && x rmmod vpe321_selftest
 		dmesg | grep -q "vpe321_selftest: [0-9]* checks, 0 failed" || { echo "vpe321_selftest failed"; fails=$((fails + 1)); }
 	fi
 fi
@@ -381,6 +395,11 @@ if have kflow_vpe; then	# /dev/kflow_vpe as Sofia's HDAL uses it; em jobs throug
 		x insmod kflow_vpe68_selftest.ko n=300 seed=3 && x rmmod kflow_vpe68_selftest
 		dmesg | grep -q "kflow_vpe68_selftest: 164 jobs finished, 136 failed, 0 chains timed out" ||
 			{ echo "kflow_vpe68_selftest failed"; fails=$((fails + 1)); }
+		# the fd's masks, a pattern image and TMNR in em jobs, against qemu-bench's model
+		x insmod kflow_vpe68_selftest.ko pixels=1 && x rmmod kflow_vpe68_selftest
+		dmesg | grep "kflow_vpe68_selftest: \(FAIL\|pixels\)"
+		dmesg | grep -q "kflow_vpe68_selftest: pixels: [0-9]* checks, 0 failed" ||
+			{ echo "kflow_vpe68_selftest pixels failed"; fails=$((fails + 1)); }
 	fi
 	x cat /proc/kflow_vpe/dump_info
 fi

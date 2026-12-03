@@ -28,7 +28,7 @@ static int name##_open(struct inode *inode, struct file *file) \
 	return single_open(file, name##_show, PDE_DATA(inode)); \
 } \
 static const struct proc_ops name##_ops = { \
-	.proc_open = name##_open, .proc_read = seq_read, .proc_write = wr, \
+	.proc_open = name##_open, .proc_read_iter = seq_read_iter, .proc_write = wr, \
 	.proc_lseek = seq_lseek, .proc_release = single_release, \
 }
 
@@ -160,9 +160,10 @@ static int vg_info_show(struct seq_file *m, void *v)
 	for (i = 0; i < info.nr_of_vch; i++) {
 		u32 vch = (info.vch[i].vi_ch & 0xf) * 4 + (info.vch[i].vi_ch >> 4), x = info.vch[i].info;
 
-		seq_printf(m, "%-5d %-6d %-9d %-9d %-6d 0x%08x  %4ux%-6u %-5d %-4d %s\n",
+		/* VLOS Yes / No as the vendor's: vpd parses this table */
+		seq_printf(m, "%-5d %-6d %-9d %-9d %-6d 0x%08x  %4ux%-6u %-5s %-4d %s\n",
 			   info.vch[i].vch_id, 0, 0, vch, VCAP_PATH_MAX, vcap_fd(0, vch, 0),
-			   x & 0x3fff, (x >> 14) & 0x3fff, !!(x & BIT(29)), info.vch[i].fps,
+			   x & 0x3fff, (x >> 14) & 0x3fff, x & BIT(29) ? "Yes" : "No", info.vch[i].fps,
 			   x & BIT(28) ? "P" : "I");
 	}
 	return 0;

@@ -327,6 +327,9 @@ static int __init e2_init(void)
 	ret = e2_probe();
 	if (ret) {
 		pr_err("no EEPROM at i2c-%d 0x%02x (%d)\n", g_I2C, g_Addr, ret);
+		/* an address nobody acknowledges is no device, as documented */
+		if (ret == -EREMOTEIO || ret == -ENXIO || ret == -EIO)
+			ret = -ENODEV;
 		goto err;
 	}
 	ret = misc_register(&e2_misc);

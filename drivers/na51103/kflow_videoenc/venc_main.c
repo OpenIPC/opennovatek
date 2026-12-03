@@ -63,30 +63,37 @@ static long fd_open_close(void __user *arg, int open)
 	return r < 0 ? -EIO : 0;
 }
 
+/*
+ * The vendor's KFLOW_VIDEOENC_IOC_GET_HW_SPEC_INFO answer, word for word
+ * (0x104 bytes, kflow_videoenc.ko of the AHB80N04R-MH-V3 firmware): H.264
+ * and H.265 sizes 208x144..4096x4096, alignment 16x8 (32x8 compressed);
+ * the H.26x block with the input buffer types it takes (word 16: types
+ * 16 and 17, the NV12 and YUV420 SCE buffers libhdal checks the
+ * encoder's input against), address alignments 4 / 8, QP map unit 16,
+ * 10 ROI and 8 OSG windows, 8 palettes; the JPEG block (word 34: the same
+ * types, 16x16..0xfff0x0xfff0, alignment 16x8). The SDK's structure only
+ * covers part of it, so it is kept as words.
+ */
+static const u32 venc_hw_spec[0x104 / 4] = {
+	[0] = 208, 144, 4096, 4096, 16, 8, 32, 8,
+	[8] = 208, 144, 4096, 4096, 16, 8, 32, 8,
+	[16] = 0x30000,
+	[21] = 4, 8, 16, 10, 8, 8,
+	[28] = 2, 2, 2, 2, 4, 125,
+	[34] = 0x30000,
+	[39] = 16, 16, 0xfff0, 0xfff0, 16, 8,
+	[49] = 2, 2, 2, 2, 4,
+};
+
 static long get_hw_spec(void __user *arg, unsigned int size)
 {
-	KFLOW_VIDEOENC_HW_SPEC_INFO *s;
+	u8 *s;
 	long r = 0;
 
-	s = kzalloc(max_t(size_t, sizeof(*s), size), GFP_KERNEL);
+	s = kzalloc(max_t(size_t, sizeof(venc_hw_spec), size), GFP_KERNEL);
 	if (!s)
 		return -ENOMEM;
-	/* the NA51103 encoders: 16-aligned sizes, NV12, 4 KiB .. 4K */
-	s->h264.min_dim = (venc_dim_t){ 208, 144 };	/* kdrv_venc refuses smaller */
-	s->h264.max_dim = (venc_dim_t){ 4096, 4096 };
-	s->h264.align = (venc_dim_t){ 16, 2 };
-	s->h264.align_compress = (venc_dim_t){ 16, 16 };
-	s->h265 = *(typeof(s->h265) *)&s->h264;
-	s->h26x.in_buf_addr_align_level = 16;
-	s->h26x.out_bs_addr_align_level = 16;
-	s->h26x.qp_map_unit = 16;
-	s->h26x.roi_win_max_num = VG_H26XENC_ROI_WIN_COUNT;
-	s->h26x.osg_win_max_num = VENC_OSG_WINS;
-	s->jpeg.min_dim = (venc_dim_t){ 16, 16 };
-	s->jpeg.max_dim = (venc_dim_t){ 8192, 8192 };
-	s->jpeg.align = (venc_dim_t){ 16, 16 };
-	s->jpeg.in_buf_addr_align_level = 16;
-	s->jpeg.out_bs_addr_align_level = 16;
+	memcpy(s, venc_hw_spec, sizeof(venc_hw_spec));
 	if (copy_to_user(arg, s, size))
 		r = -EFAULT;
 	kfree(s);

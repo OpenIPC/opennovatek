@@ -283,6 +283,62 @@ static void sys_info_update_audio(vpd_sys_info_t *si)
 	kfree(buf);
 }
 
+/*
+ * The capture channels, as the vendor's slvsys_parsing_cap_vginfo(): one
+ * entry per line of vcap316's vg_info table, at index VCH#. libhdal's
+ * videocap_open() counts the valid entries (ch >= 0) and refuses every
+ * device beyond them ("dev_id(0) is invalid device id") while the table
+ * is empty.
+ */
+static const struct { const char *name; unsigned int id; } cap_scan[] = {
+	{ "I", 0 }, { "P", 1 }, { "isp", 1 },
+};
+
+static void sys_info_cap_line(vpd_sys_info_t *si, const char *line)
+{
+	int vch, chip, vcap_id, vcapch, paths, w, h, fps, i;
+	unsigned int fd, scan = 0;
+	char vlos[16], pi[33];
+	vpd_cap_sys_info_t *c;
+
+	if (sscanf(line, "%d %d %d %d %d %x %dx%d %15s %d %32s", &vch, &chip, &vcap_id,
+		   &vcapch, &paths, &fd, &w, &h, vlos, &fps, pi) != 11)
+		return;
+	if (vch < 0 || vch >= VPD_MAX_CAPTURE_CHANNEL_NUM) {
+		vpd_err("vcap vg_info: vch(%d) error!\n", vch);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(cap_scan); i++)
+		if (!strcmp(pi, cap_scan[i].name))
+			scan = cap_scan[i].id;
+	c = &si->cap_info[vch];
+	/* vcapch 8:0, chipid 10:9, num_of_path 14:11, scan 17:15, fps 26:18 */
+	c->word[0] = (c->word[0] & 0xf8000000) | (vcapch & 0x1ff) | (chip & 3) << 9 |
+		     (paths & 0xf) << 11 | (scan & 7) << 15 | (fps & 0x1ff) << 18;
+	/* ch 8:0, vlos_sts 10:9, cap_vpe_scaling 11 */
+	c->word[1] = (c->word[1] & ~0xfffu) | (vch & 0x1ff) | (!strcmp(vlos, "Yes") ? 1 : 0) << 9;
+	c->word[2] = (w & 0xffff) | (h & 0xffff) << 16;
+	c->engine_minor = fd;
+}
+
+static void sys_info_update_caps(vpd_sys_info_t *si)
+{
+	char *buf = read_proc_text("/proc/vcap316/vcap0/vg_info"), *line, *next;
+	int i;
+
+	for (i = 0; i < VPD_MAX_CAPTURE_CHANNEL_NUM; i++) {
+		si->cap_info[i].word[0] |= 0x1ff;	/* vcapch */
+		si->cap_info[i].word[1] |= 0x1ff;	/* ch */
+	}
+	for (line = buf; line; line = next) {
+		next = strchr(line, '\n');
+		if (next)
+			*next++ = 0;
+		sys_info_cap_line(si, line);
+	}
+	kfree(buf);
+}
+
 static void sys_info_update_lcds(vpd_sys_info_t *si)
 {
 	int i;
@@ -629,12 +685,12 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 	case VPD_ENV_UPDATE:
 		/*
 		 * The vendor rebuilds the platform info from nvtmem and the
-		 * drivers' /proc vg_info files; the chips', the displays' and
-		 * the audio parts are done here, the capture part stays as
-		 * stored.
+		 * drivers' /proc vg_info files: the chips, the capture
+		 * channels, the displays and the audio.
 		 */
 		mutex_lock(&vpd_lock);
 		sys_info_set_chips(sys_info);
+		sys_info_update_caps(sys_info);
 		sys_info_update_lcds(sys_info);
 		sys_info_update_audio(sys_info);
 		mutex_unlock(&vpd_lock);
@@ -967,6 +1023,7 @@ static int __init vpd_init(void)
 	}
 	sys_info_set_unused(sys_info);
 	sys_info_set_chips(sys_info);
+	sys_info_update_caps(sys_info);
 	sys_info_update_lcds(sys_info);
 	sys_info_update_audio(sys_info);
 	ret = vpd_graph_init();

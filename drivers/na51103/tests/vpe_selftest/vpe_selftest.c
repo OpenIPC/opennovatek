@@ -18,7 +18,11 @@
  *  4. a job kdrv refuses (misaligned window) completes with an error;
  *  5. through kflow's settings: TMNR and a mask on two jobs of one fd, a
  *     pattern image replacing the source;
- *  6. a job of two columns (with TMNR and a mask) through kdrv.
+ *  6. a job of two columns (with TMNR, and a mask across their seam)
+ *     through kdrv;
+ *  7. with pixels=1, the model's pre-scaler work through kdrv: rotation,
+ *     flips and masks (inside, outside, outline, alpha, mosaic) pixel for
+ *     pixel, TMNR, sharpening, MRNR and range conversion by their effect.
  *
  * Pixels outside the windows must stay as they were. Every check is
  * logged; insmod fails (-EINVAL) if one does not hold.
@@ -123,6 +127,30 @@ static int check_half(struct win w)
 		}
 	for (r = 0; r < w.h / 2; r++)
 		for (c = 0; c < w.w; c += 2) {
+			e = dst_uv()[(w.y / 2 + r) * DST_W + w.x + c] - 2 * r;
+			bad += e < 0 || e > 2;
+			e = dst_uv()[(w.y / 2 + r) * DST_W + w.x + c + 1] - c;
+			bad += e < 0 || e > 2;
+		}
+	return bad;
+}
+
+/* check_half() but for the part m of the window (window coordinates) */
+static int check_half_outside(struct win w, struct win m)
+{
+	int r, c, bad = 0, e;
+
+	for (r = 0; r < w.h; r++)
+		for (c = 0; c < w.w; c++) {
+			if (c >= m.x && c < m.x + m.w && r >= m.y && r < m.y + m.h)
+				continue;
+			e = dst_y()[(w.y + r) * DST_W + w.x + c] - 2 * c;
+			bad += e < 0 || e > 2;
+		}
+	for (r = 0; r < w.h / 2; r++)
+		for (c = 0; c < w.w; c += 2) {
+			if (c >= m.x && c < m.x + m.w && 2 * r >= m.y && 2 * r < m.y + m.h)
+				continue;
 			e = dst_uv()[(w.y / 2 + r) * DST_W + w.x + c] - 2 * r;
 			bad += e < 0 || e > 2;
 			e = dst_uv()[(w.y / 2 + r) * DST_W + w.x + c + 1] - c;
@@ -386,7 +414,15 @@ static void test_em(void)
 		ST_EQ(usr_trigger_vpe(fd, &p[0]), 0);
 		ST_EQ(usr_trigger_vpe(fd, &p[0]), 0);
 		rmb();
-		ST_EQ(check_half(ws[0]), 0);
+		/*
+		 * the mask, (8, 8)..(72, 40) of the source, halved: (4, 4)
+		 * 32x16 of the window in kflow's palette 1 (black); the rest
+		 * the halved source (the reference is the same picture: TMNR
+		 * leaves it)
+		 */
+		ST_EQ(check_fill((struct win){ ws[0].x + 4, ws[0].y + 4, 32, 16 },
+				 0x10, 0x80, 0x80), 0);
+		ST_EQ(check_half_outside(ws[0], (struct win){ 4, 4, 32, 16 }), 0);
 		mw.enable = 0;
 		ST_EQ(vpe_module_set(VPE_IOC_SET_MASK_WIN_INFO, (unsigned long)&mw), 0);
 		/* TMNR stays on: /proc/kflow_vpe/dump_info shows the fd's reference */
@@ -471,8 +507,27 @@ static void test_columns(void)
 	ST_EQ(vpe_drv_ctl_chk_col(&cfg), -1);		/* motion buffer too small */
 	cfg.tmnr.mtn_size++;
 	ST_EQ(vpe_drv_ctl_chk_col(&cfg), 2);
+	/*
+	 * the mask: source (1216, 16)..(1344, 48), across the columns'
+	 * seam (kflow_vpe's lines, clockwise), opaque in palette 0
+	 */
+	{
+		static const int pt[4][2] = { { 1216, 16 }, { 1344, 16 }, { 1344, 48 }, { 1216, 48 } };
+		int i;
+
+		for (i = 0; i < 4; i++) {
+			const int *a = pt[i], *b = pt[(i + 1) & 3];
+
+			cfg.mask.win[0].line[i].a = a[1] - b[1];
+			cfg.mask.win[0].line[i].b = b[0] - a[0];
+			cfg.mask.win[0].line[i].c = a[0] * b[1] - a[1] * b[0];
+		}
+	}
 	cfg.mask.win[0].en = 1;
-	cfg.mask.win[0].alpha = 128;
+	cfg.mask.win[0].alpha = 256;
+	cfg.palette[0].pal_y = 0x51;
+	cfg.palette[0].pal_cb = 0x5a;
+	cfg.palette[0].pal_cr = 0xf0;
 
 	memset(&head, 0, sizeof(head));
 	head.id = 0xc01;
@@ -486,9 +541,19 @@ static void test_columns(void)
 	if (!model_columns)
 		return;
 	rmb();
-	/* halved horizontally: luma (2c >> 2), V (2c >> 3); U the chroma row */
+	/*
+	 * halved horizontally: luma (2c >> 2), V (2c >> 3); U the chroma
+	 * row; the mask (608, 16)..(672, 48) in palette 0, its left and right
+	 * edges give or take a pixel or two (the model ignores the phase)
+	 */
+#define MC_NEAR_MASK(c, r)	((c) >= 606 && (c) < 674 && (r) >= 16 && (r) < 48)
 	for (r = 0; r < MC_DST_H; r++)
 		for (c = 0; c < MC_DST_W; c++) {
+			if (MC_NEAR_MASK(c, r)) {
+				if (c >= 610 && c < 670)
+					bad += dy[r * MC_DST_W + c] != 0x51;
+				continue;
+			}
 			e = dy[r * MC_DST_W + c] - (((2 * c) >> 2) & 0xff);
 			if ((e < -1 || e > 1) && bad < 6)
 				pr_err("vpe_selftest: column job: Y(%d, %d) = %u, expected ~%u\n", c, r,
@@ -497,12 +562,362 @@ static void test_columns(void)
 		}
 	for (r = 0; r < MC_DST_H / 2; r++)
 		for (c = 0; c < MC_DST_W; c += 2) {
+			if (MC_NEAR_MASK(c, 2 * r)) {
+				if (c >= 610 && c < 670)
+					bad += duv[r * MC_DST_W + c] != 0x5a ||
+					       duv[r * MC_DST_W + c + 1] != 0xf0;
+				continue;
+			}
 			e = duv[r * MC_DST_W + c] - r;		/* same height: the row */
 			bad += e < 0 || e > 1;
 			e = duv[r * MC_DST_W + c + 1] - (((2 * c) >> 3) & 0xff);
 			bad += e < -1 || e > 1;
 		}
 	ST_EQ(bad, 0);
+}
+
+/*
+ * 7. The pre-scaler work through kdrv, checked against the model's
+ * definitions (qemu-bench's nvt-vpe-pix.c.inc, docs/novatek.md "VPE
+ * pixel work"): rotation and flips and the masks pixel for pixel, TMNR,
+ * sharpening, MRNR and range conversion by their effect. Needs the
+ * pixel model: pixels=1.
+ */
+static int pixels;
+module_param(pixels, int, 0444);
+MODULE_PARM_DESC(pixels, "1: check the VPE model's rotation, masks and filters");
+
+#define F_SRC_OFF	(2 << 20)
+#define F_REF_OFF	((2 << 20) + (256 << 10))
+#define F_REFW_OFF	((2 << 20) + (512 << 10))
+#define F_DST_OFF	(3 << 20)
+#define F_SW		128		/* the source picture */
+#define F_SH		96
+#define F_W		64		/* the window, 1:1 */
+
+static u8 *f_src(void) { return mem + F_SRC_OFF; }
+static u8 *f_dst(void) { return mem + F_DST_OFF; }
+
+/* an asymmetric pattern: luma, and the chroma of pair (cx, cy) */
+static u8 f_y(int x, int y) { return (x * 5 + y * 3 + ((x * y) & 7)) & 0xff; }
+static u8 f_u(int cx, int cy) { return (cx * 7 + cy * 11) & 0xff; }
+static u8 f_v(int cx, int cy) { return (cx * 3 + cy * 13 + 64) & 0xff; }
+
+static void f_fill(u8 *b, int w, int h, u8 (*fy)(int, int))
+{
+	int x, y;
+
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+			b[y * w + x] = fy(x, y);
+	for (y = 0; y < h / 2; y++)
+		for (x = 0; x < w; x += 2) {
+			b[w * h + y * w + x] = f_u(x / 2, y);
+			b[w * h + y * w + x + 1] = f_v(x / 2, y);
+		}
+}
+
+/* (Y, Cb, Cr) of pixel (x, y) of an NV12 picture */
+static void f_px(const u8 *b, int w, int h, int x, int y, u8 *p)
+{
+	p[0] = b[y * w + x];
+	p[1] = b[w * h + (y / 2) * w + (x & ~1)];
+	p[2] = b[w * h + (y / 2) * w + (x & ~1) + 1];
+}
+
+static struct vpe_drv_job_cfg f_cfg;
+
+/* the crop (x, y) F_W x F_W of the source 1:1 into a F_W x F_W frame */
+static void f_job(int cx, int cy)
+{
+	memset(&f_cfg, 0, sizeof(f_cfg));
+	f_cfg.in.fmt = VPE_DRV_YUV420_SP;
+	f_cfg.in.y_addr = phys_base + F_SRC_OFF;
+	f_cfg.in.bg.w = F_SW;
+	f_cfg.in.bg.h = F_SH;
+	f_cfg.in.crop.x = cx;
+	f_cfg.in.crop.y = cy;
+	f_cfg.in.crop.w = F_W;
+	f_cfg.in.crop.h = F_W;
+	f_cfg.out[0].en = 1;
+	f_cfg.out[0].fmt = VPE_DRV_YUV420_SP;
+	f_cfg.out[0].y_addr = phys_base + F_DST_OFF;
+	f_cfg.out[0].bg.w = f_cfg.out[0].win.w = F_W;
+	f_cfg.out[0].bg.h = f_cfg.out[0].win.h = F_W;
+	f_cfg.palette[1].pal_y = 0xa0;
+	f_cfg.palette[1].pal_cb = 0xf0;
+	f_cfg.palette[1].pal_cr = 0x30;
+}
+
+static int f_run(void)
+{
+	static struct vpe_drv_job_head head;
+
+	memset(f_dst(), 0xee, F_W * F_W * 3 / 2);
+	wmb();
+	memset(&head, 0, sizeof(head));
+	head.id = 0xfea;
+	head.num = 1;
+	head.job = &f_cfg;
+	head.callback = head_cb;
+	reinit_completion(&head_done);
+	if (vpe_drv_ctl_put_job(&head) != VPE_DRV_STS_OK ||
+	    !wait_for_completion_timeout(&head_done, 3 * HZ) ||
+	    head.sts != VPE_DRV_STS_DONE)
+		return -1;
+	rmb();
+	return 0;
+}
+
+/*
+ * Pixels of the output that differ from want(x, y): Y everywhere, the
+ * chroma pair at even (x, y) from the pixel it stands for.
+ */
+static int f_diff(void (*want)(int x, int y, u8 *p))
+{
+	int x, y, bad = 0;
+	u8 p[3], q[3];
+
+	for (y = 0; y < F_W; y++)
+		for (x = 0; x < F_W; x++) {
+			want(x, y, p);
+			f_px(f_dst(), F_W, F_W, x, y, q);
+			bad += q[0] != p[0];
+			if (!(x & 1) && !(y & 1))
+				bad += q[1] != p[1] || q[2] != p[2];
+		}
+	return bad;
+}
+
+static int f_cx, f_cy;		/* the crop of the job checked */
+
+static void w_cw(int x, int y, u8 *p)	/* turned clockwise: (y, 63 - x) */
+{
+	f_px(f_src(), F_SW, F_SH, f_cx + y, f_cy + F_W - 1 - x, p);
+}
+
+static void w_ccw(int x, int y, u8 *p)
+{
+	f_px(f_src(), F_SW, F_SH, f_cx + F_W - 1 - y, f_cy + x, p);
+}
+
+static void w_hflip(int x, int y, u8 *p)
+{
+	f_px(f_src(), F_SW, F_SH, f_cx + F_W - 1 - x, f_cy + y, p);
+}
+
+static void w_vflip(int x, int y, u8 *p)
+{
+	f_px(f_src(), F_SW, F_SH, f_cx + x, f_cy + F_W - 1 - y, p);
+}
+
+/* masks: the rectangle [8, 40) x [4, 20) of the crop, in source coordinates */
+#define M_X0	8
+#define M_Y0	4
+#define M_X1	40
+#define M_Y1	20
+static int f_area, f_alpha, f_mosaic;
+
+static bool m_in(int x, int y)
+{
+	return x >= M_X0 && x < M_X1 && y >= M_Y0 && y < M_Y1;
+}
+
+static void w_mask(int x, int y, u8 *p)
+{
+	static const u8 pal[3] = { 0xa0, 0xf0, 0x30 };
+	bool in = m_in(x, y), hit;
+	u8 m[3];
+	int k;
+
+	f_px(f_src(), F_SW, F_SH, f_cx + x, f_cy + y, p);
+	hit = f_area == 1 ? !in : f_area == 2 ?
+		in && (!m_in(x - 1, y) || !m_in(x + 1, y) || !m_in(x, y - 1) || !m_in(x, y + 1)) :
+		in;
+	if (!hit)
+		return;
+	if (f_mosaic) {
+		/* 8x4 blocks on the source picture's grid, each its mean */
+		int bx = (f_cx + x) / 8 * 8, by = (f_cy + y) / 4 * 4, i, j;
+		unsigned int sum[3] = { 0, 0, 0 };
+		u8 q[3];
+
+		for (j = 0; j < 4; j++)
+			for (i = 0; i < 8; i++) {
+				f_px(f_src(), F_SW, F_SH, bx + i, by + j, q);
+				for (k = 0; k < 3; k++)
+					sum[k] += q[k];
+			}
+		for (k = 0; k < 3; k++)
+			m[k] = (sum[k] + 16) / 32;
+	} else {
+		memcpy(m, pal, 3);
+	}
+	for (k = 0; k < 3; k++)
+		p[k] = (m[k] * f_alpha + p[k] * (256 - f_alpha) + 128) >> 8;
+}
+
+/* kflow_vpe's lines of a clockwise quadrilateral (source coordinates) */
+static void f_lines(struct vpe_drv_mask_win *w, const int pt[4][2], int area)
+{
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		const int *a = pt[i], *b = pt[(i + 1) & 3];
+
+		w->line[i].a = a[1] - b[1];
+		w->line[i].b = b[0] - a[0];
+		w->line[i].c = a[0] * b[1] - a[1] * b[0];
+		w->line[i].outside = area == 1;
+	}
+}
+
+static void f_mask_job(int area, int alpha, int mosaic)
+{
+	const int pt[4][2] = { { f_cx + M_X0, f_cy + M_Y0 }, { f_cx + M_X1, f_cy + M_Y0 },
+			       { f_cx + M_X1, f_cy + M_Y1 }, { f_cx + M_X0, f_cy + M_Y1 } };
+	struct vpe_drv_mask_win *w = &f_cfg.mask.win[0];
+
+	f_job(f_cx, f_cy);
+	w->en = 1;
+	w->pal_sel = 1;
+	w->area = area;
+	w->alpha = alpha;
+	w->mosaic_en = mosaic;
+	f_cfg.mask.mosaic_blk_w = 8;
+	f_cfg.mask.mosaic_blk_h = 4;
+	f_lines(w, pt, area);
+	f_area = area;
+	f_alpha = alpha;
+	f_mosaic = mosaic;
+}
+
+static void test_features(void)
+{
+	u8 *ref = mem + F_REF_OFF, *refw = mem + F_REFW_OFF, *d = f_dst();
+	int x, y, i, last = -1, ok;
+
+	if (!pixels)
+		return;
+	f_fill(f_src(), F_SW, F_SH, f_y);
+	wmb();
+	f_cx = 16;
+	f_cy = 8;
+
+	/* rotation and flips */
+	f_job(f_cx, f_cy);
+	f_cfg.in.rot = VPE_DRV_ROT_CW;
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_cw), 0);
+	f_job(f_cx, f_cy);
+	f_cfg.in.rot = VPE_DRV_ROT_CCW;
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_ccw), 0);
+	f_job(f_cx, f_cy);
+	f_cfg.in.flip = VPE_DRV_FLIP_H;
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_hflip), 0);
+	f_job(f_cx, f_cy);
+	f_cfg.in.flip = VPE_DRV_FLIP_V;
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_vflip), 0);
+
+	/* masks: inside, outside, the outline, alpha, mosaic */
+	f_mask_job(0, 256, 0);
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_mask), 0);
+	f_mask_job(1, 256, 0);
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_mask), 0);
+	f_mask_job(2, 256, 0);
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_mask), 0);
+	f_mask_job(0, 96, 0);
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_mask), 0);
+	f_mask_job(0, 256, 1);
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_mask), 0);
+
+	/*
+	 * TMNR: a flat 110 against a reference of 100 above and 200 below:
+	 * the top moves toward it (motion k1 20 / k2 30), more with a
+	 * stronger 3D strength; the bottom (moved by 90) stays; the
+	 * filtered picture goes to the reference-write buffer.
+	 */
+	memset(f_src(), 110, F_SW * F_SH);
+	memset(ref, 100, F_SW * F_SH / 2);
+	memset(ref + F_SW * F_SH / 2, 200, F_SW * F_SH / 2);
+	memset(ref + F_SW * F_SH, 0x80, F_SW * F_SH / 2);
+	memset(refw, 0, F_W * F_W * 3 / 2);
+	wmb();
+	for (i = 8; i <= 64; i *= 2) {
+		f_job(0, 0);
+		f_cfg.tmnr.en = 1;
+		f_cfg.tmnr.luma_en = 1;
+		f_cfg.tmnr.refr_addr = phys_base + F_REF_OFF;
+		f_cfg.tmnr.refw_en = 1;
+		f_cfg.tmnr.refw_addr = phys_base + F_REFW_OFF;
+		f_cfg.tmnr.mtn_addr = phys_base + MTN_OFF;
+		f_cfg.tmnr.mtn_size = 0x10000;
+		f_cfg.tmnr.mtn_th_y[0] = 20;
+		f_cfg.tmnr.mtn_th_y[1] = 30;
+		f_cfg.tmnr.nr_str_y_3d = i;
+		ST_EQ(f_run(), 0);
+		ST_CHECK(d[0] < 110 && d[0] > 100 && (last < 0 || d[0] < last));
+		ST_EQ(d[(F_W - 1) * F_W], 110);
+		last = d[0];
+	}
+	rmb();
+	ST_EQ(memcmp(refw, d, F_W * F_W), 0);
+
+	/* sharpening: across a 60 / 160 edge the step grows with the strength */
+	for (y = 0; y < F_SH; y++)
+		for (x = 0; x < F_SW; x++)
+			f_src()[y * F_SW + x] = x < 32 ? 60 : 160;
+	wmb();
+	last = 100;
+	for (i = 4; i <= 32; i *= 2) {
+		f_job(0, 0);
+		f_cfg.shp.en = 1;
+		f_cfg.shp.edge_weight_th = 2;
+		f_cfg.shp.edge_weight_gain = 175;
+		f_cfg.shp.edge_sharp_str1 = i;
+		f_cfg.shp.edge_sharp_str2 = i;
+		f_cfg.shp.flat_sharp_str = i;
+		f_cfg.shp.bright_halo_clip = 255;
+		f_cfg.shp.dark_halo_clip = 255;
+		ST_EQ(f_run(), 0);
+		ST_CHECK(d[8 * F_W + 32] - d[8 * F_W + 31] > last);
+		last = d[8 * F_W + 32] - d[8 * F_W + 31];
+		ST_CHECK(d[8 * F_W + 4] == 60 && d[8 * F_W + 60] == 160);
+	}
+
+	/* MRNR: +-4 noise around 100 smoothed, a 100 / 200 edge kept */
+	for (y = 0; y < F_SH; y++)
+		for (x = 0; x < F_SW; x++)
+			f_src()[y * F_SW + x] = (x < 32 ? 100 : 200) + ((x + y) & 1 ? 4 : -4);
+	wmb();
+	f_job(0, 0);
+	f_cfg.mrnr.en = 1;
+	f_cfg.mrnr.nr_strength_y[0] = 15;
+	memset(f_cfg.mrnr.t_y_edge_smoothing[0], 64, 8);
+	ST_EQ(f_run(), 0);
+	ok = 1;
+	for (x = 2; x < 30; x++)
+		ok &= d[8 * F_W + x] >= 98 && d[8 * F_W + x] <= 102;
+	ST_CHECK(ok);
+	ST_CHECK(d[8 * F_W + 31] < 110 && d[8 * F_W + 32] > 190);
+
+	/* range conversion of the output: full to limited */
+	for (i = 0; i < F_SW * F_SH; i++)
+		f_src()[i] = i & 1 ? 255 : 0;
+	wmb();
+	f_job(0, 0);
+	f_cfg.out[0].drt = VPE_DRV_DRT_PC2TV;
+	ST_EQ(f_run(), 0);
+	ST_EQ(d[0], 16);
+	ST_EQ(d[1], 235);
 }
 
 static int __init vpe_selftest_init(void)
@@ -515,6 +930,7 @@ static int __init vpe_selftest_init(void)
 	test_kdrv();
 	test_em();
 	test_columns();
+	test_features();
 	memunmap(mem);
 	pr_info("vpe_selftest: %d checks, %d failed\n", checks, failures);
 	return failures ? -EINVAL : 0;

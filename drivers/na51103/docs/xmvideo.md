@@ -49,3 +49,34 @@ Register numbers are 8 bits.
 `FVIDEO_SPREAD_REG` (5) returns 0 in `.data`; `FVIDEO_SPWRITE_REG` (6)
 does nothing. They look like hooks for an SPI-attached chip that this
 build does not have.
+
+## What the App does with it
+
+The AHB80N04R-MH-V3 App links Xiongmai's AD driver (libfvideo, built
+19 May 2026) statically; it is the Nextchip / Techpoint driver of the
+XM8520D Sofia. Everything goes through commands 0 and 1 (bus `g_I2C`),
+8-bit chip addresses:
+
+1. Techpoint at 0x88: write 0x40 = 0 (page), read 0xFF and 0xFD;
+   `0xFF << 8 | 0xFD` = 0x3000 TP2830, 0x3100 TP2831, 0x3600 / 0x3601
+   TP2836 / TP2836B, 0x3700 / 0x3701 TP2837 / TP2837B.
+2. Otherwise Nextchip at 0x60, 0x62 .. 0x6E (four channels a chip, up
+   to eight chips): write 0xFF = 0 (bank), read 0xF4; 0xA0 NVP6158C,
+   0xA1 NVP6158, 0xC0 NVP6168C, 0xC1 NVP6168.
+
+With no answer (`Fvideo_Set_Register: Register operation to default
+error`) the driver table stays empty and the App calls a NULL pointer.
+After detection the NVP driver polls, per channel: bank 0 0xA8 (no-video
+mask, a bit per channel), bank 0x13 0xF0 + ch (the detected format code,
+e.g. 0x31 AHD 1080p25, 0x30 1080p30, 0x21 720p25, 0x00 / 0x10 CVBS
+NTSC / PAL) and bank 5 + ch 0xF0..0xF5 (the code again and line counts);
+bank 1 0xC0 + 2 * port sets each output port's channel time slots. The
+number of channels it sets up comes from Xiongmai's crypto HWID
+(libXMcrypto `get_dvr_hwinfo` 129), which libXMcrypto reads from the SPI
+NOR (the `boot` mtd partition at `/sbin/envext` / 2 - 0x400 = 0x2FC00;
+`boot` starts at flash 0x10000 in the board's layout, so flash
+0x3FC00), not from the chip. The firmware names neither family; the
+AHB80N04R-MH-V3 carries an NVP6158C (confirmed by the board's owner).
+
+qemu-bench's `nt98331` models the receiver (`ahd=`, an NVP6158C by
+default with the board's tree; `docs/novatek.md`, "AHD receiver").

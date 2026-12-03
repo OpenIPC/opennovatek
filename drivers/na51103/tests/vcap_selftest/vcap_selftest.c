@@ -31,12 +31,23 @@
  * the device kept; the shell resets it (dbg_mode 99); rmmod captures again
  * and logs "after fatal reset: ok".
  *
+ * With ahd=1 the source is a DVR board's AHD decoder instead: VI0 is a
+ * BT.656 input on XCAP0, which qemu-bench's AHB boards wire to their first
+ * NVP6158C (port ahd_port, on I2C bus ahd_bus at ahd_addr). The selftest
+ * programs that port as the boards' Sofia does (4-mux, slots 0..3 = the
+ * decoder's inputs 0..3), so VI0 ch0 is the camera on input 0, whose
+ * picture is the same pattern (camera 0: Cb 0x40); and then, in
+ * test_ahd(), puts input 1 (no camera) in slot 0: black (Y 0x10, Cb / Cr
+ * 0x80), and back. dup=1 has nothing to test then (no twin VI for a
+ * single-port BT.656 input) and says so.
+ *
  * Every check is logged; insmod fails (-EINVAL) if one does not hold.
  * Load after open_vcap316_common/_host0 (sys_mode=1, the default) with
  * no other capture user. Not one of the open_*.ko replacements.
  */
 #include <linux/completion.h>
 #include <linux/fs.h>
+#include <linux/i2c.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -55,6 +66,22 @@ MODULE_PARM_DESC(dup, "1: test VI duplication only (open_vcap316_common loaded w
 static int updummy;
 module_param(updummy, int, 0444);
 MODULE_PARM_DESC(updummy, "1: /proc/videograph/vcap0/repeat_dummy is 1, test up-conversion");
+
+static int ahd;
+module_param(ahd, int, 0444);
+MODULE_PARM_DESC(ahd, "1: VI0 is BT.656 on XCAP0, fed by the board's AHD decoder (see ahd_bus)");
+
+static int ahd_bus;
+module_param(ahd_bus, int, 0444);
+MODULE_PARM_DESC(ahd_bus, "I2C bus of the decoder (NT98323 boards 0, NT98321 1)");
+
+static int ahd_addr = 0x30;
+module_param(ahd_addr, int, 0444);
+MODULE_PARM_DESC(ahd_addr, "its 7-bit address (0x30)");
+
+static int ahd_port = 1;
+module_param(ahd_port, int, 0444);
+MODULE_PARM_DESC(ahd_port, "its video port on XCAP0 (1: VPORT B, as the AHB boards' Sofia enables)");
 
 static int fatal;
 module_param(fatal, int, 0444);
@@ -492,6 +519,65 @@ static void test_420_interlaced(void)
 }
 
 /* vi_dup: paths 4..7 of VI0 ch0 are VI1 ch0's (channel 4) */
+/* the decoder: bank select, then one register */
+static int ahd_write(struct i2c_adapter *a, u8 bank, u8 reg, u8 val)
+{
+	u8 b0[2] = { 0xff, bank }, b1[2] = { reg, val };
+	struct i2c_msg m0 = { .addr = ahd_addr, .len = 2, .buf = b0 };
+	struct i2c_msg m1 = { .addr = ahd_addr, .len = 2, .buf = b1 };
+
+	if (i2c_transfer(a, &m0, 1) != 1 || i2c_transfer(a, &m1, 1) != 1)
+		return -EIO;
+	return 0;
+}
+
+/* the port's four time slots: inputs s0..s3 (the 1080N 4-mux codes, 8 + input) */
+static int ahd_slots(u8 s0, u8 s1, u8 s2, u8 s3)
+{
+	struct i2c_adapter *a = i2c_get_adapter(ahd_bus);
+	int r;
+
+	if (!a) {
+		pr_err("vcap_selftest: no I2C bus %d\n", ahd_bus);
+		return -ENODEV;
+	}
+	r = ahd_write(a, 1, 0xc0 + 2 * ahd_port, (8 + s1) << 4 | (8 + s0));
+	if (!r)
+		r = ahd_write(a, 1, 0xc1 + 2 * ahd_port, (8 + s3) << 4 | (8 + s2));
+	if (!r)
+		r = ahd_write(a, 1, 0xca, 0x11 << ahd_port);	/* the port's clock and data */
+	i2c_put_adapter(a);
+	return r;
+}
+
+/* VI0 ch0 follows the decoder's slot 0: input 1 (no camera) is black */
+static void test_ahd(void)
+{
+	struct buf b;
+	u32 i, bad = 0;
+
+	if (buf_alloc(&b, 320 * 240 * 2))
+		return;
+	ST_EQ(ahd_slots(1, 0, 2, 3), 0);
+	/* a frame in flight when the slots changed may still be the camera's */
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	buf_fetch(&b);
+	for (i = 0; i < 320 * 240 * 2; i += 2)
+		if (b.va[i] != 0x80 || b.va[i + 1] != 0x10)
+			bad++;
+	ST_EQ(bad, 0);
+	pr_info("vcap_selftest: ahd: slot 0 = input 1 (no camera): black\n");
+
+	ST_EQ(ahd_slots(0, 1, 2, 3), 0);
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	buf_fetch(&b);
+	ST_CHECK(check_422(&b, 320, 240, 0x40) >= 0);
+	pr_info("vcap_selftest: ahd: slot 0 = input 0: the camera again\n");
+	kfree(b.va);
+}
+
 static void test_dup(void)
 {
 	struct vcap_ioc_vg_info_t info;
@@ -532,8 +618,15 @@ static int setup_norm(int prog)
 
 	memset(&vi, 0, sizeof(vi));
 	vi.version = VCAP_IOC_VERSION;
-	vi.src = VCAP_IOC_VI_SRC_XCAP0_1;
-	vi.format = VCAP_IOC_VI_FMT_BT1120;
+	if (ahd) {
+		/* the decoder's 4-mux BT.656 stream, channel 0 of it */
+		ST_EQ(ahd_slots(0, 1, 2, 3), 0);
+		vi.src = VCAP_IOC_VI_SRC_XCAP0;
+		vi.format = VCAP_IOC_VI_FMT_BT656;
+	} else {
+		vi.src = VCAP_IOC_VI_SRC_XCAP0_1;
+		vi.format = VCAP_IOC_VI_FMT_BT1120;
+	}
 	vi.tdm = VCAP_IOC_VI_TDM_1CH_BYPASS;
 	vi.id_extract = VCAP_IOC_VI_CHID_NONE;
 	ST_EQ(vcap_kdrv_vi_register(0, 0, 0, &vi), 0);
@@ -545,12 +638,12 @@ static int setup_norm(int prog)
 	norm.cap_width = norm.org_width = 320;
 	norm.cap_height = norm.org_height = 240;
 	norm.fps = 25;
-	norm.format = VCAP_IOC_VI_CH_FMT_BT1120;
+	norm.format = ahd ? VCAP_IOC_VI_CH_FMT_BT656 : VCAP_IOC_VI_CH_FMT_BT1120;
 	norm.prog = prog;
 	ST_EQ(vcap_kdrv_set_vi_ch_norm(0, 0, 0, 0, &norm), 0);
 	ST_EQ(vcap_kdrv_get_vi_ch_norm(0, 0, 0, 0, &norm), 0);
 	ST_EQ(norm.cap_width, 320);
-	ST_EQ(norm.format, 1);				/* internal BT1120 */
+	ST_EQ(norm.format, ahd ? 0 : 1);		/* internal BT656 / BT1120 */
 	return failures ? -1 : 0;
 }
 
@@ -562,6 +655,11 @@ static void teardown(void)
 
 static int __init vcap_selftest_init(void)
 {
+	if (dup && ahd) {
+		/* the driver pairs a twin for BT.1120 or a two-port BT.656 mode only */
+		pr_info("vcap_selftest: vi_dup: no twin for the decoder's single-port BT.656 input, skipped\n");
+		goto done;
+	}
 	if (dup) {
 		if (setup() == 0)
 			test_dup();
@@ -586,6 +684,8 @@ static int __init vcap_selftest_init(void)
 	test_border();
 	if (updummy)
 		test_upconv();
+	if (ahd)
+		test_ahd();
 	teardown();
 
 	/* down and up again, interlaced this time: a fresh device, frames flow */

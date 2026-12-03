@@ -36,6 +36,7 @@ struct pip {
 	int layer[LCD300_PLANES];
 	int blend[LCD300_PLANES];
 	struct lcd300_iq iq;
+	struct lcd300_fhd_wb fhd_wb;	/* the user's FHD write-back setting, kept */
 	struct lcd300_mp mp;
 	int mp_init_done;
 	unsigned int cursor;		/* x << 16 | y */

@@ -32,6 +32,8 @@ extern unsigned int h26x_enc_max_width, h26x_enc_max_height;
 struct venc_chn {
 	u32 id;
 	bool used, inited, closing;
+	bool pool_work;			/* work memory is a reference pool buffer */
+	u8 pool_chip, pool_id;
 	struct mutex lock;		/* set/get/init against the worker */
 	KDRV_VDOENC_CALLBACK_FUNC cb;
 	KDRV_VDOENC_INIT init;
@@ -106,6 +108,8 @@ extern spinlock_t venc_rc_lock;
 extern rc_cb venc_rc_table;
 extern KDRV_VDOENC_INFO_BUF_INFO venc_info_buf;
 extern unsigned int venc_ref_buf_num;
+struct seq_file;
+void venc_ref_pool_show(struct seq_file *m);
 
 int venc_proc_init(void);
 void venc_proc_exit(void);

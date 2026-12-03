@@ -58,6 +58,11 @@ slices, GDR, rotation, `/proc` contents -- is NA51103's open_kdrv_venc
   and long-term references, TMNR, rotation; 110 checks), in qemu-bench's nt98323 and nt98321
   (`venc` model at the codec's address), with and without open_nvt_vencrc;
   `tests/venc_e2e/` the encode path through usr_proc, em and
-  open_kflow_videoenc (57 checks). The qemu model writes the driver's
-  headers and filler slices (no x264/x265 in the build), so slice data and
-  report statistics are not exercised; nothing has run on hardware.
+  open_kflow_videoenc (57 checks). With x264 / x265 in the qemu build the
+  model codes the slices under the driver's headers: both log their
+  pictures (`dump_bs`), and `qemu-boot.sh` decodes them with ffmpeg
+  against their source (`../../na51103/tests/venc_psnr.py`; 41..52 dB
+  luma). Without them the slice data is filler and that check is
+  skipped. SVC / long-term streams stay filler (the model's encoders
+  follow only the picture before); report statistics are the model's;
+  nothing has run on hardware.

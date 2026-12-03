@@ -12,6 +12,9 @@
 # Exits non-zero if a step fails or the kernel log shows a warning.
 # The media steps need qemu-bench's NA51103 models (branch na51103-hdal-models)
 # and, for h26xdec_selftest's H.265 checks, -global nvt-h26xdec.hevc-16x2=on.
+# venc_selftest / venc_e2e log their coded pictures ("bs" lines): on the
+# host, venc_psnr.py <console log> decodes them against their source
+# (real pictures need qemu-bench built with x264 / x265).
 # Order constraints: em_selftest's test capture/JPEG entities hold their types,
 # so capture and the encoders come after it is removed; jpg_selftest and
 # venc_selftest run before open_kflow_videoenc (kdrv_jpg's callback is global).
@@ -23,6 +26,24 @@ fails=0
 x() { echo "+ $*"; "$@"; rc=$?; echo "  rc=$rc"; [ $rc -eq 0 ] || fails=$((fails + 1)); return $rc; }
 t() { echo "+ $*"; "$@"; echo "  rc=$? (not counted)"; }
 w() { echo "+ echo $1 > $2"; echo "$1" > "$2"; rc=$?; echo "  rc=$rc"; [ $rc -eq 0 ] || fails=$((fails + 1)); }
+# nd: a driver for a chip the board does not fit -- it must refuse to load
+# with -ENODEV, as on the real boards.
+nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
+	case "$out" in *"No such device"*) [ $rc -ne 0 ] && return 0 ;; esac; fails=$((fails + 1)); return 1; }
+# o: a driver for a chip only some boards fit (or none: XmLT8612C, which
+# the firmware never loads) -- it loads, or refuses with -ENODEV when the
+# board (qemu-bench's board= defaults) has no such chip; either passes.
+o() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc"
+	[ $rc -eq 0 ] && return 0
+	case "$out" in *"No such device"*) echo "  (no chip on this board)"; return 0 ;; esac
+	fails=$((fails + 1)); return 1; }
+# vcap_selftest's source: on the AHB80N04R-MH-V3 the AHD receiver
+# (qemu-bench's nt98331 wires an NVP6158C on I2C 1, its port n on VI n),
+# programmed by the selftest; on the NVRs the BT.1120 pair
+case "$(cat /proc/device-tree/model 2>/dev/null)" in
+*AHB*)	vst="ahd=1 ahd_bus=1 ahd_port=0";;
+*)	vst=;;
+esac
 # HDAL core, in Load_NT98331's order
 x insmod open_kwrap.ko
 x insmod open_kdrv_hwcopy.ko
@@ -88,7 +109,7 @@ x bin/gfx_test pixels
 for s in vpe osg dei; do
 	[ -f ${s}_selftest.ko ] || continue
 	[ $s = dei ] && [ ! -d /sys/bus/platform/devices/f0610000.dei ] && continue
-	a=; [ $s = vpe ] && a=model_columns=1	# qemu-bench's column model checks a 2-column scale
+	a=; [ $s = vpe ] && a="model_columns=1 pixels=1"	# qemu-bench's model: a 2-column scale, rotation, masks, filters
 	x insmod ${s}_selftest.ko $a && dmesg | grep "${s}_selftest:"
 	x rmmod ${s}_selftest
 done
@@ -98,9 +119,12 @@ x cat /proc/nvt_drv_sys/dram_info
 # Xiongmai drivers, in loadpublic's order
 for m in XmCommon XmDemux XmGpio XmGpioI2c; do x insmod open_$m.ko; done
 x insmod open_XmVideo.ko g_aResetGpio=2,26 g_I2C=1
-x insmod open_XmE2prom.ko g_aSCL=2,20 g_aSDA=2,21
-x insmod open_XmPse.ko
-x insmod open_XmLT8612C.ko
+# loadpublic loads XmE2prom on both boards, which fit no EEPROM (the
+# hardware ID is the crypto HWID in the SPI NOR): no chip, no module
+nd insmod open_XmE2prom.ko g_aSCL=2,20 g_aSDA=2,21
+x test ! -e /dev/at24c16
+o insmod open_XmPse.ko
+o insmod open_XmLT8612C.ko
 x insmod open_mtprealloc.ko
 x insmod open_XmDs18b20.ko
 cat /proc/modules
@@ -126,7 +150,6 @@ x bin/dma_util set 0x9600000 0x1000 0x5a5a5a5a
 x bin/XmGpio print
 t bin/xm_gpio_test selftest 3 15
 x bin/XmDemux print
-t bin/xm_e2prom dump
 t bin/xm_pse info
 t cat /proc/pseinfo
 w t /proc/nvt_jiffies/nvt_jiffies_cmd
@@ -151,17 +174,30 @@ x cat /proc/flcd_codec/hdmi20
 x bin/flcd200 init 0
 x bin/flcd200 info
 x cat /proc/flcd200/statistic
-[ -f flcd200_selftest.ko ] && x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" &&
-	x rmmod flcd200_selftest
+# CVBS: GUI bars on plane 1 (kernels with framebuffers) over the
+# selftest's video bars; it prints "=== shot cvbs" while they are up
+# (qemu-shots.py checks the screendump)
+if [ -e /proc/fb ]; then
+	x bin/flcd200 bars && echo "=== cvbs gui"
+fi
+if [ -f flcd200_selftest.ko ]; then
+	x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" && x rmmod flcd200_selftest
+	dmesg | grep -q "flcd200_selftest: 0 failures" || { echo "flcd200_selftest failed"; fails=$((fails + 1)); }
+fi
 # audio
 x test -c /dev/kflow_audioio
 x cat /proc/nvt_audio/dump_dts
 x cat /proc/videograph/kflow_audioio/param
-x bin/kflow_audioio test 1 1
+# the I2S port the board tree enables: 1 on the AHB80N04R-MH-V3 (the AHD
+# receiver's 16-channel TDM), 0 on the NBD80N32RA-KL-V3 (the ES8310, 2 ch)
+au=$(awk '$1 == "RX" && $5 != 0 { sub(":", "", $3); print $3; exit }' /proc/videograph/kflow_audioio/param)
+au=${au:-1}
+echo "audio port $au"
+x bin/kflow_audioio test $au $au
 if [ -f au_selftest.ko ]; then
-	x bin/kflow_audioio open rx 1; x bin/kflow_audioio open tx 1
-	x insmod au_selftest.ko && dmesg | grep "au_selftest:"; x rmmod au_selftest
-	x bin/kflow_audioio close tx 1; x bin/kflow_audioio close rx 1
+	x bin/kflow_audioio open rx $au; x bin/kflow_audioio open tx $au
+	x insmod au_selftest.ko rec_dev=$au play_dev=$au && dmesg | grep "au_selftest:"; x rmmod au_selftest
+	x bin/kflow_audioio close tx $au; x bin/kflow_audioio close rx $au
 fi
 # video input chips
 x test -c /dev/fvideodev
@@ -183,10 +219,10 @@ if [ -f open_vcap316_common.ko ]; then
 	x bin/vcap_ioctl vi 1
 	x bin/vcap_ioctl host
 	w 1 /proc/videograph/vcap0/repeat_dummy
-	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko updummy=1 && dmesg | grep "vcap_selftest:" && x rmmod vcap_selftest
+	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko updummy=1 $vst && dmesg | grep "vcap_selftest:" && x rmmod vcap_selftest
 	w 0 /proc/videograph/vcap0/repeat_dummy
 	if [ -f vcap_selftest.ko ]; then
-		x insmod vcap_selftest.ko fatal=1
+		x insmod vcap_selftest.ko fatal=1 $vst
 		w 99 /proc/vcap316/vcap0/vcap0.0/dbg_mode
 		x grep "Fatal reset: 1" /proc/vcap316/vcap0/vcap0.0/diagnostic/global
 		x rmmod vcap_selftest
@@ -207,7 +243,7 @@ if [ -f open_vcap316_common.ko ]; then
 	# VI duplication: a twin VI serves paths 4..7
 	x insmod open_vcap316_common.ko vi_dup=1
 	x insmod open_vcap316_host0.ko
-	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko dup=1 && x rmmod vcap_selftest &&
+	[ -f vcap_selftest.ko ] && x insmod vcap_selftest.ko dup=1 $vst && x rmmod vcap_selftest &&
 		x sh -c 'dmesg | grep "vcap_selftest: vi_dup"'
 	x rmmod open_vcap316_host0
 	x rmmod open_vcap316_common
@@ -231,7 +267,8 @@ for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
 for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
 grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
 for m in kflow_gfx kdrv_age kdrv_ssca kflow_osg kdrv_osg kflow_vpe kdrv_vpe; do x rmmod open_$m; done
-for m in XmDs18b20 mtprealloc XmLT8612C XmPse XmE2prom XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc \
+for m in XmLT8612C XmPse; do grep -q "^open_$m " /proc/modules && x rmmod open_$m; done
+for m in XmDs18b20 mtprealloc XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb usr_proc \
 	 kflow_audio nvt_audio flcd200-pip flcd200-drv flcd200-common flcd300-pip flcd300-drv \
 	 flcd300-common nvt_hdmi20 nvt_tve100 lcd_codec gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
 	x rmmod open_$m

@@ -16,5 +16,14 @@ module does not ask; every package has CVBS (`TVE_CVBS_AVAILABLE()` is 1
 here). The trims come from `EFUSE_CVBS_VGA_TRIM_DATA` as on NA51103.
 
 Tested: loads, registers the TV and VGA codecs, `/dev/tve100` and
-`/proc/tve100` answer, unloads (qemu-bench, where the block is an
-unimplemented window: the DAC writes are not checked).
+`/proc/tve100` answer, unloads; in qemu-bench (`nvt-tve100`) the TV
+standard it sets decides the CVBS console's size, and the smoke test's
+screen check needs it right.
+
+As the vendor module (its `vdac_setting()`), this build powers the CVBS
+DAC on (0x44 [1:0] = 0) in the TV setting whenever LCD210 is the source,
+whatever plug detection says (`TVE_CVBS_DAC_ON_SETTING`, defined in
+`tve100.c` here); NA51103's does that only with plug detection or
+`TV_DEV_SET_EN`. The power-off when the display goes is open_flcd200-drv's
+(the vendor's flcd200-common `platform_pmu_clock_gate()`), not this
+module's: the vendor's `vdac_remove()` is empty.

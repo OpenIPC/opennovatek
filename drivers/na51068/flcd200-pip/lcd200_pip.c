@@ -11,6 +11,8 @@
 #include <linux/module.h>
 
 #define LCD200_CLK_NAME		"fdb00000.lcd210"
+/* NA51068's pip_post_init() / pip_post_cleanup() switch the CVBS DAC */
+#define LCD200_CVBS_DAC_AT_INIT
 
 #undef module_init
 #undef module_exit

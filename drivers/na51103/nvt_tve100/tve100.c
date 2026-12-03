@@ -313,6 +313,14 @@ static void tve_codec_setting(void *tunnel_data)
 			pr_warn("tve100: TV res %d not supported\n", info->video_out_res);
 		if (tve->cvbs_avail)
 			platform_video_dac_config(TVE_DAC_CVBS_B14, 0);
+#ifdef TVE_CVBS_DAC_ON_SETTING
+		/* NA51068's vdac_setting(): LCD210's TV output powers the CVBS DAC */
+		if (info->video_out_source <= 1) {
+			platform_video_dac_config(TVE_DAC_CVBS_PDA, 0);
+			platform_video_dac_config(TVE_DAC_CVBS_PDD, 0);
+			return;
+		}
+#endif
 		/* the CVBS DAC follows plug detection, or else the ioctl */
 		if (tve->cvbs_avail && !cvbs_en_ioctl && hotplug_enable && cvbs_plug_sts) {
 			platform_video_dac_config(TVE_DAC_CVBS_PDA, 0);

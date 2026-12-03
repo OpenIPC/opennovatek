@@ -65,6 +65,16 @@ export to each other resolve. Notes from building that tree:
   the plugin build fails.
 - The SDK's Makefiles write symlinks into the source tree even with `O=`:
   build in a copy.
+- Xiongmai's App needs `INITIAL_JIFFIES` 0 (`include/linux/jiffies.h`),
+  as their 4.19 kernel has it (jiffies reads 1494 at 14.9 s uptime there,
+  4294937448 at 1.5 s on a stock 5.10). The App's millisecond clock is
+  `times() * 10` in 32 bits; with the stock -300 s offset that wraps 300 s
+  after boot, and for the 41 s before it uClibc returns -1 from `times()`
+  (the raw value is in the errno range), so the clock jumps from
+  0xFFFFFFF6 to 0 and the App reboots ("CTimerManager::Check() MSCount
+  Overflowed", "CTime::getCurrentMicroSecond OverFlow!"). OpenIPC/linux's
+  `novatek-na51103` and `novatek-nt9832x` branches have it (e6f1731,
+  2296a13); a stock-SDK kernel needs the same change.
 
 The modules build without warnings against the config OpenIPC's NA51103
 kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
@@ -82,6 +92,17 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   building and results, ms object caches, LCD310/LCD210 timings and
   plane registers, HDMI EDID parsing and PHY sequences, TVE100 DAC fields,
   DAI register values and audio job filling, fvideodev command decoding).
+- `tests/qemu-boot.sh QEMU ZIMAGE DTB ROOTDIR [LOG]` boots qemu-bench's
+  `nt98331` (AArch32) on an initramfs of ROOTDIR plus this tree's modules,
+  tools and selftests, runs `tests/qemu-smoke.sh` and, through
+  `tests/qemu-shots.py`, checks the screens the guest announces
+  (`=== shot NAME`): `cvbs`, LCD210 through the TV encoder (qemu-bench's
+  `lcd210` console), must show `flcd200_selftest`'s video bars at NTSC
+  (and `flcd200 bars`' GUI bars over them on a kernel with
+  framebuffers; the OpenIPC 5.10 kernel has none). The guest cannot
+  power off: QEMU is stopped once `SMOKE-RC=` is out. `QEXTRA` adds QEMU
+  options (`-global nvt-h26xdec.hevc-16x2=on` for the H.265 decoder
+  test).
 - `tests/qemu-smoke.sh` on the target: in qemu-bench's `nt98331` machine
   (`-M nt98331,aarch32=on -m 1G -kernel zImage -dtb <board tree> -initrd
   <cpio of the stock AHB80N04R-MH-V3 rootfs plus the modules>`), all the
@@ -117,7 +138,10 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   tried against open_em/open_ms: they are 4.19.148 builds and 5.10
   refuses them (version magic); the smoke test shows that, uncounted, for
   any under `vendor/`.
-- Not testable in QEMU yet: the chips on the GPIO-I2C buses (EEPROM, PSE,
+- The boards fit no EEPROM (their hardware ID is the crypto HWID in the
+  SPI NOR): loadpublic loads XmE2prom anyway, and the smoke test expects
+  it to refuse with -ENODEV, as on the boards.
+- Not testable in QEMU yet: the chips on the GPIO-I2C buses (PSE,
   LT8619C, ES8310) and any GPIO output read-back. qemu-bench's GPIO model
   uses NA51089's register spacing (DIR at 0x20, SET 0x40, CLR 0x60), while
   NA51103 has 12 banks (DIR 0x30, SET 0x60, CLR 0x90), so a pin driven high
@@ -207,8 +231,10 @@ The encoders load as `Load_NT98331` orders them: `open_kdrv_jpg`,
 `open_kdrv_venc`, `open_nvt_vencrc`, `open_kflow_videoenc`. qemu-bench's
 `nt98331` machine models both engines, so `tests/venc_selftest`,
 `tests/jpg_selftest` and `tests/venc_e2e` (usr_proc → em → kflow → kdrv)
-run there; without x264/x265 in the qemu build the H.26x slice data is a
-filler NAL, the driver's parameter sets and slice headers are real.
+run there; with x264/x265 in the qemu build the H.26x slices are coded
+under the driver's parameter sets and slice headers (`tests/venc_psnr.py`
+decodes the selftests' logged pictures against their source), without
+them the slice data is a filler NAL.
 
 `hdal/kdrv_ai/kdrv_ai.ko` and `hdal/kflow_ai/kflow_ai.ko` (the NPU) are not
 replaced: see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB

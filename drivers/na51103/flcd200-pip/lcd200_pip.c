@@ -103,6 +103,7 @@ struct pip {
 	int layer[3];
 	unsigned int blend_h, blend_l;
 	lcd200_drv_iq_t iq;
+	bool iq_set;			/* set through the IQ calls: kept over a mode change */
 	int alpha[3][2];
 	lcd200_drv_mp_t mp;
 	int mp_init_done;
@@ -340,8 +341,17 @@ static int pip_apply(void)
 	ret = lcd200_hw_set_mode(pip.otype);
 	if (ret)
 		return ret;
-	lcd200_hw_set_iq(&pip.iq);
+	/*
+	 * the mode leaves colour management at the vendor's defaults
+	 * (0x2000, 0x2000, 0x422008, 0x40000); only what the HDAL or a
+	 * user set through the IQ calls goes back on top
+	 */
+	if (pip.iq_set)
+		lcd200_hw_set_iq(&pip.iq);
 	pip.running = true;
+#ifdef LCD200_CVBS_DAC_AT_INIT
+	lcd200_hw_cvbs_dac(1);		/* NA51068's pip_post_init() */
+#endif
 
 	/* the encoder behind it */
 	codec = lcd200_otype_codec(pip.otype);
@@ -377,6 +387,10 @@ static void pip_shutdown(void)
 		codec_pip_remove_device(0, &pip.codec, LCDC_210);
 	pip.codec_on = false;
 	lcd200_hw_enable(0);
+#ifdef LCD200_CVBS_DAC_AT_INIT
+	if (pip.running)
+		lcd200_hw_cvbs_dac(0);	/* NA51068's pip_post_cleanup() */
+#endif
 	pip.running = false;
 }
 
@@ -691,6 +705,7 @@ static int op_set_iq(int chip, lcd200_drv_iq_t *iq)
 	    iq->sharpness.threshold1 > 255)
 		return -EINVAL;
 	pip.iq = *iq;
+	pip.iq_set = true;
 	lcd200_hw_set_iq(iq);
 	return 0;
 }
@@ -854,6 +869,7 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 
 		COPY_IN(on);
 		lcd200_hw_enable(on && pip.running);
+		lcd200_hw_cvbs_dac(on == 1);	/* the vendor's clock gate */
 		return 0;
 	}
 	case LCD200_IOC_GET_IQ:
@@ -1139,11 +1155,13 @@ static int __init pip_init(void)
 	spin_lock_init(&pip.jlock);
 	pip.indim = desk_res;
 	pip.otype = output_type;
+	/* 0x314 = 0xd8 as the vendor's at load: sub picture 1 over 2 over 0 */
 	pip.layer[0] = 0;
-	pip.layer[1] = 1;
-	pip.layer[2] = 2;
-	pip.blend_h = 255;
-	pip.blend_l = 0;
+	pip.layer[1] = 2;
+	pip.layer[2] = 1;
+	/* the vendor's 0x300 at load: sub picture 1 (low) opaque, 2 (high) not */
+	pip.blend_h = 0;
+	pip.blend_l = 255;
 	pip.iq.contrast.contrast = 16;
 	pip.iq.hue.cos_val = 32;
 	for (i = 0; i < LCD200_PLANES; i++)

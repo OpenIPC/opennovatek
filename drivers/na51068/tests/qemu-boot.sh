@@ -21,12 +21,22 @@
 # hdal-memory "media" area, which nvtmem and the DMA tests use.
 # BOARD=<name> picks that board's vg_boot.sh parameters in qemu-smoke.sh
 # (default: by the tree's chip); TIMEOUT (seconds, 1500) bounds the run.
+# With ffmpeg and python3 on the host, the pictures the encoder selftests
+# log are decoded and checked against their source (venc_psnr.py; a
+# failure there counts as a failed step).
+# Screens: for each "=== shot NAME" the guest prints, NA51103's
+# tests/qemu-shots.py takes a screendump through QEMU's monitor (LOG
+# without .log, -NAME.ppm; "cvbs*": qemu-bench's LCD210 / TV encoder
+# console) and checks the ones it knows; a failed check, or a missing
+# cvbs shot when flcd200_selftest.ko is in, fails the run.
 set -u
 QEMU=$1 ZIMAGE=$2 DTB=$3 ROOT=$4 MACHINE=${5:-nt98323} LOG=${6:-qemu-smoke.log}
 HERE=$(cd "$(dirname "$0")" && pwd)
 D=$(dirname "$HERE")
 W=$(mktemp -d "${TMPDIR:-/tmp}/na51068-smoke.XXXXXX")
-trap 'rm -rf "$W"' EXIT
+# the monitor socket: a short path (sun_path holds 108 bytes)
+MON=$(mktemp -u /tmp/nvt-smoke.XXXXXX)
+trap 'rm -rf "$W" "$MON"' EXIT
 cp -a "$ROOT" "$W/root"
 mkdir -p "$W/root/mods/bin" "$W/root/proc" "$W/root/sys" "$W/root/dev"
 if [ -n "${ONLY:-}" ]; then
@@ -49,10 +59,24 @@ echo "SMOKE-RC=$?"
 INIT
 chmod +x "$W/root/init"
 (cd "$W/root" && find . | cpio -o -H newc --quiet | gzip -1) > "$W/initrd.gz"
-timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -serial mon:stdio -monitor none \
+expect=
+[ -f "$W/root/mods/flcd200_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] && expect="--expect cvbs"
+timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -serial stdio \
+	-monitor unix:"$MON",server=on,wait=off \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd.gz" \
-	-append "console=ttyS0,115200 rdinit=/init mem=${MEM:-104228K} panic=1" </dev/null >"$LOG" 2>&1
+	-append "console=ttyS0,115200 rdinit=/init mem=${MEM:-104228K} panic=1" </dev/null >"$LOG" 2>&1 &
+qpid=$!
+python3 "$D/../na51103/tests/qemu-shots.py" "$MON" "$LOG" "${LOG%.log}" $qpid $expect > "$W/shots.txt"
+shots=$?
+wait $qpid
+cat "$W/shots.txt"
 rc=$(sed -n 's/.*SMOKE-RC=\([0-9]*\).*/\1/p' "$LOG" | tail -1)
 [ -n "$rc" ] || { echo "no result, see $LOG"; exit 2; }
-[ "$rc" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
-echo "FAIL: $rc step(s), see $LOG"; exit 1
+# the encoder selftests' pictures, decoded with ffmpeg and checked against
+# their source (skipped, not failed, when the engine wrote only filler)
+if grep -aq ": bs .* pic " "$LOG" && command -v ffmpeg >/dev/null && command -v python3 >/dev/null; then
+	python3 "$D/../na51103/tests/venc_psnr.py" "$LOG"
+	[ $? = 1 ] && rc=$((rc + 1))
+fi
+[ "$rc" = 0 ] && [ "$shots" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
+echo "FAIL: $rc step(s), $shots screen check(s), see $LOG"; exit 1

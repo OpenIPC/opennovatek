@@ -40,6 +40,7 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		struct lcd300_sysinfo info;
 		struct lcd300_chan_scale cs;
 		struct lcd300_iq iq;
+		struct lcd300_fhd_wb wb;
 		unsigned int u;
 		int i;
 	} a;
@@ -194,9 +195,19 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		ret = copy_to_user(up, cap, sizeof(*cap)) ? -EFAULT : 0;
 		kfree(cap);
 		return ret;
+	case LCD300_IOC_GET_FHD_WB:
+		a.wb = p->fhd_wb;
+		break;
+	case LCD300_IOC_SET_FHD_WB:
+		/*
+		 * The vendor hands this to the LCD310's FHD write-back (the HD
+		 * picture copied into wb_ba for the SD output); kept and
+		 * reported, not run: see the README.
+		 */
+		p->fhd_wb = a.wb;
+		break;
 	case LCD300_IOC_GET_HUESAT:
 	case LCD300_IOC_GET_YGAMMA:
-	case LCD300_IOC_GET_FHD_WB:
 	case LCD300_IOC_GET_WBADDR_EX:
 		mutex_unlock(&p->lock);
 		/* nothing set: all zero (disabled) */
@@ -206,7 +217,6 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		break;			/* accepted, not applied: see the README */
 	case LCD300_IOC_SET_WRITEBACK:
 	case LCD300_IOC_SET_WRITEBACK16:
-	case LCD300_IOC_SET_FHD_WB:
 	case LCD300_IOC_SET_WBADDR_EX:
 	case LCD300_IOC_WB_52:
 	case LCD300_IOC_WB_53:

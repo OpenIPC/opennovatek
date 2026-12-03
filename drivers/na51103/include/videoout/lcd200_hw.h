@@ -26,6 +26,8 @@ int lcd200_hw_present(void);
 int lcd200_hw_set_mode(int otype);
 /* controller on/off without touching the mode (LCD200_IOC_SET_CHIPSTATE) */
 void lcd200_hw_enable(int on);
+/* the CVBS DAC's power (TVE100), as the vendor's platform_pmu_clock_gate() */
+void lcd200_hw_cvbs_dac(int on);
 int lcd200_hw_is_enabled(void);
 int lcd200_hw_set_plane_addr(int plane, u32 paddr);
 u32 lcd200_hw_get_plane_addr(int plane);

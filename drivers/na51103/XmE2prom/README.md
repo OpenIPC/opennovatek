@@ -11,6 +11,9 @@ does: [../docs/board-peripherals.md](../docs/board-peripherals.md#board-eeprom-x
 
 - Device: `/dev/at24c16` (misc, dynamic minor). Not created if no EEPROM
   answers (the module fails to load with -ENODEV, as the vendor's did).
+  That is the normal case on the AHB80N04R-MH-V3 and NBD80N32RA-KL-V3:
+  loadpublic loads the module, but the boards fit no EEPROM -- Sofia's
+  hardware information is the crypto HWID in the SPI NOR flash.
 - Depends on: open_XmGpioI2c, open_XmCommon (and open_XmGpio below them).
 - `/proc`: none. Kernel threads: none.
 

@@ -47,9 +47,12 @@ Implemented: `GET_EDID` (the monitor's modes as `lcd300_otype`s, from
 `GET/SET_CHSCALE` (a plane's source size and window), `SET_VGADAC_STATE`,
 `GET_DEVICE_CAPABILITY` (the HDMI EDID table).
 Accepted, kept, not applied: `GET/SET_IQ`, `SET_HUESAT`, `SET_YGAMMA`,
-`SET_EDID`, the RLE refresh calls, `SET_PALETTE`; `GET_HUESAT`,
-`GET_YGAMMA`, `GET_FHD_WB`, `GET_WBADDR_EX` return zeros.
-Refused (`-EOPNOTSUPP`): the write-back calls (`SET_WRITEBACK`, `SET_FHD_WB`,
+`SET_EDID`, the RLE refresh calls, `SET_PALETTE`, `SET_FHD_WB` (the FHD
+write-back of the HD picture into a buffer for the SD output, which the
+vendor passes to the LCD310 and the AHB80N04R-MH-V3 App sets at start;
+`GET_FHD_WB` returns what was set); `GET_HUESAT`, `GET_YGAMMA`,
+`GET_WBADDR_EX` return zeros.
+Refused (`-EOPNOTSUPP`): the other write-back calls (`SET_WRITEBACK`,
 `SET_WBADDR_EX`, 52, 53, 56). Other `'g'` numbers: `-ENOTTY`.
 Standard fbdev: `FBIOGET/PUT_VSCREENINFO` (16 bpp ARGB1555/RGB565, 32 bpp
 ARGB8888/RGB888; the plane follows), `FBIOPAN_DISPLAY` (y), blanking (plane

@@ -336,9 +336,14 @@ source does is not known (the NVR's "clear window" jobs are what the
 model was written from).
 
 The model ignores the steps and the column phase (+0x24, +0x68: it maps
-the scaler crop to the window part linearly), rotation, range
-conversion, sharpening, noise reduction (TMNR's buffers are not touched)
-and masks. The model before the column support (the base qemu-bench of
+the scaler crop to the window part linearly). Before the scale it does
+what 0x004 / 0x008 turn on (qemu-bench's docs/novatek.md, "VPE pixel
+work"): rotation and flips and the privacy masks (windows, outside,
+outline, alpha, mosaic) exactly, by its own definitions; TMNR (toward the
+reference read at 0x310, the result written to 0x318; the motion buffer
+is not touched), sharpening, MRNR and range conversion as approximations
+that follow the registers. `tests/vpe_selftest pixels=1` checks them
+through open_kdrv_vpe. The model before the column support (the base qemu-bench of
 this tree) did one scale from the final registers with 12-bit sizes and
 0x800 [15:0] as the stride: there only single-column jobs with a
 full-width crop at x = y = 0 come out right; `tests/vpe_selftest` checks

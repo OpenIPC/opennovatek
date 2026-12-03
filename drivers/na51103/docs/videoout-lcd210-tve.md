@@ -11,8 +11,10 @@ Worked out from the vendor's `nvt_tve100.ko`, `flcd200-drv.ko`,
 `flcd200-pip.ko` (not stripped), the register names of the NA51068 SDK's
 `tve100_reg.h` and `lcd210/dev.h` (same blocks), and the timing tables in
 `flcd200-common.ko`'s data, which are the standard CEA / VESA / BT.656
-timings. Nothing here was checked on hardware: qemu-bench maps both windows
-as unimplemented (reads 0).
+timings. Nothing here was checked on hardware. qemu-bench models both
+(`nvt-lcd210` / `nvt-tve100`, LCD210's picture on its own console,
+`screendump f.ppm lcd210`); the smoke tests check that picture
+(`tests/qemu-shots.py`).
 
 ## TVE100 (0xF0840000)
 
@@ -89,8 +91,8 @@ the CVBS DAC on plug-in. This is simpler than the vendor's firmware check
 | 0x210 / 0x214 | v blanking | vb1<<12 \| vb0, vb2 |
 | 0x218 | v active | (h/2)<<12 \| h/2 |
 | 0x21c / 0x220 / 0x224 | h blank, -, h active | hblank·2, 0, width·2 |
-| 0x300 | PIP blend | high<<8 \| low |
-| 0x304/0x308, 0x30c/0x310 | sub picture 1, 2 | y<<16 \| x, h<<16 \| w |
+| 0x300 | PIP blend | high<<8 \| low: the weights of sub pictures 2 and 1 while blending (255 opaque); the vendor writes 0x00ff at load, Sofia 0xffff |
+| 0x304/0x308, 0x30c/0x310 | sub picture 1, 2 | x<<16 \| y, w<<16 \| h (11 bits each; the vendor sets 0x308 bit 27 after a window change) |
 | 0x314 | layer priority | |
 | 0x318 | image formats | plane p in [4p+3:4p]: 8 YUV422, 6 ARGB8888, 5 RGB888, 4 RGB565, 7 ARGB1555 (and 1 in [25+2p:24+2p]), 3 8bpp, 2/1/0 4/2/1bpp |
 | 0x320 | colour key | |
@@ -103,6 +105,46 @@ Mode sequence (open_flcd200-drv `lcd200_hw_set_mode`): pixel clock
 [10:9], 0x200 (RGB), formats, FEATURE (BT.656 or panel-on, enable),
 clear and unmask the frame interrupt. The TV encoder is set up separately
 by open_nvt_tve100 when the pip hands the mode to lcd_codec.
+
+## What the traced vendor stack writes (ours now too)
+
+Recorded in qemu-bench from NBD80N32RA-KL's flash (NA51068: the vendor
+U-Boot, kernel, `flcd200-pip.ko`, `nvt_tve100.ko` and Sofia) with
+`-global nvt-lcd210.trace=on -global nvt-tve100.trace=on`:
+
+- U-Boot puts CVBS up with the pattern generator: the NTSC BT.656 words
+  as ours, PANEL_PARAM 0x84, FB0 0x1e800000, no 0x318, FEATURE 0x26001
+  (enable, BT.656, bit 14 colour bars, bit 17); TVE100 NTSC, CVBS DAC
+  0x44 = 0xf0c (powered, trim 0xf0).
+- FEATURE bit 17 (dev.h's `AXI_En`, "Double_En") is always set.
+- PANEL_PARAM [2:0] = 4 (16 bits a pixel) besides 0x318's formats, bit 7
+  clear, and bit 19 set and cleared again after a window or pip-mode
+  change (an update strobe).
+- 0x314 = 0xd8 (sub picture 1 over 2 over image 0) and 0x324 (the second
+  colour key) = 0x01000000 at load; 0x300 = 0x00ff at load, 0xffff from
+  Sofia.
+- After a sub picture window change `pip_set_window()` writes 0x308 again:
+  with bit 27 set, through a masked write that drops it -- the same value.
+- `flcd200-common.ko`'s `platform_pmu_clock_gate()` (platform200_cb +
+  48) switches the CVBS DAC (0x44 [1:0]; on only for 1). `flcd200-pip`
+  calls it on `LCD200_IOC_SET_CHIPSTATE` (both chips), on NA51068 also
+  in `pip_post_init()` (on) and `pip_post_cleanup()` (off); NA51103's
+  `pip_post_init()` only on its error path (off). `dev_set_par()` calls
+  +44, `platform_pmu_calculate_clk()` (pixel clock; VGA DACs), not this.
+  Ours: `lcd200_hw_cvbs_dac()` at the same places (NA51068's build
+  defines `LCD200_CVBS_DAC_AT_INIT`).
+- Colour management after each mode (`dev_reset()`): 0x2000 (0x208d for
+  PAL), 0x2000, 0x422008, 0x40000, masks 0x3fff, 0x7fff, 0xffffff,
+  0x1f1fff.
+- NA51068's `nvt_tve100.ko` also powers the CVBS DAC in its TV setting
+  when LCD210 is the source (`vdac_setting()`); NA51103's only with plug
+  detection. open_nvt_tve100 does the same per chip
+  (`TVE_CVBS_DAC_ON_SETTING` in NA51068's build).
+- Sofia's CVBS output (its initSD0) is LCD210 image 0 alone (YUV422, no
+  sub pictures) at one buffer of the HDAL pool (0x154c4000 in that run),
+  written once: 0x018 does not change per frame, so the picture is
+  whatever fills that buffer (in qemu-bench nothing did: zeros, which
+  YUV422 shows green).
 
 ## The vendor's internal interfaces, and ours
 

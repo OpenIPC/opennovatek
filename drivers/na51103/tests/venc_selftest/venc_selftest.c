@@ -12,6 +12,12 @@
  * one with TMNR (run_tmnr), and rotated ones (run_rotate).  One
  * "venc_selftest: <check> PASS/FAIL" line each; insmod fails (-EINVAL) if
  * one does not hold.
+ *
+ * With dump_bs=1 (the default) run_codec's pictures also go to the log,
+ * as "venc_selftest: bs ..." lines (see venc_bs_dump.h): venc_psnr.py
+ * decodes them on the host with ffmpeg and checks them against the
+ * source, which needs an engine that codes real pictures (qemu-bench with
+ * x264 / x265).
  */
 #include <linux/completion.h>
 #include <linux/gfp.h>
@@ -23,6 +29,7 @@
 #include <linux/string.h>
 #include <kwrap/cpu.h>
 #include <kdrv_videoenc/kdrv_videoenc.h>
+#include "../venc_bs_dump.h"
 
 #define W		320
 #define H		240
@@ -30,6 +37,9 @@
 #define BS_SIZE		0x10000
 
 static int failures, checks;
+static int dump_bs = 1;
+module_param(dump_bs, int, 0444);
+MODULE_PARM_DESC(dump_bs, "log run_codec's bitstreams for venc_psnr.py (default 1)");
 
 static void check(bool ok, const char *what, int a, int b)
 {
@@ -95,6 +105,18 @@ static int nal_type(const u8 *p, u32 len, int h265, u32 *hdr)
 	return h265 ? (p[i] >> 1) & 0x3f : p[i] & 0x1f;
 }
 
+/* the source: a gradient, grey chroma */
+static void fill_gradient(struct st_buf *src)
+{
+	u8 *y = src->va;
+	int i;
+
+	for (i = 0; i < W * H; i++)
+		y[i] = (i % W) * 255 / W / 2 + (i / W) * 255 / H / 2;
+	memset(y + W * H, 0x80, W * H / 2);
+	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)src->va, src->size, VOS_DMA_TO_DEVICE);
+}
+
 static void run_codec(int h265)
 {
 	const char *name = h265 ? "H.265" : "H.264";
@@ -103,7 +125,6 @@ static void run_codec(int h265)
 	KDRV_VDOENC_INIT init;
 	KDRV_VDOENC_MEM_INFO mem;
 	char what[96];
-	u8 *y;
 	int id, i, ret, sps = h265 ? 33 : 7, pps = h265 ? 34 : 8, t;
 	u32 hdr;
 
@@ -114,12 +135,7 @@ static void run_codec(int h265)
 	}
 	memset(osg.va, 0xff, 64 * 16);	/* opaque white */
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)osg.va, osg.size, VOS_DMA_TO_DEVICE);
-	/* a gradient, grey chroma */
-	y = src.va;
-	for (i = 0; i < W * H; i++)
-		y[i] = (i % W) * 255 / W / 2 + (i / W) * 255 / H / 2;
-	memset(y + W * H, 0x80, W * H / 2);
-	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)src.va, src.size, VOS_DMA_TO_DEVICE);
+	fill_gradient(&src);
 
 	id = kdrv_videoenc_open(0, 0);
 	snprintf(what, sizeof(what), "%s open", name);
@@ -377,6 +393,19 @@ static void run_codec(int h265)
 		pr_info("venc_selftest: %s picture %d: %u bytes, qp %u, starts %*ph\n",
 			name, i, r->bs_len, r->frame_qp, 16, b);
 	}
+	/*
+	 * The stream in coding order: pictures 0..FRAMES, all of the
+	 * gradient; the OSD window and the mask cover (16, 16) 32x16 and
+	 * (100, 100)..(160, 140), which venc_psnr.py leaves out.
+	 */
+	for (i = 0; dump_bs && i <= FRAMES; i++) {
+		KDRV_VDOENC_RESULT *r = &frames[i].result;
+
+		if (r->status == KDRV_VDOENC_OK && r->bs_len <= BS_SIZE)
+			venc_bs_dump("venc_selftest", h265 ? "codec265" : "codec264",
+				     h265, "grad", W, H, i, (u8 *)bs.va + i * BS_SIZE,
+				     r->bs_len);
+	}
 close:
 	ret = kdrv_videoenc_close(id);
 	snprintf(what, sizeof(what), "%s close", name);
@@ -492,9 +521,10 @@ static void run_svc(int h265)
 			bad++;
 			continue;
 		}
-		/* the qemu model writes a filler NAL in place of the slice, so
-		 * only that there is one is checked here; the slice headers
-		 * are checked on the host (tests/kdrv_venc_test.c) */
+		/* the qemu model codes no picture whose reference is not the
+		 * one before (a filler NAL in place of the slice), so only
+		 * that there is a NAL is checked here; the slice headers are
+		 * checked on the host (tests/kdrv_venc_test.c) */
 		t = nal_type(b + r->bs_offset, r->bs_len - r->bs_offset, h265, &hdr);
 		if (t < 0)
 			bad++;
@@ -600,7 +630,8 @@ out:
 /*
  * Rotation: H.264 counter-clockwise with driver memory, H.265 clockwise
  * in a caller buffer of VDOENC_GET_MEM_SIZE bytes (the query has no
- * rotation); three pictures each, the IDR's SPS where the result says.
+ * rotation); three pictures each of the gradient, the IDR's SPS where the
+ * result says; with dump_bs the pictures (H x W) for venc_psnr.py.
  */
 static void run_rotate(int h265)
 {
@@ -617,6 +648,7 @@ static void run_rotate(int h265)
 		check(false, "rotation: allocate buffers", 0, 0);
 		goto out;
 	}
+	fill_gradient(&src);
 	id = kdrv_videoenc_open(0, 0);
 	if (id < 0) {
 		check(false, "rotation: open", id, 0);
@@ -670,6 +702,11 @@ static void run_rotate(int h265)
 				    svc_frames[0].result.bs_len, h265, &hdr) : -1;
 	snprintf(what, sizeof(what), "%s rotation: 3 pictures, SPS", name);
 	check(!ret && !bad && t == (h265 ? 33 : 7), what, bad, t);
+	for (i = 0; dump_bs && !ret && !bad && i < 3; i++)
+		if (svc_frames[i].result.bs_len <= BS_SIZE)
+			venc_bs_dump("venc_selftest", h265 ? "rotate265" : "rotate264", h265,
+				     h265 ? "grad_cw" : "grad_ccw", H, W, i,
+				     (u8 *)bs.va + i * BS_SIZE, svc_frames[i].result.bs_len);
 close:
 	ret = kdrv_videoenc_close(id);
 	snprintf(what, sizeof(what), "%s rotation close", name);

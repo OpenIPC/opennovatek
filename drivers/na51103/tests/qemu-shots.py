@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+"""Host side of the smoke tests' screen checks (qemu-bench).
+
+    qemu-shots.py MONITOR LOG PREFIX PID [--stop-on TEXT] [--expect NAME ...]
+
+While QEMU (PID) runs, watch its serial LOG for "=== shot NAME" lines and
+take a screendump through its HMP MONITOR socket for each, as
+PREFIX-NAME.ppm: of the lcd210 console (LCD210 through the TV encoder) for
+names starting with "cvbs", of the first console (LCD310) otherwise.
+After QEMU exits, check the shots this script knows and print one
+PASS / FAIL line each; a NAME given with --expect that never came counts
+as a failure. With --stop-on, QEMU (PID) is sent SIGTERM once TEXT is in
+the LOG (a guest that cannot power off). Exit status: the number of
+failures.
+
+Known shots:
+  cvbs  flcd200_selftest on NTSC: 720x480, plane 0's YUV422 video bars
+        (black .. white); when the log has "=== cvbs gui" (flcd200 bars
+        drew plane 1: a kernel with framebuffers), plane 1's ARGB1555
+        bars (white .. black) over the top lines.
+"""
+import os
+import re
+import socket
+import sys
+import time
+
+
+def screendump(mon, ppm, device):
+    if os.path.exists(ppm):
+        os.unlink(ppm)
+    c = socket.socket(socket.AF_UNIX)
+    try:
+        c.connect(mon)
+        c.sendall(('screendump %s%s\n' % (ppm, ' ' + device if device else ''))
+                  .encode())
+        for _ in range(100):
+            if os.path.exists(ppm) and ppm_complete(ppm):
+                return True
+            time.sleep(0.05)
+    except OSError as e:
+        print('qemu-shots: %s: %s' % (mon, e))
+    finally:
+        c.close()
+    return False
+
+
+def ppm_read(path):
+    data = open(path, 'rb').read()
+    parts = data.split(b'\n', 3)
+    if len(parts) < 4 or parts[0] != b'P6':
+        return None
+    w, h = map(int, parts[1].split())
+    px = parts[3]
+    if len(px) < w * h * 3:
+        return None
+    return w, h, px
+
+
+def ppm_complete(path):
+    try:
+        return ppm_read(path) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def near(p, q, tol):
+    return all(abs(a - b) <= tol for a, b in zip(p, q))
+
+
+BARS = [(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0),
+        (255, 0, 255), (255, 0, 0), (0, 0, 255), (0, 0, 0)]
+
+
+def check_cvbs(path, log):
+    w, h, px = ppm_read(path)
+    gui = '=== cvbs gui' in log
+
+    def pix(x, y):
+        o = (y * w + x) * 3
+        return tuple(px[o:o + 3])
+    fails = []
+    if (w, h) != (720, 480):
+        return ['size %dx%d, not 720x480 (NTSC)' % (w, h)]
+    for i, want in enumerate(BARS):
+        x = 45 + 90 * i
+        got = pix(x, 120)
+        if gui and not near(got, want, 8):
+            fails.append('GUI bar %d at (%d, 120): %s, not %s' % (i, x, got, want))
+        for y in (400,) if gui else (120, 400):
+            got = pix(x, y)
+            want = BARS[7 - i]
+            if not near(got, want, 24):
+                fails.append('video bar %d at (%d, %d): %s, not %s' % (i, x, y, got, want))
+    return fails
+
+
+CHECKS = {'cvbs': check_cvbs}
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    # exited but not yet reaped by the boot script (it waits after us): a zombie
+    try:
+        stat = open('/proc/%d/stat' % pid).read()
+        return stat[stat.rindex(')') + 2] not in 'ZX'
+    except (OSError, ValueError, IndexError):
+        return True
+
+
+def main():
+    a = sys.argv[1:]
+    if len(a) < 4:
+        print(__doc__)
+        return 2
+    mon, log, prefix, pid = a[0], a[1], a[2], int(a[3])
+    expect = a[a.index('--expect') + 1:] if '--expect' in a else []
+    stop = a[a.index('--stop-on') + 1] if '--stop-on' in a else None
+    stopped = False
+    taken = {}
+    while True:
+        running = alive(pid)
+        try:
+            text = open(log, 'rb').read().decode('latin-1')
+        except OSError:
+            text = ''
+        for name in re.findall(r'=== shot ([A-Za-z0-9_]+)', text):
+            if name in taken or not running:
+                continue
+            ppm = '%s-%s.ppm' % (prefix, name)
+            ok = screendump(mon, ppm, 'lcd210' if name.startswith('cvbs') else None)
+            taken[name] = ppm if ok else None
+            print('qemu-shots: %s -> %s' % (name, ppm if ok else 'no screendump'))
+        if not running:
+            break
+        if stop and stop in text and not stopped:
+            time.sleep(1)
+            os.kill(pid, 15)
+            stopped = True
+        time.sleep(0.2)
+    fails = 0
+    for name in sorted(set(taken) | set(expect)):
+        ppm = taken.get(name)
+        if not ppm:
+            print('FAIL shot %s: %s' % (name, 'no screendump' if name in taken else 'never shown'))
+            fails += 1
+            continue
+        if name not in CHECKS:
+            print('---- shot %s: %s (not checked)' % (name, ppm))
+            continue
+        bad = CHECKS[name](ppm, text)
+        for b in bad:
+            print('FAIL shot %s: %s' % (name, b))
+        if not bad:
+            print('PASS shot %s: %s' % (name, ppm))
+        fails += 1 if bad else 0
+    return fails
+
+
+if __name__ == '__main__':
+    sys.exit(main())

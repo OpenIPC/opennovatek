@@ -11,14 +11,17 @@
  *	vpd pipe	the pool, then the graph over it (a gs link), released, uninit
  *	vpd cap		capture -> jpeg over a capture pool (needs entities registered
  *			for capture 0x10 engine 1 and jpeg 0x33 minor 2, e.g. em_selftest.ko),
- *			runs 2 s, then released; pool at 0x06e00000 (the HDAL area in qemu)
+ *			runs 2 s, then released; pools at the start of the HDAL area
  *	vpd dout	capture -> dataout (raw pictures): poll, copy 5 frames out, drops
  *	vpd din		datain -> jpeg: poll for write, put 5 bitstreams
  *	vpd trig	user-triggered jpeg encode and decode through a result queue
  *			(needs jpeg 0x33 and decoder 0x20 entities)
  *
  * The graph and mem tests need open_em and open_gs (gs_* calls); without
- * gs, open_vpd does not load. Exits non-zero if a check fails.
+ * gs, open_vpd does not load. The pools go at the start of the board
+ * tree's HDAL area (/hdal-memory/media, read from /proc/device-tree;
+ * 0x06e00000 + 18 MiB, the AHB80N04R-MH-V3's, if the tree has none).
+ * Exits non-zero if a check fails.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -34,6 +37,22 @@
 #include <kflow_common/em.h>
 
 static int fd = -1;
+static unsigned int hdal_base = 0x06e00000, hdal_size = 0x1200000;
+
+/* the tree's /hdal-memory/media: reg = <hi lo size>, big endian */
+static void read_hdal_area(void)
+{
+	unsigned char c[12];
+	FILE *f = fopen("/proc/device-tree/hdal-memory/media/reg", "rb");
+
+	if (!f)
+		return;
+	if (fread(c, 1, sizeof(c), f) == sizeof(c)) {
+		hdal_base = (unsigned int)c[4] << 24 | c[5] << 16 | c[6] << 8 | c[7];
+		hdal_size = (unsigned int)c[8] << 24 | c[9] << 16 | c[10] << 8 | c[11];
+	}
+	fclose(f);
+}
 static int failures;
 
 #define CHECK(cond) do { \
@@ -285,7 +304,7 @@ static void mem_init(void)
 	m.pool_info[0].ddr_id = 0;
 	m.pool_info[0].type = VPD_COMMON_POOL;
 	m.pool_info[0].size = 0x100000;
-	m.pool_info[0].start_addr = 0x06e00000;
+	m.pool_info[0].start_addr = hdal_base;
 	m.pool_info[0].add_to_ms = 1;
 	for (i = 0; i < VPD_SHARED_POOL_NUM; i++)
 		m.pool_info[0].shared_pool[i] = VPD_END_POOL;
@@ -329,7 +348,7 @@ static void test_cap(void)
 	memset(&m, 0, sizeof(m));
 	m.pool_info[0].type = VPD_ENC_CAP_OUT_POOL;
 	m.pool_info[0].size = 0x400000;
-	m.pool_info[0].start_addr = 0x06e00000;
+	m.pool_info[0].start_addr = hdal_base;
 	m.pool_info[0].add_to_ms = 1;
 	for (i = 0; i < VPD_SHARED_POOL_NUM; i++)
 		m.pool_info[0].shared_pool[i] = VPD_END_POOL;
@@ -408,7 +427,7 @@ static void pool_init(unsigned int type)
 	memset(&m, 0, sizeof(m));
 	m.pool_info[0].type = type;
 	m.pool_info[0].size = 0x400000;
-	m.pool_info[0].start_addr = 0x06e00000;
+	m.pool_info[0].start_addr = hdal_base;
 	m.pool_info[0].add_to_ms = 1;
 	for (i = 0; i < VPD_SHARED_POOL_NUM; i++)
 		m.pool_info[0].shared_pool[i] = VPD_END_POOL;
@@ -667,9 +686,9 @@ static void test_trig(void)
 
 	memset(&te, 0, sizeof(te));
 	te.fd = jfd;
-	te.in_frame_buffer.addr_pa = 0x06e00000;
+	te.in_frame_buffer.addr_pa = hdal_base;
 	te.in_frame_buffer.size = 320 * 240 * 3 / 2;
-	te.max_out_bs_buffer.addr_pa = 0x06f00000;
+	te.max_out_bs_buffer.addr_pa = hdal_base + 0x100000;
 	te.max_out_bs_buffer.size = 0x10000;
 	te.in_frame_info.type = VPD_BUFTYPE_YUV420_SP;
 	te.in_frame_info.dim.w = 320;
@@ -692,9 +711,9 @@ static void test_trig(void)
 
 	memset(&td, 0, sizeof(td));
 	td.fd = dfd;
-	td.in_bs_buffer.addr_pa = 0x06e00000;
+	td.in_bs_buffer.addr_pa = hdal_base;
 	td.in_bs_buffer.size = 4096;
-	td.out_frame_buffer.addr_pa = 0x06f00000;
+	td.out_frame_buffer.addr_pa = hdal_base + 0x100000;
 	td.out_frame_buffer.size = 320 * 240 * 3 / 2;
 	td.decoded_out_frame_info.type = VPD_BUFTYPE_YUV420_SP;
 	td.decoded_out_frame_info.dim.w = 320;
@@ -727,12 +746,12 @@ static int drop_rawio(void)
 	return (int)syscall(SYS_capset, &h, d);
 }
 
-/* mmap of /dev/vpd: the HDAL area (0x06e00000 in qemu's tree) always, kernel memory not */
+/* mmap of /dev/vpd: the HDAL area always, kernel memory not */
 static void test_mmap(void)
 {
 	void *m;
 
-	m = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0x06e00000);
+	m = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, hdal_base);
 	CHECK(m != MAP_FAILED);
 	if (m != MAP_FAILED)
 		munmap(m, 0x2000);
@@ -745,10 +764,11 @@ static void test_mmap(void)
 	CHECK(m == MAP_FAILED && errno == EPERM);
 	if (m != MAP_FAILED)
 		munmap(m, 0x1000);
-	/* past the area's end (0x06e00000 + 0x1200000) */
-	m = mmap(NULL, 0x2000, PROT_READ, MAP_SHARED, fd, 0x07fff000);
+	/* across the area's end */
+	m = mmap(NULL, 0x2000, PROT_READ, MAP_SHARED, fd,
+		 hdal_base + hdal_size - 0x1000);
 	CHECK(m == MAP_FAILED);
-	m = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0x06e00000 | 0x80000000);
+	m = mmap(NULL, 0x2000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, hdal_base | 0x80000000);
 	CHECK(m != MAP_FAILED);		/* uncached (NONCACHE_FLAG) */
 	if (m != MAP_FAILED)
 		munmap(m, 0x2000);
@@ -764,11 +784,11 @@ static void test_mem(void)
 	m.pool_info[0].ddr_id = 0;
 	m.pool_info[0].type = VPD_COMMON_POOL;
 	m.pool_info[0].size = 0x100000;
-	m.pool_info[0].start_addr = 0x06e00000;
+	m.pool_info[0].start_addr = hdal_base;
 	m.pool_info[0].add_to_ms = 1;
 	for (i = 0; i < VPD_SHARED_POOL_NUM; i++)
 		m.pool_info[0].shared_pool[i] = VPD_END_POOL;
-	m.ddr_info[0] = 0x06e00000;
+	m.ddr_info[0] = hdal_base;
 	printf("mem init: %d\n", ioctl(fd, VPD_SET_MEM_INIT, &m));
 	CHECK(ioctl(fd, VPD_GET_MEM_INIT_STATE, &v) == 0 && v == 1);
 	memset(&pi, 0, sizeof(pi));
@@ -792,6 +812,7 @@ int main(int argc, char **argv)
 	const char *what = argc > 1 ? argv[1] : "all";
 	int all = !strcmp(what, "all");
 
+	read_hdal_area();
 	fd = open("/dev/vpd", O_RDWR);
 	if (fd < 0) {
 		perror("/dev/vpd");

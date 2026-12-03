@@ -108,6 +108,12 @@ the open modules are built against the running kernel's headers.
   samples. Passes on all four boards: AHB80N16T-LM-V2 and NBD80N32RA-KL
   (`nt98323`), AHB80N04R-MH and AHB88N04R-LM (`nt98321`, the
   AHB80N04R-MH tree and root file system: AHB88N04R-LM's has no `grep`).
+- Screens: for each `=== shot NAME` the guest prints, `qemu-boot.sh` has
+  NA51103's `tests/qemu-shots.py` take a screendump through QEMU's
+  monitor (next to the log, `-NAME.ppm`) and check the ones it knows:
+  `cvbs` (qemu-bench's LCD210 / TV encoder console, `nvt-lcd210`) must
+  show `flcd200 bars`' GUI bars over `flcd200_selftest`'s video bars at
+  NTSC. A failed or missing check fails the run.
 - Not testable in QEMU: the video-input chips, the RTC and ES8310 (absent,
   so `open_rtc_BM`/`open_es8310` refuse to load there, by design), TSE's
   data path, and the DDR arbiter's priority register read-back (qemu-bench

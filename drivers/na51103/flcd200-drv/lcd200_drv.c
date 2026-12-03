@@ -26,6 +26,7 @@
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <videoout/lcd200_hw.h>
+#include <videoout/tve100.h>
 
 static unsigned int show_l2_reg_write;
 module_param(show_l2_reg_write, uint, 0644);
@@ -73,6 +74,28 @@ static void wr_mask(unsigned int ofs, u32 v, u32 mask)
 	wr(ofs, (rd(ofs) & ~mask) | (v & mask));
 }
 
+/* PANEL_PARAM bit 19 set and cleared, as the vendor does after a change */
+static void pp_update(void)
+{
+	u32 pp = rd(LCD200_PANEL_PARAM) & ~LCD200_PP_UPDATE;
+
+	wr(LCD200_PANEL_PARAM, pp | LCD200_PP_UPDATE);
+	wr(LCD200_PANEL_PARAM, pp);
+}
+
+/*
+ * The CVBS DAC on or off: the vendor's flcd200-common
+ * platform_pmu_clock_gate() (platform200_cb + 48), which flcd200-pip
+ * calls on LCD200_IOC_SET_CHIPSTATE (both chips) and, on NA51068, in
+ * pip_post_init() (on) and pip_post_cleanup() (off).
+ */
+void lcd200_hw_cvbs_dac(int on)
+{
+	platform_video_dac_config(TVE_DAC_CVBS_PDA, !on);
+	platform_video_dac_config(TVE_DAC_CVBS_PDD, !on);
+}
+EXPORT_SYMBOL(lcd200_hw_cvbs_dac);
+
 int lcd200_hw_present(void)
 {
 	return lcd ? 0 : -ENODEV;
@@ -90,13 +113,19 @@ unsigned int lcd200_hw_fps(void)
 }
 EXPORT_SYMBOL(lcd200_hw_fps);
 
-/* defaults of the colour management block (neutral, as after reset) */
+/*
+ * defaults of the colour management block, as the vendor's dev_reset()
+ * writes them for every mode (flcd200-drv.ko 0x33ec..0x3490, NA51103 and
+ * NA51068 alike): 0x2000, 0x2000, 0x422008, 0x40000, through masked
+ * writes; for a TV output at PAL (the res it hands platform_tve100_config()
+ * is 3) 0x400 is 0x208d instead
+ */
 static void lcd200_cm_defaults(int otype)
 {
 	wr_mask(LCD200_COLOR_MP(0), otype == LCD200_OTYPE_CVBS_PAL ? 0x208d : 0x2000, 0x3fff);
 	wr_mask(LCD200_COLOR_MP(1), 0x2000, 0x7fff);
 	wr_mask(LCD200_COLOR_MP(2), 0x422008, 0xffffff);
-	wr_mask(LCD200_COLOR_MP(3), 0x40000, 0x1fffff);
+	wr_mask(LCD200_COLOR_MP(3), 0x40000, 0x1f1fff);
 }
 
 int lcd200_hw_set_mode(int otype)
@@ -128,7 +157,8 @@ int lcd200_hw_set_mode(int otype)
 		wr(LCD200_CCIR_HACT, r.hact);
 	}
 	lcd200_cm_defaults(otype);
-	pp = rd(LCD200_PANEL_PARAM) & ~0x870u;
+	/* the vendor's: [2:0] 16 bits a pixel, bit 7 clear */
+	pp = (rd(LCD200_PANEL_PARAM) & ~0x8f7u) | LCD200_PP_BPP16;
 	if (!t->tv)
 		pp |= 0x800;
 	wr(LCD200_PANEL_PARAM, pp);
@@ -142,7 +172,7 @@ int lcd200_hw_set_mode(int otype)
 		wr(LCD200_SPANEL_PARAM, r.spanel);
 	wr(LCD200_IMG_FMT, lcd->img_fmt);
 	wr(LCD200_FEATURE, (rd(LCD200_FEATURE) & ~LCD200_FEAT_CCIR) |
-	   (t->tv ? LCD200_FEAT_CCIR : LCD200_FEAT_ON) | LCD200_FEAT_EN);
+	   (t->tv ? LCD200_FEAT_CCIR : LCD200_FEAT_ON) | LCD200_FEAT_AXI | LCD200_FEAT_EN);
 	wr(LCD200_INT_CLEAR, 0xf);
 	wr(LCD200_INT_MASK, LCD200_INT_VSTATUS);
 	lcd->otype = otype;
@@ -160,7 +190,7 @@ void lcd200_hw_enable(int on)
 		return;
 	spin_lock_irqsave(&lcd->lock, flags);
 	if (on && lcd->otype >= 0)
-		wr(LCD200_FEATURE, rd(LCD200_FEATURE) | LCD200_FEAT_EN);
+		wr(LCD200_FEATURE, rd(LCD200_FEATURE) | LCD200_FEAT_AXI | LCD200_FEAT_EN);
 	else
 		wr(LCD200_FEATURE, rd(LCD200_FEATURE) & ~LCD200_FEAT_EN);
 	lcd->enabled = on && lcd->otype >= 0;
@@ -223,6 +253,7 @@ void lcd200_hw_set_pip_mode(unsigned int mode)
 	/* PIP_En and Blend_En follow the number of sub pictures */
 	wr_mask(LCD200_FEATURE, mode << LCD200_FEAT_PIP_SHIFT | mode << LCD200_FEAT_BLEND_SHIFT,
 		3u << LCD200_FEAT_PIP_SHIFT | 3u << LCD200_FEAT_BLEND_SHIFT);
+	pp_update();
 }
 EXPORT_SYMBOL(lcd200_hw_set_pip_mode);
 
@@ -231,8 +262,16 @@ void lcd200_hw_set_window(int plane, unsigned int x, unsigned int y, unsigned in
 {
 	if (!lcd || plane < 1 || plane > 2)
 		return;
-	wr(LCD200_PIP_POS(plane), (y & 0x7ff) << 16 | (x & 0x7ff));
-	wr(LCD200_PIP_DIM(plane), (h & 0x7ff) << 16 | (w & 0x7ff));
+	/* x and the width in the high half (the vendor's pip_set_window) */
+	wr(LCD200_PIP_POS(plane), (x & 0x7ff) << 16 | (y & 0x7ff));
+	wr(LCD200_PIP_DIM(plane), (w & 0x7ff) << 16 | (h & 0x7ff));
+	/*
+	 * the vendor's pip_set_window() then writes sub picture 1's size
+	 * again (its bit 27 masked off: the same value) and strobes
+	 * PANEL_PARAM bit 19
+	 */
+	wr(LCD200_PIP_DIM(1), rd(LCD200_PIP_DIM(1)));
+	pp_update();
 }
 EXPORT_SYMBOL(lcd200_hw_set_window);
 
@@ -437,6 +476,9 @@ static int lcd200_probe(struct platform_device *pdev)
 	/* whatever the boot loader left: off, interrupts masked */
 	wr(LCD200_INT_MASK, 0);
 	wr(LCD200_INT_CLEAR, 0xf);
+	/* the vendor's load-time priorities and second colour key */
+	wr(LCD200_PIP_PRI, LCD200_PIP_PRI_LOAD);
+	wr(LCD200_COLOR_KEY2, 1u << 24);
 	l->img_fmt = rd(LCD200_IMG_FMT);
 
 	l->irq = platform_get_irq_optional(pdev, 0);

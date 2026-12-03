@@ -14,6 +14,7 @@
  * report, updates rate control and calls the channel's callback with no
  * lock held.  The register interface is in docs/h26x-enc.md.
  */
+#include <linux/seq_file.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -701,12 +702,16 @@ static void tmnr_to_kdrv(const struct venc_tmnr *t, KDRV_VODENC_TMNR_PARAM *k)
 	k->dithering_bit_cr = t->dith_cr;
 }
 
+static int ref_pool_take(struct venc_chn *ch, u32 need);
+static void ref_pool_put(struct venc_chn *ch);
+
 static void chn_free_mem(struct venc_chn *ch)
 {
 	tmnr_free(ch);
 	if (ch->own_work && ch->work_va)
 		dma_free_coherent(venc_eng->dev, ch->work_size, ch->work_va,
 				  ch->work_pa);
+	ref_pool_put(ch);
 	ch->work_va = NULL;
 	ch->own_work = false;
 	if (ch->ctl_va)
@@ -1147,6 +1152,10 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 		ch->work_va = NULL;
 		ch->work_size = in->buf_size;
 		ch->own_work = false;
+	} else if (!ref_pool_take(ch, need)) {
+		/* as the vendor: a free buffer of the chip's reference pool */
+		ch->work_va = NULL;
+		ch->own_work = false;
 	} else {
 		ch->work_size = need;
 		ch->work_va = dma_alloc_coherent(venc_eng->dev, need,
@@ -1207,7 +1216,10 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 		 cfg.height, cfg.gop, cfg.svc, cfg.ltr_interval, cfg.ltr_pre_ref, need);
 	return 0;
 nomem:
-	venc_err("channel %u: out of DMA memory\n", ch->id);
+	/* libhdal retries the set-up at once: keep the log readable */
+	if (printk_ratelimit())
+		venc_err("channel %u: out of DMA memory (%u bytes; no free reference pool buffer that large)\n",
+			 ch->id, need);
 	chn_free_mem(ch);
 	return -1;
 }
@@ -1267,12 +1279,14 @@ KDRV_VDOENC_INFO_BUF_INFO venc_info_buf;
  * VDOENC_SET_REF_BUF / SET_RELEASE_REF_BUF / GET_REF_BUF: the vendor's
  * per-chip reference pool, which libhdal's hd_common_mem_init() fills
  * through /dev/videoenc (kflow_videoenc passes id 0, the chip, not a
- * channel). Channels here keep their references in their own working
- * memory, so the buffers are only recorded, by buf_id.
+ * channel), by buf_id; channels set up without their own buf_addr take
+ * their working memory from it (ref_pool_take).
  */
 #define VENC_REF_BUF_MAX	64
 #define VENC_REF_CHIPS		4	/* per chip_id; h26x_enc_max_chip is 1 on these boards */
 static KDRV_VDOENC_REF_BUF_INFO venc_ref_buf[VENC_REF_CHIPS][VENC_REF_BUF_MAX];
+/* the channel using a buffer as its working memory (ref_pool_take), id + 1 */
+static u8 venc_ref_owner[VENC_REF_CHIPS][VENC_REF_BUF_MAX];
 unsigned int venc_ref_buf_num;
 static DEFINE_SPINLOCK(venc_ref_lock);
 
@@ -1285,13 +1299,28 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 {
 	KDRV_VDOENC_REF_BUF_INFO *e;
 	unsigned long flags;
+	int busy = 0, c, i;
 
+	/*
+	 * A buffer a channel works in (ref_pool_take) stays in the pool, as
+	 * it is, until the channel closes: releasing or replacing it would
+	 * let another channel take the same memory. Refused (-1).
+	 */
 	if (pid == VDOENC_SET_RELEASE_REF_BUF && !b) {
 		spin_lock_irqsave(&venc_ref_lock, flags);
-		memset(venc_ref_buf, 0, sizeof(venc_ref_buf));
-		venc_ref_buf_num = 0;
+		for (c = 0; c < VENC_REF_CHIPS; c++)
+			for (i = 0; i < VENC_REF_BUF_MAX; i++) {
+				if (venc_ref_owner[c][i]) {
+					busy++;
+				} else if (venc_ref_buf[c][i].size) {
+					memset(&venc_ref_buf[c][i], 0, sizeof(venc_ref_buf[c][i]));
+					venc_ref_buf_num--;
+				}
+			}
 		spin_unlock_irqrestore(&venc_ref_lock, flags);
-		return 0;
+		if (busy)
+			venc_wrn("reference pool: %d buffer(s) in use by channels, kept\n", busy);
+		return busy ? -1 : 0;
 	}
 	if (!b || b->buf_id >= VENC_REF_BUF_MAX || !ref_chip_ok(b->chip_id))
 		return -1;
@@ -1299,7 +1328,10 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 		return -1;
 	spin_lock_irqsave(&venc_ref_lock, flags);
 	e = &venc_ref_buf[b->chip_id][b->buf_id];
-	if (pid == VDOENC_SET_REF_BUF) {
+	if (venc_ref_owner[b->chip_id][b->buf_id] &&
+	    (pid != VDOENC_SET_REF_BUF || e->addr_pa != b->addr_pa || e->size != b->size)) {
+		busy = 1;
+	} else if (pid == VDOENC_SET_REF_BUF) {
 		if (!e->size)
 			venc_ref_buf_num++;
 		*e = *b;
@@ -1308,10 +1340,83 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 		venc_ref_buf_num--;
 	}
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	if (busy) {
+		venc_wrn("chip %u reference buffer %u is in use by a channel\n",
+			 b->chip_id, b->buf_id);
+		return -1;
+	}
 	if (pid == VDOENC_SET_REF_BUF)
 		venc_dbg("chip %u reference buffer %u: 0x%x+%u (kept; channels use their own memory)\n",
 			 b->chip_id, b->buf_id, b->addr_pa, b->size);
 	return 0;
+}
+
+/*
+ * The vendor's channels take their frame buffers from this pool
+ * (allocate_buffer_from_mem_pool) and give them back at close; libhdal
+ * sizes the pool for the channels the App will open, one buffer each. A
+ * channel here takes the smallest free buffer that holds its whole working
+ * memory (so a sub stream does not take a main stream's), else allocates
+ * its own.
+ */
+static int ref_pool_take(struct venc_chn *ch, u32 need)
+{
+	unsigned long flags;
+	int i, best = -1, ret = -1;
+
+	spin_lock_irqsave(&venc_ref_lock, flags);
+	for (i = 0; i < VENC_REF_BUF_MAX; i++) {
+		KDRV_VDOENC_REF_BUF_INFO *e = &venc_ref_buf[0][i];
+
+		if (e->size >= need && !venc_ref_owner[0][i] &&
+		    (best < 0 || e->size < venc_ref_buf[0][best].size))
+			best = i;
+	}
+	if (best >= 0) {
+		i = best;
+		venc_ref_owner[0][i] = ch->id + 1;
+		ch->pool_work = true;
+		ch->pool_chip = 0;
+		ch->pool_id = i;
+		ch->work_pa = venc_ref_buf[0][i].addr_pa;
+		ch->work_size = venc_ref_buf[0][i].size;
+		ret = 0;
+	}
+	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	if (ret)
+		venc_dbg("channel %u: no free reference pool buffer of %u bytes, allocating\n",
+			 ch->id, need);
+	else
+		venc_dbg("channel %u: reference pool buffer %d (0x%x+%u) for %u bytes\n",
+			 ch->id, i, ch->work_pa, ch->work_size, need);
+	return ret;
+}
+
+void venc_ref_pool_show(struct seq_file *m)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&venc_ref_lock, flags);
+	for (i = 0; i < VENC_REF_BUF_MAX; i++)
+		if (venc_ref_buf[0][i].size)
+			seq_printf(m, "  buffer %d: 0x%08x %u bytes, %s\n", i,
+				   venc_ref_buf[0][i].addr_pa, venc_ref_buf[0][i].size,
+				   venc_ref_owner[0][i] ? "in use" : "free");
+	spin_unlock_irqrestore(&venc_ref_lock, flags);
+}
+
+static void ref_pool_put(struct venc_chn *ch)
+{
+	unsigned long flags;
+
+	if (!ch->pool_work)
+		return;
+	spin_lock_irqsave(&venc_ref_lock, flags);
+	if (venc_ref_owner[ch->pool_chip][ch->pool_id] == ch->id + 1)
+		venc_ref_owner[ch->pool_chip][ch->pool_id] = 0;
+	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	ch->pool_work = false;
 }
 
 static int ref_buf_get(KDRV_VDOENC_REF_BUF_INFO *b)

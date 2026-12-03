@@ -76,8 +76,9 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   (`SET/GET_SLICESPLIT`, up to 120 slices).
 - Rotation (`rotate` 1 counter-clockwise, 2 clockwise; 3 as the vendor,
   untransposed): the source coded transposed (FUNC_CFG0 [10:9]); the
-  qemu model does not rotate (filler slices), so only the registers and
-  headers (host) and that rotated channels code (target) are checked.
+  registers and headers are checked on the host, and with x264 / x265 in
+  the qemu build the rotated pictures decode to the turned source
+  (target, `venc_psnr.py`).
 - TMNR, the engine's noise reduction of the source (`VDOENC_SET/GET_TMNR_EN`,
   `SET/GET_TMNR_PARAM`, `GET_TMNR_MEM_SIZE`): the vendor's parameter
   block and defaults, reference compression tables and dithering,
@@ -90,9 +91,19 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
 - `VDOENC_SET_REF_BUF`, `SET_RELEASE_REF_BUF`, `GET_REF_BUF` (id = chip):
   the vendor's per-chip reference pool, which libhdal's
   `hd_common_mem_init()` fills through `/dev/videoenc` before any channel
-  exists. Recorded by `chip_id` (up to 4) and `buf_id` (up to 64) and
-  counted in `info`, not used
-  (each channel keeps its references in its own working memory).
+  exists, one buffer per channel the App will open, sized for it.
+  Recorded by `chip_id` (up to 4) and `buf_id` (up to 64). As the vendor's
+  channels take their frame buffers from this pool
+  (`allocate_buffer_from_mem_pool`), a channel's SET_INIT without its own
+  `buf_addr` takes the smallest free buffer of chip 0 that holds its whole
+  working memory and gives it back at close; only when none is large
+  enough does it allocate (coherent DMA memory, which the NVR's kernels
+  have little of: without the pool, half of an 8-stream App's channels
+  failed with "out of DMA memory"). `info` lists the buffers and which
+  are in use. A buffer in use stays as it is until its channel closes:
+  releasing or replacing it is refused (-1, so EIO), and the release of
+  the whole pool keeps such buffers (and fails), so no second channel
+  can be given the same memory.
 - `VDOENC_GET_MEM_SIZE`, `GET_DESC` (the parameter sets), `GET_ISIFRAME`,
   `GET_GOPNUM`, `GET_RC/CBR/VBR/EVBR/FIXQP`, `GET_SPEC_INFO`,
   `GET_MODULE_INFO`.
@@ -190,7 +201,11 @@ key P, `svc_layer`), one with TMNR (defaults and parameters read back,
 pictures coded with it on) and rotated ones (H.265 in a caller buffer of
 `VDOENC_GET_MEM_SIZE` bytes);
 it passes in qemu-bench's `nt98331` machine in link-list and direct mode,
-with and without open_nvt_vencrc. The qemu model writes the driver's
-headers and a filler slice (no x264/x265 in the build), so the slice data
-and the report statistics are not exercised there; nothing has run on
-hardware.
+with and without open_nvt_vencrc. With x264 / x265 in the qemu build the
+model codes real slices under the driver's headers; `venc_selftest` and
+`venc_e2e` log their pictures (`dump_bs=1`, `../tests/venc_bs_dump.h`),
+and `tests/venc_psnr.py LOG` decodes them with ffmpeg and checks them
+against their source (luma 41..52 dB). Without x264 / x265 the slice is
+a filler NAL (the check reports it and skips), as are SVC / long-term
+pictures either way; the report statistics are the model's; nothing has
+run on hardware.
