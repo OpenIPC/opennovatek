@@ -65,6 +65,16 @@ export to each other resolve. Notes from building that tree:
   the plugin build fails.
 - The SDK's Makefiles write symlinks into the source tree even with `O=`:
   build in a copy.
+- Xiongmai's App needs `INITIAL_JIFFIES` 0 (`include/linux/jiffies.h`),
+  as their 4.19 kernel has it (jiffies reads 1494 at 14.9 s uptime there,
+  4294937448 at 1.5 s on a stock 5.10). The App's millisecond clock is
+  `times() * 10` in 32 bits; with the stock -300 s offset that wraps 300 s
+  after boot, and for the 41 s before it uClibc returns -1 from `times()`
+  (the raw value is in the errno range), so the clock jumps from
+  0xFFFFFFF6 to 0 and the App reboots ("CTimerManager::Check() MSCount
+  Overflowed", "CTime::getCurrentMicroSecond OverFlow!"). OpenIPC/linux's
+  `novatek-na51103` branch (and `novatek-nt9832x` for NA51068) still has
+  the stock `-300*HZ`.
 
 The modules build without warnings against the config OpenIPC's NA51103
 kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
