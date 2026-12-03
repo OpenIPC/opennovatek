@@ -789,7 +789,13 @@ static long alloc_usr_proc_fd(void __user *arg)
 	mutex_unlock(&vpd_lock);
 	if (copy_to_user(arg, &u, sizeof(u)))
 		return -EFAULT;
-	return u.fd;	/* the vendor returns the fd */
+	/*
+	 * The vendor returns the fd; but an audio entity's (types 0x80, 0x81)
+	 * has bit 31 set, and a negative return is an error to libc: the
+	 * HDAL (audiocap_init_p) then sees errno, not the fd it reads from
+	 * the structure. Those return 0.
+	 */
+	return (int)u.fd < 0 ? 0 : u.fd;
 }
 
 long vpd_ioctl_graph(unsigned int cmd, void __user *arg)
