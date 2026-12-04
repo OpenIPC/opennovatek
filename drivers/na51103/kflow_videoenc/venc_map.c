@@ -647,7 +647,19 @@ void venc_jpeg_rc(const struct venc_jpeg_in *in, KDRV_VDOJPGE_RC *rc)
  * OSG window alpha: the user's 0..7 to the engine's 0..255, as the vendor
  * (steps 0, 1, 2, 3, 4, 5, 6, 8 of 8); above 7 is taken as 7. *clamped
  * says whether it was.
+ *
+ * VENC_OSG_ALPHA_8BIT (NA51068): the user's value is the engine's already.
+ * NA51068's kflow_videoenc.ko copies H26X_ENC_IOC_SET_OSG_WIN's bg / fg
+ * alpha into the kdrv window unchanged (its HDAL of Nov 2021 sets fg 255),
+ * and has no "over max alpha" check or message.
  */
+#ifdef VENC_OSG_ALPHA_8BIT
+unsigned char venc_osg_alpha(unsigned int a, int *clamped)
+{
+	*clamped = a > 255;
+	return (unsigned char)(a > 255 ? 255 : a);
+}
+#else
 unsigned char venc_osg_alpha(unsigned int a, int *clamped)
 {
 	static const unsigned char step[8] = { 0, 1, 2, 3, 4, 5, 6, 8 };
@@ -657,3 +669,4 @@ unsigned char venc_osg_alpha(unsigned int a, int *clamped)
 		a = 7;
 	return (unsigned char)(255 * step[a] / 8);
 }
+#endif

@@ -2,4 +2,4 @@
 include $(src)/../chip.mk
 obj-m += open_kflow_videoenc.o
 open_kflow_videoenc-y := venc_main.o venc_flow.o venc_h26x.o venc_jpeg.o venc_proc.o venc_map.o
-ccflags-y += -DVENC_JPEG_NO_RC -DVENC_JPEG_MB
+ccflags-y += -DVENC_JPEG_NO_RC -DVENC_JPEG_MB -DVENC_OSG_ALPHA_8BIT

@@ -380,12 +380,12 @@ static void osg_to_kdrv(const H26XENC_OSG_WIN *s, KDRV_VDOENC_OSG_WIN *d)
 	d->st_disp.str_y = s->st_disp.pos_y;
 	d->st_disp.bg_alpha = venc_osg_alpha(s->st_disp.bg_alpha, &clamped);
 	if (clamped)
-		venc_err(&venc_h26x, "bg alpha(%d) is over max bg alpha(7), bg alpha set to 7\n",
-			 s->st_disp.bg_alpha);
+		venc_err(&venc_h26x, "bg alpha(%d) is over max bg alpha(%d), bg alpha set to %d\n",
+			 s->st_disp.bg_alpha, VENC_OSG_ALPHA_MAX, VENC_OSG_ALPHA_MAX);
 	d->st_disp.fg_alpha = venc_osg_alpha(s->st_disp.fg_alpha, &clamped);
 	if (clamped)
-		venc_err(&venc_h26x, "fg alpha(%d) is over max fg alpha(7), fg alpha set to 7\n",
-			 s->st_disp.fg_alpha);
+		venc_err(&venc_h26x, "fg alpha(%d) is over max fg alpha(%d), fg alpha set to %d\n",
+			 s->st_disp.fg_alpha, VENC_OSG_ALPHA_MAX, VENC_OSG_ALPHA_MAX);
 }
 
 long venc_h26x_ioctl(unsigned int cmd, void __user *arg)

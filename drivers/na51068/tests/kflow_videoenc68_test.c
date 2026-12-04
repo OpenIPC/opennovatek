@@ -5,8 +5,11 @@
  * MB only, as NA51068's kflow_videoenc.ko -- its engine reads the source
  * in MB scan -- with in_fmt KDRV_JPEGYUV_FORMAT_420MB, the chroma after
  * the buffer's width x height, the buffer's width as line offset.
+ * OSG window alpha is the engine's 0..255 as given (VENC_OSG_ALPHA_8BIT),
+ * not NA51103's 0..7 steps: the AHB80N16T-LM-V2's HDAL sets fg alpha 255.
  */
 #define VENC_JPEG_MB 1
+#define VENC_OSG_ALPHA_8BIT 1
 #include "host.h"
 #include "../../na51103/kflow_videoenc/venc_map.c"
 
@@ -16,6 +19,16 @@ int main(void)
 	struct video_entity_job_t job;
 	KDRV_VDOJPGE_PARAM kp;
 	const char *why = NULL;
+	int clamped = -1;
+
+	CHECK_EQ(venc_osg_alpha(255, &clamped), 255);
+	CHECK_EQ(clamped, 0);
+	CHECK_EQ(venc_osg_alpha(0, &clamped), 0);
+	CHECK_EQ(venc_osg_alpha(7, &clamped), 7);
+	CHECK_EQ(venc_osg_alpha(128, &clamped), 128);
+	CHECK_EQ(clamped, 0);
+	CHECK_EQ(venc_osg_alpha(300, &clamped), 255);
+	CHECK_EQ(clamped, 1);
 
 	memset(&in, 0, sizeof(in));
 	memset(&job, 0, sizeof(job));
