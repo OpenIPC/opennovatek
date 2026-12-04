@@ -87,32 +87,55 @@ static void test_dma(void)
 	struct vcap_dma_geo g;
 
 	/* YUV420 1920x1080 at the buffer origin (step 46) */
-	CHECK_EQ(vcap_dma_geometry(0x1000000, 1, 1920, 1080, 0, 0, 1920, 0, &g), 0);
+	CHECK_EQ(vcap_dma_geometry(0x1000000, 1, 0, 1920, 1080, 0, 0, 1920, 0, &g), 0);
 	CHECK_EQ(g.addr0, 0x1000000);
 	CHECK_EQ(g.addr1, 0x1000000);
 	CHECK_EQ(g.skip, 0);
 	CHECK_EQ(g.uvofs, 1920 * 1080);
 	CHECK_EQ(g.line_px, 1920);
 	/* YUV420 placed at (64, 100) in a 1920x1080 background */
-	vcap_dma_geometry(0x1000000, 1, 1920, 1080, 64, 100, 640, 0, &g);
+	vcap_dma_geometry(0x1000000, 1, 0, 1920, 1080, 64, 100, 640, 0, &g);
 	CHECK_EQ(g.addr0, 0x1000000 + 1920 * 100 + 64);
 	CHECK_EQ(g.skip, 1920 - 640);
 	CHECK_EQ(g.uvofs, 1920 * 1080 - 1920 * 50);
 	/* YUV422 at (8, 2): 2 bytes a pixel */
-	vcap_dma_geometry(0x2000000, 0, 720, 576, 8, 2, 704, 0, &g);
+	vcap_dma_geometry(0x2000000, 0, 0, 720, 576, 8, 2, 704, 0, &g);
 	CHECK_EQ(g.addr0, 0x2000000 + (720 * 2 + 8) * 2);
 	CHECK_EQ(g.skip, (720 - 704) * 2);
 	CHECK_EQ(g.uvofs, 0);
 	/* YUV422, two fields into one frame */
-	vcap_dma_geometry(0x2000000, 0, 720, 576, 0, 0, 720, 1, &g);
+	vcap_dma_geometry(0x2000000, 0, 0, 720, 576, 0, 0, 720, 1, &g);
 	CHECK_EQ(g.addr1, 0x2000000 + 720 * 2);
 	CHECK_EQ(g.skip, 720 * 2);
 	/* YUV420, two fields into one frame: Y and CbCr both a line apart */
-	CHECK_EQ(vcap_dma_geometry(0x2000000, 1, 720, 576, 0, 0, 720, 1, &g), 0);
+	CHECK_EQ(vcap_dma_geometry(0x2000000, 1, 0, 720, 576, 0, 0, 720, 1, &g), 0);
 	CHECK_EQ(g.addr1, 0x2000000 + 720);
 	CHECK_EQ(g.skip, 720);
 	CHECK_EQ(g.uvofs, 720 * 576);
-	CHECK(vcap_dma_geometry(0, 0, 720, 576, 0, 0, 721 + 3, 0, &g) < 0);
+	CHECK(vcap_dma_geometry(0, 0, 0, 720, 576, 0, 0, 721 + 3, 0, &g) < 0);
+	/*
+	 * YUV420 SCE: HDAL's 3/4 layout (FORMAT_SIZE_YUV420_SCE), as the
+	 * vendor's tasklet computes it: the AHB80N16T-LM-V2 live view's
+	 * 320x256 tile in a 92160-byte buffer: lines of 240 bytes, DMA_W 240,
+	 * the CbCr at 240 * 256 -- the picture ends at the buffer's end
+	 */
+	CHECK_EQ(vcap_dma_geometry(0x3000000, 1, 1, 320, 256, 0, 0, 320, 0, &g), 0);
+	CHECK_EQ(g.addr0, 0x3000000);
+	CHECK_EQ(g.line_px, 240);
+	CHECK_EQ(g.skip, 0);
+	CHECK_EQ(g.uvofs, 240 * 256);
+	CHECK_EQ(g.uvofs + 240 * 128, 92160);
+	/* 960 wide (Sofia's main stream's 720 line), placed at (64, 2) of 1920x1080 */
+	CHECK_EQ(vcap_dma_geometry(0x3000000, 1, 1, 1920, 1080, 64, 2, 960, 0, &g), 0);
+	CHECK_EQ(g.addr0, 0x3000000 + 1440 * 2 + 48);
+	CHECK_EQ(g.line_px, 720);
+	CHECK_EQ(g.skip, 1440 - 720);
+	CHECK_EQ(g.uvofs, 1440 * 1080 - 1440);
+	/* 352 wide: a 272-byte line (HDAL's), DMA_W (352 / 32) * 24 */
+	CHECK_EQ(vcap_dma_geometry(0x3000000, 1, 1, 352, 288, 0, 0, 352, 0, &g), 0);
+	CHECK_EQ(g.line_px, 264);
+	CHECK_EQ(g.skip, 272 - 264);
+	CHECK_EQ(g.uvofs, 272 * 288);
 }
 
 static struct video_property_t props[16];

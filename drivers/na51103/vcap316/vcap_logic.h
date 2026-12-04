@@ -84,8 +84,8 @@ struct vcap_dma_geo {
 	u32 line_px;		/* DMA_W */
 };
 
-int vcap_dma_geometry(u32 base, int yuv420, u32 bg_w, u32 bg_h, u32 x, u32 y, u32 w,
-		      int interleave, struct vcap_dma_geo *g);
+int vcap_dma_geometry(u32 base, int yuv420, int sce, u32 bg_w, u32 bg_h, u32 x, u32 y,
+		      u32 w, int interleave, struct vcap_dma_geo *g);
 
 /* ---- job properties ---- */
 
