@@ -605,7 +605,10 @@ lines down as SRC_C is compressed lines after SRC_Y. It takes FUNC_CFG0 bit 17 a
 default; this only matters to the model's x264/x265 path. Pictures that
 refer to other than the picture before (temporal layers, long-term
 references) are coded against the picture in the frame buffer REF_Y
-names (PIC_CFG bit 4 off: nothing refers to the picture); H.265 in slices
-of whole CTB rows is coded slice by slice, intra (a last slice shorter
-than a CTB is a filler); other slice layouts are a filler. Without x264/x265 the model writes the driver's headers and a
+names (PIC_CFG bit 4 off: nothing refers to the picture) -- on an
+encoder rebuilt at it, or intra on a fresh one that then holds it; H.265
+in slices of a CTB row is coded in x265's own slices, inter (without
+deblocking and SAO), in slices of several rows slice by slice, intra (a
+last slice shorter than a CTB then a filler); other slice layouts are a
+filler. Without x264/x265 the model writes the driver's headers and a
 filler NAL as the slice.

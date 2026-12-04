@@ -64,7 +64,7 @@ slices, GDR, rotation, `/proc` contents -- is NA51103's open_kdrv_venc
   against their source (`../../na51103/tests/venc_psnr.py`; 41..52 dB
   luma). Without them the slice data is filler and that check is
   skipped. Temporal layers / long-term references (venc_selftest's
-  run_svc, a moving source) and H.265 in slices of whole CTB rows (intra)
-  are coded for real too (the model rebuilds an encoder at the reference the
+  run_svc, a moving source) and H.265 in slices of a CTB row are coded
+  for real too (the model rebuilds an encoder at the reference the
   driver names); report statistics are the model's; nothing has run on
   hardware.

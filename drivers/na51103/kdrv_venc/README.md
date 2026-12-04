@@ -223,6 +223,6 @@ model codes real slices under the driver's headers; `venc_selftest` and
 and `tests/venc_psnr.py LOG` decodes them with ffmpeg and checks them
 against their source (luma 41..52 dB), SVC / long-term pictures (a
 moving source: the reference each names is the one the model codes
-against) and H.265 slice split (each slice coded intra) included. Without x264 / x265
+against) and H.265 slice split (a CTB row a slice) included. Without x264 / x265
 the slice is a filler NAL (the check reports it and skips); the report
 statistics are the model's; nothing has run on hardware.

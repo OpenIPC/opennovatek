@@ -8,7 +8,7 @@
  * checks each result: status, bitstream length, start code at bs_offset,
  * the parameter sets (VPS) SPS PPS on the IDR, slice types, and that
  * VDOENC_SET_RESET_IFRAME makes the next picture an IDR (H.264 in slices
- * of 5 MB rows, H.265 of 2 CTB rows); then a channel a codec with temporal
+ * of 5 MB rows, H.265 of a CTB row); then a channel a codec with temporal
  * layers and a long-term reference of a moving source (run_svc), and one
  * with TMNR (run_tmnr), rotated ones (run_rotate) and ones with a
  * compressed (SCE) source (run_sce).  One
@@ -317,9 +317,9 @@ static void run_codec(int h265)
 		check(ret < 0, what, ret, 0);
 	}
 
-	/* H.264 in slices of 5 MB rows (3 a picture), H.265 of 2 CTB rows (2) */
+	/* H.264 in slices of 5 MB rows (3 a picture), H.265 of a CTB row (4) */
 	{
-		u32 rows = h265 ? 2 : 5;
+		u32 rows = h265 ? 1 : 5;
 		KDRV_VDOENC_SLICE_SPLIT sl = { .enable = 1, .slice_row_num = rows }, sg;
 
 		ret = kdrv_videoenc_set(id, VDOENC_SET_SLICESPLIT, &sl);
