@@ -148,15 +148,12 @@ u32 vcap_sd_coef_word(short a, short b)
 /* ---- DMA geometry ---- */
 
 /*
- * HDAL's compressed (SCE) layout for a YUV420 SCE output: NA51068's
- * vendor tasklet (below); NA51103's is not checked, so it keeps the plain
- * layout there.
+ * HDAL's compressed (SCE) layout for a YUV420 SCE output: both chips'
+ * vendor tasklets compute it (below). NA51103's live view and main
+ * streams take such outputs (the AHB80N04R-MH-V3 App's disp0_cap_out and
+ * enc_cap_out pools, sized at 3/4 of the plain picture).
  */
-#ifdef CHIP_NA51068
 #define VCAP_SCE_LAYOUT 1
-#else
-#define VCAP_SCE_LAYOUT 0
-#endif
 
 /*
  * Where a picture of w pixels a line, placed at (x, y) of a bg_w x bg_h
@@ -165,7 +162,9 @@ u32 vcap_sd_coef_word(short a, short b)
  * fields into one frame, field 1 one line further.
  *
  * sce (YUV420): HDAL's compressed layout, as the vendor's tasklet
- * computes it (vcap316_common.ko 0x12570..0x12588, 0x105cc..0x105e8):
+ * computes it (NA51068's vcap316_common.ko 0x12570..0x12588,
+ * 0x105cc..0x105e8; NA51103's, the AHB80N04R-MH-V3's, 0x11784..0x117b0
+ * for the line and x, 0xff98..0xffe8 for DMA_CW and DMA_W):
  * the buffer's line is ((3 * ((bg_w + 31) & ~31)) / 4 + 15) & ~15 bytes,
  * x is 3 * (x & ~31) / 4 bytes in, DMA_W is (w / 32) * 24 bytes, the skip
  * and the CbCr plane follow from that line (FORMAT_SIZE_YUV420_SCE: 3/4 of

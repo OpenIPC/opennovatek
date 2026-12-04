@@ -119,7 +119,10 @@ Hardware and software descriptions: [docs/vcap316-hw.md](../docs/vcap316-hw.md)
 `TYPE_CAPTURE` `"vcap0"`: 1 chip, 16 engines (`vi * 4 + ch`), 4 minors
 (paths); fd `0x10000000 | engine << 12 | path`. Supported `dst_fmt`:
 0x20 YUV422, 0x21 YUV422 SCE, 0x10 YUV420, 0x11 YUV420 SCE; capture
-methods frame and field. Imports `video_entity_register`,
+methods frame and field. A YUV420 SCE output is laid out as HDAL sizes it
+(3/4 of the plain picture) and as both chips' vendor tasklets program it:
+lines of ((3 * ALIGN32(bg_w)) / 4 + 15) & ~15 bytes, DMA_W (w / 32) * 24,
+DMA_CW ALIGN32(w) * 3 / 4, x at 3 * (x & ~31) / 4 (`vcap_dma_geometry`). Imports `video_entity_register`,
 `video_entity_deregister`, `video_entity_notify`, `video_preprocess`,
 `video_postprocess` (link-time: `open_em` is loaded first) and `printm`,
 `register_/unregister_panic_notifier`, `register_/unregister_printout_notifier`
