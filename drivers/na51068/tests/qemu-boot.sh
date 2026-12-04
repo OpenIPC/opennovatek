@@ -65,7 +65,7 @@ expect=
 [ -f "$W/root/mods/flcd200_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] && expect="--expect cvbs"
 [ -f "$W/root/mods/wb_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] &&
 	[ -f "$W/root/mods/open_flcd300-pip.ko" ] && expect="$expect --expect cvbswb"
-timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -serial stdio \
+timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -nic none -serial stdio \
 	-monitor unix:"$MON",server=on,wait=off \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd.gz" \
 	-append "console=ttyS0,115200 rdinit=/init mem=${MEM:-104228K} panic=1" </dev/null >"$LOG" 2>&1 &

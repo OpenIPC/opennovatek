@@ -59,7 +59,7 @@ expect=
 mach=nt98331,aarch32=on
 [ -n "${AUDIO_OUT:-}" ] && mach="$mach,audio-out=$AUDIO_OUT"
 [ -n "${AUDIO_TONE:-}" ] && QEXTRA="${QEXTRA:-} -global nvt-dai.tone-hz=$AUDIO_TONE"
-timeout "${TIMEOUT:-1500}" "$QEMU" -M "$mach" -m 1G -nographic -no-reboot -serial stdio \
+timeout "${TIMEOUT:-1500}" "$QEMU" -M "$mach" -m 1G -nographic -no-reboot -nic none -serial stdio \
 	-monitor unix:"$MON",server=on,wait=off \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd" \
 	-append "console=ttyS0,115200 rdinit=/init loglevel=6 panic=1" ${QEXTRA:-} </dev/null >"$LOG" 2>&1 &
