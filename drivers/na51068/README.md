@@ -195,16 +195,20 @@ usr_proc, vpd, ddr_arb, kdrv_irdet; fvideo before capture, es8310 on NBD.
 
 ### AHB88N04R-LM's older builds
 
-AHB88N04R-LM (NT98321, older SDK build) ships older builds of the display
-and audio modules than the other three boards: lcd_codec, nvt_tve100
+AHB88N04R-LM (NT98321, older SDK build) ships older builds of the display,
+capture and audio modules than the other three boards: vcap316_common
+0.2.11 and vcap316_host0 0.2.3 (ioctl structures of version 0x202, which
+open_vcap316_common serves beside 0.2.12's 0x203), lcd_codec, nvt_tve100
 1.00.08, nvt_hdmi20 1.1.14, flcd300-common 1.1.17, flcd300-pip 2.1.19
 (same command numbers as 2.1.24, checked), flcd200-common 1.0.12,
 flcd200-pip 2.0.31, nvt_audio 1.00.09, kflow_audio 1.00.04. The open
 modules follow the newer builds; for AHB88N04R-LM they have run only in
 QEMU, with its vg_boot.sh parameters on the AHB80N04R-MH tree. Its own
 tree is in its loader partition, packed (BCL1 LZ at flash 0xE7B4): 128 MiB
-of DDR, Linux 0x5000000. Its stock Sofia runs on the open modules through
-the board's loader and U-Boot, but the dump's HWID says CPU type 31
-(production model 0x11a, 10 video channels), which that Sofia rejects
-("System CPU type[16] or [18] is not maching saved CPU type[31]"), so it
-sets up no analog channel.
+of DDR, Linux 0x5000000. The dump's HWID belongs to another device: CPU
+type 31 (production model 0x11a, 10 video channels), which the board's
+Sofia rejects ("System CPU type[16] or [18] is not maching saved CPU
+type[31]"), so it sets up no analog channel. On an emulated image with
+the HWID edited for the board (CPU type 16, model 0x10B, 4 video / 4 audio
+channels; qemu-bench docs/novatek.md) its stock Sofia runs on the open
+modules through the board's loader and U-Boot with live view.
