@@ -50,7 +50,9 @@ One engine-1 entity a type; an fd's chip and minor pick the channel
      (the vendor's kflow: `src_fmt == 0x11`), with its line offsets as
      they are: the encoder decompresses it as it reads (FUNC_CFG0 bits 2
      and 3, [../docs/h26x-enc.md](../docs/h26x-enc.md)).
-   - **JPEG**: `src_fmt` (4:2:0 only), `src_dim`, `src_bg_dim` (0x004: the
+   - **JPEG**: `src_fmt` (4:2:0 only: NA51103 0x10 / 0x11, as its
+     kflow_videoenc.ko; NA51068, built with `VENC_JPEG_MB`, only 0x12,
+     YUV420 MB, `in_fmt` 420MB, as NA51068's: its engine reads MB scan), `src_dim`, `src_bg_dim` (0x004: the
      buffer, for line offset and chroma), `image_quality` (0x802; else
      `qp_value` 0x853; default 50), `restart_interval` (0x801),
      `flip_rotate` (0x403), and the rate control ones (`bitrate` 0x907,

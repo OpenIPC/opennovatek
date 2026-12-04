@@ -486,6 +486,10 @@ static void test_jpeg(void)
 	CHECK_EQ(kp.quality, 100);
 	in.src_fmt = 0x30;
 	CHECK(venc_jpeg_param(&in, &job, &kp, &why) < 0);
+	/* YUV420 MB: NA51103's kflow_videoenc.ko refuses it (NA51068's takes only it) */
+	in.src_fmt = VENC_FMT_YUV420_MB;
+	CHECK(venc_jpeg_param(&in, &job, &kp, &why) < 0);
+	in.src_fmt = VENC_FMT_YUV420;
 
 	r.status = KDRV_VDOJPGE_OK;
 	r.job_id = 77;

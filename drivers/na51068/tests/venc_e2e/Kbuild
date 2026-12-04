@@ -3,3 +3,4 @@
 # open_kflow_videoenc, open_h26xenc / open_kdrv_jpg).
 include $(src)/../../chip.mk
 obj-m += venc_e2e.o
+ccflags-y += -DVENC_E2E_JPEG_MB

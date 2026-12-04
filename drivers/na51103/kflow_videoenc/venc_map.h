@@ -16,6 +16,7 @@
 /* source formats the encoders take (em src_fmt, vpd buffer types) */
 #define VENC_FMT_YUV420		0x10	/* NV12 */
 #define VENC_FMT_YUV420_SCE	0x11	/* NA51103's compressed 4:2:0 */
+#define VENC_FMT_YUV420_MB	0x12	/* 16x16 tiles (NA51068's JPEG source) */
 
 /* a YUV420 SCE buffer's line offset for a width (HDAL's FORMAT_SIZE_YUV420_SCE) */
 static inline unsigned int venc_sce_lofs(unsigned int w)

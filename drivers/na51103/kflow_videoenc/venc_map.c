@@ -570,10 +570,21 @@ int venc_jpeg_param(const struct venc_jpeg_in *in, const struct video_entity_job
 		bw = w;
 		bh = h;
 	}
+#ifdef VENC_JPEG_MB
+	/*
+	 * NA51068's kflow_videoenc.ko takes only YUV420 MB (16x16 tiles) for
+	 * JPEG: its engine always reads the source in MB scan.
+	 */
+	if (in->src_fmt != VENC_FMT_YUV420_MB) {
+		*why = "JPEGENC only supports KDRV_JPEGYUV_FORMAT_420 (YUV420 MB)";
+		return -1;
+	}
+#else
 	if (in->src_fmt != VENC_FMT_YUV420 && in->src_fmt != VENC_FMT_YUV420_SCE) {
 		*why = "JPEGENC only supports YUV420";
 		return -1;
 	}
+#endif
 	if (!w || !h) {
 		*why = "source size";
 		return -1;
@@ -594,7 +605,8 @@ int venc_jpeg_param(const struct venc_jpeg_in *in, const struct video_entity_job
 	p->retstart_interval = in->restart;
 	p->encode_width = w;
 	p->encode_height = h;
-	p->in_fmt = KDRV_JPEGYUV_FORMAT_420;
+	p->in_fmt = in->src_fmt == VENC_FMT_YUV420_MB ? KDRV_JPEGYUV_FORMAT_420MB :
+		    KDRV_JPEGYUV_FORMAT_420;
 	p->rotation_type = in->rotate;
 	return 0;
 }

@@ -201,7 +201,12 @@ static void test_jpeg(void)
 	if (!fd)
 		return;
 	memset(&p, 0, sizeof(p));
+#ifdef VENC_E2E_JPEG_MB
+	/* NA51068's JPEG takes YUV420 MB only (the picture: its tiles, unchecked) */
+	p.in_frame_info.type = VPD_BUFTYPE_YUV420_MB;
+#else
 	p.in_frame_info.type = VPD_BUFTYPE_YUV420_SP;
+#endif
 	p.in_frame_info.dim.w = W;
 	p.in_frame_info.dim.h = H;
 	p.enc_type = VPUSR_ENC_TYPE_JPEG;
