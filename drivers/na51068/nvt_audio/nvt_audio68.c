@@ -593,8 +593,9 @@ static int ssp_status_show(struct seq_file *m, void *v)
 				seq_printf(m, ", live from %d, delay %d periods",
 					   t->pb.lv.src, au68_live_delay(&t->pb.lv, (u32)t->pb.cons,
 						   au68e.rx[t->pb.lv.src].wr_per));
-			seq_printf(m, ", live periods %u, resyncs %u\n", t->pb.lv.periods,
-				   t->pb.lv.resyncs);
+			seq_printf(m, ", live periods %u, resyncs %u, played %u, gaps %u, stall %u\n",
+				   t->pb.lv.periods, t->pb.lv.resyncs, t->pb.lv.played,
+				   t->pb.lv.gaps, t->pb.stall);
 		}
 	}
 	mutex_unlock(&au.lock);

@@ -55,6 +55,7 @@ outside the two audio modules.
 Tested: `tests/audio68_test.c` (host; live sound simulated in time: the
 delay, a writer, `PB_OWNER`, a new source, playback mode), qemu-bench
 nt98323 / nt98321 with nvt-ftssp010 (`tools/audio68`, `tests/au68_selftest`,
-live sound checked in the model's output by `tests/au68_live_check.py`, see
+live sound checked in the model's output by `tests/au68_live_check.py`
+against the engine's own played / gaps counts, not wall-clock timing, see
 [../kflow_audio/README.md](../kflow_audio/README.md)). Not run on a board.
 AHB88N04R-LM ships an older build (1.00.09), not covered.

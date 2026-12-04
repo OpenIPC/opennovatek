@@ -96,7 +96,8 @@ static int rec(int fd, int ch, int bytes, const char *path)
 }
 
 /* write() a file, or MS of a HZ sine at the device's 8 kHz */
-static int play(int fd, int dev, const char *path, int hz, int ms)
+/* own: SET_IS_PLAYBACK first (the HDAL's way); else the writes alone take the device */
+static int play(int fd, int dev, const char *path, int hz, int ms, int own)
 {
 	static short pcm[8000 * 10];
 	int len = 0, off = 0, n, idle = 0;
@@ -119,7 +120,8 @@ static int play(int fd, int dev, const char *path, int hz, int ms)
 			pcm[i] = (short)(8000 * sin(2 * M_PI * hz * i / 8000.0));
 		len = cnt * 2;
 	}
-	if (set(fd, AU68_SET_PLAYBACK_CH('f'), dev) || set(fd, AU68_SET_IS_PLAYBACK('f'), 1)) {
+	if (set(fd, AU68_SET_PLAYBACK_CH('f'), dev) ||
+	    (own && set(fd, AU68_SET_IS_PLAYBACK('f'), 1))) {
 		perror("play");
 		return 1;
 	}
@@ -141,23 +143,31 @@ static int play(int fd, int dev, const char *path, int hz, int ms)
 	return off < len;
 }
 
-/* the engine's line for device dev in /proc/dsp/dsp_dump_ssp_status: mode, source, delay */
-static void live_status(int dev)
+/*
+ * the engine's line for device dev in /proc/dsp/dsp_dump_ssp_status: mode,
+ * source, delay; its counters of what the DMA played in live sound
+ * (played / gaps, in periods) and the longest gap between two polls
+ */
+static void live_status(int dev, unsigned int *played, unsigned int *gaps, unsigned int *stall)
 {
 	FILE *f = fopen("/proc/dsp/dsp_dump_ssp_status", "r");
-	char line[256], key[32];
+	char line[256], key[32], *p;
 
 	if (!f)
 		return;
 	snprintf(key, sizeof(key), "play %d: mode", dev);
 	while (fgets(line, sizeof(line), f))
-		if (!strncmp(line, key, strlen(key)))
+		if (!strncmp(line, key, strlen(key))) {
 			printf("live: %s", line);
+			if ((p = strstr(line, "played ")))
+				sscanf(p, "played %u, gaps %u, stall %u", played, gaps, stall);
+		}
 	fclose(f);
 }
 
 static int live(int fd, int dev, int src, int ms, int hz, int tms)
 {
+	unsigned int p0 = 0, g0 = 0, p1 = 0, g1 = 0, pa = 0, pb = 0, gb = 0, st = 0;
 	int u0, u1 = -1, i, ret = 0;
 
 	if (set(fd, AU68_SET_PLAYBACK_CH('f'), dev) || set(fd, AU68_SET_LVSND_OUT_CH('f'), src)) {
@@ -165,24 +175,36 @@ static int live(int fd, int dev, int src, int ms, int hz, int tms)
 		return 1;
 	}
 	u0 = get(fd, AU68_GETUNDERRUN_CNT);
+	live_status(dev, &p0, &g0, &st);
 	CHECK(!set(fd, AU68_SET_RUNMODE('f'), 0));
 	usleep(ms * 1000);
-	live_status(dev);
+	live_status(dev, &p1, &g1, &st);
 	if (hz) {
 		/* a writer: live sound stops for its data, resumes once it ran dry */
-		ret = play(fd, dev, NULL, hz, tms);
+		/*
+		 * the whole tone in one write (it fits the ring ahead): one
+		 * owner, one underrun however late the guest runs (with
+		 * SET_IS_PLAYBACK first, a guest starved past its hold would
+		 * see two)
+		 */
+		pa = p1;
+		ret = play(fd, dev, NULL, hz, tms, 0);
 		for (i = 0; i < 300 && (u1 = get(fd, AU68_GETUNDERRUN_CNT)) == u0; i++)
 			usleep(10000);
 		printf("live: underruns %d -> %d, owner %d\n", u0, u1,
 		       get(fd, AU68_GET_IS_PLAYBACK('f')));
 		CHECK(u1 == u0 + 1);
 		CHECK(get(fd, AU68_GET_IS_PLAYBACK('f')) == 0);
+		live_status(dev, &pb, &gb, &st);	/* from here all is after the tone */
 		usleep(ms * 1000);
-		live_status(dev);
+		live_status(dev, &p1, &g1, &st);
 	}
 	CHECK(!set(fd, AU68_SET_RUNMODE('f'), 1));
 	usleep(200000);
-	live_status(dev);
+	live_status(dev, &p1, &g1, &st);
+	/* for the host's check of the output (au68_live_check.py) */
+	printf("live: device %d played %u gaps %u stall %u before %u after %u\n", dev, p1 - p0,
+	       g1 - g0, st, pa - p0, hz ? p1 - pb : 0);
 	printf("live: device %d from record channel %d, %d failure(s)\n", dev, src, fails);
 	return ret || fails;
 }
@@ -259,9 +281,9 @@ int main(int argc, char **argv)
 	if (argc > 4 && !strcmp(argv[1], "rec"))
 		return rec(fd, atoi(argv[2]), atoi(argv[3]), argv[4]);
 	if (argc > 3 && !strcmp(argv[1], "play"))
-		return play(fd, atoi(argv[2]), argv[3], 0, 0);
+		return play(fd, atoi(argv[2]), argv[3], 0, 0, 1);
 	if (argc > 4 && !strcmp(argv[1], "tone"))
-		return play(fd, atoi(argv[2]), NULL, atoi(argv[3]), atoi(argv[4]));
+		return play(fd, atoi(argv[2]), NULL, atoi(argv[3]), atoi(argv[4]), 1);
 	if (argc > 4 && !strcmp(argv[1], "live"))
 		return live(fd, atoi(argv[2]), atoi(argv[3]), atoi(argv[4]),
 			    argc > 6 ? atoi(argv[5]) : 0, argc > 6 ? atoi(argv[6]) : 0);

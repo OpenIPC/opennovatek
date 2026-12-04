@@ -226,8 +226,19 @@ choices of its own:
   period playing;
 - leaving live sound zeroes the ring once (the vendor every tick: the same
   output, the played periods being cleared anyway);
+- the DMA's progress: the descriptor counter says how many periods
+  went by modulo the ring's 16, the kernel's clock since the last poll
+  how many rings: a poll a ring or more late (a guest its host starves)
+  still counts every period, so the indexes, the delay and the live
+  sound's place stay right (the vendor's counter-only progress loses a
+  ring then);
 - `/proc/dsp/dsp_dump_ssp_status` shows each device's mode, source, the
-  engine's delay in periods, the periods copied and the resyncs.
+  engine's delay in periods, the periods copied and the resyncs, and what
+  the DMA played in live sound mode: `played` (periods of live sound,
+  rings gone round again included) and `gaps` (silence: a resync's first
+  periods, the catch-up after late polls or a writer, past a writer's
+  data before the poll saw it), and `stall`, the most periods between
+  two polls.
 
 ## The interface
 
@@ -292,10 +303,19 @@ after the writer's underrun, `PB_OWNER` 1 holds N / 4 periods, a new
 source resyncs once, playback mode is silence. In qemu-bench
 `tools/audio68 live` plays channel 5 (1500 Hz) on device 0 (SSP1) and 1
 (SSP6, ×6), a 1 kHz writer in between: the engine's delay reads 6 or 7
-periods, the underrun count + 1, and `qemu-boot.sh` finds in the model's
-output files (`tests/au68_live_check.py`) 1500 Hz, then the 1 kHz tone
-without 1500 Hz in it, 1500 Hz again, then silence after `SET_RUNMODE`
-1; `au68_selftest` sets the parameters through `kdrv_audioio_set` and
+periods, the underrun count + 1 (the tone is one write: one owner, one
+underrun, however late the guest runs), and `qemu-boot.sh` finds in the
+model's output files (`tests/au68_live_check.py`) 1500 Hz, then the 1 kHz
+tone without 1500 Hz in it, 1500 Hz again, then silence after
+`SET_RUNMODE` 1 -- judged against the engine's own counts (`audio68
+live` prints played / gaps / stall over the step and the live sound
+played before the tone and after its underrun): the silence inside the
+live sound at most what the guest counted as gaps, the 1500 Hz at least
+what it counted as played, live sound before and after the tone when it
+played some there. No wall-clock timing: a guest starved by a loaded
+host (its polls late, the DMA going on in the machine's time) is judged
+by what it did, and the six-board smoke passes with the host's CPUs
+all busy; `au68_selftest` sets the parameters through `kdrv_audioio_set` and
 grabs channels 0 and 5 while live sound runs (unchanged). The stock
 vendor stack runs on the same models (that is where the register values
 above come from). Nothing has run on a board.

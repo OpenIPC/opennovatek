@@ -211,9 +211,34 @@ static void test_live_plan(void)
 	CHECK_EQ(lv.resyncs, 4);
 }
 
+/* the engine's count of what was played in live sound agrees with what the sim heard */
+static void sim_counted(struct sim *s, unsigned int *pl, unsigned int *gp)
+{
+	CHECK_EQ(s->pb.lv.played - *pl, s->live);
+	CHECK_EQ(s->pb.lv.gaps - *gp, s->silent);
+	*pl = s->pb.lv.played;
+	*gp = s->pb.lv.gaps;
+}
+
+static void test_dma_periods(void)
+{
+	const u64 per = 40000000;	/* 40 ms */
+
+	CHECK_EQ(au68_dma_periods(1, per + per / 3, per), 1);	/* a poll on time */
+	CHECK_EQ(au68_dma_periods(0, per / 4, per), 0);
+	CHECK_EQ(au68_dma_periods(3, 0, per), 3);		/* no clock: the counter */
+	CHECK_EQ(au68_dma_periods(5, 0, 0), 5);
+	CHECK_EQ(au68_dma_periods(5, 21 * per, per), 21);	/* a ring and 5 */
+	CHECK_EQ(au68_dma_periods(5, 23 * per, per), 21);	/* the clock a little off */
+	CHECK_EQ(au68_dma_periods(0, 32 * per, per), 32);	/* two rings */
+	CHECK_EQ(au68_dma_periods(15, 14 * per, per), 15);	/* within a ring: the counter */
+	CHECK_EQ(au68_dma_periods(2, 50 * per + per / 2, per), 50);
+}
+
 static void test_live_time(int ratio)
 {
 	static struct sim s;
+	unsigned int pl, gp;
 	int seed;
 
 	for (seed = 1; seed <= 20; seed++) {
@@ -225,9 +250,14 @@ static void test_live_time(int ratio)
 		/* live sound from channel 0: every period one record period, 6..8 periods late */
 		s.mode = 0;
 		s.src = 0;
+		sim_stats(&s);
+		pl = gp = 0;
 		sim_run(&s, 320, 40);
+		sim_counted(&s, &pl, &gp);
+		CHECK(s.silent >= 3);			/* the resync's first periods */
 		sim_stats(&s);
 		sim_run(&s, 2000, 40);
+		sim_counted(&s, &pl, &gp);
 		CHECK(s.live >= 49);
 		CHECK_EQ(s.silent + s.mixed + s.early + s.late, 0);
 		CHECK_EQ(s.pb.lv.resyncs, 1);
@@ -238,9 +268,28 @@ static void test_live_time(int ratio)
 		s.t += 800;
 		sim_stats(&s);
 		sim_run(&s, 1000, 40);
+		sim_counted(&s, &pl, &gp);
 		CHECK(s.silent <= 2);
 		CHECK_EQ(s.mixed + s.early + s.late, 0);
 		CHECK_EQ(s.pb.lv.resyncs, 1);
+		/*
+		 * a guest starved 1.3 s (33 periods, past a ring): the DMA went
+		 * round twice over what the ring held, which the counts say;
+		 * then live sound goes on, as late as before
+		 */
+		sim_stats(&s);
+		s.t += 33 * PER;
+		sim_poll(&s);
+		sim_counted(&s, &pl, &gp);
+		CHECK(s.pb.stall >= 33);
+		CHECK(s.live > 0 && s.silent > 0);
+		sim_run(&s, 200, 40);		/* settling: not counted here */
+		pl = s.pb.lv.played;
+		gp = s.pb.lv.gaps;
+		sim_stats(&s);
+		sim_run(&s, 1000, 40);
+		sim_counted(&s, &pl, &gp);
+		CHECK_EQ(s.silent + s.mixed + s.early + s.late, 0);
 		/* a writer: its 8 periods replace live sound (nothing mixed), then
 		 * it runs dry (an underrun) and live sound resumes, as late as before */
 		sim_stats(&s);
@@ -255,6 +304,12 @@ static void test_live_time(int ratio)
 		CHECK_EQ(s.mixed + s.early + s.late, 0);
 		CHECK(s.live >= 15);
 		CHECK(s.silent <= 2);
+		/* the writer's periods not counted, nor the live ones it kept ahead of it */
+		CHECK(s.live - (int)(s.pb.lv.played - pl) >= 0 &&
+		      s.live - (int)(s.pb.lv.played - pl) <= AU68_TX_LEAD);
+		CHECK_EQ(s.pb.lv.gaps - gp, s.silent);
+		pl = s.pb.lv.played;
+		gp = s.pb.lv.gaps;
 		CHECK_EQ(s.pb.lv.resyncs, 1);
 		/* PB_OWNER 1 without data: live sound stops, back after N / 4 periods */
 		sim_stats(&s);
@@ -436,6 +491,7 @@ int main(void)
 		CHECK_EQ(au68_volume(30000, 100), 32767);
 	}
 	test_live_plan();
+	test_dma_periods();
 	test_live_time(1);		/* SSP1 at 8 kHz */
 	test_live_time(6);		/* SSP6 (HDMI), x6 */
 	TEST_DONE();

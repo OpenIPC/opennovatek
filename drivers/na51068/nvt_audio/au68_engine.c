@@ -23,6 +23,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -106,6 +107,7 @@ static int rx_start(struct au68_rx *c, void __iomem *ssp, int ssp_id)
 	wr(d, D20_CH(c->dch) + DCH_CSR, au68_d20_csr(2));
 	/* the counter is the controller's: it need not restart at 0 */
 	c->cnt = (rd(d, D20_CH(c->dch) + DCH_CFG) >> 16) & 0xF;
+	c->seen_ns = ktime_get_ns();
 	c->rd = c->wr = 0;
 	c->wr_per = 0;
 	return 0;
@@ -137,14 +139,26 @@ static void rx_stop(struct au68_rx *c)
 	c->lld = NULL;
 }
 
-/* periods completed since the last poll (the counter names the one in use) */
-static unsigned int dma_advance(void __iomem *d, int dch, unsigned int *cnt)
+/*
+ * periods completed since the last poll: the counter names the one in use
+ * (modulo the ring), the clock how many rings a late poll missed
+ */
+static unsigned int dma_advance(void __iomem *d, int dch, unsigned int *cnt, u64 period_ns,
+				u64 *seen_ns)
 {
 	unsigned int now = (rd(d, D20_CH(dch) + DCH_CFG) >> 16) & 0xF;
-	unsigned int n = (now - *cnt) & 0xF;
+	u64 t = ktime_get_ns();
+	unsigned int n = au68_dma_periods((now - *cnt) & 0xF, t - *seen_ns, period_ns);
 
 	*cnt = now;
+	*seen_ns = t;
 	return n;
+}
+
+/* a period's time: rate (Hz) samples of 16 bits a second */
+static u64 period_ns(unsigned int period, unsigned int rate)
+{
+	return rate ? div_u64((u64)period / 2 * NSEC_PER_SEC, rate) : 0;
 }
 
 /* ---- playback ---- */
@@ -172,6 +186,7 @@ static int tx_start(struct au68_tx *t, void __iomem *ssp, int ssp_id)
 	wr(d, D30_CH(t->dch) + DCH_SIZE, units);
 	wr(d, D30_CH(t->dch) + DCH_CSR, au68_d30_ctrl(2));
 	t->cnt = (rd(d, D30_CH(t->dch) + DCH_CFG) >> 16) & 0xF;
+	t->seen_ns = ktime_get_ns();
 	au68_pb_init(&t->pb, t->va, t->period, t->ratio);
 	t->prev = 0;
 	return 0;
@@ -216,7 +231,8 @@ static void au68_poll(unsigned long data)
 	spin_lock_irqsave(&au68e.lock, flags);
 	for (i = 0; i < au68e.nrx; i++) {
 		struct au68_rx *c = &au68e.rx[i];
-		unsigned int n = dma_advance(au68e.d20[c->dmac], c->dch, &c->cnt);
+		unsigned int n = dma_advance(au68e.d20[c->dmac], c->dch, &c->cnt, c->period_ns,
+					     &c->seen_ns);
 
 		c->wr += (u64)n * c->period;
 		c->wr_per += n;
@@ -227,7 +243,8 @@ static void au68_poll(unsigned long data)
 	}
 	for (i = 0; i < au68e.ntx; i++) {
 		struct au68_tx *t = &au68e.tx[i];
-		unsigned int n = dma_advance(au68e.d30, t->dch, &t->cnt);
+		unsigned int n = dma_advance(au68e.d30, t->dch, &t->cnt, t->period_ns,
+					     &t->seen_ns);
 		int mode = au68e.pb_mode ? READ_ONCE(au68e.pb_mode[i]) : 1;
 		int src = au68e.lv_src ? READ_ONCE(au68e.lv_src[i]) : -1;
 		struct au68_src s = { NULL, 0, 0 };
@@ -300,6 +317,7 @@ int au68_engine_start(struct device *dev, const struct au68_conf *c, const struc
 				r->slot = s;
 				r->tdm = i;
 				r->period = au68_period_bytes(c->a[AU68_ARR_SAMPLE_RATE][s]);
+				r->period_ns = period_ns(r->period, c->a[AU68_ARR_SAMPLE_RATE][s]);
 				ret = rx_start(r, ssp, id);
 				au68e.nrx++;
 				if (ret)
@@ -321,6 +339,7 @@ int au68_engine_start(struct device *dev, const struct au68_conf *c, const struc
 			t->slot = s;
 			t->ratio = ratio;
 			t->period = au68_period_bytes(c->a[AU68_ARR_SAMPLE_RATE][s]) * ratio;
+			t->period_ns = period_ns(t->period, rate);
 			ret = tx_start(t, ssp, id);
 			au68e.ntx++;
 			if (ret)

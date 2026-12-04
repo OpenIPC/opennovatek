@@ -84,13 +84,18 @@ if grep -aq ": bs .* pic " "$LOG" && command -v ffmpeg >/dev/null && command -v 
 fi
 # live sound (qemu-smoke.sh's "audio68 live" steps): what the machine's
 # "audio-out" files hold for SSP1 (device 0) and SSP6 (device 1) must show
-# live sound, the writer's tone replacing it, live sound, silence; a
-# missing file or a failed check counts as a failed step
+# live sound, the writer's tone replacing it, live sound, silence, judged
+# against what the guest's engine counted it played (its "live: device D
+# played ..." line: not wall-clock timing, so a starved guest is judged
+# by what it did); a missing file or a failed check counts as a failed step
 aout=$(echo "$MACHINE" | sed -n 's/.*audio-out=\([^,]*\).*/\1/p')
 for p in 0:ssp1:8000 1:ssp6:48000; do
 	d=${p%%:*} f=${p#*:}
 	grep -aq "live: device $d from" "$LOG" || continue
-	python3 "$HERE/au68_live_check.py" "$aout-${f%:*}.raw" "${f#*:}" || rc=$((rc + 1))
+	# shellcheck disable=SC2046
+	python3 "$HERE/au68_live_check.py" "$aout-${f%:*}.raw" "${f#*:}" $(sed -n \
+		"s/.*live: device $d played \([0-9]*\) gaps \([0-9]*\) stall \([0-9]*\) before \([0-9]*\) after \([0-9]*\).*/\1 \2 \3 \4 \5/p" \
+		"$LOG" | tr -d '\r' | tail -1) || rc=$((rc + 1))
 done
 [ "$rc" = 0 ] && [ "$shots" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
 echo "FAIL: $rc step(s), $shots screen check(s), see $LOG"; exit 1

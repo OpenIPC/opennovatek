@@ -18,6 +18,7 @@ struct au68_rx {			/* one record channel */
 	u32 *lld;
 	dma_addr_t lld_pa;
 	unsigned int cnt;		/* the descriptor counter last seen */
+	u64 period_ns, seen_ns;		/* a period's time; when cnt was read */
 	u64 wr, rd;			/* bytes recorded / read, absolute */
 	u32 wr_per;			/* the period being recorded, absolute */
 	unsigned int overrun;
@@ -34,6 +35,7 @@ struct au68_tx {			/* one playback device */
 	short *rs;			/* one period of staging */
 	short prev;			/* the writers' last input sample (up-sampling) */
 	unsigned int cnt;
+	u64 period_ns, seen_ns;
 	struct au68_pb pb;		/* the ring's state: played, written, owner, live sound */
 };
 
