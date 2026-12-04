@@ -531,6 +531,32 @@ static void dai_stop_path(struct dai *d, unsigned int p)
 	spin_unlock_irqrestore(&d->lock, flags);
 }
 
+/*
+ * The last path is closed: every interrupt off and its status cleared
+ * before the registers stop being clocked. A done that a path raised just
+ * before its halt and that the CPU has not taken yet would otherwise keep
+ * the line asserted while dai_hardirq() no longer reads the registers:
+ * an interrupt storm the kernel ends by disabling the line ("nobody
+ * cared"), which then stops every later job of the DAI.
+ */
+static void dai_quiesce(struct dai *d)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&d->lock, flags);
+	wr(d, DAI_INT_EN0, 0);
+	wr(d, DAI_INT_EN1, 0);
+	wr(d, DAI_CH_EN_DONE, 0);
+	wr(d, DAI_CH_EN_LOAD, 0);
+	wr(d, DAI_CH_EN_C8, 0);
+	wr(d, DAI_INT_STS0, ~0u);
+	wr(d, DAI_INT_STS1, ~0u);
+	wr(d, DAI_CH_STS_DONE, ~0u);
+	wr(d, DAI_CH_STS_LOAD, ~0u);
+	wr(d, DAI_CH_STS_C8, ~0u);
+	spin_unlock_irqrestore(&d->lock, flags);
+}
+
 int kdrv_audioio_close(unsigned int handle)
 {
 	struct dai_path *pa;
@@ -542,6 +568,7 @@ int kdrv_audioio_close(unsigned int handle)
 	mutex_lock(&open_lock);
 	pa->open = false;
 	if (!dai_any_open(d)) {
+		dai_quiesce(d);
 		WRITE_ONCE(d->active, false);
 		dai_clk_off(d);
 	}
