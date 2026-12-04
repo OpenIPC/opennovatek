@@ -19,6 +19,9 @@
 # Linux gets the boards' share of the DDR (mem=, 0x65C9000 bytes as in their
 # trees' /memory; MEM= overrides); the rest, from 0x65C9000, is the trees'
 # hdal-memory "media" area, which nvtmem and the DMA tests use.
+# RAM= sets the guest's DDR (512M): the AHB88N04R-LM's 128 MiB tree wants
+# RAM=128M MEM=81920K, as QEMU puts the initrd and the tree at half the RAM
+# it loads into, which would be past that board's 80 MiB of Linux.
 # BOARD=<name> picks that board's vg_boot.sh parameters in qemu-smoke.sh
 # (default: by the tree's chip); TIMEOUT (seconds, 1500) bounds the run.
 # With ffmpeg and python3 on the host, the pictures the encoder selftests
@@ -65,7 +68,7 @@ expect=
 [ -f "$W/root/mods/flcd200_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] && expect="--expect cvbs"
 [ -f "$W/root/mods/wb_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] &&
 	[ -f "$W/root/mods/open_flcd300-pip.ko" ] && expect="$expect --expect cvbswb"
-timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -nic none -serial stdio \
+timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m "${RAM:-512M}" -nographic -no-reboot -nic none -serial stdio \
 	-monitor unix:"$MON",server=on,wait=off \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd.gz" \
 	-append "console=ttyS0,115200 rdinit=/init mem=${MEM:-104228K} panic=1" </dev/null >"$LOG" 2>&1 &

@@ -30,7 +30,7 @@
  * With single=1 (load open_kdrv_osg with fire_mode=0 first) it runs only
  * the mask pixel checks, by single fire.
  *
- * Uses the HDAL test memory from 0x09600000 (physical, not kernel RAM):
+ * Uses the HDAL test memory from pa (0x09600000 by default; physical, not kernel RAM):
  * targets and graphic addresses; the mask checks read the pictures back.
  * insmod fails (-EINVAL) if a check does not hold.
  */
@@ -48,8 +48,11 @@
 #ifndef OSG_REGS		/* NA51068 includes this file with its own */
 #define OSG_REGS	0xf0300000
 #endif
-#define TGT_PA		0x09600000
-#define GRAPH_PA	0x09700000
+static ulong pa = 0x09600000;
+module_param(pa, ulong, 0444);
+MODULE_PARM_DESC(pa, "physical base of the 7 MiB of test memory (HDAL, not kernel RAM)");
+#define TGT_PA		((u32)pa)
+#define GRAPH_PA	((u32)pa + 0x100000)
 #define TGT_W		1920
 #define TGT_H		1080
 
@@ -479,8 +482,8 @@ static void test_flow(void)
  * Graphics and a mosaic on a small 4:2:0 picture (64 x 32 at GR_PA, Y =
  * 0x10, CbCr 0x80, a ramp where the mosaic goes), in one list.
  */
-#define GR_PA	0x09b00000
-#define GR_IMG	0x09b10000
+#define GR_PA	((u32)pa + 0x500000)
+#define GR_IMG	((u32)pa + 0x510000)
 #define GR_W	64
 #define GR_H	32
 
@@ -641,7 +644,7 @@ out:
  * opaque, half transparent and hollow (2-pixel border), in one list (or
  * as three single fires).
  */
-#define SM_PA	0x09a00000
+#define SM_PA	((u32)pa + 0x400000)
 #define SM_W	64
 #define SM_H	32
 
@@ -736,9 +739,9 @@ out:
  * high. Turned 90 (clockwise) pixel (u, v) is the graphic's (v, 1 - u),
  * 270 (3 - v, u).
  */
-#define MB_PA	0x09c00000
-#define MB_IMG	0x09c10000
-#define MB_ROT	0x09c20000
+#define MB_PA	((u32)pa + 0x600000)
+#define MB_IMG	((u32)pa + 0x610000)
+#define MB_ROT	((u32)pa + 0x620000)
 #define MB_W	64
 #define MB_H	32
 

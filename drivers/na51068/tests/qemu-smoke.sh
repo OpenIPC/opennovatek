@@ -25,6 +25,16 @@ if [ -z "${BOARD:-}" ]; then
 	esac
 fi
 echo "board $BOARD"
+# the board tree's HDAL media area (hdal-memory/media: base, size); the
+# test buffers sit in its top 32 MiB
+case "$BOARD" in
+AHB88N04R-LM)	HB=$((0x05000000)); HS=$((0x03000000));;	# 128 MiB of DDR
+AHB80N04R-MH)	HB=$((0x065c9000)); HS=$((0x09a37000));;	# 256 MiB
+*)		HB=$((0x065c9000)); HS=$((0x19a37000));;	# 512 MiB (NT98323)
+esac
+TA=$((HB + HS - 0x2000000))
+hx() { printf "0x%08x" "$1"; }
+echo "hdal $(hx $HB) + $(hx $HS), test area $(hx $TA)"
 # nd: a driver for a chip the board does not fit -- it must refuse to load
 # with -ENODEV, as on the real boards.
 nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
@@ -190,9 +200,9 @@ done
 have log && x cat /proc/hdal/version
 have log && x bin/log_vg printm hello-from-user
 have nvt_dmasys && x test -c /dev/dma_util
-# FTDMAC030 memset and memcpy in the media area (inside 256 MiB for NT98321), checked through /dev/mem
-have nvt_dmasys && x bin/dma_util test 0x0a000000 0x10000
-have nvt_dmasys && x bin/dma_util set 0x0a100000 0x1000 0x5a5a5a5a
+# FTDMAC030 memset and memcpy in the media area, checked through /dev/mem
+have nvt_dmasys && x bin/dma_util test $(hx $((TA + 0x1e00000))) 0x10000
+have nvt_dmasys && x bin/dma_util set $(hx $((TA + 0x1f00000))) 0x1000 0x5a5a5a5a
 if have ddr_arb; then	# vg_boot.sh's commands, then the read-out must show them
 	for c in "w pri 5 0" "w dynamic_pri 1 2" "w dynamic_pri 7 2" "w grant 0 2" "w grant 1 2" \
 		"w grant 2 4" "w grant 3 2" "w grant 4 2" "w grant 5 2" "w grant 6 8" "w grant 7 2"; do
@@ -215,7 +225,7 @@ if have nvtmem; then	# the board tree's HDAL area and DDR map; a CMA buffer if t
 	x cat /proc/nvtmem/dram_map
 	x cat /proc/nvtmem/version
 	x bin/nvtmem info
-	x sh -c 'bin/nvtmem info | grep -q "hdal base 0x065c9000"'
+	x sh -c "bin/nvtmem info | grep -q 'hdal base $(hx $HB)'"
 	t bin/nvtmem cma
 fi
 if have kdrv_irdet; then	# the App's sequence; qemu-bench's IR model gets frames over QMP only
@@ -332,7 +342,7 @@ if have flcd300-pip; then	# LCD310 + HDMI: qemu-bench's nvt-lcd300 (vtc), nvt-hd
 	x cat /proc/flcd_codec/codec_reg_info
 	x bin/flcd300 hdal
 	x bin/flcd300 edid
-	x bin/lcd300mp init 8 14 0x08000000 0x09000000	# the App's SET_MP_INIT: 1080p, HDMI
+	x bin/lcd300mp init 8 14 $(hx $TA) $(hx $((TA + 0x1000000)))	# the App's SET_MP_INIT: 1080p, HDMI
 	x test -c /dev/fb1
 	x cat /proc/flcd300_cmn/vg_info
 	x bin/flcd300 selftest /dev/fb1
@@ -418,7 +428,7 @@ fi
 if have vpe321_drv; then	# VPE321: list engine and the scaler model's pixels
 	x cat /proc/kdrv_vpe321/gating_en
 	if [ -f vpe321_selftest.ko ]; then
-		x insmod vpe321_selftest.ko pixels=3 && x rmmod vpe321_selftest
+		x insmod vpe321_selftest.ko pixels=3 pa=$(hx $TA) && x rmmod vpe321_selftest
 		dmesg | grep -q "vpe321_selftest: [0-9]* checks, 0 failed" || { echo "vpe321_selftest failed"; fails=$((fails + 1)); }
 	fi
 fi
@@ -459,7 +469,7 @@ if have kflow_osg; then	# /dev/kflow_osg: tables, windows, masks, HW spec, the N
 	x bin/osg68
 fi
 if [ -f osg_selftest.ko ] && have kflow_osg && have usr_proc; then
-	x insmod osg_selftest.ko && x rmmod osg_selftest
+	x insmod osg_selftest.ko pa=$(hx $((TA + 0x1800000))) && x rmmod osg_selftest
 	dmesg | grep -q "osg_selftest: [0-9]* checks, 0 failed" || { echo "osg_selftest failed"; fails=$((fails + 1)); }
 fi
 if have gm2d && [ -n "$DI_P" ]; then	# /dev/gm2d: fills, lines, blits, rotation, the SSCA behind the GM2D's lists

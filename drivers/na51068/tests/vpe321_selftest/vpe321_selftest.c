@@ -55,8 +55,12 @@ static void cb(void *param) { complete(&done); }
 
 /* ---- pixel checks ---- */
 
-#define PX_SRC		0x07000000u	/* media area, not Linux's */
-#define PX_DST		0x08000000u
+/* the test buffers: 24 MiB of the media area (not Linux's) from pa */
+static ulong pa = 0x07000000;
+module_param(pa, ulong, 0444);
+MODULE_PARM_DESC(pa, "physical base of the 24 MiB of test buffers (the media area)");
+#define PX_SRC		((u32)pa)
+#define PX_DST		((u32)pa + 0x01000000u)
 #define PX_SIZE		0x00800000u
 #define PX_DST_INIT	0x11
 
@@ -242,9 +246,9 @@ static const struct px_job px_jobs[] = {
 #define F_IY		8
 #define F_IW		64
 #define F_IH		32
-#define PX_REF		0x07400000u
-#define PX_REFW		0x07600000u
-#define PX_MTN		0x07700000u
+#define PX_REF		((u32)pa + 0x00400000u)
+#define PX_REFW		((u32)pa + 0x00600000u)
+#define PX_MTN		((u32)pa + 0x00700000u)
 
 static u8 f_y(int x, int y) { return (x * 5 + y * 3 + ((x * y) & 7)) & 0xff; }
 static u8 f_cb(int x, int y) { return ((x & ~1) * 7 + y * 11) & 0xff; }
