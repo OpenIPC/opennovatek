@@ -933,7 +933,7 @@ allocation for all channels: all GAU, then all EVT, then all LVL) [read:
 | Buffer | Size | Layout |
 |---|---|---|
 | GAU | X*Y*32 + 16 bytes | 32 bytes of model state per MB, then a 16-byte trailer |
-| EVT | Y*64 bytes | 64 bytes per MB row; 2 bits per MB, 16 MBs per LE 32-bit word; bit 0 = learning-based event, bit 1 = difference event |
+| EVT | Y*64 bytes | 64 bytes per MB row; 2 bits per MB, 16 MBs per LE 32-bit word; bit 0 = learning-based event, bit 1 = difference event, **active low**: 0 is the event, 1 none [read: `vendor_md_get_result` in the SDK's `libvendor_cv` (`vendor_md.o`), and the same code linked into NA51103's App and NA51068's Sofia, returns `~(evt[row*64 + x/4] >> (md_type + 2*(x%4))) & 1`, md_type 0 learning, 1 difference; the SDK sample counts a 1 there as motion] |
 | LVL | Y*64 bytes | same 2-bit layout; the value selects level set 0..3 for the MB (written by software) |
 
 **Enable** (`vcap_md_enable`): only when the channel was initialised and all

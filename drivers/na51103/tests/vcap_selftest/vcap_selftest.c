@@ -471,9 +471,10 @@ static void test_bad_job(void)
 #define MD_XN	20
 #define MD_YN	15
 
+/* an MB's events: EVT is active low, a 0 bit is the event (vendor_md_get_result) */
 static u32 evt_at(const u8 *evt, u32 x, u32 y)
 {
-	return (evt[y * 64 + x / 4] >> ((x % 4) * 2)) & 3;
+	return ~(evt[y * 64 + x / 4] >> ((x % 4) * 2)) & 3;
 }
 
 static bool sq_mb(u32 n, u32 x, u32 y)

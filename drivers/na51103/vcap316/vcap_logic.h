@@ -215,6 +215,7 @@ int vcap_norm_format(u32 ioc_format, u32 latch_dual, int tdm, int ch);
 #define VCAP_MD_ROW_BYTES	64	/* EVT / LVL: 2 bits a MB, 256 MBs a row */
 #define VCAP_MD_PARAM_MAX	18	/* MD_SET_PARAM pids 0..17 */
 #define VCAP_TD_PARAM_MAX	5	/* TD_SET_PARAM pids 0..4 */
+/* EVT bits, active low: a 0 bit is the event (the vendor's vendor_md_get_result) */
 #define VCAP_MD_EVT_LEARN	1	/* learning-based (GMM) event */
 #define VCAP_MD_EVT_DIFF	2	/* difference-based event */
 
