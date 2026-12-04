@@ -324,7 +324,11 @@ The vendor uses plain `gpio_request()` on both reset lines, labelled
 `nvp61xx_rstb`; its error message says "GPIO2_26", which is not the pin it
 uses. Addresses (8-bit): LT8619C 0x64, NVP6201 `nvp_I2CADR` (module
 parameter, default 0x66). Both chips select a register page by writing it
-to register 0xff.
+to register 0xff. The bus pins are those of XmPse's defaults
+(GPIO2_8/GPIO2_9): open_XmGpioI2c hands both drivers the same bus and
+releases it with the last cancel, so XmLT8612C refusing to load on a board
+without an LT8619C leaves XmPse's bus alone (the vendor's XmGpioI2c freed
+it on the first cancel).
 
 ### Load sequence
 

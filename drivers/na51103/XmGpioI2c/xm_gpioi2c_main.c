@@ -4,9 +4,14 @@
  * vendor's XmGpioI2c.ko: an I2C master bit-banged on two pins requested
  * through open_XmGpio. See README.md.
  *
- * Locking: xm_gpioi2c_lock (mutex) protects the handle IDR; a transfer
- * pins its bus with node->users and serialises on node->bus_lock, so
- * cancel waits for it.
+ * Locking: xm_gpioi2c_lock (mutex) protects the handle IDR and the
+ * request counts; a transfer pins its bus with node->users and serialises
+ * on node->bus_lock, so cancel waits for it.
+ *
+ * A bus is shared by every request for the same two pins (XmPse and
+ * XmLT8612C both use GPIO2_8/GPIO2_9) and counted: it and its pins go
+ * with the last cancel, so one user's cancel cannot pull the bus from
+ * under another.
  */
 #include <linux/atomic.h>
 #include <linux/fs.h>
@@ -31,6 +36,7 @@ struct xm_gpioi2c_node {
 	u32 handle;
 	struct xm_gpioi2c_request req;
 	int fixed;
+	unsigned int refs;		/* requests not yet cancelled */
 	atomic_t users;
 	struct mutex bus_lock;		/* one transfer at a time */
 	struct xm_i2c_bus bus;
@@ -184,6 +190,7 @@ int XmGpioI2cApi_request(struct xm_gpioi2c_request *req, int fixed)
 	mutex_lock(&xm_gpioi2c_lock);
 	node = xm_gpioi2c_find_pins(req);
 	if (node) {
+		node->refs++;
 		req->handle = node->handle;
 		req->scl.handle = node->req.scl.handle;
 		req->sda.handle = node->req.sda.handle;
@@ -219,6 +226,7 @@ int XmGpioI2cApi_request(struct xm_gpioi2c_request *req, int fixed)
 	req->handle = id;
 	node->req = *req;
 	node->fixed = fixed;
+	node->refs = 1;
 	mutex_init(&node->bus_lock);
 	node->bus.ops = &xm_gpioi2c_ops;
 	node->bus.ctx = node;
@@ -244,7 +252,7 @@ int XmGpioI2cApi_cancelRequest(u32 handle)
 	if (handle && handle <= INT_MAX)
 		node = idr_find(&xm_gpioi2c_idr, handle);
 	if (node)
-		ret = xm_gpioi2c_release(node);
+		ret = --node->refs ? 0 : xm_gpioi2c_release(node);
 	mutex_unlock(&xm_gpioi2c_lock);
 	return ret;
 }
