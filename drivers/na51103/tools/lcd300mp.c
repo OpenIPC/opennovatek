@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * lcd300mp: the HDAL's LCD310 set-up as NA51068's App (Sofia) does it,
- * on /dev/hdal_lcd300_0 (open_flcd300-pip loaded with suspend_state=1):
+ * lcd300mp: the HDAL's LCD310 set-up as the Apps (NA51068's Sofia,
+ * NA51103's App) do it, on /dev/hdal_lcd300_0 (open_flcd300-pip loaded
+ * with suspend_state=1); shared by both chips' tools:
  *
  *   lcd300mp init <indim> <otype> <gui_paddr> [video_paddr]
  *       LCD300_IOC_SET_MP_INIT: desktop <indim> (enum lcd300_indim), output
  *       <otype> (enum lcd300_otype); plane 1 (the GUI, /dev/fb1) ARGB1555
  *       at the desktop's size in memory at <gui_paddr>, twice for panning;
  *       plane 0 (video) at <video_paddr> if given. The memory is the
- *       caller's (the HDAL's media pool): on the boards and in QEMU the
- *       area from 0x065C9000 that Linux does not use.
+ *       caller's (the HDAL's media pool): on the NA51068 boards and in
+ *       QEMU the area from 0x065C9000 that Linux does not use; the NA51103
+ *       smoke test takes memory past the kernel's (0x0C000000).
  *   lcd300mp get       LCD300_IOC_GET_MP / GET_MP_INIT_DONE
  *   lcd300mp uninit    LCD300_IOC_SET_MP_UNINIT
  */

@@ -99,7 +99,9 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   (`=== shot NAME`): `cvbs`, LCD210 through the TV encoder (qemu-bench's
   `lcd210` console), must show `flcd200_selftest`'s video bars at NTSC
   (and `flcd200 bars`' GUI bars over them on a kernel with
-  framebuffers; the OpenIPC 5.10 kernel has none); `cvbswb`, the same
+  framebuffers: the nt98331 / nt98332 kernels have CONFIG_FB since
+  firmware #3068, and the smoke test then sets LCD310 up through
+  `lcd300mp` and runs `flcd300_selftest`); `cvbswb`, the same
   console, `wb_selftest`'s HD -> CVBS mirror (LCD310's write-back of its
   desktop shown by LCD210: four colour stripes). The guest cannot
   power off: QEMU is stopped once `SMOKE-RC=` is out. `QEXTRA` adds QEMU

@@ -6,7 +6,7 @@ CROSS_COMPILE ?= arm-linux-gnueabihf-
 CC      := $(CROSS_COMPILE)gcc
 NA51103 := ../../na51103
 CFLAGS  += -std=gnu11 -Wall -Wextra -Werror -O2 -static -I../include -I$(NA51103)/include
-SHARED  := nvt_vos log_vg dma_util vpd gs xm_video xm_e2prom flcd300 flcd200 vcap_ioctl
+SHARED  := nvt_vos log_vg dma_util vpd gs xm_video xm_e2prom flcd300 flcd200 vcap_ioctl lcd300mp
 TOOLS   := $(patsubst %.c,%,$(wildcard *.c)) $(SHARED)
 
 all: $(TOOLS)

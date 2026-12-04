@@ -34,7 +34,7 @@ Parameters: the vendor's 37; those NA51103 lacks (`fb0..3_rld`,
 ## Tested (qemu-bench nt98323 / AHB80N16T-LM-V2, nt98321 / AHB80N04R-MH)
 
 - `suspend_state=1`, then the HDAL's `SET_MP_INIT` as the App does it
-  (`tools/lcd300mp init 8 14 0x08000000 0x09000000`: 1080p desktop,
+  (`lcd300mp init 8 14 0x08000000 0x09000000`, NA51103's `tools/lcd300mp.c`: 1080p desktop,
   HDMI 1080p60, GUI and video memory in the media area): mode, HDMI,
   `/dev/fb1` 1920x1080 ARGB1555 with panning; colour bars on fb1 in a
   screendump; a 4:2:0 frame through em on plane 0 in a window

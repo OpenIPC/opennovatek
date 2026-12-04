@@ -172,12 +172,23 @@ x test -c /dev/hdal_lcd200_0
 x cat /proc/flcd_codec/codec_reg_info
 x bin/flcd300 hdal
 x bin/flcd300 edid
-if [ -c /dev/fb1 ]; then	# kernels with CONFIG_FB
+if [ -e /proc/fb ]; then	# kernels with CONFIG_FB (the nt98331 / nt98332 ones since firmware #3068)
+	# the framebuffers come with the HDAL's SET_MP_INIT (suspend_state=1), as
+	# the App does it: 1080p desktop, HDMI 1080p60, the planes' memory past
+	# the kernel's
+	x test ! -e /dev/fb1
+	x bin/lcd300mp init 8 14 0x0c000000 0x0d000000
+	x test -c /dev/fb1
 	x bin/flcd300 mode 8 14 /dev/fb1
 	x bin/flcd300 selftest /dev/fb1
-	t bin/flcd300 bars /dev/fb1	# memory only after the HDAL's MP_INIT
-	[ -f flcd300_selftest.ko ] && x insmod flcd300_selftest.ko hold_ms=200 &&
-		dmesg | grep "flcd300_selftest:" && x rmmod flcd300_selftest
+	x bin/flcd300 bars /dev/fb1
+	if [ -f flcd300_selftest.ko ]; then
+		x insmod flcd300_selftest.ko hold_ms=200 && dmesg | grep "flcd300_selftest:" &&
+			x rmmod flcd300_selftest
+		dmesg | grep -q "flcd300_selftest: 0 failures" || { echo "flcd300_selftest failed"; fails=$((fails + 1)); }
+	fi
+	x bin/lcd300mp uninit
+	x test ! -e /dev/fb1
 fi
 x cat /proc/flcd300/lcdc_state
 x cat /proc/flcd300/pip
