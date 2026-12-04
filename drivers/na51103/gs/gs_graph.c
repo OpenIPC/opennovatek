@@ -249,6 +249,7 @@ GS_EXPORT(gs_exit);
 static struct gs_ver *new_ver(struct gs_graph *g, int ver_no)
 {
 	struct gs_ver *v = GS_ZALLOC_SLEEP(sizeof(*v));
+	unsigned long flags;
 
 	if (!v)
 		return NULL;
@@ -261,8 +262,14 @@ static struct gs_ver *new_ver(struct gs_graph *g, int ver_no)
 	gs_strlcpy(v->name, g->name, GS_NAME_LEN);
 	gs_list_init(&v->enodes);
 	gs_list_init(&v->bnodes);
+	/*
+	 * Under the spinlock: the scheduler, the notification worker and the
+	 * job callbacks walk gs.vers holding only that, not the API mutex.
+	 */
+	gsp_lock(&flags);
 	gs_list_add_tail(&v->link, &g->vers);
 	gs_list_add_tail(&v->all, &gs.vers);
+	gsp_unlock(flags);
 	return v;
 }
 
@@ -319,6 +326,7 @@ static void bnode_set_pools(struct gs_bnode *b, struct gs_pool **pools)
 static void free_ver(struct gs_ver *v)
 {
 	struct gs_list *l, *n;
+	unsigned long flags;
 
 	gs_for_each_safe(l, n, &v->enodes) {
 		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
@@ -354,9 +362,11 @@ static void free_ver(struct gs_ver *v)
 				break;
 			}
 	}
+	gsp_lock(&flags);	/* off gs.vers as new_ver() put it there */
 	gs_list_del(&v->link);
 	gs_list_del(&v->all);
 	v->magic = 0;
+	gsp_unlock(flags);
 	GS_FREE(v);
 }
 
