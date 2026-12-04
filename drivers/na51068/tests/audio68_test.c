@@ -2,11 +2,294 @@
 /*
  * Host tests for open_nvt_audio / open_kflow_audio (NA51068): command
  * numbers against the vendor handlers (nvt_audio.ko's dsp_miscdev_ioctl,
- * kflow_audio.ko's auflow_miscdev_ioctl), structure sizes, and the
- * configuration logic on AHB80N16T-LM-V2's audio_in_part/audio_out_part.
+ * kflow_audio.ko's auflow_miscdev_ioctl), structure sizes, the
+ * configuration logic on AHB80N16T-LM-V2's audio_in_part/audio_out_part,
+ * and live sound: the index arithmetic, and a record channel and a
+ * playback device simulated in time through the engine's poll
+ * (au68_pb_tick), with a writer, PB_OWNER, a source change, playback mode.
  */
 #include "host.h"
 #include "../nvt_audio/au68_logic.h"
+
+/* ---- live sound in time ---- */
+
+#define PER	320		/* samples in a record period (8 kHz, 40 ms) */
+#define WMARK	0x7000		/* a writer's samples */
+
+/*
+ * Two record channels (period k of channel c holds c * 0x1000 + k + 1 in
+ * every sample, written when the DMA enters it) and a playback device of
+ * ratio r, their DMA phases phr / php (samples), polled every 80 samples
+ * (10 ms) plus jitter; the time base is the input rate's samples.
+ */
+struct sim {
+	short rec[2][AU68_PERIODS * PER];
+	short *play;
+	struct au68_pb pb;
+	u32 rec_wr, rec_seen;
+	long long t, phr, php;
+	int ratio, mode, src;
+	/* what was played */
+	int live, silent, writer, mixed, late, early, minp, maxp;
+	unsigned int seed;
+};
+
+static int sim_rand(struct sim *s, int n)
+{
+	s->seed = s->seed * 1103515245u + 12345u;
+	return (s->seed >> 16) % n;
+}
+
+static void sim_init(struct sim *s, int ratio, long long phr, long long php, unsigned int seed)
+{
+	memset(s, 0, sizeof(*s));
+	s->play = calloc(AU68_PERIODS * PER * ratio, sizeof(short));
+	au68_pb_init(&s->pb, s->play, PER * 2 * ratio, ratio);
+	s->ratio = ratio;
+	s->phr = phr;
+	s->php = php;
+	s->t = 1000;
+	s->seed = seed;
+	s->mode = 1;
+	s->minp = 1 << 30;
+}
+
+static void sim_stats(struct sim *s)
+{
+	s->live = s->silent = s->writer = s->mixed = s->late = s->early = 0;
+	s->minp = 1 << 30;
+	s->maxp = -1;
+}
+
+/* one poll at s->t; the periods played since the last are classified */
+static void sim_poll(struct sim *s)
+{
+	u32 wr = (u32)((s->t - s->phr) / PER);
+	u64 cons = (u64)((s->t - s->php) / PER), p;
+	struct au68_src src;
+	int c, i;
+
+	for (; s->rec_seen <= wr; s->rec_seen++)	/* the DMA enters period rec_seen */
+		for (c = 0; c < 2; c++)
+			for (i = 0; i < PER; i++)
+				s->rec[c][s->rec_seen % AU68_PERIODS * PER + i] =
+					(short)(c * 0x1000 + (s->rec_seen & 0xFFF) + 1);
+	s->rec_wr = wr;
+	for (p = s->pb.cons; p < cons; p++) {
+		short *d = au68_pb_period(&s->pb, p);
+		int n = PER * s->ratio, first = d[0], last = d[n - 1];
+
+		if (!first && !last) {
+			for (i = 0; i < n && !d[i]; i++)
+				;
+			if (i == n)
+				s->silent++;
+			else
+				s->mixed++;
+		} else if (first == WMARK && last == WMARK) {
+			s->writer++;
+		} else if (last == WMARK || first == WMARK) {
+			s->mixed++;
+		} else {
+			/* live: the period recorded (last & 0xFFF) - 1 + its channel's */
+			long long k = (last & 0xFFF) - 1, at = s->php + (long long)p * PER;
+			long long rk = (s->rec_wr & ~0xFFFLL) + k;
+			long long dl;
+
+			if (rk > s->rec_wr)
+				rk -= 0x1000;
+			dl = at - (s->phr + rk * PER);
+			if (s->ratio == 1)
+				for (i = 1; i < n; i++)
+					if (d[0] != d[i]) {
+						s->mixed++;
+						break;
+					}
+			s->live++;
+			if (dl < s->minp)
+				s->minp = dl;
+			if (dl > s->maxp)
+				s->maxp = dl;
+			if (dl <= 6 * PER)
+				s->early++;
+			if (dl >= 8 * PER)
+				s->late++;
+		}
+	}
+	src.ring = s->rec[s->src > 0 ? 1 : 0];
+	src.period = PER * 2;
+	src.wr = wr;
+	au68_pb_tick(&s->pb, (unsigned int)(cons - s->pb.cons), s->mode, s->src, s->src >= 0 ? &src : NULL);
+}
+
+/* ms of polls, each 10 ms + up to jit samples late */
+static void sim_run(struct sim *s, int ms, int jit)
+{
+	long long end = s->t + ms * 8;
+
+	while (s->t < end) {
+		s->t += 80 + (jit ? sim_rand(s, jit) : 0);
+		sim_poll(s);
+	}
+}
+
+/* a writer: periods of WMARK queued (the engine's au68_engine_write) */
+static void sim_write(struct sim *s, int periods)
+{
+	u64 at = au68_pb_write_pos(&s->pb);
+	int i, n = periods * PER * s->ratio;
+
+	for (i = 0; i < n; i++)
+		s->play[(at / 2 + i) % (AU68_PERIODS * PER * s->ratio)] = WMARK;
+	s->pb.filled += n * 2;
+}
+
+static void test_live_plan(void)
+{
+	struct au68_live lv = { .src = -1 };
+
+	/* a sync: the first period filled is cons + 3, from record period wr - 4 */
+	CHECK_EQ(au68_live_plan(&lv, 5, 100, 200), 3);
+	CHECK_EQ(lv.dst, 103);
+	CHECK_EQ(lv.rpos, 200);
+	CHECK_EQ(lv.resyncs, 1);
+	CHECK_EQ(au68_live_delay(&lv, 100, 200), 7);
+	lv.dst += 3;
+	lv.rpos += 3;
+	/* filled up to cons + 6: nothing more until cons moves */
+	CHECK_EQ(au68_live_plan(&lv, 5, 100, 200), 0);
+	CHECK_EQ(au68_live_plan(&lv, 5, 101, 201), 1);
+	CHECK_EQ(au68_live_delay(&lv, 101, 201), 7);
+	lv.dst++;
+	lv.rpos++;
+	/* behind the playing period (missed polls, a writer): both skip, same delay */
+	CHECK_EQ(au68_live_plan(&lv, 5, 120, 220), 4);
+	CHECK_EQ(lv.dst, 122);
+	CHECK_EQ(lv.rpos, 219);
+	CHECK_EQ(au68_live_delay(&lv, 120, 220), 7);
+	CHECK_EQ(lv.resyncs, 1);
+	/* the counters wrap */
+	lv.src = 5;
+	lv.dst = 0xFFFFFFFE;
+	lv.rpos = 0xFFFFFFF6;
+	CHECK_EQ(au68_live_plan(&lv, 5, 0xFFFFFFFB, 0xFFFFFFF6), 3);
+	CHECK_EQ(lv.dst, 0xFFFFFFFE);
+	CHECK_EQ(au68_live_delay(&lv, 0xFFFFFFFB, 0xFFFFFFF6), 7);
+	lv.dst += 3;
+	lv.rpos += 3;
+	CHECK_EQ(lv.dst, 1);
+	CHECK_EQ(au68_live_plan(&lv, 5, 0xFFFFFFFC, 0xFFFFFFF7), 1);
+	CHECK_EQ(au68_live_delay(&lv, 0xFFFFFFFC, 0xFFFFFFF7), 7);
+	CHECK_EQ(lv.resyncs, 1);
+	/* a source period not recorded yet: resync */
+	lv.dst = 106;
+	lv.rpos = 210;
+	CHECK_EQ(au68_live_plan(&lv, 5, 101, 207), 1);	/* record period 206 is complete */
+	CHECK_EQ(au68_live_plan(&lv, 5, 101, 206), 0);	/* not yet: wait, 5 periods are ahead */
+	CHECK_EQ(lv.resyncs, 1);
+	lv.dst = 105;
+	lv.rpos = 210;
+	CHECK_EQ(au68_live_plan(&lv, 5, 101, 207), 1);	/* 1 of 2 there */
+	CHECK_EQ(lv.resyncs, 1);
+	lv.dst = 106;
+	lv.rpos = 211;
+	CHECK_EQ(au68_live_plan(&lv, 5, 103, 207), 0);	/* 3 ahead, still waiting */
+	CHECK_EQ(au68_live_plan(&lv, 5, 104, 206), 3);	/* still missing when short: resync */
+	CHECK_EQ(lv.resyncs, 2);
+	CHECK_EQ(lv.dst, 107);
+	CHECK_EQ(lv.rpos, 206);
+	/* overwritten already (the record side ran 16 periods ahead): resync */
+	lv.dst = 106;
+	lv.rpos = 110;
+	CHECK_EQ(au68_live_plan(&lv, 5, 101, 130), 3);
+	CHECK_EQ(lv.resyncs, 3);
+	/* another source: resync */
+	lv.dst = 107;
+	lv.rpos = 133;
+	CHECK_EQ(au68_live_plan(&lv, 6, 101, 130), 3);
+	CHECK_EQ(lv.src, 6);
+	CHECK_EQ(lv.resyncs, 4);
+}
+
+static void test_live_time(int ratio)
+{
+	static struct sim s;
+	int seed;
+
+	for (seed = 1; seed <= 20; seed++) {
+		sim_init(&s, ratio, sim_rand(&s, PER) + 7 * seed, 13 * seed % PER, seed);
+		/* playback mode: silence */
+		sim_run(&s, 400, 0);
+		CHECK(s.silent >= 9);
+		CHECK_EQ(s.live + s.mixed, 0);
+		/* live sound from channel 0: every period one record period, 6..8 periods late */
+		s.mode = 0;
+		s.src = 0;
+		sim_run(&s, 320, 40);
+		sim_stats(&s);
+		sim_run(&s, 2000, 40);
+		CHECK(s.live >= 49);
+		CHECK_EQ(s.silent + s.mixed + s.early + s.late, 0);
+		CHECK_EQ(s.pb.lv.resyncs, 1);
+		CHECK_EQ(s.pb.underrun, 0);
+		if (s.early + s.late || s.mixed)
+			fprintf(stderr, "ratio %d seed %d: delay %d..%d samples\n", ratio, seed, s.minp, s.maxp);
+		/* a poll 100 ms late: a period or so of silence, the delay kept */
+		s.t += 800;
+		sim_stats(&s);
+		sim_run(&s, 1000, 40);
+		CHECK(s.silent <= 2);
+		CHECK_EQ(s.mixed + s.early + s.late, 0);
+		CHECK_EQ(s.pb.lv.resyncs, 1);
+		/* a writer: its 8 periods replace live sound (nothing mixed), then
+		 * it runs dry (an underrun) and live sound resumes, as late as before */
+		sim_stats(&s);
+		sim_write(&s, 8);
+		CHECK_EQ(s.pb.owner, 1);
+		sim_run(&s, 200, 40);
+		CHECK_EQ(s.pb.owner, 1);
+		sim_run(&s, 1000, 40);
+		CHECK_EQ(s.pb.owner, 0);
+		CHECK_EQ(s.pb.underrun, 1);
+		CHECK_EQ(s.writer, 8);
+		CHECK_EQ(s.mixed + s.early + s.late, 0);
+		CHECK(s.live >= 15);
+		CHECK(s.silent <= 2);
+		CHECK_EQ(s.pb.lv.resyncs, 1);
+		/* PB_OWNER 1 without data: live sound stops, back after N / 4 periods */
+		sim_stats(&s);
+		au68_pb_own(&s.pb, 1);
+		sim_run(&s, 120, 0);
+		CHECK_EQ(s.pb.owner, 1);
+		sim_run(&s, 200, 0);
+		CHECK_EQ(s.pb.owner, 0);
+		CHECK_EQ(s.pb.underrun, 2);
+		/* another source: a resync, channel 1's periods, the same delay */
+		s.src = 1;
+		sim_run(&s, 320, 40);
+		sim_stats(&s);
+		sim_run(&s, 1000, 40);
+		CHECK_EQ(s.pb.lv.resyncs, 2);
+		CHECK(s.live >= 24);
+		CHECK_EQ(s.silent + s.mixed + s.early + s.late, 0);
+		/* playback mode again: the ring zeroed at the next poll */
+		s.mode = 1;
+		sim_run(&s, 10, 0);
+		CHECK_EQ(s.pb.lv.src, -1);
+		sim_stats(&s);
+		sim_run(&s, 1000, 40);
+		CHECK_EQ(s.live + s.mixed + s.writer, 0);
+		CHECK(s.silent >= 24);
+		/* a source that does not fit the device (another period size): silence */
+		s.mode = 0;
+		s.pb.ratio = ratio + 1;
+		sim_run(&s, 400, 0);
+		CHECK_EQ(s.pb.lv.src, -1);
+		CHECK_EQ(s.pb.lv.resyncs, 2);
+		s.pb.ratio = ratio;
+		free(s.play);
+	}
+}
 
 int main(void)
 {
@@ -152,5 +435,8 @@ int main(void)
 		CHECK_EQ(au68_volume(1000, 25), 500);
 		CHECK_EQ(au68_volume(30000, 100), 32767);
 	}
+	test_live_plan();
+	test_live_time(1);		/* SSP1 at 8 kHz */
+	test_live_time(6);		/* SSP6 (HDMI), x6 */
 	TEST_DONE();
 }

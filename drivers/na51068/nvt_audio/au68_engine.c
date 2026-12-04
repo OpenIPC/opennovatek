@@ -15,7 +15,9 @@
  * polled from a timer, as the vendor does: there are no audio interrupts.
  * Readers take whole periods behind the DMA; writers fill periods ahead of
  * it; periods the DMA has played are cleared unless refilled, so a writer
- * that stops leaves silence, not a loop.
+ * that stops leaves silence, not a loop. Live sound (a record channel
+ * copied into a playback device's ring, the vendor's LV_SOUND_MODE) runs
+ * in the same poll: au68_pb_tick() in au68_logic.h.
  */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -34,12 +36,6 @@
 #define D20_BASE1	0xFA200000
 #define D30_BASE	0xFCA00000
 #define D30_FIRST_CH	7	/* from the top: the kernel's ftdmac030 has 0..4 */
-/*
- * Periods between the one the counter says is playing and the first a
- * writer may fill: the counter is read every AU68_POLL_MS, so the DMA may
- * already be into the next period.
- */
-#define TX_LEAD		2
 
 struct au68_engine au68e;
 
@@ -111,6 +107,7 @@ static int rx_start(struct au68_rx *c, void __iomem *ssp, int ssp_id)
 	/* the counter is the controller's: it need not restart at 0 */
 	c->cnt = (rd(d, D20_CH(c->dch) + DCH_CFG) >> 16) & 0xF;
 	c->rd = c->wr = 0;
+	c->wr_per = 0;
 	return 0;
 }
 
@@ -175,8 +172,7 @@ static int tx_start(struct au68_tx *t, void __iomem *ssp, int ssp_id)
 	wr(d, D30_CH(t->dch) + DCH_SIZE, units);
 	wr(d, D30_CH(t->dch) + DCH_CSR, au68_d30_ctrl(2));
 	t->cnt = (rd(d, D30_CH(t->dch) + DCH_CFG) >> 16) & 0xF;
-	t->cons = 0;
-	t->filled = 0;
+	au68_pb_init(&t->pb, t->va, t->period, t->ratio);
 	t->prev = 0;
 	return 0;
 }
@@ -223,6 +219,7 @@ static void au68_poll(unsigned long data)
 		unsigned int n = dma_advance(au68e.d20[c->dmac], c->dch, &c->cnt);
 
 		c->wr += (u64)n * c->period;
+		c->wr_per += n;
 		if (c->wr - c->rd > c->ring - c->period) {	/* the reader fell behind */
 			c->rd = c->wr - (c->ring - c->period);
 			c->overrun++;
@@ -230,19 +227,17 @@ static void au68_poll(unsigned long data)
 	}
 	for (i = 0; i < au68e.ntx; i++) {
 		struct au68_tx *t = &au68e.tx[i];
-		unsigned int n = dma_advance(au68e.d30, t->dch, &t->cnt), k;
+		unsigned int n = dma_advance(au68e.d30, t->dch, &t->cnt);
+		int mode = au68e.pb_mode ? READ_ONCE(au68e.pb_mode[i]) : 1;
+		int src = au68e.lv_src ? READ_ONCE(au68e.lv_src[i]) : -1;
+		struct au68_src s = { NULL, 0, 0 };
 
-		/* the periods played: silence unless refilled */
-		for (k = 0; k < n; k++) {
-			unsigned int p = (u32)(t->cons + k) % AU68_PERIODS;
-
-			memset(t->va + p * t->period, 0, t->period);
+		if (src >= 0 && src < au68e.nrx) {
+			s.ring = au68e.rx[src].va;
+			s.period = au68e.rx[src].period;
+			s.wr = au68e.rx[src].wr_per;
 		}
-		t->cons += n;
-		if (t->filled && t->filled < (t->cons + 1) * t->period) {
-			t->filled = 0;			/* ran dry */
-			t->underrun++;
-		}
+		au68_pb_tick(&t->pb, n, mode, src, s.ring ? &s : NULL);
 	}
 	spin_unlock_irqrestore(&au68e.lock, flags);
 	wake_up_all(&au68e.wq);
@@ -506,10 +501,24 @@ bool au68e_rx_any(const struct au68_xfer *x)
 /* bytes the device can take now (in its input rate) */
 static size_t tx_room(struct au68_tx *t)
 {
-	u64 start = max_t(u64, t->filled, (t->cons + TX_LEAD) * t->period);
-	u64 limit = (t->cons + AU68_PERIODS) * t->period;
+	return (u32)au68_pb_room(&t->pb) / t->ratio;
+}
 
-	return start < limit ? (u32)(limit - start) / t->ratio : 0;
+/* PB_OWNER of a device: 1 an application has it (live sound stops), 0 the driver */
+void au68_engine_own(int dev, int own)
+{
+	unsigned long flags;
+
+	if (dev < 0 || dev >= au68e.ntx)
+		return;
+	spin_lock_irqsave(&au68e.lock, flags);
+	au68_pb_own(&au68e.tx[dev].pb, own);
+	spin_unlock_irqrestore(&au68e.lock, flags);
+}
+
+int au68_engine_owner(int dev)
+{
+	return dev >= 0 && dev < au68e.ntx ? READ_ONCE(au68e.tx[dev].pb.owner) : 0;
 }
 
 int au68_engine_write(int dev, const void *src_k, unsigned long src_u, int user, size_t len,
@@ -565,12 +574,10 @@ int au68_engine_write(int dev, const void *src_k, unsigned long src_u, int user,
 		}
 		/* into the ring, wrapping */
 		spin_lock_irqsave(&au68e.lock, flags);
-		if (t->filled < (t->cons + TX_LEAD) * t->period)
-			t->filled = (t->cons + TX_LEAD) * t->period;
-		div_u64_rem(t->filled, t->ring, &pos);
+		div_u64_rem(au68_pb_write_pos(&t->pb), t->ring, &pos);
 		for (i = 0; i < out; i++)
 			((short *)t->va)[(pos / 2 + i) % (t->ring / 2)] = tmp[i];
-		t->filled += out * 2;
+		t->pb.filled += out * 2;
 		spin_unlock_irqrestore(&au68e.lock, flags);
 		done += n;
 	}

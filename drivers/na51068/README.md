@@ -105,7 +105,8 @@ the open modules are built against the running kernel's headers.
   video-process interface checks and selftests follow. `qemu-boot.sh`'s
   `BOARD=` picks the board's `vg_boot.sh` parameters (else by the tree's
   chip); the machine option `audio-out=<prefix>` keeps the played
-  samples. Passes on all four boards: AHB80N16T-LM-V2 and NBD80N32RA-KL
+  samples, where `qemu-boot.sh` checks the audio live sound steps
+  (`tests/au68_live_check.py`). Passes on all four boards: AHB80N16T-LM-V2 and NBD80N32RA-KL
   (`nt98323`), AHB80N04R-MH and AHB88N04R-LM (`nt98321`, the
   AHB80N04R-MH tree and root file system: AHB88N04R-LM's has no `grep`).
 - Screens: for each `=== shot NAME` the guest prints, `qemu-boot.sh` has

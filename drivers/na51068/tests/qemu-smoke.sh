@@ -398,7 +398,18 @@ if have kflow_audio; then	# qemu-bench nvt-ftssp010: TDM channel k hears 250 (k 
 		dmesg | grep "au68_selftest:" && x rmmod au68_selftest
 	x cat /proc/dsp/dsp_dump_ssp_status
 	x cat /proc/videograph/audio/info
-	sleep 1				# let the queued playback out
+	sleep 1				# let the queued playback out: the devices back to the driver
+	# live sound: TDM channel 5 (1500 Hz) on device 0 (SSP1, 8 kHz) and 1
+	# (SSP6, x6 = 48 kHz) in the engine; a writer's 1 kHz tone replaces it,
+	# it resumes once the writer ran dry (an underrun), SET_RUNMODE 1 stops
+	# it. The engine's delay: 7 periods +-1. What the model played is
+	# checked on the host by qemu-boot.sh (au68_live_check.py).
+	for d in 0 1; do
+		x sh -c "bin/audio68 live $d 5 600 1000 300 > /var/lv.txt; r=\$?; cat /var/lv.txt; exit \$r"
+		x sh -c 'grep -q "live from 5, delay [678] periods" /var/lv.txt'
+	done
+	x sh -c 'grep -q "current play mode = 1" /proc/dsp/dsp_playmode'
+	x cat /proc/dsp/dsp_dump_ssp_status
 	x bin/audio68 uninit
 fi
 

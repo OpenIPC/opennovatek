@@ -23,7 +23,9 @@
 # (default: by the tree's chip); TIMEOUT (seconds, 1500) bounds the run.
 # With ffmpeg and python3 on the host, the pictures the encoder selftests
 # log are decoded and checked against their source (venc_psnr.py; a
-# failure there counts as a failed step).
+# failure there counts as a failed step). With MACHINE's audio-out=<prefix>,
+# the live sound the guest played is checked in <prefix>-ssp1.raw and
+# -ssp6.raw (au68_live_check.py; a failure counts as a failed step).
 # Screens: for each "=== shot NAME" the guest prints, NA51103's
 # tests/qemu-shots.py takes a screendump through QEMU's monitor (LOG
 # without .log, -NAME.ppm; "cvbs*": qemu-bench's LCD210 / TV encoder
@@ -80,5 +82,15 @@ if grep -aq ": bs .* pic " "$LOG" && command -v ffmpeg >/dev/null && command -v 
 	python3 "$D/../na51103/tests/venc_psnr.py" "$LOG"
 	[ $? = 1 ] && rc=$((rc + 1))
 fi
+# live sound (qemu-smoke.sh's "audio68 live" steps): what the machine's
+# "audio-out" files hold for SSP1 (device 0) and SSP6 (device 1) must show
+# live sound, the writer's tone replacing it, live sound, silence; a
+# missing file or a failed check counts as a failed step
+aout=$(echo "$MACHINE" | sed -n 's/.*audio-out=\([^,]*\).*/\1/p')
+for p in 0:ssp1:8000 1:ssp6:48000; do
+	d=${p%%:*} f=${p#*:}
+	grep -aq "live: device $d from" "$LOG" || continue
+	python3 "$HERE/au68_live_check.py" "$aout-${f%:*}.raw" "${f#*:}" || rc=$((rc + 1))
+done
 [ "$rc" = 0 ] && [ "$shots" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
 echo "FAIL: $rc step(s), $shots screen check(s), see $LOG"; exit 1

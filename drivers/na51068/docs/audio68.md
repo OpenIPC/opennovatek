@@ -139,9 +139,95 @@ The open module's engine (`nvt_audio/au68_engine.c`) then:
   an underrun); the HDMI device gets the input up-sampled ×ratio
   (linear), the volume (0..100, 50 unchanged) when `PB_VOLUME_ACTIVE`.
 
-16-bit PCM only (every board). The vendor's live sound (a record channel
-copied to a playback device in the engine), noise reduction, its FIR
+- live sound: below.
+
+16-bit PCM only (every board). Noise reduction, the vendor's FIR
 resampler and the 8/32-bit formats are not implemented.
+
+## Live sound
+
+The vendor's engine can play a record channel on a playback device by
+itself ("live sound", `LV_SOUND_MODE`): no application moves the PCM.
+What `nvt_audio.ko` 1.00.14 does (from its code; exact unless said):
+
+- **Configuration.** The 9th column of `audio_in_part` is the slot's
+  `live_sound_ch` (array 12, `AU_PARM_LV_SUND_CH`); `INIT_DSP`'s record
+  carries it at 0xA0. At open each playing slot's live source
+  `lv_src_chan` becomes record channel 0 when any slot records, else its
+  `live_sound_ch`, written back to `live_sound_ch` (on the boards both
+  playback devices start with source 0). `dsp_playmode[]` (array 14,
+  `AU_PARM_PB_MODE`, per playback device, default {1,1,1,1}): 0
+  `LV_SOUND_MODE`, 1 `PLACKBACK_MODE`. Nothing turns live sound on by
+  default.
+- **Parameters.** `PLAY_SSP` (10) selects the playback device;
+  `PLAY_MODE` (8) = v sets `dsp_playmode[device]` (when its slot plays);
+  `PLAYOUT_CH` (11) = v sets the device's source and its slot's
+  `live_sound_ch` (the vendor checks no range); `get(11)` is the source
+  when the slot plays, else 0; `PB_OWNER` (7) bit 0: 0 the driver owns
+  the device, 1 an application writer does.
+- **Commands.** `SET_RUNMODE` (8) → `PLAY_MODE`; `SET_PLAYBACK_CH` (10) →
+  `PLAY_SSP` (below `MAXPB_CH`, else -EFAULT); `SET_LVSND_OUT_CH` (11) →
+  `PLAYOUT_CH` (below `MAXREC_CH`, else -EFAULT); `GETMAXLIVE_CH` (12) is
+  `MAXREC_CH` on `/dev/nvt_audev` but the constant 17 on `/dev/gm_audev`.
+  `/proc/dsp/dsp_playmode` ("current play mode = %d"; writes 0..1 →
+  `PLAY_MODE`) and `dsp_playch` ("current play ch = %d"; writes 0..15 →
+  `PLAYOUT_CH`), both on the current device.
+- **Engine** (`dsp_playback_timer_fn`, every 10 ms; N = 16 periods), for
+  each playing device the driver owns: its write index becomes read index
+  + N / 4; in live mode, when the source differs from the cached one
+  (one cache for all devices), `lv_ridx` = the source's record write
+  index; then while `lv_idx` mod N ≠ (write index + 2) mod N the record
+  period (`lv_ridx` − 4) mod N is copied into playback period `lv_idx`
+  mod N (memcpy, or the FIR ×ratio for HDMI), both indexes + 1. The copy
+  replaces the ring's content (nothing is mixed), without the volume; the
+  record channel's read index is untouched, so its readers see nothing.
+  In playback mode with no writer the ring is zeroed every tick and the
+  cache reset (`lv_idx` = write index − 1).
+- **Delay.** Entering live sound the first period filled is the playing
+  one + 3, from the record period 4 before the one being recorded: about
+  7 periods (280 ms at 8 kHz), ±1 with the two DMAs' phases. (The single
+  cache makes two devices with different sources resync at every tick, a
+  vendor quirk.)
+- **Writers.** `write()` / a TX trigger (`dsp_gm_write`) sets the owner
+  bit: live sound stops on that device and the writer's data plays. When
+  its data has run out (write index − read index ≤ 0 or ≥ N) the engine
+  counts an underrun, clears the bit and zeroes the ring; live sound
+  resumes at the next tick with its old indexes. Live sound runs while
+  `PLAY_MODE` is 0, the driver owns the device and its slot plays; it
+  stops on `PLAY_MODE` 1 (ring zeroed at the next tick), on a writer, on
+  close.
+- No register differs: SSP and DMA set-up are the same.
+- `kflow_audio.ko`'s job-level live sound (`JOB_STS_LIVE_RUN/STOP`) cannot
+  be reached in the vendor's module and is not implemented.
+
+The open engine (`au68_pb_tick()` in `nvt_audio/au68_logic.h`, called
+from the poll after the DMA counters advance) does the same with these
+choices of its own:
+
+- the source cache is per device (two devices with different sources
+  each keep their delay);
+- HDMI gets the record periods up-sampled ×ratio linearly (its own state,
+  not the writers'), not through the vendor's FIR;
+- fallen behind the playing period (polls missed, after a writer) both
+  indexes skip ahead together to the playing period + 2, keeping the
+  delay; a source period not yet recorded is waited for while more than
+  two periods are filled ahead (the record and playback counters are
+  read at different points of their periods), and resyncs when still
+  missing after that or already overwritten (the vendor checks neither);
+- a source that is not a record channel is refused by `kdrv_audioio_set`
+  (the vendor stores it and its engine would read past its tables); a
+  record channel whose period × ratio is not the device's plays nothing;
+- `PB_OWNER` is the engine's owner bit (the vendor's): `PB_OWNER` 1
+  without data holds the device N / 4 periods, then it counts an
+  underrun and returns, as the vendor's write index would; the first
+  write after live sound clears what live sound put ahead of it (the
+  vendor overwrites it), so a writer's data never has live sound around
+  it; the ring is zeroed when the writer's data has played, except the
+  period playing;
+- leaving live sound zeroes the ring once (the vendor every tick: the same
+  output, the played periods being cleared anyway);
+- `/proc/dsp/dsp_dump_ssp_status` shows each device's mode, source, the
+  engine's delay in periods, the periods copied and the resyncs.
 
 ## The interface
 
@@ -167,8 +253,8 @@ SDK's records:
 `/dev/gm_audev` (`nvt_audio.ko`, magic `'d'`) and `/dev/nvt_audev`
 (`kflow_audio.ko`, magic `'f'`) carry the same commands (1..14; 15..18 on
 `nvt_audev` only): get/set playback and record ownership, block size,
-record channel, max channels, run mode, playback device, live-sound
-channel, `INIT_DSP`/`UNINIT_DSP` (212 bytes), `GET_HW_SPEC_INFO` (4/4),
+record channel, max channels (`GETMAXLIVE_CH`: 17 on `gm_audev`), run
+mode, playback device, live-sound channel, `INIT_DSP`/`UNINIT_DSP` (212 bytes), `GET_HW_SPEC_INFO` (4/4),
 `GET_DRV_CONFIG`, `SET_PLAYBACK_VOLUME`, `GETUNDERRUN_CNT`; `read()` /
 `write()` move PCM of the selected record channel / playback device
 (timeout 500 ms, non-blocking). Before `INIT_DSP` every command but
@@ -187,8 +273,8 @@ not created by any NA51068 module.
 `open_nvt_audio` and `open_kflow_audio` implement the configuration, the
 interfaces above with the vendor's numbers and semantics, and the engine:
 record and playback through `/dev/gm_audev`, `/dev/nvt_audev` and
-`kdrv_audioio_trigger()`, and the em entities the HDAL's audio jobs run on
-(au grab / au render through open_usr_proc).
+`kdrv_audioio_trigger()`, live sound, and the em entities the HDAL's
+audio jobs run on (au grab / au render through open_usr_proc).
 
 Tests: `tests/audio68_test.c` (host: command numbers against both vendor
 handlers, sizes, the boards' configuration laid out, the register values
@@ -197,9 +283,22 @@ file, a tone out, the commands) and `tests/au68_selftest` (an au grab of
 two TDM channels and an au render through usr_proc and em), in qemu-bench
 with nvt-ftssp010: TDM channel 0 and 5 recorded as their 250 Hz / 1500 Hz
 tones, a 1 kHz tone out on SSP1 at 8 kHz and on SSP6 at 48 kHz, sample
-for sample in the model's output file. The stock vendor stack runs on the
-same models (that is where the register values above come from). Nothing
-has run on a board.
+for sample in the model's output file. Live sound: the host test runs
+both rings through `au68_pb_tick()` in time (20 DMA phase pairs, polls
+with jitter, ×1 and ×6): every played period is one record period 6..8
+periods old (7.0..7.5 in practice), a late poll keeps the delay, a
+writer's periods replace live sound with nothing mixed and it resumes
+after the writer's underrun, `PB_OWNER` 1 holds N / 4 periods, a new
+source resyncs once, playback mode is silence. In qemu-bench
+`tools/audio68 live` plays channel 5 (1500 Hz) on device 0 (SSP1) and 1
+(SSP6, ×6), a 1 kHz writer in between: the engine's delay reads 6 or 7
+periods, the underrun count + 1, and `qemu-boot.sh` finds in the model's
+output files (`tests/au68_live_check.py`) 1500 Hz, then the 1 kHz tone
+without 1500 Hz in it, 1500 Hz again, then silence after `SET_RUNMODE`
+1; `au68_selftest` sets the parameters through `kdrv_audioio_set` and
+grabs channels 0 and 5 while live sound runs (unchanged). The stock
+vendor stack runs on the same models (that is where the register values
+above come from). Nothing has run on a board.
 
 AHB88N04R-LM ships older builds (nvt_audio 1.00.09, kflow_audio 1.00.04)
 and a tree whose audio rows were not read here; they are not covered.

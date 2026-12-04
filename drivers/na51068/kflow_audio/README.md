@@ -32,7 +32,8 @@ layout helpers are NA51103's (`../../na51103/kflow_audio/kflow_logic.h`).
   from; libhdal's audio capture counts its ports there.
 
 Not implemented: codec types other than PCM (no codec module ships), the
-vendor's job-level live sound and resampling, its
+vendor's job-level live sound (`JOB_STS_LIVE_RUN/STOP`, unreachable in its
+module; the engine's live sound is open_nvt_audio's) and resampling, its
 `property`/`job`/`debug`/`au_job` /proc files. Which em engine/minor the
 App's vpd uses for a device is not known from a running board: both are
 accepted.
@@ -45,7 +46,14 @@ AHB80N04R-MH; `nvt-ftssp010`, TDM channel k hears 250 (k + 1) Hz):
   on device 0 (SSP1, 8 kHz) and 1 (SSP6, 48 kHz): 1600 and 9600 samples
   of it in the model's output files;
 - `tests/au68_selftest` (`tone=1`): an au grab of channels 0 and 5 through
-  usr_proc and em (offsets 0 / 640, the tones' zero crossings) and an au
-  render of 200 ms on HDMI, 13 checks.
+  usr_proc and em (offsets 0 / 640, the tones' zero crossings), live sound
+  of channel 5 on device 0 set through `kdrv_audioio_set` (the refused
+  source, `live_sound_ch` mirrored) with the grab again while it runs,
+  and an au render of 200 ms on HDMI;
+- `tools/audio68 live D 5 600 1000 300` on device 0 (SSP1) and 1 (SSP6,
+  ×6): live sound of channel 5, a 1 kHz writer replacing it, live sound
+  again after the writer's underrun, `SET_RUNMODE` 1; the engine's delay
+  6 or 7 periods; `qemu-boot.sh` checks the model's output files for 1500 Hz →
+  1 kHz alone → 1500 Hz → silence (`tests/au68_live_check.py`).
 
 AHB88N04R-LM ships an older build (1.00.04), not covered.
