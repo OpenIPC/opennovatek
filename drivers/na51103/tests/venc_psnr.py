@@ -53,6 +53,14 @@ def source(name, w, h, pic=0):
         return bytes(g[x * h + h - 1 - y] for y in range(h) for x in range(w))
     if name == 'diag':      # venc_e2e
         return bytes((x + y) & 0xFF for y in range(h) for x in range(w))
+    if name == 'diag_sce':
+        # venc_e2e's SCE source: the diagonal in qemu-bench's nvt-sce.h
+        # stand-in (each line kept in ALIGN32(w) * 3 / 4 bytes, stand-in
+        # byte i holding pixel ceil(i * w / n), pixel x read back from byte
+        # x * n / w): the picture the encoder sees
+        n = ((w + 31) & ~31) * 3 // 4
+        return bytes((-(-(x * n // w) * w // n) + y) & 0xFF
+                     for y in range(h) for x in range(w))
     raise KeyError(name)
 
 

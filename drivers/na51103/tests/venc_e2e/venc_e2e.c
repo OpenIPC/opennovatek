@@ -29,6 +29,8 @@
 #define W		320
 #define H		240
 #define FRAME_SZ	(W * H * 3 / 2)
+#define SCE_N		(((W + 31) & ~31) * 3 / 4)	/* a stand-in line's bytes */
+#define SCE_LOFS	((SCE_N + 15) & ~15)		/* HDAL's SCE line offset */
 #define BS_SZ		(256 * 1024)
 
 static int checks, failures;
@@ -44,7 +46,7 @@ MODULE_PARM_DESC(dump_bs, "log the H.26x bitstreams for venc_psnr.py (default 1)
 	} \
 } while (0)
 
-static u8 *frame, *bs;
+static u8 *frame, *sce_frame, *bs;
 
 static void buf(usr_buffer_info_t *b, void *va, int size)
 {
@@ -84,8 +86,9 @@ static int enc_cb(void *cb_info, void *user_data)
 /*
  * sce: the frame as a YUV420 SCE buffer (VPD_BUFTYPE_YUV420_SCE): kflow
  * gives kdrv a compressed source with HDAL's SCE line offsets (240 for
- * 320 pixels); the frame holds the plain picture, which is what
- * qemu-bench reads an SCE source as (see venc_selftest's run_sce).
+ * 320 pixels); the buffer holds the diagonal in qemu-bench's nvt-sce.h
+ * stand-in, what both chips' captures write for an SCE output and the
+ * encoder reads back (venc_psnr.py's "diag_sce").
  */
 static void test_h26x(int h265, int sce)
 {
@@ -131,7 +134,7 @@ static void test_h26x(int h265, int sce)
 	p.params.p_enc_feature = &feat;
 	p.params.p_rate_control = &rc;
 	p.param_ver = 1;
-	buf(&in, frame, FRAME_SZ);
+	buf(&in, sce ? sce_frame : frame, FRAME_SZ);
 	buf(&ref, NULL, 0);
 
 	for (i = 0; i < pics; i++) {
@@ -156,7 +159,7 @@ static void test_h26x(int h265, int sce)
 			name, i, res.out_bs_length, res.slice_type, t, 16, bs);
 		if (dump_bs && res.out_bs_length > 0 && res.out_bs_length <= BS_SZ) {
 			vos_cpu_dcache_sync((VOS_ADDR)bs, res.out_bs_length, VOS_DMA_FROM_DEVICE);
-			venc_bs_dump("venc_e2e", stream, h265, "diag", W, H, i, bs,
+			venc_bs_dump("venc_e2e", stream, h265, sce ? "diag_sce" : "diag", W, H, i, bs,
 				     res.out_bs_length);
 		}
 	}
@@ -180,7 +183,7 @@ static void test_h26x(int h265, int sce)
 			cw.info.bs_len, cw.info.slice_type, cw.info.qp, cw.info.status);
 		if (dump_bs && cw.info.bs_len <= BS_SZ) {
 			vos_cpu_dcache_sync((VOS_ADDR)bs, cw.info.bs_len, VOS_DMA_FROM_DEVICE);
-			venc_bs_dump("venc_e2e", stream, h265, "diag", W, H, pics + i, bs,
+			venc_bs_dump("venc_e2e", stream, h265, sce ? "diag_sce" : "diag", W, H, pics + i, bs,
 				     cw.info.bs_len);
 		}
 	}
@@ -250,10 +253,13 @@ static int __init venc_e2e_init(void)
 	unsigned int x, y;
 
 	frame = alloc_pages_exact(PAGE_ALIGN(FRAME_SZ), GFP_KERNEL);
+	sce_frame = alloc_pages_exact(PAGE_ALIGN(FRAME_SZ), GFP_KERNEL);
 	bs = alloc_pages_exact(BS_SZ, GFP_KERNEL);
-	if (!frame || !bs) {
+	if (!frame || !sce_frame || !bs) {
 		if (frame)
 			free_pages_exact(frame, PAGE_ALIGN(FRAME_SZ));
+		if (sce_frame)
+			free_pages_exact(sce_frame, PAGE_ALIGN(FRAME_SZ));
 		if (bs)
 			free_pages_exact(bs, BS_SZ);
 		return -ENOMEM;
@@ -263,6 +269,16 @@ static int __init venc_e2e_init(void)
 			frame[y * W + x] = (x + y) & 0xff;
 	memset(frame + W * H, 0x80, W * H / 2);
 	vos_cpu_dcache_sync((VOS_ADDR)frame, FRAME_SZ, VOS_DMA_TO_DEVICE);
+	/*
+	 * The stand-in: lines of SCE_N bytes at the SCE line offset (240 for
+	 * 320), byte i holding pixel ceil(i * W / SCE_N); the CbCr lines (all
+	 * 0x80) H lines on
+	 */
+	memset(sce_frame, 0x80, FRAME_SZ);
+	for (y = 0; y < H; y++)
+		for (x = 0; x < SCE_N; x++)
+			sce_frame[y * SCE_LOFS + x] = ((x * W + SCE_N - 1) / SCE_N + y) & 0xff;
+	vos_cpu_dcache_sync((VOS_ADDR)sce_frame, FRAME_SZ, VOS_DMA_TO_DEVICE);
 
 	if (run_h264)
 		test_h26x(0, 0);
@@ -276,6 +292,7 @@ static int __init venc_e2e_init(void)
 		test_jpeg();
 
 	free_pages_exact(frame, PAGE_ALIGN(FRAME_SZ));
+	free_pages_exact(sce_frame, PAGE_ALIGN(FRAME_SZ));
 	free_pages_exact(bs, BS_SZ);
 	pr_info("venc_e2e: %d checks, %d failed: %s\n", checks, failures,
 		failures ? "FAIL" : "PASS");

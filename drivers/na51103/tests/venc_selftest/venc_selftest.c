@@ -743,15 +743,13 @@ out:
 }
 
 /*
- * The gradient as qemu-bench takes an SCE source. NA51068 (nt98323): its
+ * The gradient as qemu-bench takes an SCE source (both chips): its
  * nvt-sce.h stand-in, what its capture writes for an SCE output -- each
  * W-pixel line kept resampled (nearest) in ((W + 31) & ~31) * 3 / 4 bytes
- * at line offset lofs, the CbCr lines lofs * H on. NA51103: the plain
- * picture (lines of 4/3 the line offset, the chroma as many lines down).
+ * at line offset lofs, the CbCr lines lofs * H on.
  */
 static void fill_gradient_sce(struct st_buf *src, u32 lofs)
 {
-#ifdef CHIP_NA51068
 	u32 n = ((W + 31) & ~31) * 3 / 4, i, r;
 	u8 *p = src->va;
 
@@ -760,10 +758,6 @@ static void fill_gradient_sce(struct st_buf *src, u32 lofs)
 		for (i = 0; i < n; i++)
 			p[r * lofs + i] = (i * W / n) * 255 / W / 2 + r * 255 / H / 2;
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)src->va, src->size, VOS_DMA_TO_DEVICE);
-#else
-	(void)lofs;
-	fill_gradient(src);
-#endif
 }
 
 /*
