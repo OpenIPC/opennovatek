@@ -95,6 +95,30 @@ So the boards run without AI: the AI features in `App` are expected to
 report an error at start-up and stay off. The open drivers' load order simply leaves these
 two out.
 
+### What the AHB80N04R-MH-V3 `App` does without them (qemu)
+
+Run in qemu-bench with the open modules, the App gets
+to its intelligent-analysis set-up in `CAlarm::Start()` and fails as any
+board without kdrv_ai would: `libvendor_ai` cannot open
+`/dev/nvt_ai_module0`, then checks the component version it could not
+read (`kdrv version(0x20015), check_ver(0x10002)`), `xmnn_reset()` fails
+(`nt32x_reset` -10) and `XM_IA_Create()` fails for the target and face
+detectors (`TdCreated` / `FdrCreated`, xmimp_comm.c). Their caller ignores
+both results and starts the detectors' worker threads anyway. What follows
+is not stable: in two runs of three the face detector's NN wrapper called
+`nt32x_destroy` twice after its second `nt32x_init`, and the main thread
+never left `CAlarm::Start()` (spinning in uClibc's malloc code, later
+blocked on a futex, its resident size frozen); with less Linux memory one
+run died of an uncaught `std::bad_alloc` (SIGABRT, `operator new(0xec30)`)
+there, an older one of SIGSEGV. When the main thread stops there the GUI
+never starts, and the App's own health check (`CMagicBox::onWatch`, a
+40 s thread check before each keep-alive it asks XmServices_Mgr for)
+stops the watchdog keep-alives (every 25 s or so while the App is
+healthy), so the board resets once the watchdog's 80 s run out. In the run that
+got past it the GUI came up with live view. None of this path touches the
+open modules; it is the App's handling of a missing NPU driver, the same
+on a board running OpenIPC without kdrv_ai.
+
 ## What a future replacement would need
 
 - The NA51103 engines in a model (window layout above, link-list fetch,
