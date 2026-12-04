@@ -255,16 +255,20 @@ static int put_one(vpd_put_copy_din_t *d, unsigned int fd, unsigned int fail_fd)
 /*
  * Puts every entry with a graph id and a length, waiting up to timeout_ms
  * for datain jobs; 0 when all were put, -4 on timeout. fail_job_count and
- * time_ofs of each entry are written back.
+ * time_ofs of each entry are written back. The user's entries are those
+ * of the vendor build in vendor_build (v2.132: 176 bytes, no second
+ * fragment), converted to vpd_multi_din_t on the way in; the two words
+ * go back at that build's offsets.
  */
 static long do_putcp(void __user *arg)
 {
 	vpd_put_copy_multi_bs_t p;
 	vpd_multi_din_t *m;
+	unsigned char *raw;
 	unsigned int *fds;
 	unsigned char *done;
 	unsigned long deadline;
-	size_t size;
+	unsigned int esize = vpd_din_entry_size(), off_fail, off_tofs;
 	unsigned int i, want = 0, got = 0;
 	long ret = 0;
 
@@ -272,17 +276,22 @@ static long do_putcp(void __user *arg)
 		return -1;
 	if (!p.nr_bs || p.nr_bs > VPD_MAX_MULTI)
 		return -1;
-	size = p.nr_bs * sizeof(*m);
-	m = vmalloc(size);
+	m = vmalloc(p.nr_bs * sizeof(*m));
+	raw = vmalloc(p.nr_bs * esize);
 	done = kzalloc(p.nr_bs, GFP_KERNEL);
 	fds = kcalloc(2 * p.nr_bs, sizeof(*fds), GFP_KERNEL);
-	if (!m || !done || !fds ||
-	    copy_from_user(m, (void __user *)(unsigned long)p.multi_bs, size)) {
+	if (!m || !raw || !done || !fds ||
+	    copy_from_user(raw, (void __user *)(unsigned long)p.multi_bs, p.nr_bs * esize)) {
 		vfree(m);
+		vfree(raw);
 		kfree(done);
 		kfree(fds);
 		return -1;
 	}
+	for (i = 0; i < p.nr_bs; i++)
+		vpd_din_from_user(&m[i], raw + i * esize);
+	vfree(raw);
+	vpd_din_out_offsets(&off_fail, &off_tofs);
 	for (i = 0; i < p.nr_bs; i++) {
 		if (m[i].din.channel_fd.id && m[i].din.bs_len)
 			want++;
@@ -330,10 +339,10 @@ static long do_putcp(void __user *arg)
 		}
 	}
 	for (i = 0; i < p.nr_bs; i++) {
-		vpd_multi_din_t __user *u = (vpd_multi_din_t __user *)(unsigned long)p.multi_bs + i;
+		unsigned char __user *u = (unsigned char __user *)(unsigned long)p.multi_bs + i * esize;
 
-		if (put_user(m[i].din.din_buf.fail_job_count, &u->din.din_buf.fail_job_count) ||
-		    put_user(m[i].din.din_buf.time_ofs, &u->din.din_buf.time_ofs)) {
+		if (put_user(m[i].din.din_buf.fail_job_count, (unsigned int __user *)(u + off_fail)) ||
+		    put_user(m[i].din.din_buf.time_ofs, (unsigned int __user *)(u + off_tofs))) {
 			ret = -EFAULT;
 			break;
 		}

@@ -98,11 +98,24 @@ returns for most failures.
 | U18, 19 | `USR_PROC_TRIGGER_AU_GRAB/RENDER` | 104 | `usr_trigger_au_grab/render` (App) |
 | U30..37 | `USR_PROC_RECV_DATA_*` | 24..280 | one result of the queue (waits `wait_ms`); -15 when none (App) |
 
-Sizes are the AHB build's. The NBD build (v2.132, Feb 2023) has a
-`usr_buffer_info_t` one word shorter (60 bytes, as the SDK): its VG-buffer
-structures are 248 bytes and the triggers with buffers 8 bytes less per
-buffer (U10 352, U11 440, U14 216, U17 752, U18/19 96). This module, like
-open_usr_proc, follows the AHB layout.
+Sizes are the AHB build's (v2.133, Aug 2023). The NBD build (v2.132, Feb
+2023) and its libhdal differ in two places:
+
+- `VPD_PUT_COPY_MULTI_DIN` entries are 176 bytes (`vpd_multi_din_v2132_t`):
+  the datain buffer in them has no second fragment (no `va2`, `pa2`,
+  `size2`, `total`), so `used_size` is at +96, `user_flag` +100,
+  `fail_job_count` +104, `time_ofs` +112, the timestamps +116/+124,
+  `priv` +132 and the tail +136 (v2.133: +112 ... +152). With
+  `vendor_build=v2.132` this module reads that layout (see Module
+  parameters); the ioctl number is the same in both builds (it carries
+  only the 12-byte header).
+- `usr_buffer_info_t` is one word shorter (60 bytes, as the SDK): the
+  VG-buffer structures are 248 bytes and the triggers with buffers 8 bytes
+  less per buffer (U10 352, U11 440, U14 216, U17 752, U18/19 96). These
+  sizes are in the ioctl numbers, so the NBD App's calls of V22..25 and of
+  those triggers do not match this module's numbers and fail as unknown
+  ioctls (-ENOTTY, logged once). This module, like open_usr_proc, follows
+  the AHB layout for them, whatever `vendor_build` says.
 
 ### Graphs (what apply does)
 
@@ -194,6 +207,17 @@ most 96; accepted), `gmlib_dbgmode`, `gmlib_dbglevel`, `vpd_dbglevel`,
 `check_enc_push_in_buf`, `check_vpe_push_out_buf`, `check_vpe_push_in_buf`
 (1). Used: the ones named with an effect above; the rest are accepted.
 
+One more, not the vendor's: `vendor_build` (string, read-only), the vendor
+build whose user ABI this module serves, as its version string:
+
+| value | vendor vpd.ko | board | |
+|---|---|---|---|
+| `v2.133` (default) | Aug 1 2023 | AHB80N04R-MH-V3 | `VPD_PUT_COPY_MULTI_DIN` entries of 192 bytes |
+| `v2.132` | Feb 7 2023 | YK-NBD80N32RA-KL-V3 | entries of 176 bytes (`vpd_multi_din_v2132_t`) |
+
+Any other value refuses to load (-EINVAL). On the NBD board open_vpd must
+be loaded with `vendor_build=v2.132`.
+
 ## Exported symbols
 
 All 20 of the vendor module (no other vendor module imports them):
@@ -217,7 +241,10 @@ or start at a datain. Jobs em puts to a dataout are held per fd (at most 8,
 the oldest failed beyond that) for `dt_get`/`dt_put` and the user-space
 transfer: `VPD_POLL` waits on them, `VPD_GET_COPY_MULTI_DOUT` copies
 bitstreams or raw frames out, `VPD_PUT_COPY_MULTI_DIN` copies user data into
-datain jobs, `VPD_PULL_OUT_BUFFER` hands a bitstream out by address. em calls
+datain jobs (the user's timestamp, for `time_align_by_user` 2, is the
+entry's `reserved[0..1]` and its flag `reserved[2]`: both vendor builds
+copy them into the datain buffer description before use),
+`VPD_PULL_OUT_BUFFER` hands a bitstream out by address. em calls
 putjob and stop with its lock held, so completions run from a work item.
 Dataout jobs nobody takes fail after `dataout_video_timeout_ms` /
 `dataout_au_timeout_ms` (waiting for an I frame after a drop, with a key
@@ -275,3 +302,12 @@ frame request upstream).
   cannot be copied out, gives back what it reserved.
 - `mmap` is limited to the HDAL memory without `CAP_SYS_RAWIO` (above).
 - Version strings: "open_vpd" / "v2.133" instead of build date and time.
+- Xiongmai ships two builds of the module (v2.133 on the AHB board, v2.132
+  on the NBD board), each matching the libhdal linked into that board's
+  App; this one module serves both, chosen by `vendor_build` (so far only
+  the `VPD_PUT_COPY_MULTI_DIN` entry layout depends on it). Entries are
+  converted on the way in; as by the vendor, only `fail_job_count` and
+  `time_ofs` of each entry are written back, at the build's offsets
+  (before this, v2.132 entries were read with the 192-byte stride: entry 1
+  on was read from the wrong place and the write-backs ran past the end of
+  a full array).

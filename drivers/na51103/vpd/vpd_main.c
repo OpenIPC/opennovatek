@@ -102,6 +102,12 @@ static int check_vpe_push_in_buf = 1;
 module_param(check_vpe_push_in_buf, int, 0444);
 MODULE_PARM_DESC(check_vpe_push_in_buf, "check_vpe_push_in_buf");
 
+/* not the vendor's: which of its two builds (and libhdal ABIs) this module stands in for */
+static char *vendor_build = "v2.133";
+module_param(vendor_build, charp, 0444);
+MODULE_PARM_DESC(vendor_build,
+		 "vendor vpd build whose user ABI to serve: v2.133 (Aug 2023, AHB80N04R-MH-V3, default) or v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3)");
+
 #define VPD_GMLIB_MAJOR	1
 #define VPD_GMLIB_MINOR	14
 #define VPD_GMLIB_IOCTL_VERSION	"1.14"	/* the vendor's "gmlib->ioctl" version */
@@ -1028,7 +1034,12 @@ static int __init vpd_init(void)
 {
 	int ret;
 
-	pr_info("open_vpd (gmlib->ioctl v%s)\n", VPD_GMLIB_IOCTL_VERSION);
+	if (vpd_set_vendor_build(vendor_build)) {
+		pr_err("open_vpd: vendor_build=%s: v2.133 or v2.132\n", vendor_build);
+		return -EINVAL;
+	}
+	pr_info("open_vpd (gmlib->ioctl v%s, vendor build %s)\n", VPD_GMLIB_IOCTL_VERSION,
+		vpd_vendor_build_name());
 	register_version(VPD_GMLIB_IOCTL_VERSION);
 	/* libhdal sscanf()s its "1.14" with "%d.%d" and wants major << 8 | minor */
 	version.version = VPD_GMLIB_MAJOR << 8 | VPD_GMLIB_MINOR;

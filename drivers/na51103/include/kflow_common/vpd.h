@@ -1040,6 +1040,11 @@ typedef struct {
 	unsigned int time_align_by_user;	/* 0 graph rate, 1 one frame, 2 ap_timestamp */
 	int timeout_ms;
 	vpd_din_buf_t din_buf;
+	/*
+	 * vpd copies reserved[0..1] (low, high) into din_buf.ap_timestamp,
+	 * reserved[2] into din_buf.user_flag and reserved[4] into
+	 * din_buf.reserved before it uses the entry (both vendor builds)
+	 */
 	unsigned int reserved[10];
 } vpd_put_copy_din_t;			/* 144 bytes (XM) */
 
@@ -1047,6 +1052,41 @@ typedef struct {
 	int user_private[12];		/* gmlib's */
 	vpd_put_copy_din_t din;
 } vpd_multi_din_t;			/* 192 bytes (XM) */
+
+/*
+ * The same entry as the older vendor build (vpd v2.132, Feb 2023, on the
+ * YK-NBD80N32RA-KL-V3) and its libhdal have it: the datain buffer has no
+ * second fragment (va2, pa2, size2, total), 16 bytes less. open_vpd takes
+ * it with vendor_build=v2.132 and converts it to vpd_multi_din_t.
+ */
+typedef struct {
+	unsigned int va;
+	unsigned int pa;
+	unsigned int size;
+	unsigned int used_size;
+	unsigned int user_flag;
+	unsigned int fail_job_count;	/* out */
+	unsigned int reserved;
+	unsigned int time_ofs;		/* out */
+	unsigned long long timestamp __attribute__((packed, aligned(4)));
+	unsigned long long ap_timestamp __attribute__((packed, aligned(4)));
+	unsigned int priv;
+} vpd_din_buf_v2132_t;			/* 52 bytes */
+
+typedef struct {
+	vpd_channel_fd_t channel_fd;
+	unsigned int bs_len;
+	unsigned int bs_buf;
+	unsigned int time_align_by_user;
+	int timeout_ms;
+	vpd_din_buf_v2132_t din_buf;
+	unsigned int reserved[10];	/* as in vpd_put_copy_din_t */
+} vpd_put_copy_din_v2132_t;		/* 128 bytes */
+
+typedef struct {
+	int user_private[12];
+	vpd_put_copy_din_v2132_t din;
+} vpd_multi_din_v2132_t;		/* 176 bytes */
 
 typedef struct {
 	unsigned int nr_bs;
