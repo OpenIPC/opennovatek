@@ -902,6 +902,198 @@ static inline int jpg_enc_program(const struct jpg_enc_job *j, struct jpg_write 
 }
 
 /* ---------------------------------------------------------------- */
+/* decode register programming                                       */
+
+/*
+ * What the engine decodes (vendor jpeg_start_job / jpg_supported_format):
+ * baseline 3-component 4:2:0. The engine has one table set for luma and
+ * one for chroma, so Cb and Cr must share their quantisation and Huffman
+ * tables (the vendor passes tables 0 and 1 whatever the components use;
+ * the open driver passes the ones the components name). 0, or why not.
+ */
+static inline const char *jpg_dec_hw_refuses(const struct jpg_hdr_info *h)
+{
+	u32 i, c;
+
+	if (h->fmt != JPG_FMT_420 || h->ncomp != 3)
+		return "not 4:2:0";
+	if (h->comp_q[1] != h->comp_q[2] || h->comp_td[1] != h->comp_td[2] ||
+	    h->comp_ta[1] != h->comp_ta[2])
+		return "Cb and Cr use different tables";
+	if (h->width > JPG_MAX_DIM || h->height > JPG_MAX_DIM ||
+	    ((h->width + 63) & ~63u) > JPG_LINEOFFSET_MAX)
+		return "too large";
+	for (c = 0; c < 2; c++)
+		for (i = 0; i < 64; i++)
+			if (!h->q[h->comp_q[c]][i])
+				return "a quantiser of 0";
+	return 0;
+}
+
+/* one decode, all from a parsed header (jpg_dec_hw_refuses() == 0) */
+struct jpg_dec_job {
+	const struct jpg_hdr_info *h;
+	u32 bs_pa;			/* the JPEG (SOI); the scan at bs_pa + header_len */
+	u32 bs_size;			/* the JPEG's bytes */
+	u32 y_pa, c_pa;			/* NV12: stride ALIGN64(width), c_pa = y_pa + stride * ALIGN16(h) */
+	bool uv_swap;			/* jpeg_dec_uv_swap: CrCb */
+};
+
+#define JPG_DEC_MAX_WRITES	300
+#define JPG_DEC_INT_MASK	(JPG_INT_FRAME_END | JPG_INT_BS_FULL | JPG_INT_DECMP_ERR | \
+				 JPG_INT_DEC_ERR)
+
+/* a symbol table padded to n entries (the vendor reads a fixed 162 / 12) */
+static inline void jpg_dec_syms(u8 *out, u32 n, const u8 *bits, const u8 *vals)
+{
+	u32 i, total = 0;
+
+	for (i = 0; i < 16; i++)
+		total += bits[i];
+	memset(out, 0, n);
+	memcpy(out, vals, total < n ? total : n);
+}
+
+/*
+ * jpeg_buildbaseidx_mincode: per code length 1..16, the index of its first
+ * symbol and the low 8 bits of its first code
+ */
+static inline void jpg_dec_base_min(const u8 *bits, u8 *base, u8 *min)
+{
+	u32 i, idx = 0, code = 0;
+
+	for (i = 0; i < 16; i++) {
+		min[i] = (u8)code;
+		base[i] = (u8)idx;
+		idx += bits[i];
+		code = (code + bits[i]) << 1;
+	}
+}
+
+static inline int jpg_dec_check(const struct jpg_dec_job *j)
+{
+	if (!j->h || jpg_dec_hw_refuses(j->h) || !j->h->header_len)
+		return -1;
+	if (!j->bs_pa || ((j->bs_pa + j->h->header_len) & 3) || j->bs_size <= j->h->header_len)
+		return -1;
+	if (!j->y_pa || (j->y_pa & 3) || !j->c_pa || (j->c_pa & 3))
+		return -1;
+	return 0;
+}
+
+/*
+ * The register writes of one decode, in the vendor's order (jpeg_init,
+ * jpeg_set_decode_hufftabhw, jpeg_set_hwqtable, jpeg_set_format, the
+ * addresses, restart, crop, bitstream, line offsets, uv swap, new image
+ * DMA, burst, interrupts; docs/jpeg.md "Decode"), ending with CFG's decode
+ * bit (jpeg_set_startdecode); the software reset and the start (CTRL)
+ * follow. The interrupts add the decode error (the vendor's 0x19 leaves
+ * it out) so a picture the engine cannot take fails at once.
+ */
+static inline int jpg_dec_program(const struct jpg_dec_job *j, struct jpg_write *w)
+{
+	const struct jpg_hdr_info *h = j->h;
+	u8 sym[2][2][162], base[4][16], min[4][16];	/* [ac/dc][luma/chroma] */
+	u32 cfg, i, t, n = 0, mw, mh, lofs, len;
+	const u8 *b[4];
+
+#define W(o, v) do { w[n].off = (o); w[n].val = (v); n++; } while (0)
+	/* jpeg_reg_init */
+	cfg = 0x80114000;
+	W(JPG_CFG, cfg);
+	W(JPG_INT_EN, 0);
+	W(JPG_INT_STA, 0x3f);
+	W(JPG_SCALE, 1);
+	W(JPG_BS, JPG_BS_OUT_EN);
+	W(JPG_CROP_ST, 0);
+
+	/* Huffman: symbols (two a word, [7:0] and [23:16]), base index, mincode */
+	for (t = 0; t < 2; t++) {
+		jpg_dec_syms(sym[0][t], 162, h->ac_bits[h->comp_ta[t]], h->ac_vals[h->comp_ta[t]]);
+		jpg_dec_syms(sym[1][t], 12, h->dc_bits[h->comp_td[t]], h->dc_vals[h->comp_td[t]]);
+	}
+	W(JPG_LUT, JPG_LUT_ACCESS);
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI | (JPG_LUT_SEL_HUFFMAN << JPG_LUT_SEL_SHIFT));
+	for (t = 0; t < 2; t++)
+		for (i = 0; i < 162; i += 2)
+			W(JPG_LUT_DATA, sym[0][t][i] | (u32)sym[0][t][i + 1] << 16);
+	for (t = 0; t < 2; t++)
+		for (i = 0; i < 12; i += 2)
+			W(JPG_LUT_DATA, sym[1][t][i] | (u32)sym[1][t][i + 1] << 16);
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI);
+	/* luma AC, luma DC, chroma AC, chroma DC */
+	b[0] = h->ac_bits[h->comp_ta[0]];
+	b[1] = h->dc_bits[h->comp_td[0]];
+	b[2] = h->ac_bits[h->comp_ta[1]];
+	b[3] = h->dc_bits[h->comp_td[1]];
+	for (t = 0; t < 4; t++)
+		jpg_dec_base_min(b[t], base[t], min[t]);
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI | (JPG_LUT_SEL_BASEIDX << JPG_LUT_SEL_SHIFT));
+	for (t = 0; t < 4; t++)
+		for (i = 0; i < 16; i += 4)
+			W(JPG_LUT_DATA, base[t][i] | base[t][i + 1] << 8 | base[t][i + 2] << 16 |
+					(u32)base[t][i + 3] << 24);
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI);
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI | (JPG_LUT_SEL_MINCODE << JPG_LUT_SEL_SHIFT));
+	for (t = 0; t < 4; t++)
+		for (i = 0; i < 16; i += 4)
+			W(JPG_LUT_DATA, min[t][i] | min[t][i + 1] << 8 | min[t][i + 2] << 16 |
+					(u32)min[t][i + 3] << 24);
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI);
+	W(JPG_LUT, JPG_LUT_AUTOI);
+
+	/* quantisation, zig-zag as in the file: luma, then chroma */
+	W(JPG_LUT, JPG_LUT_ACCESS);
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI | (JPG_LUT_SEL_QUANT << JPG_LUT_SEL_SHIFT));
+	for (t = 0; t < 2; t++) {
+		const u8 *q = h->q[h->comp_q[t]];
+
+		for (i = 0; i < 64; i += 4)
+			W(JPG_LUT_DATA, q[i] | q[i + 1] << 8 | q[i + 2] << 16 | (u32)q[i + 3] << 24);
+	}
+	W(JPG_LUT, JPG_LUT_ACCESS | JPG_LUT_AUTOI);
+	W(JPG_LUT, JPG_LUT_AUTOI);
+
+	/* jpeg_set_format: 4:2:0, 16x16 MCUs */
+	cfg = (cfg & ~JPG_CFG_FMT_MASK) | (3u << JPG_CFG_FMT_Y_SHIFT) | JPG_CFG_COMP3;
+	W(JPG_CFG, cfg);
+	mw = (h->width + 15) >> 4;
+	mh = (h->height + 15) >> 4;
+	W(JPG_DATA_SIZE, ((mw - 1) & 0x1fff) | (((mh - 1) & 0x1fff) << 16));
+	W(JPG_MCU, (mw * mh - 1) & 0x3ffffff);
+
+	W(JPG_Y_STADR, j->y_pa);
+	W(JPG_Y_ADDR_H, 0);
+	W(JPG_UV_STADR, j->c_pa);
+	W(JPG_UV_ADDR_H, 0);
+	if (h->restart) {
+		W(JPG_RSTR, h->restart - 1);
+		cfg |= JPG_CFG_RSTR_EN;
+		W(JPG_CFG, cfg);
+	}
+	W(JPG_CROP_ST, 0);
+
+	/* the scan: the vendor's length, rounded up past a 256-byte block */
+	len = ((j->bs_size - h->header_len + 0x203) & ~0xffu);
+	W(JPG_BS_BUFLEN, len > JPG_BS_BUFLEN_MAX ? JPG_BS_BUFLEN_MAX : len < 256 ? 256 : len);
+	W(JPG_BS_STADR, j->bs_pa + h->header_len);
+	W(JPG_BS_ADDR_H, 0x100);
+
+	lofs = (h->width + 63) & ~63u;
+	W(JPG_Y_LOFS, lofs - 1);
+	W(JPG_UV_LOFS, lofs - 1);
+	if (j->uv_swap)
+		cfg |= JPG_CFG_UV_SWAP | JPG_CFG_NEW_DMA;
+	cfg |= JPG_CFG_NEW_DMA;
+	W(JPG_CFG, cfg);
+	W(JPG_BS, JPG_BS_OUT_EN);		/* burst 64 off */
+	W(JPG_INT_EN, JPG_DEC_INT_MASK);
+	W(JPG_CFG, cfg | JPG_CFG_DEC);
+#undef W
+	return (int)n;
+}
+
+/* ---------------------------------------------------------------- */
 /* decode: a bitstream that wraps a ring buffer                      */
 
 /*

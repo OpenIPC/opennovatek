@@ -576,6 +576,161 @@ static void test_segments(void)
 	CHECK_EQ(jpg_bs_join(out, sizeof(out), jpeg, 5, jpeg, 0, 0), 5);
 }
 
+/* ---- decode programming ---- */
+
+static u32 dlut[5][256], dn[5];		/* by select: 1 Q, 2 mincode, 4 base, 8 symbols */
+
+static int dec_run(const struct jpg_dec_job *j)
+{
+	struct jpg_write w[JPG_DEC_MAX_WRITES];
+	u32 i, sel = 0, k;
+	int n;
+
+	memset(regs, 0, sizeof(regs));
+	memset(dn, 0, sizeof(dn));
+	if (jpg_dec_check(j))
+		return -1;
+	n = jpg_dec_program(j, w);
+	CHECK(n > 0 && n <= JPG_DEC_MAX_WRITES);
+	for (i = 0; i < (u32)n; i++) {
+		CHECK(w[i].off < JPG_REG_SIZE && !(w[i].off & 3));
+		CHECK(w[i].off != JPG_CTRL);
+		if (w[i].off == JPG_LUT)
+			sel = (w[i].val >> JPG_LUT_SEL_SHIFT) & 0xf;
+		if (w[i].off == JPG_LUT_DATA) {
+			k = sel == 1 ? 0 : sel == 2 ? 1 : sel == 4 ? 2 : sel == 8 ? 3 : 4;
+			CHECK(k < 4 && dn[k] < 256);
+			if (k < 4 && dn[k] < 256)
+				dlut[k][dn[k]++] = w[i].val;
+		}
+		regs[w[i].off / 4] = w[i].val;
+	}
+	CHECK_EQ(w[n - 1].off, JPG_CFG);		/* the decode bit last */
+	CHECK_EQ(w[n - 1].val & JPG_CFG_DEC, JPG_CFG_DEC);
+	CHECK_EQ(w[n - 2].off, JPG_INT_EN);
+	return n;
+}
+
+/* byte i of table t in the base / mincode words (luma AC, DC, chroma AC, DC) */
+static u8 dec_byte(const u32 *words, u32 t, u32 i)
+{
+	return (u8)(words[4 * t + i / 4] >> (8 * (i % 4)));
+}
+
+static void test_dec_program(void)
+{
+	static const u8 *bits[4] = { jpg_ac_lum_bits, jpg_dc_lum_bits, jpg_ac_chr_bits,
+				     jpg_dc_chr_bits };
+	struct jpg_hdr_cfg c;
+	struct jpg_hdr_info h;
+	struct jpg_dec_job j;
+	u8 qy[64], qc[64], buf[JPG_HDR_MAX];
+	u32 len, t, l, i, code;
+
+	jpg_gen_qtables(80, qy, qc);
+	memset(&c, 0, sizeof(c));
+	c.width = 330;				/* 21 x 15 MCUs, ALIGN64 384 */
+	c.height = 226;
+	c.fmt = JPG_FMT_420;
+	c.qy = qy;
+	c.qc = qc;
+	c.restart = 7;
+	c.jfif = true;
+	c.align_base = 0x02000000;
+	len = jpg_write_header(buf, sizeof(buf), &c);
+	CHECK_EQ(jpg_parse_header(buf, len, &h), JPG_HDR_OK);
+	CHECK(!jpg_dec_hw_refuses(&h));
+	memset(&j, 0, sizeof(j));
+	j.h = &h;
+	j.bs_pa = 0x02000000;
+	j.bs_size = len + 5000;
+	j.y_pa = 0x03000000;
+	j.c_pa = 0x03000000 + 384 * 240;
+	j.uv_swap = true;
+	CHECK(dec_run(&j) > 0);
+
+	/* symbols: luma AC, chroma AC, luma DC, chroma DC; two a word */
+	CHECK_EQ(dn[3], 81 + 81 + 6 + 6);
+	CHECK_EQ(dlut[3][0], jpg_ac_lum_vals[0] | (u32)jpg_ac_lum_vals[1] << 16);
+	CHECK_EQ(dlut[3][80], jpg_ac_lum_vals[160] | (u32)jpg_ac_lum_vals[161] << 16);
+	CHECK_EQ(dlut[3][81], jpg_ac_chr_vals[0] | (u32)jpg_ac_chr_vals[1] << 16);
+	CHECK_EQ(dlut[3][162], 0x00010000);
+	CHECK_EQ(dlut[3][167], 0x000b000a);
+	CHECK_EQ(dlut[3][173], 0x000b000a);
+	/* base index and mincode: the Annex K luma DC as the vendor's builder gives them */
+	CHECK_EQ(dn[2], 16);
+	CHECK_EQ(dn[1], 16);
+	CHECK_EQ(dlut[2][4], 0x06010000);
+	CHECK_EQ(dlut[2][5], 0x0a090807);
+	CHECK_EQ(dlut[2][6], 0x0c0c0c0b);
+	CHECK_EQ(dlut[2][7], 0x0c0c0c0c);
+	CHECK_EQ(dlut[1][4], 0x0e020000);	/* first codes 0, 0, 2, 14 */
+	/* every table: the code lengths come back from base / mincode */
+	for (t = 0; t < 4; t++) {
+		for (l = 0, code = 0, i = 0; l < 16; l++) {
+			CHECK_EQ(dec_byte(dlut[2], t, l), i);
+			CHECK_EQ(dec_byte(dlut[1], t, l), code & 0xff);
+			if (l < 15)
+				CHECK_EQ((u32)(dec_byte(dlut[2], t, l + 1) - dec_byte(dlut[2], t, l)),
+					 bits[t][l]);
+			i += bits[t][l];
+			code = (code + bits[t][l]) << 1;
+		}
+	}
+	/* quantisation: the file's zig-zag order, luma then chroma */
+	CHECK_EQ(dn[0], 32);
+	CHECK_EQ(dlut[0][0], qy[0] | qy[1] << 8 | qy[2] << 16 | (u32)qy[3] << 24);
+	CHECK_EQ(dlut[0][16], qc[0] | qc[1] << 8 | qc[2] << 16 | (u32)qc[3] << 24);
+	/* the picture */
+	CHECK_EQ(R(JPG_DATA_SIZE), 20u | 14u << 16);
+	CHECK_EQ(R(JPG_MCU), 21u * 15 - 1);
+	CHECK_EQ(R(JPG_Y_STADR), 0x03000000);
+	CHECK_EQ(R(JPG_UV_STADR), 0x03000000 + 384 * 240);
+	CHECK_EQ(R(JPG_Y_LOFS), 383);
+	CHECK_EQ(R(JPG_UV_LOFS), 383);
+	CHECK_EQ(R(JPG_RSTR), 6);
+	CHECK_EQ(R(JPG_BS_STADR), 0x02000000 + h.header_len);
+	CHECK_EQ(R(JPG_BS_BUFLEN), (5000 + 0x203) & ~0xffu);
+	CHECK_EQ(R(JPG_BS_ADDR_H), 0x100);
+	CHECK_EQ(R(JPG_BS), JPG_BS_OUT_EN);
+	CHECK_EQ(R(JPG_CROP_ST), 0);
+	CHECK_EQ(R(JPG_SCALE), 1);
+	CHECK_EQ(R(JPG_INT_EN), 0x1d);
+	CHECK_EQ(R(JPG_CFG), 0x80114000 | 3u << 16 | JPG_CFG_COMP3 | JPG_CFG_RSTR_EN |
+			     JPG_CFG_UV_SWAP | JPG_CFG_NEW_DMA | JPG_CFG_DEC);
+	j.uv_swap = false;
+	CHECK(dec_run(&j) > 0);
+	CHECK_EQ(R(JPG_CFG) & (JPG_CFG_UV_SWAP | JPG_CFG_NEW_DMA), JPG_CFG_NEW_DMA);
+	/* a short buffer still gets the vendor's minimum */
+	j.bs_size = h.header_len + 1;
+	CHECK(dec_run(&j) > 0);
+	CHECK_EQ(R(JPG_BS_BUFLEN), 0x200);
+	j.bs_size = len + 5000;
+
+	/* refused: an unaligned scan, no output, 4:2:2, Cb / Cr on other tables */
+	j.bs_pa = 0x02000001;
+	CHECK_EQ(dec_run(&j), -1);
+	j.bs_pa = 0x02000000;
+	j.y_pa = 0;
+	CHECK_EQ(dec_run(&j), -1);
+	j.y_pa = 0x03000000;
+	h.comp_q[2] = 0;
+	CHECK(jpg_dec_hw_refuses(&h) != 0);
+	h.comp_q[2] = h.comp_q[1];
+	h.comp_ta[2] = 0;
+	CHECK(jpg_dec_hw_refuses(&h) != 0);
+	h.comp_ta[2] = h.comp_ta[1];
+	h.fmt = JPG_FMT_422;
+	CHECK(jpg_dec_hw_refuses(&h) != 0);
+	CHECK_EQ(dec_run(&j), -1);
+	h.fmt = JPG_FMT_420;
+	CHECK(!jpg_dec_hw_refuses(&h));
+	/* a Q entry of 0 (the engine refuses it, as the vendor's loader) */
+	buf[find_marker(buf, len, 0xdb) + 5] = 0;	/* luma Q[0] */
+	CHECK_EQ(jpg_parse_header(buf, len, &h), JPG_HDR_OK);
+	CHECK(jpg_dec_hw_refuses(&h) != 0);
+}
+
 int main(void)
 {
 	test_segments();
@@ -585,5 +740,6 @@ int main(void)
 	test_predict();
 	test_rc();
 	test_program();
+	test_dec_program();
 	TEST_DONE();
 }

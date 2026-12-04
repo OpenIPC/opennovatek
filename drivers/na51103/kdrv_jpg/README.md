@@ -40,10 +40,20 @@ followed by `kdrv_jpgdec.ko` (the software decoder, which registers itself).
   (`jpg_seg1_va`, `jpg_bs_join` in jpg_logic.h, host-tested with every
   split point through the header and scan).
 - Decoder channels (`0x003300nn` ids): the JPEG header is parsed (and
-  `width`, `height`, `yuv_fmt`, `c_addr` filled in), the picture is decoded
-  by the software decoder registered with `jpeg_register_func()`
-  (`kdrv_jpgdec.ko`) on the workqueue, the callback gets a
-  `KDRV_VDOJPGD_RESULT`.
+  `width`, `height`, `yuv_fmt`, `c_addr` filled in) and the output buffer
+  checked (`ALIGN64(w) * ALIGN16(h) * 3 / 2` bytes, as the vendor). Baseline
+  4:2:0 pictures whose Cb and Cr share their tables, in one segment with
+  the scan word aligned, are decoded by the engine, programmed as the
+  vendor's `jpeg_dec_trigger` does (docs/jpeg.md, "Decode"; the tables
+  the components name, the decode-error interrupt enabled). Everything
+  else -- and any picture the engine fails on (error interrupt, timeout,
+  refused programming) -- goes to the software decoder registered with
+  `jpeg_register_func()` (`kdrv_jpgdec.ko`) on the workqueue. The callback
+  gets a `KDRV_VDOJPGD_RESULT` either way. The engine writes CbCr swapped
+  when `jpeg_dec_uv_swap` is 1 (default), as the vendor programs it; the
+  software decoder's order is its own (`honor_uv_swap`).
+  `jpeg_hw_decode=0` (not a vendor parameter) decodes everything in
+  software; `/proc/kdrv_jpeg/job` counts the pictures of each path.
 
 ## Exported symbols
 
@@ -57,7 +67,7 @@ All 18 of the vendor module:
 | `kdrv_videoenc_jpeg_get(id, parm, p)` | 0 rate control, 4 frequency, 5 chip info, 6 counters `{put, done, fail, timeout}`; 1..3 OSG: -1 |
 | `kdrv_videoenc_jpeg_trigger(id, user_data)` | encode the channel's frame; 0 when queued, the callback gets `(KDRV_VDOJPGE_RESULT *, user_data)`; without a callback it waits (process context) |
 | `kdrv_videodec_jpeg_open/close/set/get` | decode channels; set 4 callback; get 1 shift offset (`KDRV_VDOJPGD_SHIFT`), 3 chip info |
-| `kdrv_videodec_jpeg_trigger(id, KDRV_VDOJPGD_PARAM *, user_data)` | software decode, see above; -1 when no decoder is registered |
+| `kdrv_videodec_jpeg_trigger(id, KDRV_VDOJPGD_PARAM *, user_data)` | decode on the engine or in software, see above; -1 for a picture neither can take |
 | `jpeg_register_func(JPEG_SW_DEC_FUNC *)`, `jpeg_deregister_func()` | the software decoder (deregister waits for a decode in progress) |
 | `jpeg_open/close(chip, engine, io_addr)` | 0 for this engine's register base, else -5 |
 | `jpeg_get_bssize(io_addr)` | bytes coded so far / of the last frame |
@@ -90,10 +100,11 @@ EOPNOTSUPP).
 
 ## Not implemented / differences from the vendor module
 
-- **Hardware decoding.** The engine's decode mode (decode Huffman
-  mincode/base-index tables, docs/jpeg.md) is not driven: there is no
-  model of it in qemu to develop against. Decode jobs go to the
-  registered software decoder; without one the trigger returns -1.
+- Decoding: the vendor fails a picture the engine errs on; the open
+  driver hands it to the software decoder. The vendor writes `FF D9` over
+  the last two bytes of the caller's bitstream before parsing; the open
+  driver leaves the JPEG alone. A wrapped (two-segment) bitstream is
+  always decoded in software.
 - OSG windows (set/get 5..7 / 1..3), slices, the second ("ring")
   bitstream buffer of an encode, source decompression (`src_cmps_en` is ignored with a
   warning), PCIe endpoint chips (`device-id` other than 0).
@@ -133,8 +144,20 @@ behaviour (docs/jpeg.md).
   bad lengths), rho prediction, CBR / VBR, the encode register programming
   against a fake register file (LUT contents, sizes, padding, rotation
   offsets, rejected frames).
+- `tests/kdrv_jpg_test.c` also checks the decode programming
+  (`jpg_dec_program`) against a fake register file: the symbol, base
+  index and mincode words (the Annex K luma DC as the vendor's builder
+  gives them, every table's code lengths recovered), the quantisation
+  order, frame size, addresses, line offsets, restart, bitstream window,
+  CFG and interrupt bits, and the pictures the engine is refused.
 - `tests/jpg_selftest/` (`jpg_selftest.ko`): in qemu-bench's `nt98331`
   machine, encodes a 320x240 NV12 gradient through the kdrv API (callback
   and synchronous), checks the JPEG structure, quality, rotation, rate
-  control, error paths and the decoder channel API; `dump=1` prints the
-  first JPEG as hex for checking with a real decoder.
+  control and error paths; decodes a q90 JPEG of it on the engine with no
+  software decoder registered (pixels against the source: Y and CbCr
+  within 1 there; against open_kdrv_jpgdec's IJG decoder on the same
+  JPEG: Y identical, CbCr within 1), with a callback, a too-small buffer;
+  a picture the engine fails on falls back to the software decoder; the
+  decoder channel API with a stand-in software decoder. `dump=1` prints
+  the first JPEG as hex for checking with a real decoder. Nothing has run
+  on hardware.

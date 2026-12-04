@@ -195,7 +195,7 @@ from the vendor module.
 | `hdal/kflow_common/vpd/vpd.ko` | [`open_vpd.ko`](vpd/) | `/dev/vpd`: HDAL graphs, pools, user triggers, bitstream transfer ([docs](docs/vpd.md)) | both |
 | `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
 | `hdal/kflow_videocapture/vcap316/vcap316_common.ko`, `vcap316_host0.ko` | [`open_vcap316_common.ko`, `open_vcap316_host0.ko`](vcap316/) | video capture: em entity `vcap0`, `/dev/vcap0`, LLI engine | AHB |
-| `hdal/kdrv_videojpeg/kdrv_jpg.ko` | [`open_kdrv_jpg.ko`](kdrv_jpg/) | JPEG encoder (+ rate control), decode channels via kdrv_jpgdec | both |
+| `hdal/kdrv_videojpeg/kdrv_jpg.ko` | [`open_kdrv_jpg.ko`](kdrv_jpg/) | JPEG encoder (+ rate control), decoder (baseline 4:2:0 on the engine, the rest via kdrv_jpgdec) | both |
 | `hdal/kdrv_videoenc/kdrv_venc.ko` | [`open_kdrv_venc.ko`](kdrv_venc/) | H.264/H.265 encoder (kdrv_videoenc API, rate control hooks) | both |
 | `hdal/nvt_vencrc/nvt_vencrc.ko` | [`open_nvt_vencrc.ko`](nvt_vencrc/) | H.26x rate control (own algorithm), `/proc/vencrc` | both |
 | `hdal/kflow_videoenc/kflow_videoenc.ko` | [`open_kflow_videoenc.ko`](kflow_videoenc/) | encode flow: em entities `h26xenc`, `mje`; `/dev/videoenc` | both |

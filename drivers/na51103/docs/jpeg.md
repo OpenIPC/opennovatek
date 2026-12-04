@@ -9,7 +9,8 @@ vendor's `hdal/kdrv_videojpeg/kdrv_jpg.ko` (version 0.3.47.1) and by
   `kdrv_builtin/nvt_jpg/nvt_jpeg.c`, which NA51103's engine follows;
 - every register access of the vendor `kdrv_jpg.ko` that the open driver
   makes, checked in the binary (offsets, masks, values, order);
-- qemu-bench's model (`hw/misc/nvt-media.c`, "jpg"), which encodes for real.
+- qemu-bench's model (`hw/misc/nvt-media.c`, "jpg"), which encodes and
+  decodes for real.
 
 ## Device tree, clocks, reset
 
@@ -138,16 +139,75 @@ climbs above it. The vendor also runs the rho prediction
 predicted QF does not set the tables; the open driver keeps it for
 `/proc/kdrv_jpeg/rc` only.
 
-## Decode (vendor `jpeg_dec_trigger`; not driven by the open driver)
+## Decode (vendor `jpeg_dec_trigger`, open `jpg_dec_program`)
 
-Header parsed in software (`jpg_parse_header`); hardware decode only for
-baseline 3-component 4:2:0 (the vendor sends everything else, and parse
-errors 0xC005, to the software decoder). Decode Huffman tables go through
-LUT selects 2 (mincode) and 4 (base index) plus a symbol table, Q tables
-as for encode; the output is NV12 with line offset ALIGN64(width), CbCr at
-Y + ALIGN64(w) * ALIGN16(h); BS_STADR = bitstream + header (word aligned:
-`kdrv_videodec_jpeg_get(1)` returns the shift that makes it so), burst
-off, INT_EN 0x19, CFG bit 0 set, software reset, ACT.
+Read in the vendor `kdrv_jpg.ko` (`jpeg_start_job`, `jpeg_dec_trigger`,
+`jpeg_set_decode_hufftabhw`, `jpeg_buildbaseidx_mincode`,
+`jpeg_setbaseidx_mincode`, `jpeg_set_startdecode` and the register
+setters they call); the same functions are in NS02501's GPL
+`nvt_jpeg.c` / `nvt_jpeg_int.c`, whose NA51103 build parses the header
+before the trigger instead of inside it.
+
+Which pictures (`jpeg_start_job`): `jpg_parse_header` must succeed and
+give 4:2:0 (3 components, Y 2x2, Cb / Cr 1x1, baseline, 8-bit); result
+0xC005 or another format goes to the software decoder (or fails without
+one), other parse errors fail the job. The output must hold
+`ALIGN64(w) * ALIGN16(h) * 3 / 2` bytes (`raw_size`). Before the parse the
+vendor overwrites the last two bytes of the bitstream with `FF D9`; the
+open driver does not write into the caller's JPEG.
+
+Register sequence (offsets as in the table above):
+
+1. `jpeg_init` / `jpeg_reg_init`: CFG = 0x80114000, INT_EN = 0, INT_STA =
+   0x3F, SCALE = 1, BS = 0x20, CROP_ST = 0.
+2. Huffman (`jpeg_set_decode_hufftabhw`): LUT |= access (bit 20); LUT =
+   access | auto-increment | select 8; the symbols (HUFFVAL, read from the
+   DHT whatever its count: 162 / 12 bytes), two a word in [7:0] and
+   [23:16]: luma AC (81 words), chroma AC (81), luma DC (6), chroma DC
+   (6). Select 4 (base index), 16 words: for each table -- luma AC, luma
+   DC, chroma AC, chroma DC -- 16 bytes, byte L-1 the index of the first
+   symbol of code length L (four to a word, little endian). Select 2
+   (mincode), the same layout: byte L-1 the low 8 bits of the first code
+   of length L (`code = (code + BITS[L]) << 1`, from 0). Then select 0,
+   access off (LUT 0x10000: auto-increment stays).
+3. Quantisation (`jpeg_set_hwqtable`): as for encode, the DQT tables in
+   their zig-zag order, luma then chroma; a 0 entry is refused.
+4. `jpeg_set_format(ALIGN16(w), ALIGN16(h), 0xA55)`: CFG bits 18:15
+   cleared, Y blocks 3, COMP3; DATA_SIZE, MCU. The result's `yuv_fmt` is
+   4 (1 for 4:2:2, which this path never takes).
+5. Y_STADR = `y_addr`, UV_STADR = `y_addr + ALIGN64(w) * ALIGN16(h)` (also
+   returned in `c_addr`), the high words 0.
+6. DRI: RSTR = interval - 1, CFG bit 1 (nothing written without one: step
+   1 cleared it).
+7. CROP_ST bit 31 cleared.
+8. `jpeg_set_bsstartaddr`: BS_BUFLEN = `((bs_size - header + 0x203) &
+   ~0xFF) - (address & 3)` clamped to 256 .. 0x1FFFFFF, BS_STADR =
+   `bs_addr + header` (word aligned: `kdrv_videodec_jpeg_get(1)` gives the
+   shift that makes it so), BS_ADDR_H = 0x100.
+9. Y_LOFS = UV_LOFS = ALIGN64(w) - 1.
+10. CFG bit 19 (and 25) from `jpeg_dec_uv_swap` (default 1), CFG bit 25
+    (new image DMA).
+11. BS bit 8 (burst 64) cleared.
+12. INT_EN |= 0x19 (frame end, buffer end, decompression error; the
+    decode error bit 2 is kept in software, not enabled).
+13. `jpeg_set_startdecode`: CFG |= 1 (decode), software reset (CTRL bit 3,
+    polled), CTRL = 1.
+
+Done: frame end; BS_CODECLEN counts bits in decode. The result is
+`{status, job_id, width, height, ALIGN64(width), ALIGN16(height), 4}`.
+Errors and timeouts reset the engine (as for encode) and fail the job.
+
+The open driver (`jpg_dec_program` in `kdrv_jpg/jpg_logic.h`) writes the
+same sequence, with these differences: the tables are the ones the
+components' SOS selectors name (the vendor passes tables 0 and 1), so Cb
+and Cr must share theirs, which the engine requires; the symbol tables
+are padded with zeros past the DHT's count instead of reading past it;
+INT_EN adds the decode error (0x1D) so a picture the engine cannot take
+fails at once; and any failure -- an error interrupt, the timeout, a
+refused programming -- sends the picture to the software decoder instead
+of failing it. A JPEG that wraps the ring buffer (`bs_addr[1]`) or whose
+scan is not word aligned goes to the software decoder. qemu-bench's model
+decodes the same programming (CFG bit 19 there: CrCb out).
 
 ## Software decoder interface
 
