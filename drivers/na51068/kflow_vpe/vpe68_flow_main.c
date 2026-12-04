@@ -76,16 +76,48 @@ struct vpe_req {
 	int n;
 	struct video_entity_job_t **jobs;
 	struct vpe321_config_s *cfg;
+	void **md_lv;				/* each MD job's level map, until the chain is done */
 };
 
-/* the fds' MD level maps (kflow's own buffers) */
-static void vpe_md_free(struct vpe68_fd *fd, unsigned int n)
+static void vpe_req_free(struct vpe_req *r)
 {
-	unsigned int i;
+	int i;
 
-	for (i = 0; fd && i < n; i++) {
-		kfree(fd[i].md_lv_va);
-		fd[i].md_lv_va = NULL;
+	for (i = 0; i < r->n; i++)
+		kfree(r->md_lv[i]);
+	kfree(r);
+}
+
+/*
+ * Each MD job its own level map, written and cleaned to memory before
+ * the engine reads it, kept until the chain is done. Without memory for
+ * one the job runs without MD, as when a buffer of the fd is missing.
+ */
+static void vpe_md_maps(struct vpe_req *r)
+{
+	unsigned long flags;
+	unsigned int len;
+	int i;
+
+	for (i = 0; i < r->n; i++) {
+		struct vpe321_config_s *c = &r->cfg[i];
+
+		if (!(c->func_mode & FUNC_MD_EN))
+			continue;
+		len = vpe68_md_lv_size(c);
+		r->md_lv[i] = kmalloc(len, GFP_ATOMIC);
+		if (!r->md_lv[i]) {
+			vpe_err("fd %#x job %u: no memory for the MD level map, MD left out\n",
+				r->jobs[i]->fd, r->jobs[i]->id);
+			c->func_mode &= ~FUNC_MD_EN;
+			continue;
+		}
+		spin_lock_irqsave(&vpe_lock, flags);
+		vpe68_md_place(vpe68_ctx_fd(&vpe_ctx, r->jobs[i]->fd), c, r->md_lv[i],
+			       virt_to_phys(r->md_lv[i]));
+		spin_unlock_irqrestore(&vpe_lock, flags);
+		__cpuc_flush_dcache_area(r->md_lv[i], len);
+		outer_clean_range(virt_to_phys(r->md_lv[i]), virt_to_phys(r->md_lv[i]) + len);
 	}
 }
 
@@ -93,7 +125,7 @@ static int vpe_ctx_alloc(unsigned int chips, unsigned int engines, unsigned int 
 {
 	struct vpe68_fd *fd, *old;
 	unsigned long flags;
-	unsigned int i, n, old_n;
+	unsigned int i, n;
 
 	if (!chips || !engines || !minors || chips > 16 || engines > 256 || minors > 256)
 		return -EINVAL;
@@ -105,13 +137,11 @@ static int vpe_ctx_alloc(unsigned int chips, unsigned int engines, unsigned int 
 		vpe68_fd_init(&fd[i]);
 	spin_lock_irqsave(&vpe_lock, flags);
 	old = vpe_ctx.fd;
-	old_n = vpe_ctx.chips * vpe_ctx.engines * vpe_ctx.minors;
 	vpe_ctx.fd = fd;
 	vpe_ctx.chips = chips;
 	vpe_ctx.engines = engines;
 	vpe_ctx.minors = minors;
 	spin_unlock_irqrestore(&vpe_lock, flags);
-	vpe_md_free(old, old_n);
 	vfree(old);
 	return 0;
 }
@@ -141,7 +171,7 @@ static void vpe_req_complete(struct vpe_req *r, bool all_fail)
 			fail_cnt++;
 	}
 	vpe_dbg("chain %p fd %#x: %d jobs %s\n", root, root->fd, r->n, ok ? "done" : "failed");
-	kfree(r);
+	vpe_req_free(r);
 	if (root->callback)
 		root->callback(root);
 	if (atomic_dec_and_test(&vpe_inflight))
@@ -173,13 +203,14 @@ static int vpe_putjob(void *data)
 
 	for (j = root; j; j = j->next_job)
 		n++;
-	r = kzalloc(sizeof(*r) + n * (sizeof(*r->jobs) + sizeof(*r->cfg)) + sizeof(*q),
-		    GFP_ATOMIC);
+	r = kzalloc(sizeof(*r) + n * (sizeof(*r->jobs) + sizeof(*r->md_lv) + sizeof(*r->cfg)) +
+		    sizeof(*q), GFP_ATOMIC);
 	if (!r)
 		return -1;
 	r->cfg = (struct vpe321_config_s *)(r + 1);
 	r->jobs = (struct video_entity_job_t **)(r->cfg + n);
-	q = (struct col_info_get_s *)(r->jobs + n);
+	r->md_lv = (void **)(r->jobs + n);
+	q = (struct col_info_get_s *)(r->md_lv + n);
 	r->n = n;
 	INIT_WORK(&r->fail_work, vpe_fail_work);
 	VOS_INIT_LIST_HEAD(&r->list.job_list);
@@ -224,17 +255,7 @@ static int vpe_putjob(void *data)
 		vos_list_add_tail(&r->cfg[i].config_list, &r->list.job_list);
 	}
 	if (!ret) {
-		/* the level maps kflow wrote, to memory before the engine reads them */
-		for (i = 0; i < n; i++)
-			if (r->cfg[i].func_mode & FUNC_MD_EN) {
-				struct vpe68_fd *f = vpe68_ctx_fd(&vpe_ctx, r->jobs[i]->fd);
-				unsigned int len = VPE68_MD_COLS * 32 * r->cfg[i].md_param.md_win_y_num;
-
-				if (f && f->md_lv_va) {
-					__cpuc_flush_dcache_area(f->md_lv_va, len);
-					outer_clean_range(f->md_lv_pa, f->md_lv_pa + len);
-				}
-			}
+		vpe_md_maps(r);
 		vpe_dbg("chain %p fd %#x: %d jobs\n", root, root->fd, n);
 		if (!kdrv_vpe321_trigger(0, &r->list))
 			return 0;
@@ -325,26 +346,11 @@ EXPORT_SYMBOL(vpe_module_uninit);
 static int vpe_ctl_locked(unsigned int cmd, void *arg)
 {
 	unsigned long flags;
-	void *lv = NULL;
 	int ret;
 
-	/* MD on: the fd gets its level map (kflow's, as the vendor's pool) */
-	if (VPE68_IOC_NR(cmd) == 210 && VPE68_IOC_IS_SET(cmd) &&
-	    ((fd_en_info_t *)arg)->enable)
-		lv = kzalloc(VPE68_MD_LV_BYTES, GFP_KERNEL);
 	spin_lock_irqsave(&vpe_lock, flags);
 	ret = vpe68_ctl(&vpe_ctx, cmd, arg);
-	if (lv && !ret) {
-		struct vpe68_fd *f = vpe68_ctx_fd(&vpe_ctx, ((fd_en_info_t *)arg)->fd);
-
-		if (f && !f->md_lv_va) {
-			f->md_lv_va = lv;
-			f->md_lv_pa = virt_to_phys(lv);
-			lv = NULL;
-		}
-	}
 	spin_unlock_irqrestore(&vpe_lock, flags);
-	kfree(lv);
 	return ret;
 }
 
@@ -506,7 +512,6 @@ err_init:
 	vpe_module_uninit();
 err_wq:
 	destroy_workqueue(vpe_wq);
-	vpe_md_free(vpe_ctx.fd, vpe_ctx.chips * vpe_ctx.engines * vpe_ctx.minors);
 	vfree(vpe_ctx.fd);
 	return ret;
 }
@@ -522,7 +527,6 @@ static void __exit vpe68_exit(void)
 	 */
 	wait_event(vpe_drain_wq, !atomic_read(&vpe_inflight));
 	destroy_workqueue(vpe_wq);
-	vpe_md_free(vpe_ctx.fd, vpe_ctx.chips * vpe_ctx.engines * vpe_ctx.minors);
 	vfree(vpe_ctx.fd);
 }
 

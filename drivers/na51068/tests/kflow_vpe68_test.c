@@ -364,6 +364,75 @@ static void test_checks(void)
 	ctx_reset();
 }
 
+/*
+ * MD level maps: every MD job of a chain its own (two of one fd with other
+ * sizes, one of another fd), none written over by the jobs placed after
+ * it, each within vpe68_md_lv_size().
+ */
+static void md_fd(struct vpe68_fd *f, unsigned int base, unsigned int lv)
+{
+	f->md_en = 1;
+	f->md_win.width = 16;
+	f->md_buf.evt_buf.p_addr = base;
+	f->md_buf.evt_buf.size = 0x10000;
+	f->md_buf.sta_buf.p_addr = base + 0x100000;
+	f->md_buf.sta_buf.size = 0x100000;
+	f->md_vplane.width = 100;
+	f->md_vplane.height = 100;
+	f->md_vplane.win[0].valid = 1;
+	f->md_vplane.win[0].x = lv == 1 ? 0 : 40;
+	f->md_vplane.win[0].y = lv == 1 ? 0 : 50;
+	f->md_vplane.win[0].w = 50;
+	f->md_vplane.win[0].h = 50;
+	f->md_vplane.win[0].lv = lv;
+}
+
+static void test_md_maps(void)
+{
+	enum { MAXMAP = VPE68_MD_COLS * 32 * 255, GUARD = 64 };
+	static unsigned char block[3][MAXMAP + GUARD], ref[3][MAXMAP];
+	static struct vpe321_config_s c[3];
+	static struct st_job s[3];
+	static const unsigned int sz[3][2] = { { 320, 240 }, { 640, 480 }, { 704, 576 } };
+	int fda = EM_FD(TYPE_VPE, 0, 0, 0), fdb = EM_FD(TYPE_VPE, 0, 0, 1);
+	unsigned int len[3], i, k;
+	char msg[128];
+
+	ctx_reset();
+	md_fd(vpe68_ctx_fd(&hx, fda), 0x08000000, 1);
+	md_fd(vpe68_ctx_fd(&hx, fdb), 0x08400000, 2);
+	for (i = 0; i < 3; i++) {
+		mkjob(&s[i], sz[i][0], sz[i][1], sz[i][0], sz[i][1], sz[i][0], sz[i][1], NULL);
+		s[i].job.fd = i < 2 ? fda : fdb;
+		/* built, but vpe321_drv takes an MD job only with its map placed */
+		CHECK_EQ(build(&s[i], &hx.g, &c[i], msg, sizeof(msg)), 2);
+		CHECK(c[i].func_mode & FUNC_MD_EN);
+		CHECK_EQ(c[i].md_param.md_win_y_num, sz[i][1] / 16);
+		CHECK_EQ(c[i].md_param.md_dma.md_lv_addr, 0);	/* placed after the build */
+		len[i] = vpe68_md_lv_size(&c[i]);
+		CHECK_EQ(len[i] % 64, 0);
+		CHECK(len[i] >= VPE68_MD_COLS * 32 * c[i].md_param.md_win_y_num && len[i] <= MAXMAP);
+		vpe68_md_lv_map(vpe68_ctx_fd(&hx, s[i].job.fd), &c[i], ref[i]);
+	}
+	CHECK(memcmp(ref[0], ref[1], len[0]) != 0);	/* the sizes give other maps */
+	memset(block, 0xa5, sizeof(block));
+	for (i = 0; i < 3; i++)
+		vpe68_md_place(vpe68_ctx_fd(&hx, s[i].job.fd), &c[i], block[i],
+			       0x09000000 + i * 0x10000);
+	for (i = 0; i < 3; i++) {
+		CHECK_EQ(c[i].md_param.md_dma.md_lv_addr, 0x09000000 + i * 0x10000);
+		CHECK_EQ(vpe321_job_check(&c[i]), 0);
+		/* each job's map is still its own after the others were placed */
+		CHECK(!memcmp(block[i], ref[i], VPE68_MD_COLS * 32 * c[i].md_param.md_win_y_num));
+		for (k = VPE68_MD_COLS * 32 * c[i].md_param.md_win_y_num; k < len[i] + GUARD; k++)
+			if (block[i][k] != 0xa5) {
+				CHECK_EQ(block[i][k], 0xa5);
+				break;
+			}
+	}
+	ctx_reset();
+}
+
 int main(int argc, char **argv)
 {
 	static u32 vend[4][0x744 / 4];
@@ -376,6 +445,7 @@ int main(int argc, char **argv)
 	verbose = getenv("V") ? atoi(getenv("V")) : 0;
 	if (argc < 2) {
 		test_checks();
+		test_md_maps();
 		return run_refs(&hx.g) || test_failures;
 	}
 	f = fopen(argv[1], "r");

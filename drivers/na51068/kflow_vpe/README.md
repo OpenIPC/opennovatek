@@ -101,10 +101,13 @@ random masks, TMNR, a pattern image, and a hole with a second picture;
 As the vendor's (see [docs/vpe321.md](../docs/vpe321.md#motion-detection)):
 with `SET_MD_ENABLE` an fd's jobs carry MD (the crop in windows of
 `SET_MD_WIN_SIZE`, the columns' windows from vpe321_drv), events to the
-fd's `evt_buf`, statistics in place in its `sta_buf`, a level map of its
-own (64 KiB, allocated when MD is turned on, filled from
-`SET_MD_LV_VPLANE_INFO` for each job; the columns' windows follow each
-other, where the vendor's map is wrong from the third column on),
+fd's `evt_buf`, statistics in place in its `sta_buf`, a level map of the
+job's own (8 x 32 bytes a window row, allocated with the chain and freed
+when it is done, filled from `SET_MD_LV_VPLANE_INFO`; the vendor keeps
+one per fd, written when the settings change, which a chain with two MD
+jobs of an fd or a chain built while another runs would overwrite before
+the engine read it; the columns' windows follow each other, where the
+vendor's map is wrong from the third column on),
 `md_clr` once after `PARAM_RST` (vpe321_drv does not write it to the
 engine, as the vendor's), `md2_upd_on` every `TIME_PERIOD`-th job; the
 parameters' defaults are the vendor's. Traced against the stock modules

@@ -69,8 +69,6 @@ struct vpe68_fd {
 	unsigned int md_frame;			/* MD jobs: md2_upd_on every TIME_PERIOD */
 	unsigned char md_clr;			/* PARAM_RST: the next job clears */
 	md_region_info_t md_region;		/* the last finished job's windows */
-	void *md_lv_va;				/* the level map (kflow's own) */
-	unsigned int md_lv_pa;
 
 	/* TMNR runtime: the previous source, the next job's reference */
 	unsigned int ref_pa;
@@ -635,7 +633,6 @@ static inline void vpe68_bitmap(const struct vpe68_fd *st, const struct glb_img_
 
 /* the level map: 8 column blocks of 32 bytes x rows */
 #define VPE68_MD_COLS		8
-#define VPE68_MD_LV_BYTES	(VPE68_MD_COLS * 32 * 255)
 
 static inline unsigned int vpe68_md_cols(const struct vpe321_config_s *c)
 {
@@ -696,9 +693,9 @@ static inline void vpe68_md_lv_map(const struct vpe68_fd *st, const struct vpe32
  * are vpe321_drv's (kdrv_vpe321_get); md_clr once after a PARAM_RST;
  * md2_upd_on every TIME_PERIOD-th job; the events to the fd's event
  * buffer, the statistics read and written in place in its statistics
- * buffer, the level map kflow's own, made from the level vplane. A
- * buffer missing, misaligned or too small leaves MD out of the job (the
- * vendor's md_chk_buf_info).
+ * buffer. A buffer missing, misaligned or too small leaves MD out of the
+ * job (the vendor's md_chk_buf_info). The level map is the job's own,
+ * placed once the chain is built (vpe68_md_place()).
  */
 static inline void vpe68_md_job(const struct vpe68_fd *st, const struct glb_img_info_s *gi,
 				struct vpe321_config_s *c)
@@ -711,7 +708,7 @@ static inline void vpe68_md_job(const struct vpe68_fd *st, const struct glb_img_
 
 	W = gi->src_in_w / win;
 	Y = gi->src_in_h / win;
-	if (!W || !Y || W > 255 || Y > 255 || !rt->md_lv_va || !rt->md_lv_pa ||
+	if (!W || !Y || W > 255 || Y > 255 ||
 	    !b->evt_buf.p_addr || (b->evt_buf.p_addr & 15) || b->evt_buf.size < (int)(Y * 256) ||
 	    !b->sta_buf.p_addr || (b->sta_buf.p_addr & 15) ||
 	    b->sta_buf.size < (int)(Y * 32 * W))
@@ -756,8 +753,31 @@ static inline void vpe68_md_job(const struct vpe68_fd *st, const struct glb_img_
 	md->md_dma.md_evt_dp0_chip_id = b->evt_buf.ddr_id;
 	md->md_dma.md_star_addr = md->md_dma.md_staw_addr = b->sta_buf.p_addr;
 	md->md_dma.md_starw_chip_id = b->sta_buf.ddr_id;
-	md->md_dma.md_lv_addr = rt->md_lv_pa;
-	vpe68_md_lv_map(st, c, rt->md_lv_va);
+	md->md_dma.md_lv_addr = 0;		/* vpe68_md_place() */
+}
+
+/*
+ * The bytes of an MD job's level map, whole cache lines: a map is
+ * cleaned to memory on its own.
+ */
+static inline unsigned int vpe68_md_lv_size(const struct vpe321_config_s *c)
+{
+	return (VPE68_MD_COLS * 32 * c->md_param.md_win_y_num + 63) & ~63u;
+}
+
+/*
+ * An MD job's level map into its own buffer (va, pa: vpe68_md_lv_size()
+ * bytes), from its fd's level vplane. Each job has its own until it has
+ * finished: the vendor keeps one per fd and writes it when the settings
+ * change, so a chain with several MD jobs of an fd, or another chain
+ * built while one is on the engine, would write a map the engine has
+ * not read yet.
+ */
+static inline void vpe68_md_place(const struct vpe68_fd *st, struct vpe321_config_s *c,
+				  unsigned char *va, unsigned int pa)
+{
+	c->md_param.md_dma.md_lv_addr = pa;
+	vpe68_md_lv_map(st, c, va);
 }
 
 /* a finished job's MD: its status and windows, for MD_STS_INFO / MD_EVT_INFO */
