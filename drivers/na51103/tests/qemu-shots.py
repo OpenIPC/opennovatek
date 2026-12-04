@@ -228,14 +228,15 @@ def main():
             text = open(log, 'rb').read().decode('latin-1')
         except OSError:
             text = ''
-        for name in re.findall(r'=== shot ([A-Za-z0-9_]+)', text):
+        # whole lines only: the guest may be half-way through writing one
+        for name in re.findall(r'=== shot ([A-Za-z0-9_]+)\r?\n', text):
             if name in taken or not running:
                 continue
             ppm = '%s-%s.ppm' % (prefix, name)
             ok = screendump(mon, ppm, 'lcd210' if name.startswith('cvbs') else None)
             taken[name] = ppm if ok else None
             print('qemu-shots: %s -> %s' % (name, ppm if ok else 'no screendump'))
-        cmds = re.findall(r'=== qom (\S+) (\S+) (\S+)', text)
+        cmds = re.findall(r'=== qom (\S+) (\S+) (\S+)\r?\n', text)
         while running and qoms < len(cmds):
             path, prop, value = cmds[qoms]
             qoms += 1
