@@ -28,6 +28,13 @@ Known shots:
   cvbswb  wb_selftest: 720x480, LCD310's write-back of its 720p desktop
         (red, green, blue, white stripes) shown by LCD210; with "=== cvbs
         gui", only below plane 1's bars.
+  cvbsiq  LCD210's brightness +60 (colour management) over the GUI bars
+        (with "=== cvbs gui"): the black bar grey (~70), the white one
+        white.
+  cvbscursor  flcd200 cursor 100 100: LCD210's hardware cursor, a 16x16
+        red square with a white border at (100, 100).
+  hdcursor  flcd300 cursor 100 100: LCD310's hardware cursor, the same
+        square on the first console.
 """
 import os
 import re
@@ -144,7 +151,37 @@ def check_cvbswb(path, log):
     return fails
 
 
-CHECKS = {'cvbs': check_cvbs, 'cvbswb': check_cvbswb}
+def check_cvbsiq(path, log):
+    w, h, px = ppm_read(path)
+    if (w, h) != (720, 480):
+        return ['size %dx%d, not 720x480 (NTSC)' % (w, h)]
+    if '=== cvbs gui' not in log:
+        return []                       # no GUI bars to look at
+    fails = []
+    for i, want, tol in ((7, (70, 70, 70), 10), (0, (255, 255, 255), 8)):
+        o = (120 * w + 45 + 90 * i) * 3
+        got = tuple(px[o:o + 3])
+        if not near(got, want, tol):
+            fails.append('bar %d at (%d, 120): %s, not %s' % (i, 45 + 90 * i, got, want))
+    return fails
+
+
+def check_cursor(path, log):
+    w, h, px = ppm_read(path)
+
+    def pix(x, y):
+        o = (y * w + x) * 3
+        return tuple(px[o:o + 3])
+    fails = []
+    for (x, y), want in (((108, 108), (255, 0, 0)), ((100, 100), (255, 255, 255)),
+                         ((115, 108), (255, 255, 255))):
+        if not near(pix(x, y), want, 12):
+            fails.append('cursor at (%d, %d): %s, not %s' % (x, y, pix(x, y), want))
+    return fails
+
+
+CHECKS = {'cvbs': check_cvbs, 'cvbswb': check_cvbswb, 'cvbsiq': check_cvbsiq,
+          'cvbscursor': check_cursor, 'hdcursor': check_cursor}
 
 
 def alive(pid):

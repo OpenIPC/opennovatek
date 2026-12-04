@@ -55,6 +55,22 @@ int lcd310_set_palette(struct lcd310 *l, int idx, unsigned int rgb565);
  */
 int lcd310_set_writeback(struct lcd310 *l, const struct l3_wb *wb);
 int lcd310_writeback_addr(struct lcd310 *l, unsigned int pa);
+/*
+ * The colour blocks of plane 0 or 1 (struct l3_iq, lcd310_logic.h): kept,
+ * written while the output runs and again with each mode. -EINVAL for a
+ * value out of range.
+ */
+struct l3_iq;
+int lcd310_get_iq(struct lcd310 *l, int plane, struct l3_iq *q);
+int lcd310_set_iq(struct lcd310 *l, int plane, const struct l3_iq *q);
+/*
+ * The hardware cursor: 64x64 at 4 bits a pixel over the screen, value k
+ * (1..15) colour k - 1 (YCbCr), 0 transparent. pos: enable < 0 keeps it.
+ */
+int lcd310_cursor_pos(struct lcd310 *l, int enable, int x, int y);
+int lcd310_cursor_enable(struct lcd310 *l, int enable);
+int lcd310_cursor_colors(struct lcd310 *l, int first, int n, const unsigned int *ycbcr);
+int lcd310_cursor_image(struct lcd310 *l, const unsigned int font[512]);
 /* called from the IRQ thread after each frame end */
 int lcd310_set_vsync_cb(struct lcd310 *l, void (*cb)(void *data), void *data);
 unsigned int lcd310_frame_count(struct lcd310 *l);

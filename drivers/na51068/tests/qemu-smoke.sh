@@ -341,6 +341,8 @@ if have flcd300-pip; then	# LCD310 + HDMI: qemu-bench's nvt-lcd300 (vtc), nvt-hd
 		dmesg | grep "flcd300_selftest:" && x rmmod flcd300_selftest
 	x cat /proc/flcd300/lcdc_state
 	x cat /proc/flcd_codec/hdmi20
+	# the hardware cursor at (100, 100) on the 1080p screen ("hdcursor")
+	x bin/flcd300 cursor 100 100 1500 /dev/fb1
 	# HDMI hotplug: monitors plugged in, swapped, pulled out by the host
 	# (hdmi_selftest's "=== qom" lines, qemu-shots.py on qemu-bench's nvt-hdmi)
 	if [ -f hdmi_selftest.ko ]; then
@@ -370,6 +372,13 @@ if have flcd200-pip; then	# LCD210 + TVE100 (CVBS): qemu-bench's nvt-lcd210, the
 		dmesg | grep -q "flcd200_selftest: 0 failures" ||
 			{ echo "flcd200_selftest failed"; fails=$((fails + 1)); }
 	fi
+	# colour management (brightness +60, "cvbsiq") and the hardware cursor
+	# ("cvbscursor"), checked by qemu-shots.py
+	w 60 /proc/flcd200/brightness
+	echo "=== shot cvbsiq"
+	sleep 2
+	w 0 /proc/flcd200/brightness
+	x bin/flcd200 cursor 100 100 1500
 	# LCD310's write-back on LCD210 (the HD -> CVBS mirror); "=== shot cvbswb"
 	have flcd300-pip && [ -f wb_selftest.ko ] && x insmod wb_selftest.ko &&
 		dmesg | grep "wb_selftest:" && x rmmod wb_selftest
@@ -450,6 +459,33 @@ fi
 
 echo "--- unload"
 for m in $loaded; do x rmmod $m; done
+# CVBS plug detection (vg_boot.sh loads nvt_tve100 with it off): the LCD210
+# stack again with hotplug_enable=1 and a short tick; the TV the model has
+# on the cable is found, the host pulls it out and puts it back ("=== qom"
+# lines, qemu-shots.py)
+w8() { n=0; while [ $n -lt 20 ]; do [ "$(dmesg | grep -c "$1")" -ge "$2" ] && return 0; sleep 1; n=$((n + 1)); done; return 1; }
+if have flcd200-pip; then
+	echo "--- CVBS plug detection"
+	loaded=
+	ld kwrap
+	ld nvt_dmasys
+	ld nvtmem
+	ld log
+	ld ms max_channels=8
+	ld em max_channels=8
+	ld lcd_codec
+	ld nvt_tve100 hotplug_enable=1 cvbs_time_intvl=20
+	ld flcd200-common
+	ld flcd200-pip suspend_state=1
+	x bin/flcd200 init 0
+	x w8 "CVBS DETECT PLUG IN" 1
+	echo "=== qom /machine/tve100 cvbs-plugged off"
+	x w8 "CVBS DETECT PLUG OUT" 1
+	echo "=== qom /machine/tve100 cvbs-plugged on"
+	x w8 "CVBS DETECT PLUG IN" 2
+	x bin/flcd200 uninit
+	for m in $loaded; do x rmmod $m; done
+fi
 cat /proc/modules
 if dmesg | grep -E "WARNING:|BUG:|Oops|Unable to handle|Call trace|Backtrace:"; then
 	echo "kernel log shows a problem"; fails=$((fails + 1))

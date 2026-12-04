@@ -21,12 +21,28 @@ unloaded.
 | File | |
 |---|---|
 | `lcdc_state` | running or not, frames and interrupts counted, the mode, each plane |
-| `brightness`, `contrast`, `hue`, `hue_sat`, `sharpness`, `ce`, `ygamma` | the IQ files App writes: read and write, the value kept as written; **not applied**: their registers were not worked out |
+| `brightness`, `contrast`, `hue`, `hue_sat`, `sharpness`, `ce`, `ygamma` | the vendor's IQ files, its formats: planes 0 and 1's colour blocks, `echo <plane> <values> > file` written at once (see below) |
+
+## Colour blocks and the hardware cursor
+
+Planes 0 (video) and 1 (GUI) each have YUV adjust (`0x300` + 0x14n:
+brightness, contrast and its mode, hue and saturation of six colour
+sectors), a Y gamma curve (`0x340` + 0x14n, `0x380` + 0x40n, `0x368`
+bit n), contrast enhancement (`0x204` + 0x18n, its block sizes from the
+plane's size) and sharpness (`0x6C8` + 0x18n, `0x6C4` bit n, the shared
+filter tables at `0x600..0x6C0`), with the vendor's defaults written at
+each mode: adjustments off, its gamma curve on, contrast enhancement on
+at 20, sharpness off; the cursor's 15 colours; plane 1's Y offset 0x100
+less `dark_level` (64, as the vendor). `lcd310_get_iq()` /
+`lcd310_set_iq()` (`struct l3_iq`, `lcd310_logic.h`) for the pip and
+kernel users; `lcd310_cursor_pos/enable/colors/image()` for the hardware
+cursor (64x64, 4 bits a pixel, `0x700`, `0x704..0x73C`, `0xE000`).
+Registers: [docs/videoout-lcd310-hdmi.md](../docs/videoout-lcd310-hdmi.md#colour-blocks-and-the-hardware-cursor).
 
 ## Parameters
 
-`show_ld_reg_write` (log every register write); accepted and ignored:
-`single_vout`, `dark_level`, `regv_test`.
+`show_ld_reg_write` (log every register write), `dark_level` (plane 1's
+Y offset, 64); accepted and ignored: `single_vout`, `regv_test`.
 
 ## Differences from the vendor module
 

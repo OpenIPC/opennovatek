@@ -24,6 +24,124 @@ static int bits_infmt(int infmt)
 	return l3_infmt(infmt, &bpp) < 0 ? 0 : bpp;
 }
 
+/*
+ * LCD300_IOC_SET_IOCURSOR: the hardware cursor, as the vendor's dev_ioctl()
+ * cursor case (NA51103 FUN_00011190, NA51068 FUN_0001ce10): FB_CUR_SETPOS
+ * places it (the image's top left, no hot spot; NA51068 scales the place
+ * by the output scaler's ratio), FB_CUR_SETCMAP sets up to 15 colours
+ * from the map's start, FB_CUR_SETIMAGE / SETSHAPE load a 64x64 4-bit
+ * image and its mask; enable shows or hides it each time.
+ */
+#define FB_CUR_SETIMAGE_	0x01
+#define FB_CUR_SETPOS_		0x02
+#define FB_CUR_SETCMAP_		0x08
+#define FB_CUR_SETSHAPE_	0x10
+
+static int pip_hw_cursor(struct pip *p, void __user *up)
+{
+	struct lcd300_fb_cursor32 c;
+	unsigned int col[15];
+	struct lcd310 *l = p->lcd;
+	int ret = 0, i;
+
+	if (!l)
+		return -ENODEV;
+	if (copy_from_user(&c, up, sizeof(c)))
+		return -EFAULT;
+	if (c.set & FB_CUR_SETCMAP_) {
+		unsigned int n = min(c.cmap_len, 15u);
+		u16 r, g, b;
+
+		for (i = 0; i < n; i++) {
+			if (get_user(r, (u16 __user *)(uintptr_t)c.red + i) ||
+			    get_user(g, (u16 __user *)(uintptr_t)c.green + i) ||
+			    get_user(b, (u16 __user *)(uintptr_t)c.blue + i))
+				return -EFAULT;
+			col[i] = l3_cursor_color(r, g, b);
+		}
+		ret = lcd310_cursor_colors(l, 0, n, col);
+	}
+	if (!ret && (c.set & (FB_CUR_SETIMAGE_ | FB_CUR_SETSHAPE_))) {
+		unsigned char *img, *mask;
+		unsigned int *font;
+
+		if (c.width != L3_CURSOR_SIZE || c.height != L3_CURSOR_SIZE || c.depth != 4) {
+			pr_err("Hardware cursor only supports width:%d, height:%d, depth:%d!\n",
+			       L3_CURSOR_SIZE, L3_CURSOR_SIZE, 4);
+			return -EINVAL;
+		}
+		img = kmalloc(3 * 2048, GFP_KERNEL);
+		if (!img)
+			return -ENOMEM;
+		mask = img + 2048;
+		font = (unsigned int *)(img + 4096);
+		if (copy_from_user(img, (void __user *)(uintptr_t)c.data, 2048) ||
+		    (c.mask && copy_from_user(mask, (void __user *)(uintptr_t)c.mask, 2048)))
+			ret = -EFAULT;
+		if (!ret) {
+			l3_cursor_font(img, c.mask ? mask : NULL, font);
+			ret = lcd310_cursor_image(l, font);
+		}
+		kfree(img);
+	}
+	if (!ret && (c.set & FB_CUR_SETPOS_)) {
+		int x = c.dx, y = c.dy;
+#ifdef CHIP_NA51068
+		struct lcd300_sysinfo info;
+
+		lcd310_get_info(l, &info);
+		if (info.idim_xres && info.idim_yres) {
+			x = x * (int)info.odim_xres / (int)info.idim_xres;
+			y = y * (int)info.odim_yres / (int)info.idim_yres;
+		}
+#endif
+		ret = lcd310_cursor_pos(l, c.enable, x, y);
+	}
+	if (!ret)
+		ret = lcd310_cursor_enable(l, c.enable);
+	return ret;
+}
+
+/* the HDAL's IQ (plane 0, as the vendor's pip_set_iq()) to and from l3_iq */
+static void iq_from_hdal(struct l3_iq *q, const struct lcd300_iq *iq)
+{
+	int i;
+
+	q->brightness = iq->brightness;
+	q->ce_enable = !!iq->ce.state;
+	q->ce_strength = iq->ce.strength;
+	q->sharp_enable = !!iq->sharpness.state;
+	q->hpf0_gain = iq->sharpness.hpf0_5x5_gain;
+	q->hpf1_gain = iq->sharpness.hpf1_5x5_gain;
+	q->contrast = iq->contrast.contrast;
+	q->contrast_mode = iq->contrast.contrast_mode;
+	q->hue_sat_enable = !!iq->hue_sat.hue_sat_enable;
+	for (i = 0; i < 6; i++) {
+		q->sat[i] = iq->hue_sat.saturation[i];
+		q->hue[i] = iq->hue_sat.hue[i];
+	}
+}
+
+static void iq_to_hdal(struct lcd300_iq *iq, const struct l3_iq *q)
+{
+	int i;
+
+	memset(iq, 0, sizeof(*iq));
+	iq->brightness = q->brightness;
+	iq->ce.state = q->ce_enable;
+	iq->ce.strength = q->ce_strength;
+	iq->sharpness.state = q->sharp_enable;
+	iq->sharpness.hpf0_5x5_gain = q->hpf0_gain;
+	iq->sharpness.hpf1_5x5_gain = q->hpf1_gain;
+	iq->contrast.contrast = q->contrast;
+	iq->contrast.contrast_mode = q->contrast_mode;
+	iq->hue_sat.hue_sat_enable = q->hue_sat_enable;
+	for (i = 0; i < 6; i++) {
+		iq->hue_sat.saturation[i] = q->sat[i];
+		iq->hue_sat.hue[i] = q->hue[i];
+	}
+}
+
 long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 {
 	void __user *up = (void __user *)arg;
@@ -40,6 +158,8 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		struct lcd300_sysinfo info;
 		struct lcd300_chan_scale cs;
 		struct lcd300_iq iq;
+		struct lcd300_hue_sat hs;
+		struct lcd300_ygamma yg;
 		struct lcd300_fhd_wb wb;
 		struct lcd300_write_back_xm wbxm;
 		struct lcd300_write_back wb16;
@@ -50,6 +170,7 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		int i;
 	} a;
 	struct edid_info *cap;
+	struct l3_iq q;
 	long ret = 0;
 	int i;
 
@@ -84,8 +205,7 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		ret = pip_set_mode(p, a.io.indim, a.io.otype);
 		break;
 	case LCD300_IOC_SET_IOCURSOR:
-		p->cursor = a.u;
-		ret = pip_plane_apply(p, 2);
+		ret = pip_hw_cursor(p, up);
 		break;
 	case LCD300_IOC_RLE_FORCE_REFRESH:
 	case LCD300_IOC_RLE_SET_INTVAL:
@@ -188,10 +308,45 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		pip_fb_update(p, i);
 		break;
 	case LCD300_IOC_GET_IQ:
-		a.iq = p->iq;
+		ret = lcd310_get_iq(p->lcd, 0, &q);
+		iq_to_hdal(&a.iq, &q);
 		break;
 	case LCD300_IOC_SET_IQ:
-		p->iq = a.iq;		/* kept; see the README (IQ registers) */
+		ret = lcd310_get_iq(p->lcd, 0, &q);
+		if (!ret) {
+			iq_from_hdal(&q, &a.iq);
+			ret = lcd310_set_iq(p->lcd, 0, &q);
+		}
+		break;
+	case LCD300_IOC_GET_HUESAT:
+		ret = lcd310_get_iq(p->lcd, 0, &q);
+		a.hs.hue_sat_enable = q.hue_sat_enable;
+		for (i = 0; i < 6; i++)
+			a.hs.hue_sat[i] = q.sat[i];
+		break;
+	case LCD300_IOC_SET_HUESAT:
+		ret = lcd310_get_iq(p->lcd, 0, &q);
+		if (!ret) {
+			q.hue_sat_enable = !!a.hs.hue_sat_enable;
+			for (i = 0; i < 6; i++)
+				q.sat[i] = a.hs.hue_sat[i];
+			ret = lcd310_set_iq(p->lcd, 0, &q);
+		}
+		break;
+	case LCD300_IOC_GET_YGAMMA:
+		ret = lcd310_get_iq(p->lcd, 0, &q);
+		a.yg.gamma_state = q.gamma_enable;
+		memcpy(a.yg.index, q.gamma_index, sizeof(a.yg.index));
+		memcpy(a.yg.y_gm, q.gamma, sizeof(a.yg.y_gm));
+		break;
+	case LCD300_IOC_SET_YGAMMA:
+		ret = lcd310_get_iq(p->lcd, 0, &q);
+		if (!ret) {
+			q.gamma_enable = !!a.yg.gamma_state;
+			memcpy(q.gamma_index, a.yg.index, sizeof(q.gamma_index));
+			memcpy(q.gamma, a.yg.y_gm, sizeof(q.gamma));
+			ret = lcd310_set_iq(p->lcd, 0, &q);
+		}
 		break;
 	case LCD300_IOC_SET_VGADAC_STATE:
 		p->vgadac = !!a.i;
@@ -221,14 +376,6 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		mutex_unlock(&p->lock);
 		/* the vendor copies out through an _IOW number */
 		return !ret && copy_to_user(up, a.wb56, sizeof(a.wb56)) ? -EFAULT : ret;
-	case LCD300_IOC_GET_HUESAT:
-	case LCD300_IOC_GET_YGAMMA:
-		mutex_unlock(&p->lock);
-		/* nothing set: all zero (disabled) */
-		return clear_user(up, _IOC_SIZE(cmd)) ? -EFAULT : 0;
-	case LCD300_IOC_SET_HUESAT:
-	case LCD300_IOC_SET_YGAMMA:
-		break;			/* accepted, not applied: see the README */
 	default:
 		ret = -ENOTTY;
 	}

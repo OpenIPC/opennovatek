@@ -7,6 +7,10 @@
  *   flcd300 hdal                  /dev/hdal_lcd300_0: MP_INIT_DONE, clock
  *   flcd300 edid                  /dev/hdmi20: the monitor's modes
  *   flcd300 mode <indim> <otype> [fbdev]  LCD300_IOC_SET_INDIM_OTYPE
+ *   flcd300 cursor <x> <y> <ms> [fbdev]   the hardware cursor (SET_IOCURSOR with
+ *                                 a struct fb_cursor, as Sofia): a 16x16 red
+ *                                 square with a white border at (x, y) for ms,
+ *                                 "=== shot hdcursor" meanwhile; then hidden
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -143,7 +147,31 @@ static int selftest(const char *dev)
 	CHECK(!ioctl(fd, LCD300_IOC_GET_INFMT, &u));
 	CHECK(!ioctl(fd, LCD300_IOC_GET_EDID, &e) && e.valid_num >= 0);
 	CHECK(!ioctl(fd, LCD300_IOC_GET_IQ, &iq));
+	CHECK(iq.contrast.contrast == 128 && iq.ce.state == 1 && iq.ce.strength == 20);
 	CHECK(!ioctl(fd, LCD300_IOC_SET_IQ, &iq));
+	iq.contrast.contrast = 300;			/* out of range */
+	CHECK(ioctl(fd, LCD300_IOC_SET_IQ, &iq) < 0 && errno == EINVAL);
+	{
+		struct lcd300_hue_sat hs, hs2;
+		struct lcd300_ygamma yg, yg2;
+
+		CHECK(!ioctl(fd, LCD300_IOC_GET_HUESAT, &hs) && hs.hue_sat[0] == 128);
+		hs.hue_sat_enable = 1;
+		hs.hue_sat[2] = 64;
+		CHECK(!ioctl(fd, LCD300_IOC_SET_HUESAT, &hs));
+		CHECK(!ioctl(fd, LCD300_IOC_GET_HUESAT, &hs2) && hs2.hue_sat_enable == 1 &&
+		      hs2.hue_sat[2] == 64);
+		hs.hue_sat_enable = 0;
+		hs.hue_sat[2] = 128;
+		CHECK(!ioctl(fd, LCD300_IOC_SET_HUESAT, &hs));
+		/* the vendor's curve: on, segment 0 split 3 (8 points) from point 0 */
+		CHECK(!ioctl(fd, LCD300_IOC_GET_YGAMMA, &yg) && yg.gamma_state == 1 &&
+		      yg.index[0] == 0x300 && yg.y_gm[31] == 0xfff);
+		CHECK(!ioctl(fd, LCD300_IOC_SET_YGAMMA, &yg));
+		CHECK(!ioctl(fd, LCD300_IOC_GET_YGAMMA, &yg2) && !memcmp(&yg, &yg2, sizeof(yg)));
+		yg.y_gm[0] = 0x1000;			/* 12 bits */
+		CHECK(ioctl(fd, LCD300_IOC_SET_YGAMMA, &yg) < 0 && errno == EINVAL);
+	}
 	/* the write-back's ABI: refusals and off (the selftests write frames) */
 	memset(&wx, 0, sizeof(wx));
 	CHECK(!ioctl(fd, LCD300_IOC_SET_WBADDR_EX, &wx));	/* off */
@@ -214,6 +242,58 @@ static int edid(void)
 	return !!fails;
 }
 
+/* the hardware cursor through SET_IOCURSOR, the way Sofia and the SDK sample drive it */
+static int cursor(int x, int y, int ms, const char *dev)
+{
+	static unsigned char img[2048], mask[2048];
+	unsigned short red[2] = { 0xff, 0xff }, green[2] = { 0, 0xff }, blue[2] = { 0, 0xff };
+	struct lcd300_fb_cursor32 c;
+	int fd = open_dev(dev), i, j;
+
+	if (fd < 0)
+		return 1;
+	CHECK(sizeof(c) == 72);
+	/* 4 bits a pixel, the first in the high nibble: value 1 inside, 2 the border */
+	memset(img, 0, sizeof(img));
+	memset(mask, 0xff, sizeof(mask));
+	for (j = 0; j < 16; j++)
+		for (i = 0; i < 16; i++) {
+			int v = i == 0 || j == 0 || i == 15 || j == 15 ? 2 : 1;
+
+			img[j * 32 + i / 2] |= v << (i & 1 ? 0 : 4);
+		}
+	memset(&c, 0, sizeof(c));
+	c.set = 0x01 | 0x02 | 0x08 | 0x10;		/* image, position, colour map, shape */
+	c.enable = 1;
+	c.mask = (unsigned int)(unsigned long)mask;
+	c.dx = x;
+	c.dy = y;
+	c.width = c.height = 64;
+	c.depth = 4;
+	c.data = (unsigned int)(unsigned long)img;
+	c.cmap_len = 2;
+	c.red = (unsigned int)(unsigned long)red;
+	c.green = (unsigned int)(unsigned long)green;
+	c.blue = (unsigned int)(unsigned long)blue;
+	CHECK(!ioctl(fd, LCD300_IOC_SET_IOCURSOR, &c));
+	c.width = 32;					/* only 64x64x4 */
+	CHECK(ioctl(fd, LCD300_IOC_SET_IOCURSOR, &c) < 0 && errno == EINVAL);
+	/* Sofia's moves: set = FB_CUR_SETPOS, enable 1 */
+	memset(&c, 0, sizeof(c));
+	c.set = 0x02;
+	c.enable = 1;
+	c.dx = x;
+	c.dy = y;
+	CHECK(!ioctl(fd, LCD300_IOC_SET_IOCURSOR, &c));
+	printf("=== shot hdcursor\n");
+	fflush(stdout);
+	usleep(ms * 1000);
+	memset(&c, 0, sizeof(c));			/* hidden: set 0, enable 0 */
+	CHECK(!ioctl(fd, LCD300_IOC_SET_IOCURSOR, &c));
+	close(fd);
+	return !!fails;
+}
+
 int main(int argc, char **argv)
 {
 	const char *cmd = argc > 1 ? argv[1] : "info";
@@ -239,6 +319,9 @@ int main(int argc, char **argv)
 		close(fd);
 		return !!ret;
 	}
-	fprintf(stderr, "usage: flcd300 info|bars|selftest [fbdev] | hdal | edid | mode <indim> <otype> [fbdev]\n");
+	if (!strcmp(cmd, "cursor") && argc > 4)
+		return cursor(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]),
+			      argc > 5 ? argv[5] : "/dev/fb1");
+	fprintf(stderr, "usage: flcd300 info|bars|selftest [fbdev] | hdal | edid | mode <indim> <otype> [fbdev] | cursor <x> <y> <ms> [fbdev]\n");
 	return 2;
 }

@@ -221,10 +221,6 @@ int pip_plane_apply(struct pip *p, int n)
 	hw.dst_y = pl->dst_y;
 	hw.dst_w = pl->dst_w ? pl->dst_w : (n == 2 ? pl->src_w : dw);
 	hw.dst_h = pl->dst_h ? pl->dst_h : (n == 2 ? pl->src_h : dh);
-	if (n == 2) {	/* the cursor sits where LCD300_IOC_SET_IOCURSOR put it */
-		hw.dst_x = p->cursor >> 16;
-		hw.dst_y = p->cursor & 0xFFFF;
-	}
 	if (hw.dst_x + hw.dst_w > dw)
 		hw.dst_w = dw - min(hw.dst_x, dw);
 	if (hw.dst_y + hw.dst_h > dh)

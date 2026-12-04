@@ -198,6 +198,13 @@ if [ -e /proc/fb ]; then	# kernels with CONFIG_FB (the nt98331 / nt98332 ones si
 		dmesg | grep -q "flcd300_selftest: 0 failures" || { echo "flcd300_selftest failed"; fails=$((fails + 1)); }
 	fi
 	hdmi_st			# with the 1080p60 mode up: the transmitter restarts
+	# the hardware cursor at (100, 100) on the 1080p screen (qemu-shots.py
+	# checks "hdcursor"); the colour blocks are flcd300_selftest's
+	x bin/flcd300 cursor 100 100 1500 /dev/fb1
+	x cat /proc/flcd300/ygamma
+	w "0 20" /proc/flcd300/brightness
+	x sh -c 'grep -q "Plane0, current brightness value is 20" /proc/flcd300/brightness'
+	w "0 0" /proc/flcd300/brightness
 	x bin/lcd300mp uninit
 	x test ! -e /dev/fb1
 else
@@ -218,6 +225,18 @@ fi
 if [ -f flcd200_selftest.ko ]; then
 	x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" && x rmmod flcd200_selftest
 	dmesg | grep -q "flcd200_selftest: 0 failures" || { echo "flcd200_selftest failed"; fails=$((fails + 1)); }
+fi
+# LCD210's colour management (the vendor's proc files) and hardware cursor:
+# brightness +60 over the GUI bars ("=== shot cvbsiq"), the cursor at
+# (100, 100) ("cvbscursor"); qemu-shots.py checks both
+if [ -e /proc/fb ]; then
+	x cat /proc/flcd200/saturation
+	w 60 /proc/flcd200/brightness
+	x sh -c 'grep -q "value is 60" /proc/flcd200/brightness'
+	echo "=== shot cvbsiq"
+	sleep 2
+	w 0 /proc/flcd200/brightness
+	x bin/flcd200 cursor 100 100 1500
 fi
 # LCD310's write-back mirrored on LCD210 (the vendor's HD -> CVBS copy):
 # wb_selftest prints "=== shot cvbswb" while the CVBS output shows it
@@ -313,6 +332,28 @@ for m in XmDs18b20 mtprealloc XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb 
 	 flcd300-common nvt_hdmi20 nvt_tve100 lcd_codec gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
 	x rmmod open_$m
 done
+# CVBS plug detection (the boards load nvt_tve100 with it off): the LCD210
+# stack again with hotplug_enable=1 and a short tick; the TV the model has
+# on the cable is found, the host pulls it out and puts it back ("=== qom"
+# lines, qemu-shots.py)
+w8() { n=0; while [ $n -lt 20 ]; do [ "$(dmesg | grep -c "$1")" -ge "$2" ] && return 0; sleep 1; n=$((n + 1)); done; return 1; }
+cvbs_plug() {
+	for m in kwrap kdrv_hwcopy nvt_dmasys nvt_drv_sys log ms em lcd_codec; do x insmod open_$m.ko || return; done
+	x insmod open_nvt_tve100.ko hotplug_enable=1 cvbs_time_intvl=20
+	for m in flcd200-common flcd200-drv; do x insmod open_$m.ko; done
+	x insmod open_flcd200-pip.ko gui_ddr=0 suspend_state=1
+	x bin/flcd200 init 0
+	x w8 "CVBS DETECT PLUG IN" 1
+	echo "=== qom /machine/tve100 cvbs-plugged off"
+	x w8 "CVBS DETECT PLUG OUT" 1
+	echo "=== qom /machine/tve100 cvbs-plugged on"
+	x w8 "CVBS DETECT PLUG IN" 2
+	x bin/flcd200 uninit
+	for m in flcd200-pip flcd200-drv flcd200-common nvt_tve100 lcd_codec em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
+		x rmmod open_$m
+	done
+}
+cvbs_plug
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)
 if dmesg | grep -E "Oops|BUG:|WARNING:|Unable to handle|Internal error|Call trace|refcount_t|list_(add|del) corruption"; then

@@ -232,13 +232,43 @@ The open modules: `l3_wb_regs()` / `l3_write_wb()` (`lcd310_logic.h`),
 the ioctls and the ring in `flcd300-pip/flcd300_wb.c`, the LCD210 side in
 open_flcd200-pip.
 
+## Colour blocks and the hardware cursor
+
+From the vendor's NA51103 `flcd300-drv` (`dev_construct()`, its tasklet,
+`dev_setting_contrast_enhance()`, `lcd310_dev_set_sharpness()`, the IQ
+proc files, `dev_ioctl()`'s cursor case) and NA51068's `flcd300-pip`
+(the same blocks, channel 0 only), with the SDK's `dev.h` names. "Plane"
+is the input channel: 0 the video (fb0), 1 the GUI (fb1); channel 2 has
+none of these.
+
+| Offset | | |
+|---|---|---|
+| 0x0B0 + 0x28·n | CSC n, RGB to YUV | +0 in_off0 \| in_off1 << 16, +4 in_off2, +8 out_off0 \| out_off1 << 16, +0xC out_off2, +0x10..+0x20 c0..c8 two a word; rows Y, Cb, Cr, columns G, B, R, in 2048ths on 12-bit samples; +0x24 clips. The vendor loads BT.601 limited ([1032, 201, 526], [−596, 899, −303], [−754, −145, 899], out offsets 256, 2048, 2048) on every channel (a YUV format bypasses it); plane 1's Y offset is 0x100 − `dark_level` (64) |
+| 0x204 + 0x18·n | contrast enhancement | +0 / +4 two block sizes pair(h − 1, w − 1), +8 / +0xC 2^27 / (w·h), +0x10 blend [7:0] (128), threshold [15:8] (3), strength [25:16], bit 31 on. The blocks: the smallest s with W / (16 << s) and H / (9 << s) at most 256 (then 5 and 3), w rounded down to 4, h to 2 |
+| 0x300 + 0x14·n | YUV adjust | bit 0 brightness on, 1 contrast on, 2 hue / saturation on, [5:4] contrast mode (0 standard, 1 shadow, 2 highlight), [15:8] brightness (signed), [23:16] contrast (128 unchanged); +4 / +8 the six sectors' hue (signed degrees, −45..45), +0xC / +0x10 their saturation (128 unchanged) |
+| 0x340 + 0x14·n | Y gamma | four words of segment start indexes (a byte each), +0x10 sixteen 2-bit splits (1 << split points a segment); 0x380 + 0x40·n the 32 12-bit points two a word; 0x368 bit n on |
+| 0x600..0x6C0 | sharpness filters | shared: two 5x5 high-pass filters, edge weights, a Gaussian, non-linear gains (the vendor's table) |
+| 0x6C4 / 0x6C8 + 0x18·n | sharpness | bit n on / six words: filter enables, gains [9:0], clips, coring, peak gains |
+| 0x700 | cursor | [11:0] x, [27:16] y of the image's top left (no hot spot), bit 30 the twin display's side, bit 31 on |
+| 0x704 + 4·k | cursor colours | pixel value k + 1: Y << 16 \| Cb << 8 \| Cr (from RGB: Y = (257R + 504G + 98B)/1000 + 16 ..., the low byte of each component) |
+| 0xE000..0xE7FC | cursor image | 64x64 at 4 bits a pixel, 32 bytes a line: fb_cursor's image (first pixel in the high nibble) and its mask anded, the nibbles swapped |
+| 0x814..0x838 | the screen's CSC | YUV to RGB, the channels' layout, rows G, B, R (BT.601 limited: in offsets −256, −2048, −2048; [2384, −803, −1665], [2384, 4131, 0], [2384, 0, 3269]); 0x838 = 3 |
+
+The vendor's defaults, written at the first update and by the open driver
+at each mode: YUV adjust off (contrast 128, saturations 128), the Y
+gamma on with its curve (indexes `0x0c0a0800 0x100f0e0d 0x14131211
+0x1c181615`, splits `0xa4000017`, 32 points from 0x1f to 0xfff: identity
+on 8-bit samples), contrast enhancement on at strength 20, sharpness off
+(gains 8 and 16), the cursor's 15 colours, the cursor off. The
+arithmetic of the blocks is not in the vendor's code; qemu-bench applies
+an approximation (its docs).
+
 ## Not implemented / not verified
 
-- IQ (brightness, contrast, hue, saturation, sharpness, contrast
-  enhancement, gamma): the `/proc/flcd300/*` files and `LCD300_IOC_SET_IQ`
-  keep the values; their registers were not worked out.
+- The colour blocks' arithmetic on silicon (qemu-bench approximates it);
+  NA51068's vendor programs channel 0 only, the open driver both on both
+  chips.
 - RLE GUI compression, palette formats,
-  the hardware cursor image (the cursor plane is an ARGB plane),
   BT.1120 / external RGB pin output, twin monitor, LCD310 #1.
 - HDMI audio, CEC, HDCP, SCDC/scrambling, the vendor's per-monitor PHY
   "hotfix" table.

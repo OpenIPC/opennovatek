@@ -197,7 +197,7 @@ static void test_mode(void)
 	CHECK_EQ(regs[L3_SDO_DST / 4], 1080u << 16 | 1920);
 	/* the vendor's YUV-to-RGB coefficients, packed in pairs */
 	CHECK_EQ(regs[L3_VTC_CSC / 4], (unsigned int)(-2048 & 0xFFFF) << 16 | (unsigned int)(-256 & 0xFFFF));
-	CHECK_EQ(regs[L3_VTC_CSC_EN / 4], 1);
+	CHECK_EQ(regs[L3_VTC_CSC_EN / 4], 3);
 	/* the desktop equal to the screen: bypass */
 	CHECK_EQ(l3_write_mode(&io, t, 1920, 1080), 0);
 	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | 3);
@@ -329,6 +329,75 @@ static void test_writeback(void)
 	CHECK_EQ(L3_WB_MAGIC, 0x35738968u);
 }
 
+/* the colour blocks and the cursor, against what the vendor's flcd300 writes */
+static void test_iq_cursor(void)
+{
+	static const struct { unsigned int w, h, r[5]; } cev[] = {
+		{ 1920, 1080, { 0x00770077, 0x00b300bf, 0x2468, 0x0f2b, 0x80140380 } },
+		{ 1280, 720, { 0x004f004f, 0x00ef00ff, 0x51eb, 0x0888, 0x80140380 } },
+		{ 3840, 2160, { 0x00ef00ef, 0x00b300bf, 0x091a, 0x0f2b, 0x80140380 } },
+	};
+	unsigned int r[16], idx[5], font[512];
+	unsigned char img[2048], mask[2048];
+	struct l3_iq q;
+	int i, k;
+
+	l3_iq_default(&q);
+	CHECK_EQ(l3_iq_check(&q), 0);
+	l3_yuvadj_regs(&q, r);
+	CHECK_EQ(r[0], 0x00800000);			/* dev_construct()'s 0x300 */
+	CHECK_EQ(r[1], 0);
+	CHECK_EQ(r[3], 0x80808080);
+	CHECK_EQ(r[4], 0x8080);
+	l3_gamma_regs(&q, idx, r);
+	for (i = 0; i < 5; i++)
+		CHECK_EQ(idx[i], l3_gamma_default_idx[i]);
+	CHECK_EQ(r[0], 0x003f001f);
+	CHECK_EQ(r[12], 0x0e800e3f);
+	CHECK_EQ(r[15], 0x0fff0fc1);
+	for (i = 0; i < 3; i++) {
+		l3_ce_regs(&q, cev[i].w, cev[i].h, r);
+		for (k = 0; k < 5; k++)
+			CHECK_EQ(r[k], cev[i].r[k]);
+	}
+	l3_sharp_regs(&q, r);
+	CHECK_EQ(r[1], 0x80800008);
+	CHECK_EQ(r[3], 0x80800010);
+	CHECK_EQ(r[5], 0x00108080);
+	q.brightness = -20;
+	q.contrast = 64;
+	q.contrast_mode = 2;
+	q.hue_sat_enable = 1;
+	q.hue[0] = -45;
+	q.hue[5] = 30;
+	q.sat[4] = 0;
+	l3_yuvadj_regs(&q, r);
+	CHECK_EQ(r[0], 1 | 2 | 4 | 2 << 4 | 0xec << 8 | 64 << 16);
+	CHECK_EQ(r[1], 0xd3);
+	CHECK_EQ(r[2], 30 << 8);
+	CHECK_EQ(r[4], 0x8000);
+	q.hue[1] = 46;
+	CHECK_EQ(l3_iq_check(&q), -EINVAL);
+	/* the cursor: position, colours, the font's nibble swap and mask */
+	CHECK_EQ(l3_cursor_pos(1, 100, 50), 1u << 31 | 50 << 16 | 100);
+	CHECK_EQ(l3_cursor_pos(0, 4096 + 3, 2), 2 << 16 | 3);
+	CHECK_EQ(l3_cursor_color(0, 0, 0), 16 << 16 | 128 << 8 | 128);
+	CHECK_EQ(l3_cursor_color(0xff, 0xff, 0xff), 235 << 16 | 128 << 8 | 128);
+	/* the low byte; C's division: (81, 91, 239) */
+	CHECK_EQ(l3_cursor_color(0x12ff, 0, 0), 81 << 16 | 91 << 8 | 239);
+	memset(img, 0, sizeof(img));
+	memset(mask, 0xff, sizeof(mask));
+	img[0] = 0x12;					/* pixel 0: 1, pixel 1: 2 */
+	img[1] = 0xf0;
+	img[32] = 0x33;
+	mask[32] = 0x0f;
+	l3_cursor_font(img, mask, font);
+	CHECK_EQ(font[0], 0x0f21);
+	CHECK_EQ(font[8], 0x30);			/* line 1: pixel 1 masked out */
+	l3_cursor_font(img, NULL, font);
+	CHECK_EQ(font[8], 0x33);
+}
+
 int main(void)
 {
 	test_timings();
@@ -338,5 +407,6 @@ int main(void)
 	test_mode();
 	test_write_plane();
 	test_writeback();
+	test_iq_cursor();
 	TEST_DONE();
 }

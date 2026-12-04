@@ -54,7 +54,13 @@ All of the vendor's 26 (`vga_dac_skip_ctrl`, `hotplug_enable`, `cvbs_*`,
   read failed.
 - A package without CVBS still gets the VGA DAC (the vendor's probe failed
   and left VGA unregistered).
-- CVBS plug detection (only with `hotplug_enable=1`) decides from the
-  interrupt's event counts and the thresholds; the vendor re-measured with
-  the comparator in its timer.
+- CVBS plug detection (only with `hotplug_enable=1`) follows the vendor's
+  sequence (`plug_in_init()`, its interrupt handler and plug task): each
+  tick while unplugged powers the CVBS DAC for 100 us around arming the
+  firmware's plug-in check (`0x40` bit 1) and its interrupt, the handler
+  powers it down again and counts; `plug_in_event_th` events make a
+  plug-in (DAC on, the hardware's plug-out watch, `0x40` bit 2, and its
+  interrupt armed), `plug_out_event_th` of those a plug-out. Tested in
+  qemu-bench (`nvt-tve100`'s `cvbs-plugged`, which the smoke tests pull
+  out and put back through `=== qom` lines): "CVBS DETECT PLUG IN / OUT".
 - No `panic()` on a NULL tunnel.

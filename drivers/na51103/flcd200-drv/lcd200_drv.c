@@ -51,6 +51,7 @@ struct lcd200_dev {
 	u32 img_fmt;			/* IMG_FMT shadow */
 	void (*vsync_cb)(void *data);
 	void *vsync_data;
+	u32 cursor_pos;			/* LCD200_CURSOR_POS while it is on */
 	unsigned long last_irq;		/* jiffies of the last frame interrupt */
 	struct timer_list tick;		/* stands in for the interrupt */
 	struct proc_dir_entry *proc_reg, *proc_pat, *proc_cm[5];
@@ -169,8 +170,15 @@ int lcd200_hw_set_mode(int otype)
 	wr(LCD200_POLARITY, r.polarity);
 	wr(LCD200_HVTIMING_EX, r.hv_ex);
 	wr(LCD200_PANEL_PARAM, (rd(LCD200_PANEL_PARAM) & ~0x600u) | (t->tv ? 0x400 : 0x600));
-	if (!t->tv)
+	if (!t->tv) {
+		int c, k;
+
 		wr(LCD200_SPANEL_PARAM, r.spanel);
+		/* the vendor's gamma tables, on the RGB outputs only */
+		for (c = 0; c < 3; c++)
+			for (k = 0; k < 256; k += 4)
+				wr(LCD200_GAMMA(c) + k, lcd200_gamma_word(lcd200_gamma_default[c], k));
+	}
 	wr(LCD200_IMG_FMT, lcd->img_fmt);
 	wr(LCD200_FEATURE, (rd(LCD200_FEATURE) & ~LCD200_FEAT_CCIR) |
 	   (t->tv ? LCD200_FEAT_CCIR : LCD200_FEAT_ON) | LCD200_FEAT_AXI | LCD200_FEAT_EN);
@@ -322,6 +330,63 @@ void lcd200_hw_set_iq(const lcd200_drv_iq_t *iq)
 }
 EXPORT_SYMBOL(lcd200_hw_set_iq);
 
+/* FEATURE changes in BT.656 are taken with PANEL_PARAM bit 19's pulse */
+static void tv_update(void)
+{
+	if (rd(LCD200_FEATURE) & LCD200_FEAT_CCIR)
+		pp_update();
+}
+
+void lcd200_hw_cursor_pos(int x, int y)
+{
+	unsigned long flags;
+
+	if (!lcd)
+		return;
+	spin_lock_irqsave(&lcd->lock, flags);
+	lcd->cursor_pos = lcd200_cursor_pos(x, y, 1);
+	wr(LCD200_CURSOR_POS, lcd->cursor_pos);
+	tv_update();
+	spin_unlock_irqrestore(&lcd->lock, flags);
+}
+EXPORT_SYMBOL(lcd200_hw_cursor_pos);
+
+void lcd200_hw_cursor_color(int k, unsigned int ycbcr)
+{
+	if (lcd && k >= 1 && k <= 3)
+		wr(LCD200_CURSOR_COL(k), ycbcr & 0xffffff);
+}
+EXPORT_SYMBOL(lcd200_hw_cursor_color);
+
+void lcd200_hw_cursor_image(const unsigned int words[64])
+{
+	unsigned long flags;
+	int i;
+
+	if (!lcd)
+		return;
+	spin_lock_irqsave(&lcd->lock, flags);
+	for (i = 0; i < 64; i++)
+		wr(LCD200_CURSOR_DATA + 4 * i, words[i]);
+	lcd->cursor_pos |= LCD200_CURSOR_32 | LCD200_CURSOR_POS_ON;
+	wr(LCD200_CURSOR_POS, lcd->cursor_pos);
+	spin_unlock_irqrestore(&lcd->lock, flags);
+}
+EXPORT_SYMBOL(lcd200_hw_cursor_image);
+
+void lcd200_hw_cursor_enable(int on)
+{
+	unsigned long flags;
+
+	if (!lcd)
+		return;
+	spin_lock_irqsave(&lcd->lock, flags);
+	wr_mask(LCD200_FEATURE, on ? LCD200_FEAT_CURSOR : 0, LCD200_FEAT_CURSOR);
+	tv_update();
+	spin_unlock_irqrestore(&lcd->lock, flags);
+}
+EXPORT_SYMBOL(lcd200_hw_cursor_enable);
+
 void lcd200_hw_set_vsync_cb(void (*cb)(void *data), void *data)
 {
 	unsigned long flags;
@@ -357,6 +422,13 @@ static irqreturn_t lcd200_isr(int irq, void *dev)
 	wr(LCD200_INT_CLEAR, sts & 0xf);
 	if (sts & LCD200_INT_VSTATUS) {
 		lcd->last_irq = jiffies;
+		/* the vendor's handler rewrites the cursor's place each frame */
+		if (rd(LCD200_FEATURE) & LCD200_FEAT_CURSOR) {
+			spin_lock(&lcd->lock);
+			wr(LCD200_CURSOR_POS, lcd->cursor_pos);
+			tv_update();
+			spin_unlock(&lcd->lock);
+		}
 		lcd200_frame();
 	}
 	return IRQ_HANDLED;

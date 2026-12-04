@@ -466,9 +466,6 @@ static const short l3_rgb2yuv[15] = { 0, 0, 0, 256, 2048, 2048,
 				      1032, 201, 526, -596, 899, -303, -754, -145, 899 };
 static const short l3_yuv2rgb[15] = { -256, -2048, -2048, 0, 0, 0,
 				      2384, -803, -1665, 2384, 4131, 0, 2384, 0, 3269 };
-/* for YUV planes: no conversion (identity, offsets 0) */
-static const short l3_yuv_pass[15] = { 0, 0, 0, 0, 0, 0,
-				       1024, 0, 0, 0, 1024, 0, 0, 0, 1024 };
 
 static inline void l3_csc(const struct l3_io *io, unsigned int off, const short *c)
 {
@@ -510,7 +507,11 @@ static inline void l3_write_plane(const struct l3_io *io, int n, const struct l3
 	l3_w(io, b + CH_CBR_OFS, r->cbr_ofs);
 	l3_w(io, b + CH_SC_SIZE, r->sc_size);
 	l3_w(io, b + CH_ALPHA, r->alpha);
-	l3_csc(io, L3_CH_CSC(n), l3_fmt_is_yuv(p->fmt) ? l3_yuv_pass : l3_rgb2yuv);
+	/*
+	 * the vendor loads RGB to YUV on every channel (a YUV format bypasses
+	 * it); open_flcd300-drv then lowers plane 1's Y offset by its dark level
+	 */
+	l3_csc(io, L3_CH_CSC(n), l3_rgb2yuv);
 	l3_set(io, L3_CH_CSC(n) + 0x24, 7, 0);
 	l3_w(io, L3_CH_XY(n), r->ch_xy);
 	l3_w(io, L3_SDI(n) + SDI_SRC, r->sdi_src);
@@ -558,7 +559,7 @@ static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *
 	l3_w(io, L3_SDI_ALG0 + 4, 0);
 
 	l3_csc(io, L3_VTC_CSC, l3_yuv2rgb);
-	l3_w(io, L3_VTC_CSC_EN, 1);
+	l3_w(io, L3_VTC_CSC_EN, 3);		/* both clips, as the vendor */
 
 	/* output scaler: desktop to screen (SDO1, the write-back's, off) */
 	l3_w(io, L3_SDO_CROP(0), 0);
@@ -714,6 +715,225 @@ static inline void l3_write_wb(const struct l3_io *io, const struct l3_wb_regs *
 		l3_w(io, L3_WB_CLOFS, r->clofs);
 	}
 	l3_w(io, L3_WB_CTRL, r->ctrl);
+}
+
+/*
+ * The colour blocks of planes 0 (video) and 1 (GUI), as the vendor's
+ * flcd300 programs them (dev_construct(), its tasklet, the IQ proc files
+ * and LCD300_IOC_SET_IQ / SET_HUESAT / SET_YGAMMA); plane 2 has none.
+ * Field layouts and the defaults are the vendor's; docs/videoout-lcd310-hdmi.md.
+ */
+#define L3_IQ_PLANES	2
+#define L3_CE(n)	(0x204 + 0x18 * (n))	/* contrast enhancement, five words */
+#define L3_YUVADJ(n)	(0x300 + 0x14 * (n))	/* five words */
+#define L3_GM_IDX(n)	(0x340 + 0x14 * (n))	/* four words of indexes, then the splits */
+#define L3_GM_LUT(n)	(0x380 + 0x40 * (n))	/* 32 points, two a word */
+#define L3_GM_EN	0x368			/* bit n: plane n's Y gamma */
+#define L3_GSP		0x600			/* the sharpness filters, shared */
+#define L3_SHARP_EN	0x6C4			/* bit n: plane n's sharpness */
+#define L3_SHARP(n)	(0x6C8 + 0x18 * (n))	/* six words */
+#define L3_CURSOR	0x700			/* the hardware cursor */
+#define  L3_CURSOR_EN	(1u << 31)
+#define L3_CURSOR_COLOR(k)	(0x704 + 4 * (k))	/* k 0..14: pixel value k + 1 */
+#define L3_CURSOR_FONT	0xE000			/* 64 x 64, 4 bits a pixel */
+#define L3_CURSOR_SIZE	64
+
+struct l3_iq {
+	int brightness;			/* -127..127 */
+	unsigned int contrast;		/* 0..255, 128 unchanged */
+	unsigned int contrast_mode;	/* 0 standard, 1 shadow, 2 highlight */
+	unsigned int hue_sat_enable;
+	unsigned int sat[6];		/* 0..255, 128 unchanged */
+	int hue[6];			/* -45..45 degrees */
+	int gamma_enable;
+	unsigned int gamma_index[16];	/* split << 8 | first point */
+	unsigned int gamma[32];		/* 12-bit points */
+	int ce_enable;
+	unsigned int ce_strength;	/* 0..1023 */
+	int sharp_enable;
+	unsigned int hpf0_gain, hpf1_gain;	/* 0..1023 */
+};
+
+/* the vendor's Y gamma curve (0x340.., 0x380..): identity, as 8-bit samples see it */
+static const unsigned int l3_gamma_default_idx[5] = {
+	0x0c0a0800, 0x100f0e0d, 0x14131211, 0x1c181615, 0xa4000017,
+};
+static const unsigned short l3_gamma_default[32] = {
+	0x01f, 0x03f, 0x05f, 0x080, 0x0a1, 0x0c1, 0x0e1, 0x100, 0x180, 0x200, 0x280, 0x300,
+	0x400, 0x500, 0x600, 0x700, 0x800, 0x900, 0xa00, 0xb00, 0xc00, 0xd00, 0xd80, 0xe00,
+	0xe3f, 0xe80, 0xec1, 0xf00, 0xf3f, 0xf80, 0xfc1, 0xfff,
+};
+
+/* the vendor's defaults: adjustments off, gamma on (its curve), CE on at 20 */
+static inline void l3_iq_default(struct l3_iq *q)
+{
+	int i;
+
+	memset(q, 0, sizeof(*q));
+	q->contrast = 128;
+	for (i = 0; i < 6; i++)
+		q->sat[i] = 128;
+	q->gamma_enable = 1;
+	for (i = 0; i < 16; i++)
+		q->gamma_index[i] = ((l3_gamma_default_idx[4] >> (2 * i)) & 3) << 8 |
+				    ((l3_gamma_default_idx[i / 4] >> (8 * (i & 3))) & 0xff);
+	for (i = 0; i < 32; i++)
+		q->gamma[i] = l3_gamma_default[i];
+	q->ce_enable = 1;
+	q->ce_strength = 20;
+	q->hpf0_gain = 8;
+	q->hpf1_gain = 16;
+}
+
+static inline int l3_iq_check(const struct l3_iq *q)
+{
+	int i;
+
+	if (q->brightness < -127 || q->brightness > 127 || q->contrast > 255 ||
+	    q->contrast_mode > 2 || q->ce_strength > 1023 || q->hpf0_gain > 1023 ||
+	    q->hpf1_gain > 1023)
+		return -EINVAL;
+	for (i = 0; i < 6; i++)
+		if (q->sat[i] > 255 || q->hue[i] < -45 || q->hue[i] > 45)
+			return -EINVAL;
+	for (i = 0; i < 16; i++)
+		if ((q->gamma_index[i] & 0xff) > 31 || (q->gamma_index[i] >> 8) > 3)
+			return -EINVAL;
+	for (i = 0; i < 32; i++)
+		if (q->gamma[i] > 0xfff)
+			return -EINVAL;
+	return 0;
+}
+
+/* YUV adjust (0x300 + 0x14n, five words) */
+static inline void l3_yuvadj_regs(const struct l3_iq *q, unsigned int r[5])
+{
+	int i;
+
+	r[0] = (q->brightness ? 1 : 0) | (q->contrast != 128 ? 2 : 0) |
+	       (q->hue_sat_enable ? 4 : 0) | (q->contrast_mode & 3) << 4 |
+	       ((unsigned int)q->brightness & 0xff) << 8 | (q->contrast & 0xff) << 16;
+	r[1] = r[2] = r[3] = r[4] = 0;
+	for (i = 0; i < 6; i++) {
+		r[1 + i / 4] |= ((unsigned int)q->hue[i] & 0xff) << (8 * (i & 3));
+		r[3 + i / 4] |= (q->sat[i] & 0xff) << (8 * (i & 3));
+	}
+}
+
+/* Y gamma: four index words, the split word, 16 point words */
+static inline void l3_gamma_regs(const struct l3_iq *q, unsigned int idx[5], unsigned int lut[16])
+{
+	int i;
+
+	memset(idx, 0, 5 * sizeof(*idx));
+	for (i = 0; i < 16; i++) {
+		idx[i / 4] |= (q->gamma_index[i] & 0xff) << (8 * (i & 3));
+		idx[4] |= ((q->gamma_index[i] >> 8) & 3) << (2 * i);
+	}
+	for (i = 0; i < 16; i++)
+		lut[i] = (q->gamma[2 * i] & 0xfff) | (q->gamma[2 * i + 1] & 0xfff) << 16;
+}
+
+/*
+ * Contrast enhancement for a plane of w x h (the vendor's
+ * dev_setting_contrast_enhance()): the smallest s with both w / (16 << s)
+ * and h / (9 << s) at most 256 for the first block set, likewise with 5
+ * and 3 for the second; blend 128, threshold 3.
+ */
+static inline void l3_ce_regs(const struct l3_iq *q, unsigned int w, unsigned int h,
+			      unsigned int r[5])
+{
+	static const unsigned char k[2][2] = { { 16, 9 }, { 5, 3 } };
+	unsigned int bw[2], bh[2];
+	int b, sh;
+
+	for (b = 0; b < 2; b++) {
+		for (sh = 0; sh < 8; sh++)
+			if (w / (k[b][0] << sh) <= 256 && h / (k[b][1] << sh) <= 256)
+				break;
+		bw[b] = w / (k[b][0] << sh);
+		bh[b] = h / (k[b][1] << sh);
+		if (bw[b] < 4)
+			bw[b] = 4;
+		if (bh[b] < 2)
+			bh[b] = 2;
+	}
+	r[0] = l3_pair((bh[0] & ~1u) - 1, (bw[0] & ~3u) - 1);
+	r[1] = l3_pair((bh[1] & ~1u) - 1, (bw[1] & ~3u) - 1);
+	r[2] = (1u << 27) / ((bw[0] & ~3u) * (bh[0] & ~1u));
+	r[3] = (1u << 27) / ((bw[1] & ~3u) * (bh[1] & ~1u));
+	r[4] = (q->ce_enable ? 1u << 31 : 0) | (q->ce_strength & 0x3ff) << 16 | 3 << 8 | 128;
+}
+
+/* sharpness of one plane (0x6C8 + 0x18n, six words): the vendor's fixed fields */
+static inline void l3_sharp_regs(const struct l3_iq *q, unsigned int r[6])
+{
+	r[0] = 0x300;				/* both high-pass filters */
+	r[1] = 0x80800000 | (q->hpf0_gain & 0x3ff);
+	r[2] = 0x00100000;
+	r[3] = 0x80800000 | (q->hpf1_gain & 0x3ff);
+	r[4] = 0x00100000;
+	r[5] = 0x00108080;
+}
+
+/* the shared sharpness filter tables at 0x600..0x6C0, the vendor's (others 0) */
+static const struct { unsigned short off; unsigned int val; } l3_gsp_default[] = {
+	{ 0x60c, 0x007e007f }, { 0x618, 0x0000000c }, { 0x630, 0x00040000 },
+	{ 0x634, 0x0000007f }, { 0x638, 0x0000007f }, { 0x64c, 0x00000008 },
+	{ 0x664, 0x00040000 }, { 0x668, 0xc8402005 }, { 0x66c, 0x80808010 },
+	{ 0x670, 0x02120199 }, { 0x678, 0x0000ffaf }, { 0x688, 0x00020001 },
+	{ 0x68c, 0x00000001 }, { 0x690, 0x00020000 }, { 0x694, 0x00020004 },
+	{ 0x69c, 0x00020001 }, { 0x6a0, 0x00000001 }, { 0x6ac, 0x00080000 },
+	{ 0x6b0, 0x71451c03 }, { 0x6b4, 0x1a6d805c }, { 0x6b8, 0x00b80f55 },
+	{ 0x6bc, 0xff0fffc5 },
+};
+
+/*
+ * The hardware cursor (the vendor's LCD300_IOC_SET_IOCURSOR handler):
+ * position x [11:0], y [27:16], bit 30 the twin display's side, bit 31 on;
+ * colours YCbCr from the RGB of a colour map, the vendor's integer
+ * conversion (only the low byte of each 16-bit component).
+ */
+static inline unsigned int l3_cursor_pos(int enable, int x, int y)
+{
+	return (enable ? L3_CURSOR_EN : 0) | ((unsigned int)y & 0xfff) << 16 |
+	       ((unsigned int)x & 0xfff);
+}
+
+static inline unsigned int l3_cursor_color(unsigned int r, unsigned int g, unsigned int b)
+{
+	int y, cb, cr;
+
+	r &= 0xff;
+	g &= 0xff;
+	b &= 0xff;
+	y = (int)(257 * r + 504 * g + 98 * b) / 1000 + 16;
+	cb = (-148 * (int)r - 291 * (int)g + 439 * (int)b) / 1000 + 128;
+	cr = (439 * (int)r - 368 * (int)g - 71 * (int)b) / 1000 + 128;
+	return (unsigned int)y << 16 | (unsigned int)cb << 8 | (unsigned int)cr;
+}
+
+/*
+ * The cursor image: 64 lines of 32 bytes at 4 bits a pixel, the first
+ * pixel in a byte's high nibble (fb_cursor's), anded with a mask of the
+ * same layout, nibbles swapped for the font RAM (its 512 words).
+ */
+static inline void l3_cursor_font(const unsigned char *img, const unsigned char *mask,
+				  unsigned int font[512])
+{
+	int i;
+
+	for (i = 0; i < 512; i++) {
+		unsigned int w = 0;
+		int k;
+
+		for (k = 0; k < 4; k++) {
+			unsigned char v = img[4 * i + k] & (mask ? mask[4 * i + k] : 0xff);
+
+			w |= (unsigned int)((v >> 4) | (v & 0xf) << 4) << (8 * k);
+		}
+		font[i] = w;
+	}
 }
 
 /*

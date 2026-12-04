@@ -10,7 +10,12 @@
  *                          /proc/fb): ARGB1555 colour bars, white .. black,
  *                          in the top half, the rest transparent; then
  *                          shows plane 1 over plane 0 (SET_PLANE_STATE 1)
+ *   flcd200 cursor X Y MS  the hardware cursor (SET_IOCURSOR, a struct
+ *                          fb_cursor as the SDK's test_lcd_cur sends it):
+ *                          a 16x16 red square, white border, at (X, Y) for
+ *                          MS ms, "=== shot cvbscursor" meanwhile; hidden after
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -188,6 +193,62 @@ static int bars(void)
 	return 0;
 }
 
+static int cursor(int x, int y, int ms)
+{
+	static unsigned char img[32 * 8];
+	unsigned short red[4] = { 0, 0, 255, 255 }, green[4] = { 0, 0, 0, 255 };
+	unsigned short blue[4] = { 0, 0, 0, 255 };
+	struct lcd200_fb_cursor32 c;
+	char path[32];
+	int fd, i, j, ret;
+
+	if (fb_by_id("flcd1", path, sizeof(path))) {
+		fprintf(stderr, "no flcd1 in /proc/fb\n");
+		return 1;
+	}
+	fd = xopen(path);
+	if (fd < 0)
+		return 1;
+	/* 2 bits a pixel, the first pixel in a byte's top bits: 2 inside, 3 the border */
+	for (j = 0; j < 16; j++)
+		for (i = 0; i < 16; i++) {
+			int v = i == 0 || j == 0 || i == 15 || j == 15 ? 3 : 2;
+
+			img[j * 8 + i / 4] |= v << (6 - 2 * (i & 3));
+		}
+	memset(&c, 0, sizeof(c));
+	c.set = 0xff;
+	c.enable = 1;
+	c.dx = x;
+	c.dy = y;
+	c.width = c.height = 32;
+	c.depth = 2;
+	c.data = (unsigned int)(unsigned long)img;
+	c.cmap_start = 1;
+	c.cmap_len = 3;
+	c.red = (unsigned int)(unsigned long)red;
+	c.green = (unsigned int)(unsigned long)green;
+	c.blue = (unsigned int)(unsigned long)blue;
+	ret = ioctl(fd, LCD200_IOC_SET_IOCURSOR, &c);
+	c.width = 64;
+	if (!ret && (ioctl(fd, LCD200_IOC_SET_IOCURSOR, &c) >= 0 || errno != ENXIO)) {
+		fprintf(stderr, "a 64-wide cursor was not refused\n");
+		ret = 1;
+	}
+	if (ret) {
+		perror("SET_IOCURSOR");
+		close(fd);
+		return 1;
+	}
+	printf("=== shot cvbscursor\n");
+	fflush(stdout);
+	usleep(ms * 1000);
+	memset(&c, 0, sizeof(c));
+	ret = ioctl(fd, LCD200_IOC_SET_IOCURSOR, &c);
+	close(fd);
+	return !!ret;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -201,5 +262,7 @@ int main(int argc, char **argv)
 		return tve(argc, argv);
 	if (!strcmp(argv[1], "bars"))
 		return bars();
+	if (!strcmp(argv[1], "cursor") && argc > 4)
+		return cursor(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
 	return hdal(argc, argv);
 }

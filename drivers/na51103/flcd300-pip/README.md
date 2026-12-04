@@ -42,7 +42,12 @@ Unknown commands return 0, as the vendor's.
 
 Implemented: `GET_EDID` (the monitor's modes as `lcd300_otype`s, from
 `open_nvt_hdmi20`), `GET_FBPADDR`, `GET/SET_INDIM_OTYPE`, `SET_IOCURSOR`
-(cursor plane position, `x << 16 | y`), `SET_COLOR_KEY`, `GET/SET_INFMT`,
+(the hardware cursor, as the vendor's: the argument is a pointer to a
+32-bit `struct fb_cursor`, `struct lcd300_fb_cursor32`; `FB_CUR_SETPOS`
+places it, `SETCMAP` sets up to 15 colours, `SETIMAGE` / `SETSHAPE` load
+a 64x64 4-bit image and mask, `enable` shows it -- Sofia moves and shows
+it this way; NA51068 scales the place by the output scaler's ratio, as
+its vendor), `SET_COLOR_KEY`, `GET/SET_INFMT`,
 `GET/SET_ALPHA_ARGB1555`, `GET/SET_PLANE_STATE`, `GET/SET_LAYER_MAPPING`,
 `GET/SET_BLENDING`, `GET_INFO`, `SET_DISPDEV` (HDMI and/or VGA),
 `GET/SET_CHSCALE` (a plane's source size and window), `SET_VGADAC_STATE`,
@@ -55,9 +60,13 @@ LCD210 shows, with open_flcd200-pip's `SET_WBADDR_EX`): LCD310 writes the
 desktop, scaled by its second output scaler, into the buffer once a
 frame. Exported for kernel users: `flcd300_set_writeback()`,
 `flcd300_set_wbaddr_ex()`, `flcd300_wb_frames()` (`videoout/lcd310.h`).
-Accepted, kept, not applied: `GET/SET_IQ`, `SET_HUESAT`, `SET_YGAMMA`,
-`SET_EDID`, the RLE refresh calls, `SET_PALETTE`; `GET_HUESAT`,
-`GET_YGAMMA` return zeros.
+Plane 0's colour blocks, as the vendor's (open_flcd300-drv applies them):
+`GET/SET_IQ` (brightness, contrast enhancement, sharpness, contrast and
+its mode, hue / saturation of six sectors; the vendor's SET_IQ always
+turned sharpness off, a bug not kept), `GET/SET_HUESAT` (the six
+saturations), `GET/SET_YGAMMA` (the curve: 16 `split << 8 | index`, 32
+12-bit points); out of range: `-EINVAL`. Accepted, not applied:
+`SET_EDID`, the RLE refresh calls, `SET_PALETTE`.
 XM's write-back jobs: `WB_52` queues a buffer, `WB_53` takes a finished one
 (waits up to a second, `-ENOENT`), `WB_56` the vendor's constant; for
 kernel users `flcd300_wb_ioctl()` takes any write-back command. Other

@@ -43,6 +43,16 @@ void lcd200_hw_set_ckey(int enable, unsigned int rgb888);
 void lcd200_hw_set_palette(int index, unsigned int rgb565);
 void lcd200_hw_set_iq(const lcd200_drv_iq_t *iq);
 /*
+ * The hardware cursor (32x32, 2 bits a pixel, 0 transparent, 1..3 colours
+ * YCbCr), as the vendor's dev_cursor(): its place (rewritten at each
+ * frame while it is on, as the vendor's interrupt does), colour k (1..3),
+ * the image (lcd200_cursor_words()), on / off (FEATURE bit 12).
+ */
+void lcd200_hw_cursor_pos(int x, int y);
+void lcd200_hw_cursor_color(int k, unsigned int ycbcr);
+void lcd200_hw_cursor_image(const unsigned int words[64]);
+void lcd200_hw_cursor_enable(int on);
+/*
  * cb(data) runs in hard IRQ context at each frame done, and from a
  * timer standing in for it while the controller is off or its interrupt
  * does not come (no monitor clock, emulation): video jobs still finish.

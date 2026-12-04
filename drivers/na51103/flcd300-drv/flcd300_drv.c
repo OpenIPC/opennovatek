@@ -6,10 +6,11 @@
  * Owns the registers: the output mode (timing generator, output scaler,
  * colour conversion), the three planes with their input scalers, the
  * mixer, the write-back (the second output scaler and its DMA), the
- * frame-end interrupt. Register values come from
- * lcd310_logic.h; this file only applies them, under one spinlock per
- * controller, and sets the update bit so the controller takes a
- * consistent set at the next frame.
+ * frame-end interrupt, the colour blocks of planes 0 and 1 (YUV adjust,
+ * Y gamma, contrast enhancement, sharpness) and the hardware cursor.
+ * Register values come from lcd310_logic.h; this file only applies them,
+ * under one spinlock per controller, and sets the update bit so the
+ * controller takes a consistent set at the next frame.
  *
  * Nothing waits on the hardware: on a board where the block does not run
  * (or in QEMU without it) the calls succeed and the frame counter stays.
@@ -36,9 +37,9 @@ MODULE_PARM_DESC(show_ld_reg_write, "0:off, 1:on (log every register write)");
 static int single_vout;
 module_param(single_vout, int, 0444);
 MODULE_PARM_DESC(single_vout, "0:off, 1:on (accepted)");
-static int dark_level;
+static int dark_level = 64;
 module_param(dark_level, int, 0444);
-MODULE_PARM_DESC(dark_level, "0 ~ 255 (accepted)");
+MODULE_PARM_DESC(dark_level, "0 ~ 255: plane 1's Y offset is 0x100 less it (the vendor's 64)");
 static int regv_test;
 module_param(regv_test, int, 0444);
 MODULE_PARM_DESC(regv_test, "accepted, the vendor's register test mode is not implemented");
@@ -59,8 +60,8 @@ struct lcd310 {
 	unsigned int frames, irqs;
 	void (*vsync_cb)(void *data);
 	void *vsync_data;
-	/* the IQ files: stored as written, see the README */
-	char iq[7][96];
+	/* the colour blocks of planes 0 and 1 */
+	struct l3_iq iq[L3_IQ_PLANES];
 	struct proc_dir_entry *iq_proc[7];
 };
 
@@ -101,6 +102,145 @@ struct lcd310 *lcd310_get(int idx)
 }
 EXPORT_SYMBOL(lcd310_get);
 
+/*
+ * What the vendor's dev_construct() puts in at the first update besides
+ * the planes: the sharpness filter tables and the cursor's colours
+ */
+static const unsigned int l3_cursor_color_default[15] = {
+	0x0a927b, 0x3ee964, 0x48cd6b, 0x36ad74, 0x2afa60, 0xf48080, 0xe48080, 0xd48080,
+	0xae8080, 0x728080, 0x448080, 0x1b8080, 0x058080, 0x008080, 0x008080,
+};
+
+static void lcd310_write_iq_defaults(struct lcd310 *l)
+{
+	unsigned int o;
+	int i;
+
+	for (o = L3_GSP; o < L3_SHARP_EN; o += 4)
+		l3_w(&l->io, o, 0);
+	for (i = 0; i < ARRAY_SIZE(l3_gsp_default); i++)
+		l3_w(&l->io, l3_gsp_default[i].off, l3_gsp_default[i].val);
+	for (i = 0; i < ARRAY_SIZE(l3_cursor_color_default); i++)
+		l3_w(&l->io, L3_CURSOR_COLOR(i), l3_cursor_color_default[i]);
+}
+
+/* plane n's colour blocks from l->iq[n]; the caller holds the lock, sets L3_UPDATE */
+static void lcd310_write_iq(struct lcd310 *l, int n)
+{
+	const struct l3_iq *q = &l->iq[n];
+	const struct l3_plane *p = &l->plane[n];
+	unsigned int r[16], idx[5], w, h;
+	int i;
+
+	l3_yuvadj_regs(q, r);
+	for (i = 0; i < 5; i++)
+		l3_w(&l->io, L3_YUVADJ(n) + 4 * i, r[i]);
+	l3_gamma_regs(q, idx, r);
+	for (i = 0; i < 5; i++)
+		l3_w(&l->io, L3_GM_IDX(n) + 4 * i, idx[i]);
+	for (i = 0; i < 16; i++)
+		l3_w(&l->io, L3_GM_LUT(n) + 4 * i, r[i]);
+	l3_set(&l->io, L3_GM_EN, 1u << n, q->gamma_enable ? 1u << n : 0);
+	/* contrast enhancement's blocks follow the plane's size */
+	w = p->enable && p->w ? p->w : l->desk_w ?: 1920;
+	h = p->enable && p->h ? p->h : l->desk_h ?: 1080;
+	l3_ce_regs(q, w, h, r);
+	for (i = 0; i < 5; i++)
+		l3_w(&l->io, L3_CE(n) + 4 * i, r[i]);
+	l3_sharp_regs(q, r);
+	for (i = 0; i < 6; i++)
+		l3_w(&l->io, L3_SHARP(n) + 4 * i, r[i]);
+	l3_set(&l->io, L3_SHARP_EN, 1u << n, q->sharp_enable ? 1u << n : 0);
+}
+
+int lcd310_get_iq(struct lcd310 *l, int plane, struct l3_iq *q)
+{
+	unsigned long flags;
+
+	if (!l || plane < 0 || plane >= L3_IQ_PLANES || !q)
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	*q = l->iq[plane];
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_get_iq);
+
+int lcd310_set_iq(struct lcd310 *l, int plane, const struct l3_iq *q)
+{
+	unsigned long flags;
+
+	if (!l || plane < 0 || plane >= L3_IQ_PLANES || !q || l3_iq_check(q))
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	l->iq[plane] = *q;
+	if (l->running) {
+		lcd310_write_iq(l, plane);
+		l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
+	}
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_set_iq);
+
+int lcd310_cursor_pos(struct lcd310 *l, int enable, int x, int y)
+{
+	unsigned long flags;
+
+	if (!l)
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	if (enable < 0)
+		enable = !!(l3_mmio_r(l, L3_CURSOR) & L3_CURSOR_EN);
+	l3_w(&l->io, L3_CURSOR, l3_cursor_pos(enable, x, y));
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_cursor_pos);
+
+int lcd310_cursor_enable(struct lcd310 *l, int enable)
+{
+	unsigned long flags;
+
+	if (!l)
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	l3_set(&l->io, L3_CURSOR, L3_CURSOR_EN, enable ? L3_CURSOR_EN : 0);
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_cursor_enable);
+
+int lcd310_cursor_colors(struct lcd310 *l, int first, int n, const unsigned int *ycbcr)
+{
+	unsigned long flags;
+	int i;
+
+	if (!l || first < 0 || n < 0 || first + n > 15)
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	for (i = 0; i < n; i++)
+		l3_w(&l->io, L3_CURSOR_COLOR(first + i), ycbcr[i] & 0xffffff);
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_cursor_colors);
+
+int lcd310_cursor_image(struct lcd310 *l, const unsigned int font[512])
+{
+	unsigned long flags;
+	int i;
+
+	if (!l || !font)
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	for (i = 0; i < 512; i++)
+		l3_w(&l->io, L3_CURSOR_FONT + 4 * i, font[i]);
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_cursor_image);
+
 int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 		    unsigned int desk_w, unsigned int desk_h)
 {
@@ -120,6 +260,10 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 		l->desk_w = desk_w;
 		l->desk_h = desk_h;
 		l->running = 1;
+		lcd310_write_iq_defaults(l);
+		for (n = 0; n < L3_IQ_PLANES; n++)
+			lcd310_write_iq(l, n);
+		l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
 	}
 	spin_unlock_irqrestore(&l->lock, flags);
 	if (ret)
@@ -184,8 +328,13 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 		return ret;
 	spin_lock_irqsave(&l->lock, flags);
 	l3_write_plane(&l->io, n, &q, &r);
-	l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
+	/* the vendor's dark level: plane 1's Y offset lowered */
+	if (n == 1 && q.enable)
+		l3_set(&l->io, L3_CH_CSC(1) + 0x08, 0xffff, (0x100 - clamp(dark_level, 0, 255)) & 0xffff);
 	l->plane[n] = *p;
+	if (n < L3_IQ_PLANES && l->running)
+		lcd310_write_iq(l, n);		/* contrast enhancement follows the size */
+	l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
 	spin_unlock_irqrestore(&l->lock, flags);
 	return 0;
 }
@@ -391,15 +540,105 @@ static irqreturn_t lcd310_irq_thread(int irq, void *data)
 
 /* ---- /proc/flcd300{,_1}: the controller's state and the IQ files ---- */
 
+/*
+ * The vendor's IQ files, its formats: what each plane has, and
+ *   brightness  <plane 0~1> <brightness -127~127>
+ *   contrast    <plane 0~1> <contrast_ratio 0~255> [contrast_mode 0~2]
+ *   hue         <plane 0~1> <state 0/1> <h0> .. <h5>   (-45~45 degrees)
+ *   hue_sat     <plane 0~1> <state 0/1> <s0> .. <s5>   (0~255, 128 unchanged)
+ *   sharpness   <plane 0~1> <state 0/1> <hpf0_5x5_gain> <hpf1_5x5_gain>
+ *   ce          <plane 0~1> <ce_state 0/1> <strength 0~1023>
+ *   ygamma      <plane 0~1> <state 0/1> <0: index[16] | 1: points 0..15 | 2: points 16..31>
+ * written at once (the vendor queued them for its tasklet).
+ */
+enum { IQ_BRIGHT, IQ_CONTRAST, IQ_HUE, IQ_HUESAT, IQ_SHARP, IQ_CE, IQ_YGAMMA };
 static const char *const iq_name[7] = {
 	"brightness", "contrast", "hue", "hue_sat", "sharpness", "ce", "ygamma"
 };
 
+struct iq_file {
+	struct lcd310 *l;
+	int which;
+};
+static struct iq_file iq_files[LCD310_MAX_DEV][7];
+
+static void iq_show_list(struct seq_file *m, const char *what, const unsigned int *v, int n)
+{
+	int i;
+
+	seq_printf(m, "     %s:", what);
+	for (i = 0; i < n; i++)
+		seq_printf(m, " %d%s", (int)v[i], i + 1 < n ? "," : "");
+	seq_puts(m, "\n");
+}
+
 static int iq_show(struct seq_file *m, void *v)
 {
-	char *val = m->private;
+	struct iq_file *f = m->private;
+	struct l3_iq q[L3_IQ_PLANES];
+	int p;
 
-	seq_printf(m, "%s\n", val[0] ? val : "0");
+	for (p = 0; p < L3_IQ_PLANES; p++)
+		lcd310_get_iq(f->l, p, &q[p]);
+	seq_printf(m, "active_idx: %d \n", f->l->idx);
+	for (p = 0; p < L3_IQ_PLANES; p++) {
+		switch (f->which) {
+		case IQ_BRIGHT:
+			seq_printf(m, "Plane%d, current brightness value is %d. \n", p,
+				   q[p].brightness);
+			break;
+		case IQ_CONTRAST:
+			seq_printf(m, "Plane%d, current ratio is %u, consrast mode is %u. \n", p,
+				   q[p].contrast, q[p].contrast_mode);
+			break;
+		case IQ_HUE:
+			seq_printf(m, "Plane%d Hue/Saturation state: %u \n", p, q[p].hue_sat_enable);
+			iq_show_list(m, "Hue Rotation 0~6", (const unsigned int *)q[p].hue, 6);
+			break;
+		case IQ_HUESAT:
+			seq_printf(m, "Plane%d Hue/Saturation state: %u \n", p, q[p].hue_sat_enable);
+			iq_show_list(m, "Hue_Saturation 0~6", q[p].sat, 6);
+			break;
+		case IQ_SHARP:
+			seq_printf(m, "ch%d sharpness enabled: %d \n", p, q[p].sharp_enable);
+			seq_printf(m, "ch%d hpf0_5x5_gain: %u \n", p, q[p].hpf0_gain);
+			seq_printf(m, "ch%d hpf1_5x5_gain: %u \n", p, q[p].hpf1_gain);
+			break;
+		case IQ_CE:
+			seq_printf(m, "Plane: %d \n  ce state: %d \n  ce strength: %u \n", p,
+				   q[p].ce_enable, q[p].ce_strength);
+			break;
+		case IQ_YGAMMA:
+			seq_printf(m, "Plane: %d \n  y-gamma state: %d \n", p, q[p].gamma_enable);
+			iq_show_list(m, "Index Table (split << 8 | index)", q[p].gamma_index, 16);
+			iq_show_list(m, "Value Table", q[p].gamma, 32);
+			break;
+		}
+	}
+	switch (f->which) {
+	case IQ_BRIGHT:
+		seq_puts(m, "\necho <plane 0~1> <brightness -127~127> > brightness \n");
+		break;
+	case IQ_CONTRAST:
+		seq_puts(m, "\necho <plane 0~1> <contrast_ratio 0~255> <contrast_mode 0~2> > contrast\n");
+		break;
+	case IQ_HUE:
+		seq_puts(m, "\necho <plane 0~1> <state 0/1> <hue0 .. hue5 -45~45> > hue\n");
+		break;
+	case IQ_HUESAT:
+		seq_puts(m, "Hue staturation: Unit Gain = 128, range (0 ~ 255)/128 (1.992) \n");
+		seq_puts(m, "echo <plane 0~1> <state 0/1> <sat0 .. sat5 0~255> > hue_sat\n");
+		break;
+	case IQ_SHARP:
+		seq_puts(m, "\necho <plane 0~1> <state 0/1> <hpf0_5x5_gain> <hpf1_5x5_gain> > sharpness\n");
+		break;
+	case IQ_CE:
+		seq_puts(m, "\necho <plane 0~1> <ce_state 0/1> <strength 0~1023> > ce \n");
+		break;
+	case IQ_YGAMMA:
+		seq_puts(m, "\necho <plane 0~1> <state 0/1> <0: index[16] | 1: value 0~15 | 2: value 16~31> <values> > ygamma\n");
+		break;
+	}
 	return 0;
 }
 
@@ -410,16 +649,73 @@ static int iq_open(struct inode *inode, struct file *file)
 
 static ssize_t iq_write(struct file *file, const char __user *buf, size_t len, loff_t *pos)
 {
-	char *val = PDE_DATA(file_inode(file));
-	char tmp[96];
-	size_t n = min(len, sizeof(tmp) - 1);
+	struct iq_file *f = PDE_DATA(file_inode(file));
+	int v[20], n = 0, plane, i, ret;
+	struct l3_iq q;
+	char tmp[256], *s = tmp, *tok;
 
-	if (copy_from_user(tmp, buf, n))
-		return -EFAULT;
-	tmp[n] = 0;
-	strim(tmp);
-	strscpy(val, tmp, 96);
-	return len;
+	if (len >= sizeof(tmp) || copy_from_user(tmp, buf, len))
+		return -EINVAL;
+	tmp[len] = 0;
+	while ((tok = strsep(&s, " \t\n")) && n < ARRAY_SIZE(v)) {
+		if (!*tok)
+			continue;
+		if (kstrtoint(tok, 0, &v[n++]))
+			return -EINVAL;
+	}
+	if (n < 2)
+		return -EINVAL;
+	plane = v[0];
+	if (lcd310_get_iq(f->l, plane, &q))
+		return -EINVAL;
+	switch (f->which) {
+	case IQ_BRIGHT:
+		q.brightness = v[1];
+		break;
+	case IQ_CONTRAST:
+		q.contrast = v[1];
+		if (n > 2)
+			q.contrast_mode = v[2];
+		break;
+	case IQ_HUE:
+	case IQ_HUESAT:
+		if (n < 8)
+			return -EINVAL;
+		q.hue_sat_enable = !!v[1];
+		for (i = 0; i < 6; i++) {
+			if (f->which == IQ_HUE)
+				q.hue[i] = v[2 + i];
+			else
+				q.sat[i] = v[2 + i];
+		}
+		break;
+	case IQ_SHARP:
+		if (n < 4)
+			return -EINVAL;
+		q.sharp_enable = !!v[1];
+		q.hpf0_gain = v[2];
+		q.hpf1_gain = v[3];
+		break;
+	case IQ_CE:
+		if (n < 3)
+			return -EINVAL;
+		q.ce_enable = !!v[1];
+		q.ce_strength = v[2];
+		break;
+	case IQ_YGAMMA:
+		if (n < 3 || v[2] < 0 || v[2] > 2)
+			return -EINVAL;
+		q.gamma_enable = !!v[1];
+		for (i = 0; i < 16 && 3 + i < n; i++) {
+			if (v[2] == 0)
+				q.gamma_index[i] = v[3 + i];
+			else
+				q.gamma[(v[2] - 1) * 16 + i] = v[3 + i];
+		}
+		break;
+	}
+	ret = lcd310_set_iq(f->l, plane, &q);
+	return ret ? ret : len;
 }
 
 static const struct proc_ops iq_ops = {
@@ -477,8 +773,12 @@ static void lcd310_proc_init(struct lcd310 *l)
 	if (!root)
 		return;
 	proc_create_data("lcdc_state", 0444, root, &state_ops, l);
-	for (i = 0; i < ARRAY_SIZE(iq_name); i++)
-		l->iq_proc[i] = proc_create_data(iq_name[i], 0644, root, &iq_ops, l->iq[i]);
+	for (i = 0; i < ARRAY_SIZE(iq_name); i++) {
+		iq_files[l->idx][i].l = l;
+		iq_files[l->idx][i].which = i;
+		l->iq_proc[i] = proc_create_data(iq_name[i], 0644, root, &iq_ops,
+						 &iq_files[l->idx][i]);
+	}
 }
 
 static void lcd310_proc_remove(struct lcd310 *l)
@@ -515,6 +815,8 @@ static int lcd310_probe(struct platform_device *pdev)
 	l->io.ctx = l;
 	l->io.w = l3_mmio_w;
 	l->io.r = l3_mmio_r;
+	for (i = 0; i < L3_IQ_PLANES; i++)
+		l3_iq_default(&l->iq[i]);
 
 	/* the clock driver releases the reset and ungates the block */
 	l->clk = clk_get(NULL, LCD310_CLK_NAME(pdev));

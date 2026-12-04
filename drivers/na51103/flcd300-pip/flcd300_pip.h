@@ -39,7 +39,6 @@ struct pip {
 	struct pip_plane plane[LCD300_PLANES];
 	int layer[LCD300_PLANES];
 	int blend[LCD300_PLANES];
-	struct lcd300_iq iq;
 	/* the write-back (flcd300_wb.c) */
 	struct l3_wb wb;		/* as applied */
 	struct lcd300_fhd_wb fhd_wb;	/* the last SET_FHD_WB */
@@ -58,7 +57,6 @@ struct pip {
 	unsigned int wbj_queued, wbj_finished, wbj_dropped;
 	struct lcd300_mp mp;
 	int mp_init_done;
-	unsigned int cursor;		/* x << 16 | y */
 	/* the encoders */
 	codec_setup_t hdmi_setup, vga_setup;
 	videoout_dev_info_t hdmi_info, vga_info;

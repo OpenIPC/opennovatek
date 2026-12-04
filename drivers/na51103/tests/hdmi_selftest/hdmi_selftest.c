@@ -127,8 +127,8 @@ static int __init hdmi_selftest_init(void)
 	/* 4. another monitor plugged in: HDMI 720p */
 	ask("edid", "hdmi-720p");
 	ask("hotplug", "on");
-	if (wait_monitor(256, 1280, 720))
-		ST_CHECK(!has_mode(1920, 1080, 0) && !has_mode(1024, 768, 0));
+	if (wait_monitor(256, 1280, 720))	/* its established timings go to 1024x768 */
+		ST_CHECK(!has_mode(1920, 1080, 0) && has_mode(1280, 720, 60));
 	else
 		failures++;
 

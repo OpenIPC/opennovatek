@@ -72,5 +72,11 @@ SET_MP_INIT), `gui_ddr`, `fb0_num`..`fb2_num`, `fb_max_wh`,
 
 - Frames are not checked against the desk size (no scaler); YUV420 input
   is not supported by the controller.
+- `LCD200_IOC_SET_IOCURSOR` (the vendor's dev_cursor(); the argument is a
+  pointer to a 32-bit `struct fb_cursor`, `struct lcd200_fb_cursor32`, as
+  the SDK's `test_lcd_cur` sends it): wider or taller than 32 `-ENXIO`; a
+  new image / shape / colour map hides it first; colours from the map's
+  entries 1..3 (the vendor also wrote entry 0, over the place register:
+  not kept); a 32-line 2-bit image; `FB_CUR_SETPOS` places it; `enable`.
 - Not implemented: the virtual screen, per-plane windows /proc, the
   vendor's panic/printout notifiers.

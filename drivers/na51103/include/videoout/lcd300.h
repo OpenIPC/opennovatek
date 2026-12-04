@@ -196,6 +196,25 @@ struct lcd300_iq {				/* 84 bytes */
 	} hue_sat;
 };
 
+/*
+ * LCD300_IOC_SET_IOCURSOR's argument, despite the command's int size: a
+ * pointer to a struct fb_cursor as a 32-bit kernel lays it out (72
+ * bytes); Sofia sends set = FB_CUR_SETPOS with the position, and set = 0
+ * with enable 1 / 0 to show / hide it. The vendor's hardware cursor:
+ * image 64x64 at 4 bits a pixel, its mask the same, colour map up to 15
+ * entries (only the low byte of each component).
+ */
+struct lcd300_fb_cursor32 {
+	unsigned short set, enable, rop, pad;
+	unsigned int mask;			/* user pointer */
+	unsigned short hot_x, hot_y;		/* ignored, as the vendor's */
+	unsigned int dx, dy, width, height, fg_color, bg_color;
+	unsigned char depth, pad2[3];
+	unsigned int data;			/* user pointer */
+	unsigned int cmap_start, cmap_len;
+	unsigned int red, green, blue, transp;	/* user pointers to u16 */
+};
+
 struct lcd300_fhd_wb {				/* 32 bytes */
 	int enable;
 	int wb_lx, wb_ty, wb_rx, wb_by;

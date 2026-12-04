@@ -844,6 +844,59 @@ static int fb_plane(struct ffb200 *fb)
 #define COPY_IN(x)	do { if (copy_from_user(&(x), argp, sizeof(x))) return -EFAULT; } while (0)
 #define COPY_OUT(x)	(copy_to_user(argp, &(x), sizeof(x)) ? -EFAULT : 0)
 
+/*
+ * LCD200_IOC_SET_IOCURSOR, as the vendor's dev_cursor(): wider or taller
+ * than 32 -ENXIO; a new image, shape or colour map hides the cursor first;
+ * FB_CUR_SETPOS places it (the image's top left); the colour map's
+ * entries start..len (up to 3; the vendor also wrote entry 0, over the
+ * place register) become colours 1..3 in YCbCr (BT.601, the vendor's
+ * integer arithmetic on the components' low bytes); a 32-line 2-bit image
+ * is loaded; enable shows it.
+ */
+static int pip_cursor(void __user *argp)
+{
+	struct lcd200_fb_cursor32 c;
+	int i;
+
+	if (copy_from_user(&c, argp, sizeof(c)))
+		return -EFAULT;
+	if (c.width > LCD200_CURSOR_SIZE || c.height > LCD200_CURSOR_SIZE)
+		return -ENXIO;
+	if (c.set & (0x01 | 0x10 | 0x08))	/* SETIMAGE, SETSHAPE, SETCMAP */
+		lcd200_hw_cursor_enable(0);
+	if (c.set & 0x08) {
+		for (i = max(c.cmap_start, 1u); i <= min(c.cmap_len, 3u); i++) {
+			u16 r, g, b;
+			int y, cb, cr;
+
+			if (get_user(r, (u16 __user *)(uintptr_t)c.red + i) ||
+			    get_user(g, (u16 __user *)(uintptr_t)c.green + i) ||
+			    get_user(b, (u16 __user *)(uintptr_t)c.blue + i))
+				return -EFAULT;
+			r &= 0xff;
+			g &= 0xff;
+			b &= 0xff;
+			y = (257 * r + 504 * g + 98 * b) / 1000 + 16;
+			cb = (-148 * r - 291 * g + 439 * b) / 1000 + 128;
+			cr = (439 * r - 368 * g - 71 * b) / 1000 + 128;
+			lcd200_hw_cursor_color(i, y << 16 | cb << 8 | cr);
+		}
+	}
+	if ((c.set & 0x01) && c.depth == 2 && c.height == LCD200_CURSOR_SIZE) {
+		unsigned char img[LCD200_CURSOR_SIZE * 8];
+		unsigned int w[64];
+
+		if (copy_from_user(img, (void __user *)(uintptr_t)c.data, sizeof(img)))
+			return -EFAULT;
+		lcd200_cursor_words(img, w);
+		lcd200_hw_cursor_image(w);
+	}
+	if (c.set & 0x02)
+		lcd200_hw_cursor_pos(c.dx, c.dy);
+	lcd200_hw_cursor_enable(c.enable);
+	return 0;
+}
+
 static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 {
 	void __user *argp = (void __user *)arg;
@@ -956,6 +1009,8 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 		lcd200_hw_cvbs_dac(on == 1);	/* the vendor's clock gate */
 		return 0;
 	}
+	case LCD200_IOC_SET_IOCURSOR:
+		return pip_cursor(argp);
 	case LCD200_IOC_GET_IQ:
 		return COPY_OUT(pip.iq);
 	case LCD200_IOC_SET_IQ: {
@@ -1249,8 +1304,13 @@ static int __init pip_init(void)
 	/* the vendor's 0x300 at load: sub picture 1 (low) opaque, 2 (high) not */
 	pip.blend_h = 0;
 	pip.blend_l = 255;
+	/* the vendor's dev_reset() words, as its pip_get_iq() reads them back */
 	pip.iq.contrast.contrast = 4;	/* 0x40c's 0x40000: slope 1 */
-	pip.iq.hue.cos_val = 32;
+	pip.iq.hue.cos_val = 32;	/* 0x404's 0x2000 */
+	pip.iq.sharpness.k0 = 2;	/* 0x408's 0x422008 */
+	pip.iq.sharpness.k1 = 4;
+	pip.iq.sharpness.threshold0 = 8;
+	pip.iq.sharpness.threshold1 = 32;
 	for (i = 0; i < LCD200_PLANES; i++)
 		pip.plane[i].vim = def_vim[i];
 
