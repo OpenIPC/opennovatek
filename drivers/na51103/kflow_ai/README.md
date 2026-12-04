@@ -29,7 +29,7 @@ memory descriptor has a fourth word, so a map descriptor is 68 bytes).
 | 2 | `GET_VER` | `"02.10.2212121"` into the caller's buffer (libvendor_ai wants major 2, minor 5 or more) |
 | 3 | `GET_NUM` | `ai_support_net_max` 16 |
 | 4 | `MEM_INFO` | kept (`value[0]`) |
-| 10–14 | `NET_RESET/INIT/UNINIT/LOCK/UNLOCK` | `NET_INIT` returns the 16 networks too: libvendor_ai fails its init when that is 0 |
+| 10–14 | `NET_RESET/INIT/UNINIT/LOCK/UNLOCK` | init, uninit and reset are for all networks, as the vendor's (the id is not read). `NET_INIT` returns the 16 networks too: libvendor_ai fails its init when that is 0. `NET_UNINIT` and `NET_RESET` clear every network (memory, job list, pushed runs) and stop its CPU / DSP waiters; jobs are refused until `NET_INIT` and a new job list |
 | 15–18 | `REMAP_ADDR`, `UNMAP_ADDR`, `PARS_MODEL`, `UNPARS_MODEL` | the network's memory recorded; `kerl_parm` is the caller's parameter block (nothing reads it in the kernel); no link-list patching |
 | 19–23, 26–29 | input, parameter, link-list base, memory offset, update | accepted |
 | 30–32 | `CORE_RESET/INIT/UNINIT` | `CORE_INIT` grants CNN ≤ 2, NUE ≤ 1, NUE2 ≤ 1 (`nue2 << 16 \| cnn << 8 \| nue`) |
@@ -47,8 +47,8 @@ memory descriptor has a fourth word, so a map descriptor is 68 bytes).
 
 Commands it does not know are accepted and logged once.
 
-`/proc/kflow_ai_net/info`: the core's engines, each network's state (init,
-mapped, parsed, job list, jobs set, binds, networks run and failed), the
+`/proc/kflow_ai_net/info`: the core's engines, whether the networks are
+initialised, each network's state (mapped, parsed, job list, jobs set, binds, networks run and failed), the
 model's address, and the calls per command.
 
 The bookkeeping (`kflow_ai_state.c`) is host-tested in

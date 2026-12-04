@@ -194,22 +194,22 @@ static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case VENDOR_AIS_FLOW_IOC_NET_LOCK:
 	case VENDOR_AIS_FLOW_IOC_NET_UNLOCK: {
 		VENDOR_AIS_FLOW_ID id;
-		struct kai_net *n;
 
 		if (copy_from_user(&id, argp, sizeof(id))) {
 			ret = -EFAULT;
 			break;
 		}
-		n = kai_net(&kai, id.net_id);
-		/* nvt_ai_init_net: the networks supported, which libvendor_ai checks */
-		if (cmd == VENDOR_AIS_FLOW_IOC_NET_INIT)
+		/*
+		 * Init, uninit and reset are for all networks (the id is not
+		 * read); nvt_ai_init_net answers the networks supported, which
+		 * libvendor_ai checks.
+		 */
+		if (cmd == VENDOR_AIS_FLOW_IOC_NET_INIT) {
 			kai_get_num(&kai, &id);
-		if (cmd == VENDOR_AIS_FLOW_IOC_NET_INIT && n)
-			n->inited = 1;
-		if (cmd == VENDOR_AIS_FLOW_IOC_NET_UNINIT && n)
-			n->inited = 0;
+			kai_net_init(&kai);
+		}
 		if (cmd == VENDOR_AIS_FLOW_IOC_NET_UNINIT || cmd == VENDOR_AIS_FLOW_IOC_NET_RESET)
-			kai_cpu_stop(&kai, KFLOW_AI_NET_MAX);
+			kai_net_uninit(&kai);
 		if (cmd == VENDOR_AIS_FLOW_IOC_NET_RESET || cmd == VENDOR_AIS_FLOW_IOC_NET_INIT)
 			ret = KAI_OUT(id);
 		break;
@@ -400,17 +400,18 @@ static int kai_info_show(struct seq_file *m, void *v)
 		   KFLOW_AI_IMPL_VERSION, KFLOW_AI_IMPL_VERSION, kai.lib.vendor_ai_version,
 		   kai.lib.vendor_ai_impl_version);
 	seq_puts(m, "engines: not implemented (networks are reported failed)\n");
-	seq_printf(m, "core: %s, nue2 %u cnn %u nue %u; mem info 0x%x\n",
+	seq_printf(m, "core: %s, nue2 %u cnn %u nue %u; mem info 0x%x; networks: %s\n",
 		   kai.core_inited ? "on" : "off", (kai.core_info >> 16) & 0xff,
-		   (kai.core_info >> 8) & 0xff, kai.core_info & 0xff, kai.mem_info);
-	seq_puts(m, "net init map parse list jobs/max binds procs fails pending  model pa+size\n");
+		   (kai.core_info >> 8) & 0xff, kai.core_info & 0xff, kai.mem_info,
+		   kai.net_inited ? "init" : "not init");
+	seq_puts(m, "net map parse list jobs/max binds procs fails pending  model pa+size\n");
 	for (i = 0; i < KFLOW_AI_NET_MAX; i++) {
 		struct kai_net *n = &kai.net[i];
 
-		if (!n->inited && !n->mapped && !n->has_list && !n->procs)
+		if (!n->mapped && !n->has_list && !n->procs)
 			continue;
-		seq_printf(m, "%3u %4u %3u %5u %4u %4u/%-4u %5u %5u %5u %7u  0x%08x+%u\n", i,
-			   n->inited, n->mapped, n->parsed, n->has_list, n->set_jobs,
+		seq_printf(m, "%3u %3u %5u %4u %4u/%-4u %5u %5u %5u %7u  0x%08x+%u\n", i,
+			   n->mapped, n->parsed, n->has_list, n->set_jobs,
 			   n->max_job_cnt, n->binds, n->procs, n->fails, n->pending,
 			   n->map.user_model.pa, n->map.user_model.size);
 	}

@@ -112,16 +112,16 @@ int kai_del_joblist(struct kai_state *s, VENDOR_AIS_FLOW_JOBLIST_INFO *j)
 	return 0;
 }
 
-static int job_ok(struct kai_net *n, kai_u32 job_id)
+static int job_ok(struct kai_state *s, struct kai_net *n, kai_u32 job_id)
 {
-	return n && n->has_list && job_id < n->max_job_cnt;
+	return s->net_inited && n && n->has_list && job_id < n->max_job_cnt;
 }
 
 int kai_set_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 {
 	struct kai_net *n = kai_net(s, j->proc_id);
 
-	if (!job_ok(n, j->job_id))
+	if (!job_ok(s, n, j->job_id))
 		return -1;		/* the vendor logs it and returns 0 */
 	n->set_jobs++;
 	return 0;
@@ -131,7 +131,7 @@ int kai_bind_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 {
 	struct kai_net *n = kai_net(s, j->proc_id);
 
-	if (!job_ok(n, j->job_id))
+	if (!job_ok(s, n, j->job_id))
 		return -1;
 	n->binds++;
 	return 0;
@@ -150,7 +150,7 @@ void kai_lock_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 {
 	struct kai_net *n = kai_net(s, j->proc_id);
 
-	if (!job_ok(n, j->job_id)) {
+	if (!job_ok(s, n, j->job_id)) {
 		j->rv = 0;
 		j->wait_ms = -1;
 	} else {
@@ -180,7 +180,7 @@ int kai_push_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 	}
 	if (j->job_id >= 0xf0000000)
 		return 0;
-	if (!job_ok(n, j->job_id)) {
+	if (!job_ok(s, n, j->job_id)) {
 		j->wait_ms = -1;
 		return 0;
 	}
@@ -265,4 +265,19 @@ void kai_reset_net(struct kai_state *s, kai_u32 net_id)
 		memset(n, 0, sizeof(*n));
 		n->cpu_stop = stop;
 	}
+}
+
+void kai_net_init(struct kai_state *s)
+{
+	s->net_inited = 1;
+}
+
+void kai_net_uninit(struct kai_state *s)
+{
+	kai_u32 i;
+
+	for (i = 0; i < KFLOW_AI_NET_MAX; i++)
+		kai_reset_net(s, i);
+	s->net_inited = 0;
+	s->cpu_stop++;
 }

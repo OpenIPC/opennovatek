@@ -66,6 +66,7 @@ static void test_flow(void)
 	unsigned int i;
 
 	kai_reset(&s);
+	kai_net_init(&s);
 	kai_vers(&s, &v);
 	CHECK_EQ(v.rv, 0);
 	kai_get_num(&s, &id);
@@ -166,6 +167,79 @@ static void test_flow(void)
 	CHECK_EQ(s.net[2].mapped, 0);
 }
 
+/*
+ * NET_RESET and NET_UNINIT are for all networks (the vendor's id is not
+ * read): every job list and pushed run goes, jobs are refused until
+ * NET_INIT and a new job list, and the App's run works again after.
+ */
+static void test_net_reset(void)
+{
+	static struct kai_state s;
+	VENDOR_AIS_FLOW_JOBLIST_INFO l0 = { 0, 75, 75, 1, 0 }, l2 = { 2, 50, 50, 5, 0 };
+	VENDOR_AIS_FLOW_JOB_INFO j;
+	kai_u32 t2;
+	int pass;
+
+	kai_reset(&s);
+	memset(&j, 0, sizeof(j));
+	/* before NET_INIT: a job list may be made, its jobs are refused */
+	CHECK_EQ(kai_new_joblist(&s, &l0), 0);
+	j.proc_id = 0;
+	j.job_id = 1;
+	CHECK_EQ(kai_set_job(&s, &j), -1);
+	CHECK_EQ(kai_push_job(&s, &j), 0);
+	CHECK_EQ(j.wait_ms, -1);
+	CHECK_EQ(s.net[0].pending, 0);
+
+	for (pass = 0; pass < 2; pass++) {
+		/* the App: NET_RESET (nothing yet), NET_INIT, job lists, runs */
+		kai_net_uninit(&s);
+		kai_net_init(&s);
+		CHECK_EQ(kai_new_joblist(&s, &l0), 0);
+		CHECK_EQ(kai_new_joblist(&s, &l2), 0);
+		j.proc_id = 0;
+		j.job_id = 1;
+		CHECK_EQ(kai_set_job(&s, &j), 0);
+		/* two head jobs pushed, one pull: one failed run */
+		j.job_id = 0;
+		CHECK_EQ(kai_push_job(&s, &j), 1);
+		j.job_id = 40;
+		CHECK_EQ(kai_push_job(&s, &j), 1);
+		j.job_id = KFLOW_AI_JOB_PULL;
+		CHECK_EQ(kai_pull_job(&s, &j), 0);
+		CHECK_EQ(j.info, KFLOW_AI_PULL_FAIL);
+		CHECK_EQ(j.job_id, 0);
+		j.job_id = KFLOW_AI_JOB_PULL;
+		CHECK_EQ(kai_pull_job(&s, &j), 1);
+		CHECK_EQ(s.net[0].procs, 1);
+
+		/* a run pushed and not pulled on net 2, then the reset / uninit */
+		j.proc_id = 2;
+		j.job_id = 3;
+		CHECK_EQ(kai_push_job(&s, &j), 1);
+		CHECK_EQ(kai_pull_ready(&s, 2), 1);
+		t2 = kai_cpu_token(&s, 2);
+		kai_net_uninit(&s);
+		CHECK(kai_cpu_stopped(&s, 2, t2));	/* its CPU / DSP waiters leave */
+		CHECK_EQ(kai_pull_ready(&s, 2), 0);	/* the run is gone: PULL waits */
+		j.job_id = KFLOW_AI_JOB_PULL;
+		CHECK_EQ(kai_pull_job(&s, &j), 1);
+		CHECK_EQ(s.net[0].has_list, 0);
+		CHECK_EQ(s.net[2].has_list, 0);
+		CHECK_EQ(s.net[2].pending, 0);
+		/* nothing is taken until NET_INIT and a new job list */
+		j.job_id = 3;
+		CHECK_EQ(kai_set_job(&s, &j), -1);
+		CHECK_EQ(kai_push_job(&s, &j), 0);
+		CHECK_EQ(j.wait_ms, -1);
+		kai_net_init(&s);
+		j.job_id = 3;
+		CHECK_EQ(kai_push_job(&s, &j), 0);	/* no job list yet */
+		CHECK_EQ(j.wait_ms, -1);
+		CHECK_EQ(s.net[2].pending, 0);
+	}
+}
+
 /* a proc_id outside the networks: nothing recorded, no waiter woken */
 static void test_bad_proc(void)
 {
@@ -174,6 +248,7 @@ static void test_bad_proc(void)
 	kai_u32 id;
 
 	kai_reset(&s);
+	kai_net_init(&s);
 	memset(&j, 0, sizeof(j));
 	for (id = KFLOW_AI_NET_MAX; id < KFLOW_AI_NET_MAX + 2; id++) {
 		j.proc_id = id;
@@ -225,6 +300,7 @@ int main(void)
 	test_abi();
 	test_versions();
 	test_flow();
+	test_net_reset();
 	test_bad_proc();
 	test_cpu_wait();
 	TEST_DONE();

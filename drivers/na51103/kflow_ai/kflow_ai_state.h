@@ -16,7 +16,6 @@
 
 struct kai_net {
 	unsigned int id_used:1;		/* GET_ID handed it out (unused by this App) */
-	unsigned int inited:1;		/* NET_INIT */
 	unsigned int mapped:1;		/* REMAP_ADDR */
 	unsigned int parsed:1;		/* PARS_MODEL */
 	unsigned int has_list:1;	/* NEW_JOBLIST */
@@ -37,6 +36,7 @@ struct kai_state {
 	kai_u32 mem_info;		/* MEM_INFO value[0] */
 	kai_u32 core_info;		/* the engines CORE_INIT granted */
 	unsigned int core_inited:1;
+	unsigned int net_inited:1;	/* NET_INIT: the vendor's g_ai_net_init, for all networks */
 	KFLOW_AI_IOC_VERSION lib;	/* SET_VERSION: libvendor_ai's own */
 	kai_u32 calls[128];		/* per command number */
 	kai_u32 cpu_stop;		/* bumped when every CPU / DSP waiter must stop */
@@ -84,5 +84,14 @@ void kai_cpu_stop(struct kai_state *s, kai_u32 proc_id);	/* KFLOW_AI_NET_MAX: al
 /* a pushed network is waiting to be pulled (read without the lock) */
 int kai_pull_ready(struct kai_state *s, kai_u32 proc_id);
 void kai_reset_net(struct kai_state *s, kai_u32 net_id);
+/*
+ * NET_INIT / NET_UNINIT / NET_RESET act on every network, as the vendor's
+ * (its NET_INIT allocates the tables of all of them, NET_UNINIT frees
+ * them, NET_RESET closes each network and then uninits). Uninit and reset
+ * here clear every network: memory, job list, pushed runs; jobs are
+ * refused until NET_INIT and a new job list.
+ */
+void kai_net_init(struct kai_state *s);
+void kai_net_uninit(struct kai_state *s);
 
 #endif
