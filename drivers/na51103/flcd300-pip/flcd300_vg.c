@@ -168,6 +168,9 @@ void pip_vg_vsync(void *data)
 	unsigned long flags;
 	int ndone = 0, i, ret;
 
+	pip_wb_vsync(p);		/* the write-back ring's next buffer */
+	if (!vg_registered)
+		return;
 	spin_lock_irqsave(&vg_lock, flags);
 	if (vg_pending) {
 		/* latched at this frame end: the one it replaced is free */
@@ -227,6 +230,9 @@ int pip_vg_init(struct pip *p)
 
 	vg_ops.putjob = vg_putjob;
 	vg_ops.stop = vg_stop;
+	/* frame ends: the write-back ring, and the entity's frames */
+	if (p->lcd)
+		lcd310_set_vsync_cb(p->lcd, pip_vg_vsync, p);
 	ret = video_entity_register(&vg_entity);
 	if (ret) {
 		/* without open_em the display still works, without video */
@@ -234,8 +240,6 @@ int pip_vg_init(struct pip *p)
 		return 0;
 	}
 	vg_registered = 1;
-	if (p->lcd)
-		lcd310_set_vsync_cb(p->lcd, pip_vg_vsync, p);
 	return 0;
 }
 

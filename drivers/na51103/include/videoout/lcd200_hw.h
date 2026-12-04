@@ -51,6 +51,16 @@ void lcd200_hw_set_vsync_cb(void (*cb)(void *data), void *data);
 /* the frames per second the current mode runs at (0 when off) */
 unsigned int lcd200_hw_fps(void);
 
+/* ---- open_flcd200-pip ---- */
+
+/*
+ * LCD200_IOC_SET_WBADDR_EX for kernel users: plane 0 shows LCD310's
+ * write-back ring (open_flcd300-pip's SET_WBADDR_EX with the same
+ * buffers and shared memory). 0, -EINVAL, -ENOMEM.
+ */
+struct lcd200_wbaddr_ex;
+int flcd200_set_wbaddr_ex(const struct lcd200_wbaddr_ex *wb);
+
 /* ---- open_flcd200-common: framebuffers ---- */
 
 struct ffb200;

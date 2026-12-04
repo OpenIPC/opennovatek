@@ -19,8 +19,8 @@
 # Screens: for each "=== shot NAME" the guest prints, tests/qemu-shots.py
 # takes a screendump through QEMU's monitor (LOG without .log, -NAME.ppm;
 # "cvbs*": the LCD210 / TV encoder console) and checks the ones it knows;
-# a failed check, or a missing cvbs shot when flcd200_selftest.ko is in,
-# fails the run. Exit status: 0 passed, 1 failed, 2 the guest did not
+# a failed check, or a missing cvbs shot when flcd200_selftest.ko is in
+# (cvbswb with wb_selftest.ko), fails the run. Exit status: 0 passed, 1 failed, 2 the guest did not
 # report.
 set -u
 QEMU=$1 ZIMAGE=$2 DTB=$3 ROOT=$4 LOG=${5:-qemu-smoke.log}
@@ -48,6 +48,7 @@ chmod +x "$W/root/init"
 (cd "$W/root" && find . | cpio -o -H newc --quiet) > "$W/initrd"	# uncompressed: the OpenIPC 5.10 kernel has no gzip ramdisk
 expect=
 [ -f "$W/root/mods/flcd200_selftest.ko" ] && expect="--expect cvbs"
+[ -f "$W/root/mods/wb_selftest.ko" ] && expect="$expect --expect cvbswb"
 # shellcheck disable=SC2086
 timeout "${TIMEOUT:-1500}" "$QEMU" -M nt98331,aarch32=on -m 1G -nographic -no-reboot -serial stdio \
 	-monitor unix:"$MON",server=on,wait=off \

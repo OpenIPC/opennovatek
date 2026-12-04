@@ -5,7 +5,8 @@
  *
  * Owns the registers: the output mode (timing generator, output scaler,
  * colour conversion), the three planes with their input scalers, the
- * mixer, the frame-end interrupt. Register values come from
+ * mixer, the write-back (the second output scaler and its DMA), the
+ * frame-end interrupt. Register values come from
  * lcd310_logic.h; this file only applies them, under one spinlock per
  * controller, and sets the update bit so the controller takes a
  * consistent set at the next frame.
@@ -54,6 +55,7 @@ struct lcd310 {
 	struct l3_timing t;
 	unsigned int desk_w, desk_h;
 	struct l3_plane plane[LCD300_PLANES];
+	struct l3_wb wb;
 	unsigned int frames, irqs;
 	void (*vsync_cb)(void *data);
 	void *vsync_data;
@@ -63,6 +65,13 @@ struct lcd310 {
 };
 
 /* the clock is named after the device on NA51103; a sharing chip may differ */
+/* NA51068's write-back has no format, CbCr or line offset registers */
+#ifdef CHIP_NA51068
+#define L3_NA51068	1
+#else
+#define L3_NA51068	0
+#endif
+
 #ifndef LCD310_CLK_NAME
 #define LCD310_CLK_NAME(pdev)	dev_name(&(pdev)->dev)
 #endif
@@ -115,10 +124,15 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 	spin_unlock_irqrestore(&l->lock, flags);
 	if (ret)
 		return ret;
-	/* the planes again, on the new desktop */
+	/* the planes and the write-back again, on the new desktop */
 	for (n = 0; n < LCD300_PLANES; n++)
 		if (l->plane[n].enable)
 			lcd310_set_plane(l, n, &l->plane[n]);
+	if (l->wb.enable && lcd310_set_writeback(l, &l->wb)) {
+		dev_warn(l->dev, "write-back %ux%u does not fit the desktop: off\n",
+			 l->wb.w, l->wb.h);
+		l->wb.enable = 0;
+	}
 	dev_info(l->dev, "%ux%u@%u (%u kHz), desktop %ux%u\n", t->w, t->h, t->fps,
 		 t->pclk_khz, desk_w, desk_h);
 	return 0;
@@ -197,6 +211,51 @@ int lcd310_flip(struct lcd310 *l, int n, unsigned int pa)
 	return ret;
 }
 EXPORT_SYMBOL(lcd310_flip);
+
+int lcd310_set_writeback(struct lcd310 *l, const struct l3_wb *wb)
+{
+	struct l3_wb_regs r;
+	unsigned long flags;
+	int ret;
+
+	if (!l || !wb)
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	/* checked against the current desktop, or kept for the first mode */
+	ret = l3_wb_regs(wb, l->desk_w ? l->desk_w : 1920, l->desk_h ? l->desk_h : 1080,
+			 L3_NA51068, &r);
+	if (!ret) {
+		l->wb = *wb;
+		if (l->running || !wb->enable) {
+			l3_write_wb(&l->io, &r, L3_NA51068);
+			l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
+		}
+	}
+	spin_unlock_irqrestore(&l->lock, flags);
+	return ret;
+}
+EXPORT_SYMBOL(lcd310_set_writeback);
+
+int lcd310_writeback_addr(struct lcd310 *l, unsigned int pa)
+{
+	unsigned long flags;
+
+	if (!l || !pa || (pa & 7))
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	if (!l->wb.enable) {
+		spin_unlock_irqrestore(&l->lock, flags);
+		return -EINVAL;
+	}
+	l->wb.pa = pa;
+	l3_w(&l->io, L3_WB_ADDR, pa);
+	if (!L3_NA51068 && l->wb.fmt == L3_WB_YUV420)
+		l3_w(&l->io, L3_WB_CADDR, pa + l->wb.w * l->wb.h);
+	l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
+	spin_unlock_irqrestore(&l->lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(lcd310_writeback_addr);
 
 int lcd310_set_mixer(struct lcd310 *l, const int map[LCD300_PLANES])
 {
@@ -388,6 +447,13 @@ static int state_show(struct seq_file *m, void *v)
 			   n, p->enable ? "on " : "off", p->fmt, p->w, p->h, p->x, p->y,
 			   p->bg_w, p->bg_h, p->pa, p->dst_w, p->dst_h, p->dst_x, p->dst_y);
 	}
+	if (l->wb.enable)
+		seq_printf(m, "  write-back: %s %s %ux%u, picture at %u,%u (right %u, bottom %u), 0x%08x\n",
+			   l->wb.from_vtc ? "screen" : "desktop",
+			   l->wb.fmt == L3_WB_YUV420 ? "4:2:0" : "4:2:2", l->wb.w, l->wb.h,
+			   l->wb.lx, l->wb.ty, l->wb.rx, l->wb.by, l->wb.pa);
+	else
+		seq_puts(m, "  write-back: off\n");
 	return 0;
 }
 

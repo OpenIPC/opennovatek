@@ -46,14 +46,19 @@ Implemented: `GET_EDID` (the monitor's modes as `lcd300_otype`s, from
 `GET/SET_BLENDING`, `GET_INFO`, `SET_DISPDEV` (HDMI and/or VGA),
 `GET/SET_CHSCALE` (a plane's source size and window), `SET_VGADAC_STATE`,
 `GET_DEVICE_CAPABILITY` (the HDMI EDID table).
+The write-back (`flcd300_wb.c`, [docs](../docs/videoout-lcd310-hdmi.md#write-back)):
+`SET_FHD_WB` / `GET_FHD_WB` (one 4:2:2 buffer; the AHB80N04R-MH-V3 App
+sets it at start for its SD output), `SET_WRITEBACK` (XM's 52 bytes, 4:2:2
+or 4:2:0; NA51068's 16 bytes), `SET_WBADDR_EX` / `GET_WBADDR_EX` (the ring
+LCD210 shows, with open_flcd200-pip's `SET_WBADDR_EX`): LCD310 writes the
+desktop, scaled by its second output scaler, into the buffer once a
+frame. Exported for kernel users: `flcd300_set_writeback()`,
+`flcd300_set_wbaddr_ex()`, `flcd300_wb_frames()` (`videoout/lcd310.h`).
 Accepted, kept, not applied: `GET/SET_IQ`, `SET_HUESAT`, `SET_YGAMMA`,
-`SET_EDID`, the RLE refresh calls, `SET_PALETTE`, `SET_FHD_WB` (the FHD
-write-back of the HD picture into a buffer for the SD output, which the
-vendor passes to the LCD310 and the AHB80N04R-MH-V3 App sets at start;
-`GET_FHD_WB` returns what was set); `GET_HUESAT`, `GET_YGAMMA`,
-`GET_WBADDR_EX` return zeros.
-Refused (`-EOPNOTSUPP`): the other write-back calls (`SET_WRITEBACK`,
-`SET_WBADDR_EX`, 52, 53, 56). Other `'g'` numbers: `-ENOTTY`.
+`SET_EDID`, the RLE refresh calls, `SET_PALETTE`; `GET_HUESAT`,
+`GET_YGAMMA` return zeros.
+Refused (`-EOPNOTSUPP`): XM's write-back job commands (52, 53, 56: frames
+into em). Other `'g'` numbers: `-ENOTTY`.
 Standard fbdev: `FBIOGET/PUT_VSCREENINFO` (16 bpp ARGB1555/RGB565, 32 bpp
 ARGB8888/RGB888; the plane follows), `FBIOPAN_DISPLAY` (y), blanking (plane
 off), `mmap` of the plane's memory.
@@ -86,9 +91,11 @@ Mode, outputs, each plane's state and memory, the entity's counters.
 - The planes' memory without the HDAL (`suspend_state=0`) comes from
   `dma_alloc_coherent()`: with no CMA area a 1080p 16-bit GUI (4 MiB) does not
   fit in one allocation (the default desktop is 720p).
-- No write-back, RLE, palette, frame-rate conversion, twin monitor, LCD310 #1
+- No RLE, palette, frame-rate conversion, twin monitor, LCD310 #1
   (`flcd300_1` has no pip), IQ registers.
 - Tested in qemu-bench (`tests/flcd300_selftest`, `tools/flcd300`): modes,
   colour bars on the GUI plane scaled to the desktop, a 4:2:0 frame through em
-  on plane 0, the ioctls. qemu-bench draws planes 1:1 and ignores the
-  scalers and positions, so those are checked only on the host.
+  on plane 0, the ioctls; the frame read back through the write-back
+  (pixel checks of the HD picture, 2x up and 1/2 down). `tests/wb_selftest`:
+  one buffer (4:2:2 with a margin, 4:2:0) and the ring mirrored on LCD210,
+  pixel checks and a CVBS screendump (`cvbswb`).

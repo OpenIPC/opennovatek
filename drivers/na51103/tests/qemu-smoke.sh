@@ -195,6 +195,11 @@ if [ -f flcd200_selftest.ko ]; then
 	x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" && x rmmod flcd200_selftest
 	dmesg | grep -q "flcd200_selftest: 0 failures" || { echo "flcd200_selftest failed"; fails=$((fails + 1)); }
 fi
+# LCD310's write-back mirrored on LCD210 (the vendor's HD -> CVBS copy):
+# wb_selftest prints "=== shot cvbswb" while the CVBS output shows it
+if [ -f wb_selftest.ko ]; then
+	x insmod wb_selftest.ko && dmesg | grep "wb_selftest:" && x rmmod wb_selftest
+fi
 # audio
 x test -c /dev/kflow_audioio
 x cat /proc/nvt_audio/dump_dts

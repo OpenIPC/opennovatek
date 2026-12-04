@@ -235,6 +235,100 @@ static void test_write_plane(void)
 	CHECK_EQ(regs[(L3_CH(2) + CH_CTRL) / 4] & CH_EN, 0);
 }
 
+/* the write-back: l3_wb_regs() / l3_write_wb() (the vendor's FHD path) */
+static void test_writeback(void)
+{
+	struct l3_wb wb = { 0 };
+	struct l3_wb_regs r;
+
+	/* off: nothing */
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl, 0);
+	/* the AHB80N04R-MH-V3 App's: 720x480 4:2:2 from a 1080p desktop */
+	wb.enable = 1;
+	wb.w = 720;
+	wb.h = 480;
+	wb.pa = 0x8000000;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl, WB_EN | WB_FIFO_TH(16));
+	CHECK_EQ(r.size, 480u << 16 | 720);
+	CHECK_EQ(r.xy, 0);
+	CHECK_EQ(r.lofs, 720 / 2);		/* 32-bit words */
+	CHECK_EQ(r.sdo1_dst, 480u << 16 | 720);
+	CHECK_EQ(r.sdo1_step, ((1080u << 12) / 480) << 16 | (1920u << 12) / 720);
+	CHECK_EQ(r.sdo1_div, l3_pair(l3_vdiv(1080, 480), l3_hdiv(1920, 720)));
+	CHECK(!r.bypass);
+	memset(regs, 0, sizeof(regs));
+	regs[L3_SDO_BYPASS / 4] = 1u << 8 | 3;
+	l3_write_wb(&io, &r, 0);
+	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_EN | WB_FIFO_TH(16));
+	CHECK_EQ(regs[L3_WB_ADDR / 4], 0x8000000);
+	CHECK_EQ(regs[L3_WB_FMT / 4], L3_WB_YUV422);
+	CHECK_EQ(regs[L3_WB_LOFS / 4], 360);
+	CHECK_EQ(regs[L3_SDO1_DST / 4], 480u << 16 | 720);
+	/* SDO1 on and scaling, SDO0 as it was */
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | 1 | SDO1_EN);
+	/* a margin: lx / rx even, the scaler's size the inside */
+	wb.lx = 9;
+	wb.rx = 8;
+	wb.ty = 4;
+	wb.by = 4;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.xy, 4u << 16 | 8);
+	CHECK_EQ(r.sdo1_dst, 472u << 16 | 704);
+	/* 4:2:0: CbCr after the Y plane, two DMAs; not on NA51068 */
+	wb.lx = wb.rx = wb.ty = wb.by = 0;
+	wb.fmt = L3_WB_YUV420;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl & WB_CBR_DMA, WB_CBR_DMA);
+	CHECK_EQ(r.caddr, 0x8000000 + 720 * 480);
+	CHECK_EQ(r.lofs, 180);
+	CHECK_EQ(r.clofs, 180);
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 1, &r), -EINVAL);
+	/* NA51068: no format / CbCr / line offset registers written */
+	wb.fmt = L3_WB_YUV422;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 1, &r), 0);
+	memset(regs, 0, sizeof(regs));
+	l3_write_wb(&io, &r, 1);
+	CHECK_EQ(regs[L3_WB_LOFS / 4], 0);
+	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_EN | WB_FIFO_TH(16));
+	/* the screen instead: no scaler */
+	wb.from_vtc = 1;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl, WB_EN | WB_FIFO_TH(16) | WB_FROM_VTC);
+	CHECK_EQ(r.sdo1_dst, 0);
+	memset(regs, 0, sizeof(regs));
+	l3_write_wb(&io, &r, 0);
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4] & SDO1_EN, 0);
+	wb.from_vtc = 0;
+	/* refused: no memory, unaligned, past the FHD path, nothing inside, past 1/8 */
+	wb.pa = 0;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.pa = 0x8000004;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.pa = 0x8000000;
+	wb.w = 1922;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.w = 720;
+	wb.lx = 360;
+	wb.rx = 360;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.lx = wb.rx = 0;
+	wb.w = 200;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.w = 721;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);	/* odd 4:2:2 width */
+	/* off: SDO1 bypassed and disabled */
+	wb.enable = 0;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	regs[L3_SDO_BYPASS / 4] = 1u << 8 | SDO1_EN;
+	regs[L3_WB_CTRL / 4] = WB_EN | WB_FIFO_TH(16);
+	l3_write_wb(&io, &r, 0);
+	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_FIFO_TH(16));
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | SDO1_BYPASS);
+	CHECK_EQ(L3_WB_MAGIC, 0x35738968u);
+}
+
 int main(void)
 {
 	test_timings();
@@ -243,5 +337,6 @@ int main(void)
 	test_plane();
 	test_mode();
 	test_write_plane();
+	test_writeback();
 	TEST_DONE();
 }

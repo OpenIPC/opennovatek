@@ -99,7 +99,9 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   (`=== shot NAME`): `cvbs`, LCD210 through the TV encoder (qemu-bench's
   `lcd210` console), must show `flcd200_selftest`'s video bars at NTSC
   (and `flcd200 bars`' GUI bars over them on a kernel with
-  framebuffers; the OpenIPC 5.10 kernel has none). The guest cannot
+  framebuffers; the OpenIPC 5.10 kernel has none); `cvbswb`, the same
+  console, `wb_selftest`'s HD -> CVBS mirror (LCD310's write-back of its
+  desktop shown by LCD210: four colour stripes). The guest cannot
   power off: QEMU is stopped once `SMOKE-RC=` is out. `QEXTRA` adds QEMU
   options (`-global nvt-h26xdec.hevc-16x2=on` for the H.265 decoder
   test).
@@ -134,7 +136,8 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   `tools/flcd200`, `tools/kflow_audioio`, `tools/xm_video` exercise their
   devices; `flcd300_selftest.ko`, `flcd200_selftest.ko` and
   `au_selftest.ko` put frames and audio blocks through em to the display
-  and audio entities. qemu-bench models LCD310 (planes drawn 1:1, frame
+  and audio entities; `wb_selftest.ko` checks LCD310's write-back and its
+  mirror on LCD210. qemu-bench models LCD310 (planes drawn 1:1, frame
   interrupt), the HDMI transmitter's status registers and the DAIs; LCD210,
   the TV encoder/DACs and the video input chips are unmodelled windows,
   where only loading, the ioctls and the absence of hangs are checked.

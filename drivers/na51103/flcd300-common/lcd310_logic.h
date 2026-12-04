@@ -67,7 +67,27 @@
 #define L3_SDO_STEP	0x510
 #define L3_SDO_DIV	0x514
 #define L3_SDO_AVG	0x518
-#define L3_WB		0x52C
+#define L3_SDO1_DST	0x51C		/* the second output scaler (write-back) */
+#define L3_SDO1_STEP	0x520
+#define L3_SDO1_DIV	0x524
+#define L3_SDO1_AVG	0x528
+#define L3_SDO_CROP(n)	(0x52C + 8 * (n))	/* x | w << 16, then y | h << 16 */
+#define  SDO1_BYPASS	(1u << 1)	/* L3_SDO_BYPASS: SDO1 does not scale */
+#define  SDO1_CROP_EN	(1u << 5)
+#define  SDO1_EN	(1u << 9)
+#define L3_WB_CTRL	0x53C		/* write-back, see struct l3_wb */
+#define  WB_EN		(1u << 0)
+#define  WB_CBR_DMA	(1u << 2)	/* NA51103: the second DMA (4:2:0) */
+#define  WB_NA51068_CH	(1u << 3)	/* NA51068: wb_ch */
+#define  WB_FROM_VTC	(1u << 4)	/* the screen, not SDO1 */
+#define  WB_FIFO_TH(n)	((n) << 8)	/* 1..31; both vendors write 16 */
+#define L3_WB_XY	0x540		/* the picture in the buffer: y << 16 | x */
+#define L3_WB_SIZE	0x544		/* the buffer: h << 16 | w */
+#define L3_WB_ADDR	0x548
+#define L3_WB_CADDR	0x550		/* NA51103 only, from here on */
+#define L3_WB_FMT	0x558
+#define L3_WB_LOFS	0x564		/* line offsets, 32-bit words */
+#define L3_WB_CLOFS	0x568
 #define L3_VTC_CTRL	0x800
 #define  VTC_EN		(1u << 0)
 #define  VTC_MODE	(1u << 19 | 1u << 16 | 1u << 7 | 1u << 1)
@@ -540,10 +560,10 @@ static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *
 	l3_csc(io, L3_VTC_CSC, l3_yuv2rgb);
 	l3_w(io, L3_VTC_CSC_EN, 1);
 
-	/* output scaler: desktop to screen */
-	l3_w(io, L3_WB, 0);
-	l3_w(io, L3_WB + 4, 0);
-	l3_w(io, L3_WB + 8, 0);
+	/* output scaler: desktop to screen (SDO1, the write-back's, off) */
+	l3_w(io, L3_SDO_CROP(0), 0);
+	l3_w(io, L3_SDO_CROP(0) + 4, 0);
+	l3_w(io, L3_SDO_CROP(1), 0);
 	l3_w(io, L3_SDO_ALG, 0);
 	l3_w(io, L3_SDO_SRC, desk);
 	l3_w(io, L3_SDO_BYPASS, 1u << 8 | (desk_w == w && desk_h == h ? 3 : 0));
@@ -581,5 +601,130 @@ static inline void l3_ckey_regs(int enable, int r, int g, int b, unsigned int *k
 	*k0 = l3_pair(g & 0xFF, b & 0xFF);
 	*k1 = (enable ? 1u << 31 : 0) | (unsigned int)(r & 0xFF);
 }
+
+/* ---- write-back ---- */
+
+/*
+ * The picture written to memory once a frame (the vendor flcd300-drv's
+ * dev_output_scaler1() / dev_setting_write_back(), NA51068's flcd300-pip
+ * tasklet): the desktop through the second output scaler (SDO1) into a
+ * w x h buffer at (lx, ty), rx / by left over on the right / bottom, or
+ * (from_vtc) the screen as sent. The vendor's FHD path: at most
+ * 1920x1080, lx and rx even. 4:2:2 is U Y0 V Y1, 4:2:0 a Y plane then
+ * CbCr (Cb first) at pa + w * h, as the vendor places it.
+ */
+#define L3_WB_YUV422	0
+#define L3_WB_YUV420	1		/* NA51103 */
+#define L3_WB_MAX_W	1920
+#define L3_WB_MAX_H	1080
+
+struct l3_wb {
+	int enable;
+	int fmt;			/* L3_WB_* */
+	int from_vtc;
+	unsigned int lx, ty, rx, by;
+	unsigned int w, h;		/* the buffer */
+	unsigned int pa;
+};
+
+struct l3_wb_regs {
+	unsigned int ctrl, xy, size, addr, caddr, fmt, lofs, clofs;
+	unsigned int sdo1_dst, sdo1_step, sdo1_div, sdo1_avg;
+	int bypass;
+};
+
+/* the register values for wb on a desk_w x desk_h desktop; -EINVAL if impossible */
+static inline int l3_wb_regs(const struct l3_wb *wb, unsigned int desk_w, unsigned int desk_h,
+			     int na51068, struct l3_wb_regs *r)
+{
+	unsigned int lx = wb->lx & ~1u, rx = wb->rx & ~1u, dw, dh;
+	int hd, vd, ha, va;
+
+	memset(r, 0, sizeof(*r));
+	if (!wb->enable)
+		return 0;
+	if (!wb->pa || (wb->pa & 7) || !wb->w || !wb->h ||
+	    wb->w > L3_WB_MAX_W || wb->h > L3_WB_MAX_H ||
+	    lx + rx >= wb->w || wb->ty + wb->by >= wb->h || !desk_w || !desk_h)
+		return -EINVAL;
+	if (wb->fmt == L3_WB_YUV422) {
+		if (wb->w & 1)
+			return -EINVAL;
+	} else if (wb->fmt == L3_WB_YUV420 && !na51068) {
+		if ((wb->w & 3) || (wb->h & 1))
+			return -EINVAL;
+	} else {
+		return -EINVAL;
+	}
+	dw = wb->w - lx - rx;
+	dh = wb->h - wb->ty - wb->by;
+	if (!wb->from_vtc) {
+		hd = l3_hdiv(desk_w, dw);
+		vd = l3_vdiv(desk_h, dh);
+		ha = l3_havg(desk_w, dw);
+		va = l3_vavg(desk_h, dh);
+		if (hd < 0 || vd < 0 || ha < 0 || va < 0 || dw > 4 * desk_w || dh > 4 * desk_h)
+			return -EINVAL;	/* past 1/8 down or 4x up */
+		r->sdo1_dst = l3_pair(dh, dw);
+		r->sdo1_step = l3_pair((desk_h << 12) / dh, (desk_w << 12) / dw);
+		r->sdo1_div = l3_pair(vd, hd);
+		r->sdo1_avg = 0x300u << 16 | (va & 0xFF) << 8 | (ha & 0xFF);
+		r->bypass = desk_w == dw && desk_h == dh;
+	}
+	r->ctrl = WB_EN | WB_FIFO_TH(16) | (wb->from_vtc ? WB_FROM_VTC : 0);
+	r->xy = l3_pair(wb->ty, lx);
+	r->size = l3_pair(wb->h, wb->w);
+	r->addr = wb->pa;
+	if (!na51068) {
+		r->fmt = wb->fmt;
+		if (wb->fmt == L3_WB_YUV420) {
+			r->ctrl |= WB_CBR_DMA;
+			r->caddr = wb->pa + wb->w * wb->h;
+			r->lofs = r->clofs = wb->w / 4;
+		} else {
+			r->lofs = wb->w / 2;
+		}
+	}
+	return 0;
+}
+
+/* wb's registers; the caller sets L3_UPDATE */
+static inline void l3_write_wb(const struct l3_io *io, const struct l3_wb_regs *r, int na51068)
+{
+	if (!(r->ctrl & WB_EN)) {
+		l3_set(io, L3_WB_CTRL, WB_EN, 0);
+		l3_set(io, L3_SDO_BYPASS, SDO1_EN | SDO1_CROP_EN, SDO1_BYPASS);
+		return;
+	}
+	l3_w(io, L3_SDO1_DST, r->sdo1_dst);
+	l3_w(io, L3_SDO1_STEP, r->sdo1_step);
+	l3_w(io, L3_SDO1_DIV, r->sdo1_div);
+	l3_w(io, L3_SDO1_AVG, r->sdo1_avg);
+	l3_w(io, L3_SDO_CROP(1), 0);
+	l3_w(io, L3_SDO_CROP(1) + 4, 0);
+	l3_set(io, L3_SDO_BYPASS, SDO1_EN | SDO1_CROP_EN | SDO1_BYPASS,
+	       (r->ctrl & WB_FROM_VTC ? 0 : SDO1_EN) | (r->bypass ? SDO1_BYPASS : 0));
+	l3_w(io, L3_WB_XY, r->xy);
+	l3_w(io, L3_WB_SIZE, r->size);
+	l3_w(io, L3_WB_ADDR, r->addr);
+	if (!na51068) {
+		l3_w(io, L3_WB_FMT, r->fmt);
+		l3_w(io, L3_WB_CADDR, r->caddr);
+		l3_w(io, L3_WB_LOFS, r->lofs);
+		l3_w(io, L3_WB_CLOFS, r->clofs);
+	}
+	l3_w(io, L3_WB_CTRL, r->ctrl);
+}
+
+/*
+ * The ring of write-back buffers (LCD300_IOC_SET_WBADDR_EX, the vendor's
+ * lcd_vg_push_new_wbidx()): the shared memory's first half is LCD310's,
+ * { magic, the index it writes next }, the second half LCD210's, { magic,
+ * the index it reads }. At each frame end, once both halves carry the
+ * magic, the buffer of the write index goes to the write-back and the
+ * index moves on.
+ */
+#define L3_WB_MAGIC	0x35738968u
+#define L3_WB_PIECES	5
 
 #endif /* _FLCD300_LCD310_LOGIC_H_ */

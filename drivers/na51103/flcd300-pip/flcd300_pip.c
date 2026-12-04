@@ -8,6 +8,8 @@
  *   ioctls.
  * - the em display entity "lcd0vg" (flcd300_vg.c): video frames from the
  *   HDAL's graph on plane 0.
+ * - the write-back (flcd300_wb.c): the HD picture into memory once a
+ *   frame, for LCD210 to show.
  * - the outputs: the HDMI transmitter and the VGA DAC, through lcd_codec
  *   (open_nvt_hdmi20 registers the HDMI codec) and open_flcd300-common.
  *
@@ -284,6 +286,7 @@ void pip_mp_uninit(struct pip *p)
 {
 	int n;
 
+	pip_wb_off(p);
 	pip_stop(p);
 	for (n = 0; n < LCD300_PLANES; n++) {
 		if (!p->plane[n].own) {
@@ -420,6 +423,7 @@ static int pip_proc_show(struct seq_file *m, void *v)
 			   n, pl->state, pl->infmt, pl->src_w, pl->src_h, pl->pa, pl->len,
 			   pl->own ? " (own)" : "", p->layer[n], p->blend[n]);
 	}
+	pip_wb_proc(p, m);
 	mutex_unlock(&p->lock);
 	pip_vg_proc(m);
 	return 0;
@@ -580,6 +584,7 @@ static void __exit pip_exit(void)
 	proc_remove(pip_proc);
 	pip_vg_exit(p);
 	mutex_lock(&p->lock);
+	pip_wb_off(p);
 	if (p->hdmi_on)
 		codec_pip_remove_device(0, &p->hdmi_setup, LCDC_300);
 	if (p->vga_on)

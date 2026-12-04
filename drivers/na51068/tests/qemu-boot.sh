@@ -61,6 +61,8 @@ chmod +x "$W/root/init"
 (cd "$W/root" && find . | cpio -o -H newc --quiet | gzip -1) > "$W/initrd.gz"
 expect=
 [ -f "$W/root/mods/flcd200_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] && expect="--expect cvbs"
+[ -f "$W/root/mods/wb_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] &&
+	[ -f "$W/root/mods/open_flcd300-pip.ko" ] && expect="$expect --expect cvbswb"
 timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m 512M -nographic -no-reboot -serial stdio \
 	-monitor unix:"$MON",server=on,wait=off \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd.gz" \

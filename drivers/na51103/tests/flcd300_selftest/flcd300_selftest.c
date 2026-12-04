@@ -9,6 +9,11 @@
  * one. Needs LCD310's frame interrupt (qemu-bench models it) and a mode
  * set (suspend_state=0). Prints "=== shot video" while the frame is up
  * (for qemu-smoke screendumps) and "flcd300_selftest: N failures".
+ *
+ * The frame's pixels on the HD output are read back through LCD310's
+ * write-back (flcd300_set_writeback(): the desktop at half size, 4:2:2):
+ * the window's samples are the frame's, 2x up then 1/2 down, and the
+ * desktop around it is the background.
  */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -16,6 +21,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <kflow_common/em.h>
+#include <videoout/lcd310.h>
 
 static int hold_ms = 2000;
 module_param(hold_ms, int, 0444);
@@ -71,6 +77,66 @@ static int wait_done(int n)
 	return atomic_read(&done);
 }
 
+/*
+ * The HD picture through the write-back: the desktop at half size, so a
+ * window pixel (64 + 2x, 48 + 2y) is the buffer's (32 + x, 24 + y)
+ */
+static void check_writeback(const unsigned char *frame)
+{
+	static const int top[LCD300_PLANES] = { 1, 2, 0 }, order[LCD300_PLANES] = { 0, 1, 2 };
+	struct lcd300_write_back_xm wb = { 0 };
+	struct lcd300_sysinfo info;
+	unsigned int bw, bh, f, i;
+	struct lcd310 *l = lcd310_get(0);
+	unsigned char *b;
+	dma_addr_t pa;
+	int t;
+
+	lcd310_get_info(l, &info);
+	bw = info.idim_xres / 2;
+	bh = info.idim_yres / 2;
+	ST_CHECK(l && bw >= 32 + W && bh >= 24 + H);
+	if (!l || bw < 32 + W || bh < 24 + H)
+		return;
+	b = dma_alloc_coherent(&pdev->dev, bw * bh * 2, &pa, GFP_KERNEL);
+	if (!b) {
+		pr_warn("flcd300_selftest: no %u bytes for the write-back, not checked\n",
+			bw * bh * 2);
+		return;
+	}
+	memset(b, 0x55, bw * bh * 2);
+	/* the video on top: the GUI plane (bars, when drawn) below it */
+	ST_CHECK(lcd310_set_mixer(l, top) == 0);
+	wb.enable = 1;
+	wb.wb_width = bw;
+	wb.wb_height = bh;
+	wb.wb_paddr = pa;
+	ST_CHECK(flcd300_set_writeback(0, &wb) == 0);
+	f = lcd310_frame_count(l);
+	for (t = 0; t < 100 && lcd310_frame_count(l) - f < 3; t++)
+		msleep(20);
+	for (i = 0; i < 8; i++) {
+		unsigned int x = (i * W / 8) & ~1u, y = (i * 37) % H;
+		const unsigned char *p = b + ((24 + y) * bw + 32 + x) * 2;	/* U Y0 V Y1 */
+		const unsigned char *c = frame + W * H + (y / 2) * W + x;
+
+		if (p[0] != c[0] || p[1] != frame[y * W + x] || p[2] != c[1] ||
+		    p[3] != frame[y * W + x + 1]) {
+			failures++;
+			pr_err("flcd300_selftest: write-back (%u, %u): %02x %02x %02x %02x, want %02x %02x %02x %02x\n",
+			       x, y, p[0], p[1], p[2], p[3], c[0], frame[y * W + x], c[1],
+			       frame[y * W + x + 1]);
+		}
+	}
+	/* left of the window: the desktop (background or GUI), written */
+	ST_CHECK(b[(24 * bw + 16) * 2 + 1] != 0x55);
+	wb.enable = 0;
+	ST_CHECK(flcd300_set_writeback(0, &wb) == 0);
+	lcd310_set_mixer(l, order);		/* open_flcd300-pip's layers */
+	msleep(50);
+	dma_free_coherent(&pdev->dev, bw * bh * 2, b, pa);
+}
+
 static int __init st_init(void)
 {
 	struct video_property_t p[6] = {
@@ -123,6 +189,7 @@ static int __init st_init(void)
 	ST_CHECK(atomic_read(&done) == 0);
 	pr_notice("=== shot video\n");
 	msleep(hold_ms);
+	check_writeback(va);
 	/* two at once: the first finishes, then one of them is dropped or replaced */
 	ST_CHECK(em_putjob(&s[1]->job) == 0);
 	ST_CHECK(em_putjob(&s[2]->job) == 0);

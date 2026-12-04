@@ -20,5 +20,5 @@ The vendor's `kdrv_vout_lcd200_set/get` (about 30 numbered operations),
 `dev200_construct`, `lcd200_init`... are replaced by the `lcd200_hw_*`
 calls; nothing outside the LCD210 modules used them. NA51103's LCD210 has
 no scaler: as the vendor, a desk size different from the output is refused.
-Not implemented: write-back, the hardware cursor, gamma tables, the CVBS
+Not implemented: the hardware cursor, gamma tables, the CVBS
 screen position/size and colour /proc tuning files.

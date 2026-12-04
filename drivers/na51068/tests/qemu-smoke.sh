@@ -361,6 +361,9 @@ if have flcd200-pip; then	# LCD210 + TVE100 (CVBS): qemu-bench's nvt-lcd210, the
 		dmesg | grep -q "flcd200_selftest: 0 failures" ||
 			{ echo "flcd200_selftest failed"; fails=$((fails + 1)); }
 	fi
+	# LCD310's write-back on LCD210 (the HD -> CVBS mirror); "=== shot cvbswb"
+	have flcd300-pip && [ -f wb_selftest.ko ] && x insmod wb_selftest.ko &&
+		dmesg | grep "wb_selftest:" && x rmmod wb_selftest
 fi
 if have kflow_audio; then	# qemu-bench nvt-ftssp010: TDM channel k hears 250 (k + 1) Hz
 	x test -c /dev/nvt_audev

@@ -60,7 +60,14 @@ All 32 bits. "pair(hi, lo)" is `hi << 16 | lo`.
 | 0x40C + 0x14·n | SDI n | +0 source pair(h, w), +4 destination, +8 step pair(h·4096/dh, w·4096/dw), +0xC divisor pair(v, h), +0x10 averaging (0x300 << 16 \| vmask << 8 \| hmask) |
 | 0x45C + 8·n | SDI crop | pair(w, 0), pair(h, 0) |
 | 0x500..0x518 | SDO | output scaler, desktop to screen: bypass (bit 8 on, [1:0] = 3 for 1:1), algorithm, source, destination, step, divisor, averaging as SDI |
-| 0x52C..0x534 | write-back | 0 (off) |
+| 0x51C..0x528 | SDO1 | the second output scaler (the write-back's): destination, step, divisor, averaging as SDO; `0x500` bit 1 bypass, bit 5 its crop, bit 9 on |
+| 0x52C + 8·n | SDO n crop | x \| w << 16, then y \| h << 16 (0: off) |
+| 0x53C | WB_CTRL | write-back: bit 0 on, bit 2 the CbCr DMA (4:2:0, NA51103), bit 4 the source (0 SDO1, 1 the screen as the timing generator sends it), [12:8] FIFO threshold (16); NA51068 writes its DMA channel in bit 3 |
+| 0x540 | WB_XY | pair(y, x): the picture in the buffer (x even) |
+| 0x544 | WB_SIZE | pair(h, w): the buffer (at most 1920x1080) |
+| 0x548 / 0x550 | WB_ADDR / WB_CADDR | the buffer; the CbCr plane (4:2:0: + w·h) |
+| 0x558 | WB_FMT | 0 YUV 4:2:2 (U Y0 V Y1), 1 4:2:0, 2 SCE (NA51103; NA51068 has no format: 4:2:2) |
+| 0x564 / 0x568 | WB_LOFS / WB_CLOFS | line offsets in 32-bit words (NA51103) |
 | 0x800 | VTC_CTRL | bit 0 timing generator on; bits 19, 16, 7, 1: the mode the vendor runs (RGB out, HDTV) |
 | 0x804 / 0x808 | H timing | pair(back porch, front porch); pair(sync, active) |
 | 0x80C / 0x810 | V timing | the same, lines |
@@ -166,12 +173,51 @@ Codec ids are the vendor's `output_type_t` numbers. HDMI (open_nvt_hdmi20):
 VGA (open_nvt_tve100): 7 800x600, 8 1024x768, 11 1080p, 13 1280x1024,
 16 1600x1200, 18 720p, 19 2560x1440. CVBS: 0 NTSC, 1 PAL.
 
+## Write-back
+
+The vendor's `flcd300-drv` (`dev_output_scaler1()`,
+`dev_setting_write_back()`, the register writes of its tasklet; NA51068's
+`flcd300-pip` writes the same registers without the format, CbCr and
+line-offset ones) and `flcd300-pip` (the ioctls, `lcd_vg_push_new_wbidx()`),
+reversed from the AHB80N04R-MH-V3 and AHB80N16T-LM-V2 builds:
+
+- The picture is the desktop scaled by SDO1 to the buffer's size less the
+  margins (`wb_lx`, `wb_ty`, `wb_rx`, `wb_by`; `wb_lx`/`wb_rx` made even),
+  placed at (`wb_lx`, `wb_ty`) of a `wb_width` x `wb_height` buffer. The
+  vendor limits this "FHD path" to 1920x1080.
+- `LCD300_IOC_SET_FHD_WB` (32 bytes; the AHB80N04R-MH-V3 App sets it at
+  start, from `XmCap_Comm_changeVoWbcStatus`, with its SD output's size):
+  one buffer, the format as it was (4:2:2); enabled without memory it
+  fails (`-EFAULT`, the vendor's "no writeback memory").
+- `LCD300_IOC_SET_WRITEBACK`: XM's 52-byte `struct lcd300_write_back_xm`
+  (format 0 / 1 / 2) on NA51103; the SDK's 16-byte `struct
+  lcd300_write_back` (whole desktop, 4:2:2) on NA51068.
+- `LCD300_IOC_SET_WBADDR_EX`: a ring of 3..5 buffers and a shared memory
+  (64-byte aligned, a multiple of 128 bytes). Its first half is LCD310's,
+  `{ 0x35738968, write index }`, its second LCD210's, `{ 0x35738968, read
+  index }` (`LCD200_IOC_SET_WBADDR_EX` on LCD210's framebuffer, the
+  vendor's `dev_set_write_back()`, writes it with index -1). At each
+  LCD310 frame end, once both halves carry the magic, `0x548` takes
+  `wb_ba[write % n]` and the write index moves on; at each LCD210 frame,
+  read = write - `wb_guard_buf`, plane 0 shows `wb_ba[read % n]` (4:2:2):
+  the HD picture on the CVBS output.
+- The vendor's IRQ handler counts `0x1A4` bit 4 (underrun) and bit 6
+  (write-back FIFO over-run); a written frame has no status bit of its
+  own, it is in memory at the next frame end.
+- XM's write-back job commands (52, 53, 56: frames into em) are not
+  implemented (`-EOPNOTSUPP`).
+
+The open modules: `l3_wb_regs()` / `l3_write_wb()` (`lcd310_logic.h`),
+`lcd310_set_writeback()` / `lcd310_writeback_addr()` (open_flcd300-drv),
+the ioctls and the ring in `flcd300-pip/flcd300_wb.c`, the LCD210 side in
+open_flcd200-pip.
+
 ## Not implemented / not verified
 
 - IQ (brightness, contrast, hue, saturation, sharpness, contrast
   enhancement, gamma): the `/proc/flcd300/*` files and `LCD300_IOC_SET_IQ`
   keep the values; their registers were not worked out.
-- Write-back (display capture), RLE GUI compression, palette formats,
+- RLE GUI compression, palette formats,
   the hardware cursor image (the cursor plane is an ARGB plane),
   BT.1120 / external RGB pin output, twin monitor, LCD310 #1.
 - HDMI audio, CEC, HDCP, SCDC/scrambling, the vendor's per-monitor PHY

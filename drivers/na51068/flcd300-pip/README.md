@@ -16,8 +16,9 @@ each): `/dev/hdal_lcd300_0` `SET_MP_INIT` 0x40D06723 (208 bytes),
 `/dev/fbN`: the same `'g'` commands, except
 
 - `SET_WRITEBACK` (22) carries the SDK's 16-byte `struct
-  lcd300_write_back` (NA51103's XM build: 52 bytes): both numbers are
-  refused with `-EOPNOTSUPP` (no write-back);
+  lcd300_write_back` (NA51103's XM build: 52 bytes): both are taken (the
+  write-back as on NA51103, 4:2:2 only: NA51068's block has no format,
+  CbCr or line-offset registers; 4:2:0 is refused);
 - the XM write-back commands 52, 53, 56 and the pixel clock 54/55 on
   `/dev/hdal_lcd300_0` do not exist in the NA51068 module; they are
   answered as on NA51103 (the App does not send them).
@@ -37,7 +38,10 @@ Parameters: the vendor's 37; those NA51103 lacks (`fb0..3_rld`,
   HDMI 1080p60, GUI and video memory in the media area): mode, HDMI,
   `/dev/fb1` 1920x1080 ARGB1555 with panning; colour bars on fb1 in a
   screendump; a 4:2:0 frame through em on plane 0 in a window
-  (`flcd300_selftest`, 0 failures); `flcd300 selftest` on fb1.
+  (`flcd300_selftest`, 0 failures, its pixels read back through the
+  write-back); `flcd300 selftest` on fb1 (the write-back ioctls'
+  refusals); `tests/wb_selftest` (one buffer, the ring on LCD210, a CVBS
+  screendump).
 - `suspend_state=0 desk_res=5 output_type=11`: 720p with its own GUI
   memory, bars in a screendump.
 - Not run on a board.

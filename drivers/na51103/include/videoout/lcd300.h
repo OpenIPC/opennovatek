@@ -203,6 +203,30 @@ struct lcd300_fhd_wb {				/* 32 bytes */
 	unsigned int wb_ba;
 };
 
+/*
+ * LCD300_IOC_SET_WRITEBACK, XM's NA51103 build (52 bytes): what its
+ * pip_set_writeback() copies into the write-back setting (the vendor
+ * flcd300-drv's write_back_t: words 1, 2 unused, 3 and 4 two control
+ * bits it passes through, 11 the format: 0 YUV 4:2:2, 1 4:2:0, 2 SCE).
+ */
+struct lcd300_write_back_xm {			/* 52 bytes */
+	int enable;
+	int reserved[2];
+	int ctrl3, ctrl4;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	int fmt;
+	unsigned int wb_paddr;
+};
+
+/* NA51068 (the SDK's lcd300_fb.h): the whole desktop into width x height, 4:2:2 */
+struct lcd300_write_back {			/* 16 bytes */
+	int width;
+	int height;
+	int state;				/* 0 disabled, 1 enabled */
+	unsigned int paddr;
+};
+
 struct lcd300_hue_sat {				/* 28 bytes */
 	int hue_sat_enable;
 	unsigned int hue_sat[6];
@@ -278,9 +302,9 @@ struct lcd300_mp {
 #define LCD300_IOC_SET_ALPHA_ARGB1555	_IOR(LCD300_IOC_MAGIC, 17, struct lcd300_alpha_argb1555)
 #define LCD300_IOC_GET_PLANE_STATE	_IOR(LCD300_IOC_MAGIC, 20, struct lcd300_plane_state)
 #define LCD300_IOC_SET_PLANE_STATE	_IOW(LCD300_IOC_MAGIC, 21, struct lcd300_plane_state)
-#define LCD300_IOC_SET_WRITEBACK	_IOW(LCD300_IOC_MAGIC, 22, char[0x34])	/* XM: 52 bytes */
+#define LCD300_IOC_SET_WRITEBACK	_IOW(LCD300_IOC_MAGIC, 22, struct lcd300_write_back_xm)
 /* NA51068's flcd300-pip (the SDK's struct lcd300_write_back): 16 bytes */
-#define LCD300_IOC_SET_WRITEBACK16	_IOW(LCD300_IOC_MAGIC, 22, char[0x10])
+#define LCD300_IOC_SET_WRITEBACK16	_IOW(LCD300_IOC_MAGIC, 22, struct lcd300_write_back)
 #define LCD300_IOC_GET_LAYER_MAPPING	_IOR(LCD300_IOC_MAGIC, 24, struct lcd300_layer_mapping)
 #define LCD300_IOC_SET_LAYER_MAPPING	_IOW(LCD300_IOC_MAGIC, 25, struct lcd300_layer_mapping)
 #define LCD300_IOC_GET_BLENDING		_IOR(LCD300_IOC_MAGIC, 28, struct lcd300_blending)

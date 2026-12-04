@@ -19,6 +19,9 @@ Known shots:
         (black .. white); when the log has "=== cvbs gui" (flcd200 bars
         drew plane 1: a kernel with framebuffers), plane 1's ARGB1555
         bars (white .. black) over the top lines.
+  cvbswb  wb_selftest: 720x480, LCD310's write-back of its 720p desktop
+        (red, green, blue, white stripes) shown by LCD210; with "=== cvbs
+        gui", only below plane 1's bars.
 """
 import os
 import re
@@ -96,7 +99,24 @@ def check_cvbs(path, log):
     return fails
 
 
-CHECKS = {'cvbs': check_cvbs}
+def check_cvbswb(path, log):
+    w, h, px = ppm_read(path)
+    if (w, h) != (720, 480):
+        return ['size %dx%d, not 720x480 (NTSC)' % (w, h)]
+    fails = []
+    want = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)]
+    # the stripes; with "=== cvbs gui", plane 1's bars over the top lines
+    for y in (400,) if '=== cvbs gui' in log else (120, 400):
+        for i in range(4):
+            x = 90 + 180 * i
+            o = (y * w + x) * 3
+            got = tuple(px[o:o + 3])
+            if not near(got, want[i], 24):
+                fails.append('stripe %d at (%d, %d): %s, not %s' % (i, x, y, got, want[i]))
+    return fails
+
+
+CHECKS = {'cvbs': check_cvbs, 'cvbswb': check_cvbswb}
 
 
 def alive(pid):
@@ -120,8 +140,19 @@ def main():
         print(__doc__)
         return 2
     mon, log, prefix, pid = a[0], a[1], a[2], int(a[3])
-    expect = a[a.index('--expect') + 1:] if '--expect' in a else []
-    stop = a[a.index('--stop-on') + 1] if '--stop-on' in a else None
+    expect, stop, i = [], None, 4
+    while i < len(a):          # --expect NAME... (more than once), --stop-on TEXT
+        if a[i] == '--stop-on' and i + 1 < len(a):
+            stop = a[i + 1]
+            i += 2
+            continue
+        if a[i] == '--expect':
+            i += 1
+            while i < len(a) and not a[i].startswith('--'):
+                expect.append(a[i])
+                i += 1
+            continue
+        i += 1
     stopped = False
     taken = {}
     while True:

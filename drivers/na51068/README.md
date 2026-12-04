@@ -113,7 +113,8 @@ the open modules are built against the running kernel's headers.
   monitor (next to the log, `-NAME.ppm`) and check the ones it knows:
   `cvbs` (qemu-bench's LCD210 / TV encoder console, `nvt-lcd210`) must
   show `flcd200 bars`' GUI bars over `flcd200_selftest`'s video bars at
-  NTSC. A failed or missing check fails the run.
+  NTSC; `cvbswb` (with `wb_selftest.ko`) LCD310's write-back shown by
+  LCD210, the HD -> CVBS mirror. A failed or missing check fails the run.
 - Not testable in QEMU: the video-input chips, the RTC and ES8310 (absent,
   so `open_rtc_BM`/`open_es8310` refuse to load there, by design), and
   the DDR arbiter's priority register read-back (qemu-bench maps a

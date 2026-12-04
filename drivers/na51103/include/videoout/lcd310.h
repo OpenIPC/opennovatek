@@ -20,6 +20,7 @@
 struct lcd310;
 struct l3_plane;
 struct l3_timing;
+struct l3_wb;
 struct proc_dir_entry;
 
 /* open_flcd300-common */
@@ -46,10 +47,28 @@ int lcd310_set_blend(struct lcd310 *l, const int blend[LCD300_PLANES]);
 int lcd310_set_ckey(struct lcd310 *l, int plane, int enable, int r, int g, int b);
 /* palette entry idx (0..255): RGB565, for the 1/2/4/8 bit formats */
 int lcd310_set_palette(struct lcd310 *l, int idx, unsigned int rgb565);
+/*
+ * The write-back (struct l3_wb, lcd310_logic.h): kept, and applied while
+ * the output runs (again after each mode); -EINVAL for one the controller
+ * cannot do on the current desktop. lcd310_writeback_addr() moves an
+ * enabled write-back to another buffer (the ring), taken at the next frame.
+ */
+int lcd310_set_writeback(struct lcd310 *l, const struct l3_wb *wb);
+int lcd310_writeback_addr(struct lcd310 *l, unsigned int pa);
 /* called from the IRQ thread after each frame end */
 int lcd310_set_vsync_cb(struct lcd310 *l, void (*cb)(void *data), void *data);
 unsigned int lcd310_frame_count(struct lcd310 *l);
 /* the current output: screen size, desktop size, frames per second */
 void lcd310_get_info(struct lcd310 *l, struct lcd300_sysinfo *info);
+
+/*
+ * open_flcd300-pip, for kernel users (the selftests): the write-back as
+ * LCD300_IOC_SET_WRITEBACK and LCD300_IOC_SET_WBADDR_EX take it on
+ * LCD310 #chip (0); 0 or a negative errno.
+ */
+int flcd300_set_writeback(int chip, const struct lcd300_write_back_xm *wb);
+int flcd300_set_wbaddr_ex(int chip, const struct lcd300_wbaddr_ex *wb);
+/* the frames written into the ring since SET_WBADDR_EX */
+unsigned int flcd300_wb_frames(int chip);
 
 #endif /* _VIDEOOUT_LCD310_H_ */

@@ -117,6 +117,9 @@ static int selftest(const char *dev)
 	struct lcd300_alpha_argb1555 al = { 0, 255 }, al2;
 	struct lcd300_edid e;
 	struct lcd300_iq iq;
+	struct lcd300_wbaddr_ex wx;
+	struct lcd300_fhd_wb fw;
+	struct lcd300_write_back w16;
 	unsigned int u;
 	int fd = open_dev(dev);
 
@@ -139,8 +142,27 @@ static int selftest(const char *dev)
 	CHECK(!ioctl(fd, LCD300_IOC_GET_EDID, &e) && e.valid_num >= 0);
 	CHECK(!ioctl(fd, LCD300_IOC_GET_IQ, &iq));
 	CHECK(!ioctl(fd, LCD300_IOC_SET_IQ, &iq));
-	u = 0;
-	CHECK(ioctl(fd, LCD300_IOC_SET_WBADDR_EX, &u) < 0);	/* write-back: not supported */
+	/* the write-back's ABI: refusals and off (the selftests write frames) */
+	memset(&wx, 0, sizeof(wx));
+	CHECK(!ioctl(fd, LCD300_IOC_SET_WBADDR_EX, &wx));	/* off */
+	wx.enable = 1;
+	wx.wb_width = 720;
+	wx.wb_height = 480;
+	wx.num_of_piece = 2;			/* the vendor's 3..5 */
+	CHECK(ioctl(fd, LCD300_IOC_SET_WBADDR_EX, &wx) < 0 && errno == EINVAL);
+	CHECK(!ioctl(fd, LCD300_IOC_GET_WBADDR_EX, &wx) && !wx.enable);
+	memset(&fw, 0, sizeof(fw));
+	fw.enable = 1;
+	fw.wb_width = 720;
+	fw.wb_height = 480;			/* no memory: refused, as the vendor */
+	CHECK(ioctl(fd, LCD300_IOC_SET_FHD_WB, &fw) < 0 && errno == EFAULT);
+	fw.enable = 0;
+	CHECK(!ioctl(fd, LCD300_IOC_SET_FHD_WB, &fw));
+	CHECK(!ioctl(fd, LCD300_IOC_GET_FHD_WB, &fw) && !fw.enable && fw.wb_width == 720);
+	memset(&w16, 0, sizeof(w16));
+	CHECK(!ioctl(fd, LCD300_IOC_SET_WRITEBACK16, &w16));	/* state 0: off */
+	w16.state = 1;
+	CHECK(ioctl(fd, LCD300_IOC_SET_WRITEBACK16, &w16) < 0 && errno == EINVAL);
 	CHECK(ioctl(fd, _IO('g', 99)) < 0 && errno == ENOTTY);
 	close(fd);
 	printf("selftest %s: %d failure(s)\n", dev, fails);
