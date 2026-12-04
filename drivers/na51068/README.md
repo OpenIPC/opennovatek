@@ -212,3 +212,16 @@ type[31]"), so it sets up no analog channel. On an emulated image with
 the HWID edited for the board (CPU type 16, model 0x10B, 4 video / 4 audio
 channels; qemu-bench docs/novatek.md) its stock Sofia runs on the open
 modules through the board's loader and U-Boot with live view.
+
+### NBD80N32RA-KL's builds
+
+The NBD80N32RA-KL (NT98323 NVR) ships the AHB80N16T-LM-V2's builds of
+every module but three: `vpd.ko` (also v2.67, a later build of Feb 2022
+with the clear-window and indirect-display threads), `at24c.ko` and
+`es8310.ko` (NBD only). Its Sofia decodes its IP cameras' H.264 into
+720x576 backgrounds with 691200-byte buffers, the H.265 size; that is
+why open_kflow_videodec checks no H.264 MB info (kflow_videodec/README).
+Its stock Sofia runs on the open modules through the board's loader and
+U-Boot (flash env: `xmuart=0` and the boot command only; `XmAuto` stays
+U-Boot's default, so `dvrHelper` starts Sofia and the watchdog is armed)
+with live view of an IP camera on channel 0 (qemu-bench docs/novatek.md).
