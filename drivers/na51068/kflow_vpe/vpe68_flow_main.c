@@ -52,7 +52,7 @@ module_param(max_proc_num, short, 0444);
 MODULE_PARM_DESC(max_proc_num, "max proc num");
 static int vpe68_dbg;
 module_param_named(dbg, vpe68_dbg, int, 0644);
-MODULE_PARM_DESC(dbg, "1: log every chain");
+MODULE_PARM_DESC(dbg, "1: log every chain; 2: and every job's geometry");
 
 #define vpe_err(fmt, ...)	pr_err_ratelimited("kflow_vpe: %s: " fmt, __func__, ##__VA_ARGS__)
 #define vpe_dbg(fmt, ...) do { \
@@ -205,6 +205,13 @@ static int vpe_putjob(void *data)
 			ret = -1;
 			continue;
 		}
+		if (vpe68_dbg > 1)
+			pr_info("kflow_vpe: fd %#x job %u in %#x %ux%u (%u,%u %ux%u) out %#x %ux%u (%u,%u %ux%u) 2nd (%u,%u %ux%u) hole (%u,%u %ux%u)\n",
+				j->fd, j->id, j->in_buf.buf[0].addr_pa, fj.src_bg_w, fj.src_bg_h,
+				fj.src_x, fj.src_y, fj.src_w, fj.src_h, j->out_buf.buf[0].addr_pa,
+				fj.dst_bg_w, fj.dst_bg_h, fj.dst_x, fj.dst_y, fj.dst_w, fj.dst_h,
+				fj.dst2_x, fj.dst2_y, fj.dst2_w, fj.dst2_h, fj.hole_x, fj.hole_y,
+				fj.hole_w, fj.hole_h);
 		spin_lock_irqsave(&vpe_lock, flags);
 		ret = vpe68_build(&fj, &j->in_buf.buf[0], &j->out_buf.buf[0],
 				  vpe68_ctx_fd(&vpe_ctx, j->fd), &vpe_ctx.g, kdrv_vpe321_get, q,
