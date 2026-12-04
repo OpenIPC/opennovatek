@@ -474,8 +474,21 @@ Written to AD `0x08c` and BIN `0x0e0`. 0 when `hw_timeout_delay` = 0.
 - `pic_struct_y`/`pic_struct_uv` (`0x008` [27:24]) and `mc_dma_mode`
   (`0x120`) are always 0. Whether another value gives a raster
   (semi-planar) main output is **UNKNOWN**; the vendor never uses one.
-- qemu's `nvt-h26xdec` writes raster Y then UV at `0x28b8`/`0x28bc`; that
-  does not match the real 16×2 layout and stride (2 × W).
+- Who reads the tiles: not the kernel drivers (`h26xdec.ko` and
+  `kflow_videodec` never convert or dump them; the LCD300, OSG, encoders
+  and JPEG take no such format) but the VPE: `kflow_vpe` turns buffer
+  type 0x13 into kdrv_vpe's "420HEVC", hardware source format 7 in VPE
+  `0x008` [12:10] (`vpe_drv_uti_fmt_conv2_src_fmt`). It gets the base,
+  the background size (`kflow_videodec` refuses H.265 whose size is not
+  64-aligned; kdrv_vpe's source alignment table wants a height that is a
+  multiple of 4 for this format, 2 for NV12) and crops at even x / y,
+  and computes the addresses itself; no software does tile arithmetic.
+  NA51068's VPE321 has the same source type (6). So the byte order
+  inside a tile is not in any driver: **UNKNOWN**.
+- qemu-bench's `nvt-h26xdec` writes 16×2 tiles at `0x28b8`/`0x28bc` with
+  the line offset of `0x0c0` (by default; `hevc-16x2=off` raster), 16
+  bytes of the upper row then 16 of the lower in each 32-byte tile, and
+  its VPE model reads format 7 the same way.
 
 ### 4.2 Bit depth
 
@@ -553,6 +566,8 @@ header, `0x20e4` read-back, BIN, start, end), with these choices:
 | output order | pictures are bumped (C.5.2) with `sps_max_num_reorder_pics`; `pic_output_flag` 0 pictures are decoded and their job fails |
 | refused | not 4:2:0 8-bit, pictures before the first IRAP, RASL pictures of a CRA that starts the stream |
 
-Unconfirmed on hardware: everything; qemu-bench decodes the access unit
-with libavcodec and only reads `0x2094` (the bitstream table), `0x2804`,
-`0x28b8`/`0x28bc` and the reduced-copy words, writing raster output.
+Unconfirmed on hardware: everything. qemu-bench decodes the access unit
+with libavcodec, writing 16x2 tiles, and checks the image words of §1.1,
+the tile boundaries, the POC, `rpic` / `rlist` (§2.2, §2.3) and the
+scaling table (§2.4, coded order) against the access unit; a job whose
+image the bitstream contradicts fails (`0x211c` non-zero).

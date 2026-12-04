@@ -197,10 +197,21 @@ qemu-bench's `nvt-h26xdec` (machines `nt98331` / `nt98332`) runs the link
 lists, resets, the done bits and both interrupts, and, built with
 libavcodec, decodes the access unit the descriptor at `0x102c` points at
 into `0x1040` / `0x1044` at the strides of `0x1008`, plus the reduced
-copy. It does not look at the sequence/picture words, the POCs, the
-reference tables or the scaling matrix: a decode that is right in qemu
-proves the list, buffer and interrupt handling, not those. For H.265 it
-reads only the bitstream table at `0x2094`, the size and the output
-addresses, and writes raster output (the hardware writes 16x2 tiles).
-With B-frames its libavcodec returns pictures in display order with a
-delay, so a job's buffer receives whatever picture comes out then.
+copy. H.265 goes out as 16x2 tiles (`hevc-16x2`, on by default), which
+its VPE reads back as source format 7.
+
+Before decoding it checks the job's register image against the access
+unit (`check`, on by default; its `nvt-h26xdec-check.c`): it parses the
+parameter sets and the first slice header itself, keeps each stream's
+decoded pictures and their marking, and compares the sequence/picture
+words, the POCs, the reference frame table and lists (H.264: after
+initialisation and modification; H.265: the RPS and the initial lists
+over 16 slots with their flags), the scaling matrices (coded order),
+the H.265 tile boundaries and slice-related lengths (`0x0d0`, `0x0d4`)
+and that no picture is written over one of its references. A mismatch
+fails the job: H.264 with `0x103c` bit 2 instead of done and `0x1098 =
+0x80000000 | offset`, H.265 with `0x211c` the same; it is logged with
+`-d guest_errors`. So a decode that is right in qemu now also proves the
+words derived from the bitstream, as this document describes them; the
+points marked **unverified** remain so on hardware (the model checks
+the reading given here, e.g. the coded order of the scaling lists).

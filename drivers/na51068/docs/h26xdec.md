@@ -116,6 +116,10 @@ the hardware needs the in-list resets for a one-picture list.
 0xFCB00000 / SPI 27): the 16 KiB window, the H.264 interrupt from
 `0x103c & 0x1038`, the H.265 one through `0x28dc`, the bitstream table
 from the access unit's start bounded by `0x20ec`, both reduced-copy
-encodings and 16x2 H.265 output. As on NA51103 it decodes with
-libavcodec what the descriptor points at: it proves lists, buffers,
-strides, interrupts and copies, not the parameter words or tables.
+encodings and 16x2 H.265 output (which its VPE321 reads as source type
+6). As on NA51103 it decodes with libavcodec what the descriptor points
+at and checks the register image against the access unit (NA51068's
+H.265 words: 9-bit column boundaries, no bit-9 rows; `0x010` [31:30]
+not looked at): parameter words, POCs, reference tables and lists and
+scaling matrices are checked as well as lists, buffers, strides,
+interrupts and copies.
