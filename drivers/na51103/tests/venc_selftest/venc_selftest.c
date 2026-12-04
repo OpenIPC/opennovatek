@@ -743,15 +743,37 @@ out:
 }
 
 /*
+ * The gradient as qemu-bench takes an SCE source. NA51068 (nt98323): its
+ * nvt-sce.h stand-in, what its capture writes for an SCE output -- each
+ * W-pixel line kept resampled (nearest) in ((W + 31) & ~31) * 3 / 4 bytes
+ * at line offset lofs, the CbCr lines lofs * H on. NA51103: the plain
+ * picture (lines of 4/3 the line offset, the chroma as many lines down).
+ */
+static void fill_gradient_sce(struct st_buf *src, u32 lofs)
+{
+#ifdef CHIP_NA51068
+	u32 n = ((W + 31) & ~31) * 3 / 4, i, r;
+	u8 *p = src->va;
+
+	memset(p, 0x80, src->size);
+	for (r = 0; r < H; r++)
+		for (i = 0; i < n; i++)
+			p[r * lofs + i] = (i * W / n) * 255 / W / 2 + r * 255 / H / 2;
+	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)src->va, src->size, VOS_DMA_TO_DEVICE);
+#else
+	(void)lofs;
+	fill_gradient(src);
+#endif
+}
+
+/*
  * A compressed (SCE) source, as kflow_videoenc passes HDAL's YUV420 SCE
  * buffers: src_cmps_en, line offsets of 3/4 of the width (240 for 320),
- * the chroma 240 such lines down.  The buffer holds the plain gradient:
- * qemu-bench reads an SCE source as the plain picture it stands for, the
- * way its capture writes SCE outputs (lines of 4/3 the line offset, the
- * chroma as many lines down), so with dump_bs the pictures decode to the
- * gradient (venc_psnr.py); on hardware the engine would decompress
- * nonsense and only the completion checks mean something.  A plain line
- * offset of 240 is refused.
+ * the chroma 240 such lines down.  The buffer holds the gradient as
+ * qemu-bench reads an SCE source (fill_gradient_sce), so with dump_bs the
+ * pictures decode to the gradient (venc_psnr.py); on hardware the engine
+ * would decompress nonsense and only the completion checks mean
+ * something.  A plain line offset of 240 is refused.
  */
 static void run_sce(int h265)
 {
@@ -767,7 +789,7 @@ static void run_sce(int h265)
 		check(false, "SCE: allocate buffers", 0, 0);
 		goto out;
 	}
-	fill_gradient(&src);
+	fill_gradient_sce(&src, lofs);
 	id = kdrv_videoenc_open(0, 0);
 	if (id < 0) {
 		check(false, "SCE: open", id, 0);
