@@ -152,7 +152,10 @@ fail=-19", and the detector takes the next picture (625 networks in an
 In qemu the App's start-up is close to the watchdog's limit: the
 keep-alives come from XmServices_Mgr only while the App's own check
 passes, the timeout is 60 s (the App's request for 600 s is beyond the
-driver's 178 s maximum and refused). The longest gap between
+driver's 178 s maximum and refused, by the stock 4.19 kernel too: its
+nvt_ivot_wdt sets max_timeout 178 and no max_hw_heartbeat_ms, so the
+watchdog core turns 600 down there as well; NA51068's driver stops at
+89 s). The longest gap between
 keep-alives was 26 s in one run and 50 s in another whose host briefly
 ran at four times its core count; a guest starved longer than that
 misses the 60 s and is reset. That is the emulator's timing (TCG
