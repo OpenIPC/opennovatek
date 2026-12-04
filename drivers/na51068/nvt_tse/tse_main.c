@@ -10,10 +10,11 @@
  * raises "complete". Lists with more than one block are fed block by block
  * from the interrupt (input end / output full). /dev/nvt_drv_tse0 has no
  * ioctls; /proc/nvt_tse/cmd takes "w dbglevel <n>", "r dbglevel",
- * "w reset" and the self tests "w reg" and "w demux".
+ * "w reset" and the self tests "w reg" and "w demux" (the data path, its
+ * output checked byte for byte).
  *
- * No board script loads nvt_tse.ko and qemu-bench does not model the engine:
- * this driver is built and loads, but its data path is untested.
+ * No board script loads nvt_tse.ko; the data path is tested against
+ * qemu-bench's model of the engine (hw/misc/nvt-tse.c there).
  * Registers: tse_logic.h.
  */
 #include <linux/kernel.h>
@@ -68,7 +69,7 @@ static struct tse {
 	const TSDE_BUF_INFO *src_cur;
 	const TSDE_BUF_INFO *dst[TSDE_PID_CNT];
 	struct tse_out out[TSDE_PID_CNT];
-	u32 err_sts[5];			/* error status of the last run */
+	u32 err_sts[TSDE_ERR_N];	/* error status of the last run */
 	dev_t devt;
 	struct cdev cdev;
 	struct class *class;
@@ -238,7 +239,7 @@ EXPORT_SYMBOL(tse_getConfig);
 
 int tse_start(bool wait, u32 mode)
 {
-	u32 en1 = 0, op = TSDE_OP_START;
+	u32 en1 = 0, op = TSDE_OP_START;	/* en1: every filter in use */
 	unsigned long fl;
 	int i;
 
@@ -270,20 +271,22 @@ int tse_start(bool wait, u32 mode)
 		tse->out[i].cur = tse->dst[i];
 		wr(TSDE_OUT_ADDR(i), pa(tse->dst[i]->addr));
 		wr(TSDE_OUT_SIZE(i), tse->dst[i]->size);
-		if (tse->dst[i]->pnext)
-			en1 |= 1u << i;
+		en1 |= 1u << i;
 	}
 	tse->src_cur = tse->src;
 	wr(TSDE_IN_ADDR, pa(tse->src->addr));
 	wr(TSDE_IN_SIZE, tse->src->size);
 	if (!tse->src->pnext)
 		op |= TSDE_OP_LAST_BLOCK;
-	for (i = 0; i < 5; i++) {
+	/* the errors of the filters in use, recorded by the ISR (the vendor's) */
+	for (i = 0; i < TSDE_ERR_N; i++) {
 		wr(tsde_err_sts[i], ~0u);
+		wr(tsde_err_en[i], en1);
 		tse->err_sts[i] = 0;
 	}
 	wr(TSDE_INTSTS0, ~0u);
 	wr(TSDE_INTSTS1, ~0u);
+	/* a full block: the next one, or an error when the list is out */
 	wr(TSDE_INTEN1, en1);
 	wr(TSDE_INTEN0, TSDE_INT_CMPL | (tse->src->pnext ? TSDE_INT_INPUT_END : 0));
 	reinit_completion(&tse->done);
@@ -302,6 +305,8 @@ int tse_waitDone(void)
 		dev_err(tse->dev, "timeout\n");
 		wr(TSDE_INTEN0, 0);
 		wr(TSDE_INTEN1, 0);
+		for (i = 0; i < TSDE_ERR_N; i++)
+			wr(tsde_err_en[i], 0);
 		tse->busy = false;
 		return -ETIMEDOUT;
 	}
@@ -323,7 +328,7 @@ static irqreturn_t tse_isr(int irq, void *arg)
 	en1 = rd(TSDE_INTEN1);
 	s0 = rd(TSDE_INTSTS0) & en0;
 	s1 = rd(TSDE_INTSTS1) & en1;
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < TSDE_ERR_N; i++) {
 		u32 e = rd(tsde_err_sts[i]) & rd(tsde_err_en[i]);
 
 		if (e) {
@@ -342,14 +347,16 @@ static irqreturn_t tse_isr(int irq, void *arg)
 
 		if (!(s1 & (1u << i)) || !o->cur)
 			continue;
-		o->done += o->cur->size;
+		o->done += rd(TSDE_OUT_TOTAL(i));	/* the block's limit */
 		o->cur = o->cur->pnext;
-		if (!o->cur)
+		if (!o->cur) {
+			/* the engine waits for a block that will not come */
+			dev_err(tse->dev, "output %d: the list is full\n", i);
+			en1 &= ~(1u << i);
 			continue;
+		}
 		wr(TSDE_OUT_ADDR(i), pa(o->cur->addr));
 		wr(TSDE_OUT_SIZE(i), o->cur->size);
-		if (!o->cur->pnext)
-			en1 &= ~(1u << i);
 		wr(TSDE_OUTRELOAD, 1u << i);
 	}
 	wr(TSDE_INTEN1, en1);
@@ -377,6 +384,8 @@ static irqreturn_t tse_isr(int irq, void *arg)
 		}
 		wr(TSDE_INTEN0, 0);
 		wr(TSDE_INTEN1, 0);
+		for (i = 0; i < TSDE_ERR_N; i++)
+			wr(tsde_err_en[i], 0);
 		complete(&tse->done);
 	}
 	spin_unlock(&tse->lock);
@@ -410,54 +419,187 @@ static int tse_reg_test(void)
 	return fails ? -EIO : 0;
 }
 
-/* 8 packets, every other one PID 0x100: filter 0 keeps them */
-static int tse_demux_test(void)
-{
-	TSDE_BUF_INFO in = { 0 }, out = { 0 };
-	u8 *ib, *ob;
-	int i, ret;
+/*
+ * The data path, checked byte for byte: a demux run of npk packets made by
+ * tsde_make_packet() from spec[], the input in blocks of in_blk[] bytes
+ * (0-terminated; the rest in a last block), filter f's output in blocks of
+ * out_blk[f][] bytes (likewise), PIDs pid[], and the error bits expected.
+ */
+struct tse_pkt_spec {
+	u16 pid;
+	u8 cc, afc, aflen, fill;
+	u8 bad;			/* 1: sync byte 0x48, 2: TEI set */
+};
 
-	ib = kmalloc(8 * TSE_TS_PACKET_SIZE, GFP_KERNEL);
-	ob = kzalloc(8 * TSE_TS_PACKET_SIZE, GFP_KERNEL);
-	if (!ib || !ob) {
+#define TSE_ST_FILTERS	2
+#define TSE_ST_BLKS	4
+
+struct tse_case {
+	const char *name;
+	const struct tse_pkt_spec *pk;
+	int npk;
+	u32 in_blk[TSE_ST_BLKS];
+	u32 out_blk[TSE_ST_FILTERS][TSE_ST_BLKS];
+	u16 pid[TSE_ST_FILTERS];
+	u32 err[TSDE_ERR_N];	/* the filters each error is expected for */
+};
+
+static const struct tse_pkt_spec tse_pk_basic[] = {
+	{ 0x100, 0, 1, 0, 0x00 }, { 0x101, 0, 1, 0, 0x10 }, { 0x1FFF, 0, 1, 0, 0x20 },
+	{ 0x100, 1, 1, 0, 0x30 }, { 0x101, 1, 1, 0, 0x40 }, { 0x1FFF, 1, 1, 0, 0x50 },
+	{ 0x100, 2, 1, 0, 0x60 }, { 0x101, 2, 1, 0, 0x70 },
+};
+
+static const struct tse_pkt_spec tse_pk_long[] = {
+	{ 0x100, 0, 1, 0, 0x01 }, { 0x100, 1, 1, 0, 0x02 }, { 0x100, 2, 1, 0, 0x03 },
+	{ 0x100, 3, 1, 0, 0x04 }, { 0x100, 4, 1, 0, 0x05 }, { 0x100, 5, 1, 0, 0x06 },
+};
+
+static const struct tse_pkt_spec tse_pk_adapt[] = {
+	{ 0x100, 0, 3, 10, 0x11 },	/* adaptation field + payload */
+	{ 0x100, 0, 2, 183, 0 },	/* adaptation field alone: no payload */
+	{ 0x100, 1, 3, 0, 0x22 },	/* an empty adaptation field */
+	{ 0x100, 2, 1, 0, 0x33, 1 },	/* bad sync byte: dropped */
+	{ 0x101, 0, 1, 0, 0x44, 2 },	/* TEI: dropped */
+	{ 0x101, 0, 0, 0, 0x55 },	/* adaptation_field_control 0: dropped */
+	{ 0x100, 2, 3, 190, 0x66 },	/* adaptation field too long: dropped */
+	{ 0x100, 4, 1, 0, 0x77 },	/* 3 is missing: continuity error */
+	{ 0x101, 6, 1, 0, 0x88 },
+};
+
+static const struct tse_case tse_cases[] = {
+	{ "two filters, one block", tse_pk_basic, ARRAY_SIZE(tse_pk_basic),
+	  { 0 }, { { 0 }, { 0 } }, { 0x100, 0x101 }, { 0 } },
+	{ "input and output block lists", tse_pk_long, ARRAY_SIZE(tse_pk_long),
+	  { 400, 500, 0 }, { { 256, 200, 0 }, { 0 } }, { 0x100, 0x1234 }, { 0 } },
+	{ "adaptation fields and errors", tse_pk_adapt, ARRAY_SIZE(tse_pk_adapt),
+	  { 0 }, { { 0 }, { 0 } }, { 0x100, 0x101 },
+	  { [TSDE_ERR_CONT] = 1, [TSDE_ERR_TEI] = 2, [TSDE_ERR_SYNC] = 1,
+	    [TSDE_ERR_ADAP] = 2, [TSDE_ERR_ADAP_LEN] = 1 } },
+};
+
+/* a list of blocks over buf: blk[] sizes, 0-terminated, the rest last */
+static void tse_st_list(TSDE_BUF_INFO *l, u8 *buf, u32 total, const u32 *blk)
+{
+	u32 pos = 0;
+	int n = 0;
+
+	while (n < TSE_ST_BLKS - 1 && blk[n] && pos + blk[n] < total) {
+		l[n].addr = (u32)(uintptr_t)(buf + pos);
+		l[n].size = blk[n];
+		l[n].pnext = &l[n + 1];
+		pos += blk[n++];
+	}
+	l[n].addr = (u32)(uintptr_t)(buf + pos);
+	l[n].size = total - pos;
+	l[n].pnext = NULL;
+}
+
+static int tse_run_case(const struct tse_case *c)
+{
+	TSDE_BUF_INFO in[TSE_ST_BLKS], out[TSE_ST_FILTERS][TSE_ST_BLKS];
+	u32 in_len = c->npk * TSE_TS_PACKET_SIZE, out_len = in_len + 64;
+	u32 want_len[TSE_ST_FILTERS] = { 0 }, off, n, total;
+	u8 *ib, *ob[TSE_ST_FILTERS] = { NULL }, *want = NULL, last_cc[2] = { 0 };
+	int i, f, k, ret, bad = 0;
+
+	ib = kmalloc(in_len, GFP_KERNEL);
+	want = kzalloc(TSE_ST_FILTERS * out_len, GFP_KERNEL);
+	for (f = 0; f < TSE_ST_FILTERS; f++)
+		ob[f] = kzalloc(out_len, GFP_KERNEL);
+	if (!ib || !want || !ob[0] || !ob[1]) {
 		ret = -ENOMEM;
 		goto out;
 	}
-	for (i = 0; i < 8; i++) {
-		u8 *p = ib + i * TSE_TS_PACKET_SIZE;
-		u16 pid = (i & 1) ? 0x101 : 0x100;
+	/* the packets, and the payloads each filter should collect */
+	for (i = 0; i < c->npk; i++) {
+		const struct tse_pkt_spec *p = &c->pk[i];
+		u8 *pkt = ib + i * TSE_TS_PACKET_SIZE;
 
-		memset(p, i, TSE_TS_PACKET_SIZE);
-		p[0] = 0x47;
-		p[1] = pid >> 8;
-		p[2] = pid & 0xFF;
-		p[3] = 0x10 | (i >> 1);		/* payload only, continuity counter */
+		tsde_make_packet(pkt, p->pid, p->cc, p->afc, p->aflen, p->fill);
+		if (p->bad == 1)
+			pkt[0] = 0x48;
+		if (p->bad == 2)
+			pkt[1] |= 0x80;
+		n = tsde_payload(pkt, &off);
+		for (f = 0; f < TSE_ST_FILTERS; f++) {
+			if (p->pid != c->pid[f] || p->bad || !(p->afc & 1) || !n)
+				continue;
+			memcpy(want + f * out_len + want_len[f], pkt + off, n);
+			want_len[f] += n;
+			last_cc[f] = p->cc;
+		}
 	}
-	in.addr = (u32)(uintptr_t)ib;
-	in.size = 8 * TSE_TS_PACKET_SIZE;
-	out.addr = (u32)(uintptr_t)ob;
-	out.size = 8 * TSE_TS_PACKET_SIZE;
+	tse_st_list(in, ib, in_len, c->in_blk);
 	ret = tse_open();
 	if (ret)
 		goto out;
 	tse_setConfig(TSDEMUX_CFG_ID_SYNC_BYTE, 0x47);
 	tse_setConfig(TSDEMUX_CFG_ID_ADAPTATION_FLAG, 0);
-	tse_setConfig(TSDEMUX_CFG_ID_PID0_VALUE, 0x100);
-	tse_setConfig(TSDEMUX_CFG_ID_PID0_ENABLE, 1);
-	tse_setConfig(TSDEMUX_CFG_ID_OUT0_INFO, (u32)(uintptr_t)&out);
-	ret = tse_setConfig(TSDEMUX_CFG_ID_IN_INFO, (u32)(uintptr_t)&in);
+	for (f = 0; f < TSE_ST_FILTERS; f++) {
+		tse_st_list(out[f], ob[f], out_len, c->out_blk[f]);
+		tse_setConfig(TSDEMUX_CFG_ID_PID0_VALUE + f, c->pid[f]);
+		tse_setConfig(TSDEMUX_CFG_ID_CONTINUITY0_MODE + f, 0);
+		tse_setConfig(TSDEMUX_CFG_ID_PID0_ENABLE + f, 1);
+		tse_setConfig(TSDEMUX_CFG_ID_OUT0_INFO + f, (u32)(uintptr_t)out[f]);
+	}
+	ret = tse_setConfig(TSDEMUX_CFG_ID_IN_INFO, (u32)(uintptr_t)in);
 	if (!ret)
 		ret = tse_start(true, TSE_MODE_TSDEMUX);
-	pr_info("tse: demux test %s, output 0x%x bytes\n", ret ? "FAIL" : "done",
-		tse_getConfig(TSDEMUX_CFG_ID_OUT0_TOTAL_LEN));
-	tse_setConfig(TSDEMUX_CFG_ID_PID0_ENABLE, 0);
-	tse_setConfig(TSDEMUX_CFG_ID_OUT0_INFO, 0);
+	for (f = 0; !ret && f < TSE_ST_FILTERS; f++) {
+		total = tse_getConfig(TSDEMUX_CFG_ID_OUT0_TOTAL_LEN + f);
+		if (total != want_len[f] ||
+		    memcmp(ob[f], want + f * out_len, want_len[f])) {
+			for (k = 0; k < want_len[f] && ob[f][k] == want[f * out_len + k]; k++)
+				;
+			pr_err("tse: %s: output %d: 0x%x bytes, 0x%x wanted, first "
+			       "difference at 0x%x\n", c->name, f, total, want_len[f], k);
+			bad++;
+		}
+		if (want_len[f] && tse->filter[f].cont_last != last_cc[f]) {
+			pr_err("tse: %s: filter %d last counter %u, %u wanted\n",
+			       c->name, f, tse->filter[f].cont_last, last_cc[f]);
+			bad++;
+		}
+	}
+	for (k = 0; !ret && k < TSDE_ERR_N; k++) {
+		if ((tse->err_sts[k] & 3) != c->err[k]) {
+			pr_err("tse: %s: %s errors 0x%x, 0x%x wanted\n", c->name,
+			       tsde_err_name[k], tse->err_sts[k], c->err[k]);
+			bad++;
+		}
+	}
+	for (f = 0; f < TSE_ST_FILTERS; f++) {
+		tse_setConfig(TSDEMUX_CFG_ID_PID0_ENABLE + f, 0);
+		tse_setConfig(TSDEMUX_CFG_ID_OUT0_INFO + f, 0);
+	}
 	tse->src = NULL;
 	tse_close();
+	if (!ret && bad)
+		ret = -EIO;
+	pr_info("tse: demux %s: %s (outputs 0x%x / 0x%x bytes)\n", c->name,
+		ret ? "FAIL" : "pass", want_len[0], want_len[1]);
 out:
 	kfree(ib);
-	kfree(ob);
+	kfree(want);
+	for (f = 0; f < TSE_ST_FILTERS; f++)
+		kfree(ob[f]);
 	return ret;
+}
+
+static int tse_demux_test(void)
+{
+	int i, ret, fails = 0;
+
+	for (i = 0; i < ARRAY_SIZE(tse_cases); i++) {
+		ret = tse_run_case(&tse_cases[i]);
+		if (ret == -ENOMEM || ret == -EINTR)
+			return ret;
+		fails += !!ret;
+	}
+	pr_info("tse: demux test %s (%d of %d cases failed)\n",
+		fails ? "FAIL" : "pass", fails, (int)ARRAY_SIZE(tse_cases));
+	return fails ? -EIO : 0;
 }
 
 static int tse_cmd_show(struct seq_file *m, void *v)

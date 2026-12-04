@@ -63,6 +63,8 @@ slices, GDR, rotation, `/proc` contents -- is NA51103's open_kdrv_venc
   pictures (`dump_bs`), and `qemu-boot.sh` decodes them with ffmpeg
   against their source (`../../na51103/tests/venc_psnr.py`; 41..52 dB
   luma). Without them the slice data is filler and that check is
-  skipped. SVC / long-term streams stay filler (the model's encoders
-  follow only the picture before); report statistics are the model's;
-  nothing has run on hardware.
+  skipped. Temporal layers / long-term references (venc_selftest's
+  run_svc, a moving source) and H.265 in slices of a CTB row are coded
+  for real too (the model rebuilds an encoder at the reference the
+  driver names); report statistics are the model's; nothing has run on
+  hardware.

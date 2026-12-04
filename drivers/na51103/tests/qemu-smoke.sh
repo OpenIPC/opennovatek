@@ -110,6 +110,7 @@ for s in vpe osg dei; do
 	[ -f ${s}_selftest.ko ] || continue
 	[ $s = dei ] && [ ! -d /sys/bus/platform/devices/f0610000.dei ] && continue
 	a=; [ $s = vpe ] && a="model_columns=1 pixels=1"	# qemu-bench's model: a 2-column scale, rotation, masks, filters
+	[ $s = dei ] && a="pixels=1"	# qemu-bench's model deinterlaces
 	x insmod ${s}_selftest.ko $a && dmesg | grep "${s}_selftest:"
 	x rmmod ${s}_selftest
 done
@@ -150,7 +151,17 @@ x bin/dma_util set 0x9600000 0x1000 0x5a5a5a5a
 x bin/XmGpio print
 t bin/xm_gpio_test selftest 3 15
 x bin/XmDemux print
-t bin/xm_pse info
+if [ -c /dev/xm_pse ]; then
+	# XmLT8612C (refused above: no LT8619C) shares XmPse's GPIO2_8/GPIO2_9
+	# bus; its cancel must leave the bus to XmPse. The reset makes the
+	# thread read the revision again (0xffff: the chip did not answer).
+	x bin/xm_pse rd 0xe8 1 3 2
+	x bin/xm_pse reset
+	sleep 3
+	x sh -c 'v=$(bin/xm_pse info) && echo "$v" && case "$v" in hwRev:0xffff*) exit 1;; esac'
+else
+	t bin/xm_pse info
+fi
 t cat /proc/pseinfo
 w t /proc/nvt_jiffies/nvt_jiffies_cmd
 # display
@@ -161,12 +172,43 @@ x test -c /dev/hdal_lcd200_0
 x cat /proc/flcd_codec/codec_reg_info
 x bin/flcd300 hdal
 x bin/flcd300 edid
-if [ -c /dev/fb1 ]; then	# kernels with CONFIG_FB
+# HDMI hotplug: hdmi_selftest has the host plug monitors in, swap and pull
+# them out ("=== qom /machine/hdmi ..." lines, run by qemu-shots.py on
+# qemu-bench's nvt-hdmi) and checks what open_nvt_hdmi20 makes of it
+hdmi_st() {
+	[ -f hdmi_selftest.ko ] || return 0
+	x insmod hdmi_selftest.ko && dmesg | grep "hdmi_selftest:" && x rmmod hdmi_selftest
+	dmesg | grep -q "hdmi_selftest: 0 failures" || { echo "hdmi_selftest failed"; fails=$((fails + 1)); }
+	x cat /proc/flcd_codec/hdmi20
+	x sh -c 'grep -q "^unplugs [2-9]" /proc/flcd_codec/hdmi20'
+}
+if [ -e /proc/fb ]; then	# kernels with CONFIG_FB (the nt98331 / nt98332 ones since firmware #3068)
+	# the framebuffers come with the HDAL's SET_MP_INIT (suspend_state=1), as
+	# the App does it: 1080p desktop, HDMI 1080p60, the planes' memory past
+	# the kernel's
+	x test ! -e /dev/fb1
+	x bin/lcd300mp init 8 14 0x0c000000 0x0d000000
+	x test -c /dev/fb1
 	x bin/flcd300 mode 8 14 /dev/fb1
 	x bin/flcd300 selftest /dev/fb1
-	t bin/flcd300 bars /dev/fb1	# memory only after the HDAL's MP_INIT
-	[ -f flcd300_selftest.ko ] && x insmod flcd300_selftest.ko hold_ms=200 &&
-		dmesg | grep "flcd300_selftest:" && x rmmod flcd300_selftest
+	x bin/flcd300 bars /dev/fb1
+	if [ -f flcd300_selftest.ko ]; then
+		x insmod flcd300_selftest.ko hold_ms=200 && dmesg | grep "flcd300_selftest:" &&
+			x rmmod flcd300_selftest
+		dmesg | grep -q "flcd300_selftest: 0 failures" || { echo "flcd300_selftest failed"; fails=$((fails + 1)); }
+	fi
+	hdmi_st			# with the 1080p60 mode up: the transmitter restarts
+	# the hardware cursor at (100, 100) on the 1080p screen (qemu-shots.py
+	# checks "hdcursor"); the colour blocks are flcd300_selftest's
+	x bin/flcd300 cursor 100 100 1500 /dev/fb1
+	x cat /proc/flcd300/ygamma
+	w "0 20" /proc/flcd300/brightness
+	x sh -c 'grep -q "Plane0, current brightness value is 20" /proc/flcd300/brightness'
+	w "0 0" /proc/flcd300/brightness
+	x bin/lcd300mp uninit
+	x test ! -e /dev/fb1
+else
+	hdmi_st
 fi
 x cat /proc/flcd300/lcdc_state
 x cat /proc/flcd300/pip
@@ -184,6 +226,23 @@ if [ -f flcd200_selftest.ko ]; then
 	x insmod flcd200_selftest.ko && dmesg | grep "flcd200_selftest:" && x rmmod flcd200_selftest
 	dmesg | grep -q "flcd200_selftest: 0 failures" || { echo "flcd200_selftest failed"; fails=$((fails + 1)); }
 fi
+# LCD210's colour management (the vendor's proc files) and hardware cursor:
+# brightness +60 over the GUI bars ("=== shot cvbsiq"), the cursor at
+# (100, 100) ("cvbscursor"); qemu-shots.py checks both
+if [ -e /proc/fb ]; then
+	x cat /proc/flcd200/saturation
+	w 60 /proc/flcd200/brightness
+	x sh -c 'grep -q "value is 60" /proc/flcd200/brightness'
+	echo "=== shot cvbsiq"
+	sleep 2
+	w 0 /proc/flcd200/brightness
+	x bin/flcd200 cursor 100 100 1500
+fi
+# LCD310's write-back mirrored on LCD210 (the vendor's HD -> CVBS copy):
+# wb_selftest prints "=== shot cvbswb" while the CVBS output shows it
+if [ -f wb_selftest.ko ]; then
+	x insmod wb_selftest.ko && dmesg | grep "wb_selftest:" && x rmmod wb_selftest
+fi
 # audio
 x test -c /dev/kflow_audioio
 x cat /proc/nvt_audio/dump_dts
@@ -194,10 +253,28 @@ au=$(awk '$1 == "RX" && $5 != 0 { sub(":", "", $3); print $3; exit }' /proc/vide
 au=${au:-1}
 echo "audio port $au"
 x bin/kflow_audioio test $au $au
+# au_selftest: grab and render jobs, then the TX loopback (record dev
+# 4 + port, open only while the port's RX is) getting back what a render
+# job on TX1 and on TX2 (playback dev 5 + port) played
 if [ -f au_selftest.ko ]; then
 	x bin/kflow_audioio open rx $au; x bin/kflow_audioio open tx $au
-	x insmod au_selftest.ko rec_dev=$au play_dev=$au && dmesg | grep "au_selftest:"; x rmmod au_selftest
+	x bin/kflow_audioio open lb $au; x bin/kflow_audioio open tx2 $au
+	x insmod au_selftest.ko rec_dev=$au play_dev=$au lb_dev=$((au + 4)) tx2_dev=$((au + 5)) &&
+		dmesg | grep "au_selftest:"; x rmmod au_selftest
+	x bin/kflow_audioio close tx2 $au; x bin/kflow_audioio close lb $au
 	x bin/kflow_audioio close tx $au; x bin/kflow_audioio close rx $au
+fi
+x cat /proc/nvt_audio/dump_ch_cfg
+# live sound from the 8 kHz port to the HDMI port's 48 kHz, up-sampled: with
+# qemu-boot.sh's AUDIO_OUT / AUDIO_TONE the host checks the tone in what
+# the HDMI port played (the "=== audio-out" line names the DAI and rate)
+if [ "$(awk '$1 == "TX" && $3 == "4:" { print $5 }' /proc/videograph/kflow_audioio/param)" = 48000 ] &&
+   [ "$(awk -v d="$au:" '$1 == "RX" && $3 == d { print $5 }' /proc/videograph/kflow_audioio/param)" = 8000 ]; then
+	x bin/kflow_audioio live $au 0 4 on
+	sleep 2
+	x bin/kflow_audioio status tx 4
+	x bin/kflow_audioio live $au 0 4 off
+	echo "=== audio-out 4 48000"
 fi
 # video input chips
 x test -c /dev/fvideodev
@@ -263,6 +340,14 @@ x cat /proc/kdrv_jpeg/job
 x cat /proc/vencrc/info
 x cat /proc/videograph/kflow_videoenc/h26x_job
 for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
+# the AI ABI (Load_NT98331's kdrv_ai, kflow_ai): versions, a network
+# opened and run once, which comes back failed (no NPU engine)
+x insmod open_kdrv_ai.ko
+x insmod open_kflow_ai.ko
+x bin/kflow_ai
+x cat /proc/kflow_ai_net/info
+x cat /proc/kdrv_ai/info
+for m in kflow_ai kdrv_ai; do x rmmod open_$m; done
 [ -f h26xdec_selftest.ko ] && x rmmod h26xdec_selftest
 for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
 grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
@@ -273,6 +358,28 @@ for m in XmDs18b20 mtprealloc XmVideo XmGpioI2c XmGpio XmDemux XmCommon ddr_arb 
 	 flcd300-common nvt_hdmi20 nvt_tve100 lcd_codec gs em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
 	x rmmod open_$m
 done
+# CVBS plug detection (the boards load nvt_tve100 with it off): the LCD210
+# stack again with hotplug_enable=1 and a short tick; the TV the model has
+# on the cable is found, the host pulls it out and puts it back ("=== qom"
+# lines, qemu-shots.py)
+w8() { n=0; while [ $n -lt 20 ]; do [ "$(dmesg | grep -c "$1")" -ge "$2" ] && return 0; sleep 1; n=$((n + 1)); done; return 1; }
+cvbs_plug() {
+	for m in kwrap kdrv_hwcopy nvt_dmasys nvt_drv_sys log ms em lcd_codec; do x insmod open_$m.ko || return; done
+	x insmod open_nvt_tve100.ko hotplug_enable=1 cvbs_time_intvl=20
+	for m in flcd200-common flcd200-drv; do x insmod open_$m.ko; done
+	x insmod open_flcd200-pip.ko gui_ddr=0 suspend_state=1
+	x bin/flcd200 init 0
+	x w8 "CVBS DETECT PLUG IN" 1
+	echo "=== qom /machine/tve100 cvbs-plugged off"
+	x w8 "CVBS DETECT PLUG OUT" 1
+	echo "=== qom /machine/tve100 cvbs-plugged on"
+	x w8 "CVBS DETECT PLUG IN" 2
+	x bin/flcd200 uninit
+	for m in flcd200-pip flcd200-drv flcd200-common nvt_tve100 lcd_codec em ms log nvt_drv_sys nvt_dmasys kdrv_hwcopy kwrap; do
+		x rmmod open_$m
+	done
+}
+cvbs_plug
 # what the kernel prints for real problems ("default", "warnning" in
 # ordinary boot messages are not)
 if dmesg | grep -E "Oops|BUG:|WARNING:|Unable to handle|Internal error|Call trace|refcount_t|list_(add|del) corruption"; then

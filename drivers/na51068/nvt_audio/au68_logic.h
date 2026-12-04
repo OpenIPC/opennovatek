@@ -350,4 +350,287 @@ static inline short au68_volume(short v, int vol)
 	return x > 32767 ? 32767 : x < -32768 ? -32768 : x;
 }
 
+/* ---- a playback device's ring and live sound (the poll's work, docs/audio68.md) ---- */
+
+/*
+ * Periods between the one the DMA counter says is playing and the first a
+ * writer may fill: the counter is read every poll, so the DMA may already
+ * be into the next period.
+ */
+#define AU68_TX_LEAD		2
+/* an owner without data (PB_OWNER 1) holds the device this many periods: the vendor's N / 4 */
+#define AU68_OWN_HOLD		(AU68_PERIODS / 4)
+/*
+ * Live sound, the vendor's dsp_playback_timer_fn: at a (re)sync the first
+ * playback period filled is the one playing + 3, from the record period
+ * 4 before the one being recorded; then every poll fills up to the one
+ * playing + 6 (its write index, playing + N / 4, + 2), a record period
+ * for a playback period: about 7 periods (280 ms at 8 kHz) from the
+ * microphone to the output.
+ */
+#define AU68_LV_FIRST		3
+#define AU68_LV_END		6
+#define AU68_LV_BACK		4
+
+struct au68_live {
+	int src;		/* the record channel synced to, -1: not live */
+	u32 dst;		/* the next playback period to fill (absolute) */
+	u32 rpos;		/* its source is record period rpos - AU68_LV_BACK (absolute) */
+	short prev;		/* the up-sampler's last input (not the writers') */
+	unsigned int periods;	/* periods copied */
+	unsigned int resyncs;
+	/*
+	 * what the DMA played while the device was in live sound and the
+	 * driver's: periods of live sound, and gaps (silence: a resync's
+	 * first periods, the catch-up after missed polls or a writer)
+	 */
+	unsigned int played, gaps;
+};
+
+/*
+ * How many periods live sound copies at this poll, from lv->dst and record
+ * period lv->rpos - AU68_LV_BACK on. cons: the playback period in use;
+ * rec_wr: the source's record period in use (the ones before are complete).
+ *
+ * A new source resyncs (the vendor's cache, here one a device). The open
+ * engine's own rules: fallen behind (polls missed, a writer had the
+ * device) both indexes skip ahead together to the writers' first period
+ * (playing + AU68_TX_LEAD), keeping the delay; a source period not yet
+ * recorded is waited for while the device has periods ahead (the two
+ * DMA counters are read a poll apart from their period edges); one
+ * already overwritten, or still missing when the device runs short,
+ * resyncs.
+ */
+static inline int au68_live_plan(struct au68_live *lv, int src, u32 cons, u32 rec_wr)
+{
+	int n, avail;
+
+	if (lv->src == src) {
+		if ((int)(lv->dst - cons) < AU68_TX_LEAD) {
+			u32 d = cons + AU68_TX_LEAD - lv->dst;
+
+			lv->dst += d;
+			lv->rpos += d;
+		}
+		n = (int)(cons + AU68_LV_END - lv->dst);
+		if (n <= 0)
+			return 0;
+		/* source periods complete from rpos - AU68_LV_BACK on */
+		avail = (int)(rec_wr - (lv->rpos - AU68_LV_BACK));
+		if (avail >= n && avail <= AU68_PERIODS - 2)
+			return n;
+		/* not recorded yet: wait while the device has some ahead */
+		if (avail < n && (avail > 0 || (int)(lv->dst - cons) > AU68_TX_LEAD))
+			return avail > 0 ? avail : 0;
+	}
+	lv->src = src;
+	lv->dst = cons + AU68_LV_FIRST;
+	lv->rpos = rec_wr;
+	lv->prev = 0;
+	lv->resyncs++;
+	return AU68_LV_END - AU68_LV_FIRST;
+}
+
+/* the playback periods from a record channel's to the device's play / delay (units of periods) */
+static inline int au68_live_delay(const struct au68_live *lv, u32 cons, u32 rec_wr)
+{
+	return (int)(lv->dst - cons) + (int)(rec_wr - (lv->rpos - AU68_LV_BACK));
+}
+
+/*
+ * Periods a DMA channel completed since the last poll: its descriptor
+ * counter (CFG [19:16]) says how many modulo the ring's 16, the time since
+ * the last poll (the kernel's clock, which follows the machine's) how many
+ * rings went by -- a poll late by a ring or more (a guest starved by its
+ * host) still counts every period.
+ */
+static inline unsigned int au68_dma_periods(unsigned int delta, u64 elapsed_ns, u64 period_ns)
+{
+	u64 est;
+
+	if (!period_ns)
+		return delta;
+#ifdef __KERNEL__
+	est = div64_u64(elapsed_ns + period_ns / 2, period_ns);
+#else
+	est = (elapsed_ns + period_ns / 2) / period_ns;
+#endif
+	if (est <= delta + AU68_PERIODS / 2)
+		return delta;
+	return delta + (unsigned int)(est - delta + AU68_PERIODS / 2) / AU68_PERIODS * AU68_PERIODS;
+}
+
+/* a live sound source: a record channel's ring */
+struct au68_src {
+	const short *ring;	/* AU68_PERIODS periods */
+	unsigned int period;	/* bytes */
+	u32 wr;			/* the period being recorded (absolute) */
+};
+
+/* a playback device's ring and its writer state (the engine's, the host test's) */
+struct au68_pb {
+	short *ring;		/* AU68_PERIODS periods */
+	unsigned int period;	/* bytes, at the output rate */
+	int ratio;		/* output rate / input rate */
+	u64 cons;		/* the period being played (absolute) */
+	u64 filled;		/* a writer's data ends here (bytes, absolute), 0: none queued */
+	u64 hold;		/* an owner without data keeps the device until this period */
+	int owner;		/* the vendor's owner bit: an application writer has the device */
+	unsigned int underrun;
+	unsigned int live_slots;	/* bit k: ring period k holds live sound */
+	unsigned int stall;		/* the most periods played between two polls */
+	struct au68_live lv;
+};
+
+static inline void au68_pb_init(struct au68_pb *p, short *ring, unsigned int period, int ratio)
+{
+	memset(p, 0, sizeof(*p));
+	p->ring = ring;
+	p->period = period;
+	p->ratio = ratio;
+	p->lv.src = -1;
+}
+
+static inline short *au68_pb_period(struct au68_pb *p, u64 n)
+{
+	return p->ring + (u32)n % AU68_PERIODS * (p->period / 2);
+}
+
+/* the ring zeroed but the period playing (a writer's tail may be in it) */
+static inline void au68_pb_zero(struct au68_pb *p, int keep_playing)
+{
+	int k;
+
+	for (k = 0; k < AU68_PERIODS; k++)
+		if (!keep_playing || k)
+			memset(au68_pb_period(p, p->cons + k), 0, p->period);
+	p->live_slots = 0;
+}
+
+/* a source live sound can copy from: a period of it is one of the device's / ratio */
+static inline int au68_live_src_ok(const struct au68_pb *p, const struct au68_src *s)
+{
+	return s && s->ring && s->period * (unsigned int)p->ratio == p->period;
+}
+
+/*
+ * One poll of a playback device: n periods played since the last one.
+ * mode: the device's dsp_playmode (0 live sound, else playback); src the
+ * live source channel and s its ring (NULL: none, or out of range).
+ *
+ * - played periods are cleared: silence unless refilled;
+ * - an owner whose data has run out (or that held the device without
+ *   data for AU68_OWN_HOLD periods) gives it back: an underrun, the
+ *   ring zeroed; live sound resumes at the next poll, as the vendor's;
+ * - live sound, when the driver owns the device: record periods copied
+ *   (up-sampled x ratio) into the ring, replacing what was there, no
+ *   volume; the record channel's readers are not affected;
+ * - playback mode (or no source) after live sound: the ring zeroed.
+ */
+static inline void au68_pb_tick(struct au68_pb *p, unsigned int n, int mode, int src,
+				const struct au68_src *s)
+{
+	unsigned int k;
+	int i;
+
+	/*
+	 * what was played in live sound mode: live sound, or a gap -- silence
+	 * of the driver's, or past an owner's data (it ran out before this
+	 * poll saw it); past a ring of periods (a poll more than that late)
+	 * the DMA went round again over what was there
+	 */
+	if (mode == 0 && src >= 0)
+		for (k = 0; k < n; k++) {
+			u64 q = p->cons + k;
+
+			if (p->owner && p->filled > q * p->period)
+				continue;		/* the writer's */
+			if (!p->owner && (p->live_slots >> ((u32)q % AU68_PERIODS) & 1))
+				p->lv.played++;
+			else
+				p->lv.gaps++;
+		}
+	if (n > p->stall)
+		p->stall = n;
+	for (k = 0; k < n && k < AU68_PERIODS; k++) {
+		memset(au68_pb_period(p, p->cons + k), 0, p->period);
+		p->live_slots &= ~(1u << ((u32)(p->cons + k) % AU68_PERIODS));
+	}
+	p->cons += n;
+	if (p->owner && (p->filled ? p->filled < (p->cons + 1) * p->period : p->cons >= p->hold)) {
+		p->owner = 0;
+		p->filled = 0;
+		p->underrun++;
+		au68_pb_zero(p, 1);
+		return;
+	}
+	if (p->owner)
+		return;
+	if (mode == 0 && src >= 0 && au68_live_src_ok(p, s)) {
+		i = au68_live_plan(&p->lv, src, (u32)p->cons, s->wr);
+		for (; i > 0; i--) {
+			short *d = au68_pb_period(p, p->lv.dst);
+			const short *f = s->ring + (p->lv.rpos - AU68_LV_BACK) % AU68_PERIODS *
+					 (s->period / 2);
+
+			if (p->ratio > 1)
+				au68_upsample(f, s->period / 2, p->ratio, &p->lv.prev, d);
+			else
+				memcpy(d, f, p->period);
+			p->live_slots |= 1u << (p->lv.dst % AU68_PERIODS);
+			p->lv.dst++;
+			p->lv.rpos++;
+			p->lv.periods++;
+		}
+	} else if (p->lv.src >= 0) {
+		p->lv.src = -1;
+		au68_pb_zero(p, 0);
+	}
+}
+
+/* PB_OWNER: 1 an application has the device (live sound stops), 0 the driver */
+static inline void au68_pb_own(struct au68_pb *p, int own)
+{
+	if (own && !p->owner) {
+		p->owner = 1;
+		if (!p->filled)
+			p->hold = p->cons + AU68_OWN_HOLD;
+	} else if (!own) {
+		p->owner = 0;
+		p->filled = 0;
+	}
+}
+
+/*
+ * Where a writer's next byte goes (absolute): after its data so far, at
+ * least AU68_TX_LEAD periods ahead. Writing makes it the owner; the first
+ * write after live sound clears what live sound put ahead, so the
+ * writer's data replaces it (nothing mixed).
+ */
+static inline u64 au68_pb_write_pos(struct au68_pb *p)
+{
+	u64 lead = (p->cons + AU68_TX_LEAD) * p->period;
+	int k;
+
+	if (!p->filled && p->lv.src >= 0)
+		for (k = AU68_TX_LEAD; k < AU68_PERIODS; k++) {
+			memset(au68_pb_period(p, p->cons + k), 0, p->period);
+			p->live_slots &= ~(1u << ((u32)(p->cons + k) % AU68_PERIODS));
+		}
+	p->owner = 1;
+	if (p->filled < lead)
+		p->filled = lead;
+	return p->filled;
+}
+
+/* bytes a writer can put in now (at the output rate) */
+static inline u64 au68_pb_room(const struct au68_pb *p)
+{
+	u64 start = p->filled > (p->cons + AU68_TX_LEAD) * p->period ? p->filled :
+		    (p->cons + AU68_TX_LEAD) * p->period;
+	u64 limit = (p->cons + AU68_PERIODS) * p->period;
+
+	return start < limit ? limit - start : 0;
+}
+
 #endif /* _AU68_LOGIC_H_ */

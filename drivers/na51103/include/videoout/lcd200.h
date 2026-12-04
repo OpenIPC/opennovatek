@@ -139,6 +139,17 @@ typedef struct lcd200_iq {		/* 32 bytes */
 	} hue;
 } lcd200_drv_iq_t;
 
+struct lcd200_fb_cursor32 {
+	unsigned short set, enable, rop, pad;
+	unsigned int mask;			/* user pointer, unused */
+	unsigned short hot_x, hot_y;		/* ignored, as the vendor's */
+	unsigned int dx, dy, width, height, fg_color, bg_color;
+	unsigned char depth, pad2[3];
+	unsigned int data;			/* user pointer */
+	unsigned int cmap_start, cmap_len;
+	unsigned int red, green, blue, transp;	/* user pointers to u16 */
+};
+
 struct lcd200_indim_otype {
 	int indim;
 	int otype;
@@ -171,6 +182,13 @@ struct lcd200_wbaddr_ex {		/* 64 bytes */
 #define LCD200_IOC_GET_FBPADDR		_IOR(LCD200_IOC_MAGIC, 3, unsigned int)
 #define LCD200_IOC_GET_INDIM_OTYPE	_IOR(LCD200_IOC_MAGIC, 4, struct lcd200_indim_otype)
 #define LCD200_IOC_SET_INDIM_OTYPE	_IOW(LCD200_IOC_MAGIC, 5, struct lcd200_indim_otype)
+/*
+ * The hardware cursor: the argument is a pointer to a 32-bit struct
+ * fb_cursor (72 bytes; struct lcd200_fb_cursor32), as the vendor's
+ * dev_cursor() and the SDK's test_lcd_cur use it: 32x32, depth 2, a colour
+ * map from index 1 (up to 3).
+ */
+#define LCD200_IOC_SET_IOCURSOR		_IOW(LCD200_IOC_MAGIC, 7, unsigned int)
 #define LCD200_IOC_SET_COLOR_KEY	_IOW(LCD200_IOC_MAGIC, 12, struct lcd200_ckey)
 #define LCD200_IOC_GET_INFMT		_IOR(LCD200_IOC_MAGIC, 14, unsigned int)
 #define LCD200_IOC_SET_INFMT		_IOW(LCD200_IOC_MAGIC, 15, unsigned int)

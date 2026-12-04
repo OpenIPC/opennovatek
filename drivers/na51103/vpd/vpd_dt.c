@@ -492,11 +492,24 @@ int dt_get(unsigned int fd, void *binfo)
 		m.size = b->buf[0].size;
 		m.pa = b->buf[0].addr_pa;
 		m.va = kaddr(b->buf[0].addr_va, m.pa, m.size, &j->map[0]);
-		m.pa2 = b->buf[1].addr_pa;
-		m.va2 = j->info.bs_len > m.size ?
-			kaddr(b->buf[1].addr_va, m.pa2, b->buf[1].size, &j->map[1]) : 0;
+		m.size2 = b->buf[1].size;
+		m.pa2 = m.size2 ? b->buf[1].addr_pa : 0;
+		m.va2 = m.pa2 && j->info.slice_type != 5 &&
+			(unsigned long long)j->info.bs_offset + j->info.bs_len > m.size ?
+			kaddr(b->buf[1].addr_va, m.pa2, m.size2, &j->map[1]) : 0;
 		m.ddr_id = b->buf[0].ddr_id;
-		vpd_dout_fill(&j->info, &m, dout_timestamp(j), j->new_bs | new_bs, o);
+		if (vpd_dout_fill(&j->info, &m, dout_timestamp(j), j->new_bs | new_bs, o) < 0 ||
+		    (o->bs2_len && !o->bs2_va)) {
+			/* a bitstream longer than its buffer: dropped, never copied */
+			vpd_err("dataout fd %#x: bitstream %u at %u does not fit its buffer (%u + %u)\n",
+				fd, j->info.bs_len, j->info.bs_offset, m.size, m.size2);
+			memset(o, 0, sizeof(*o));
+			spin_lock_irqsave(&dt_lock, flags);
+			fail_locked(j);
+			spin_unlock_irqrestore(&dt_lock, flags);
+			schedule_work(&dt_fail_work);
+			return -1;
+		}
 		o->priv = j->id;
 		return 0;
 	} else {

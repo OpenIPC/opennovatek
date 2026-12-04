@@ -1275,16 +1275,27 @@ unsigned int vpd_dout_changes(const struct vpd_dout_info *in, struct vpd_dout_la
 	return f;
 }
 
-void vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
-		   unsigned long long ts, unsigned int new_bs, vpd_dout_bs_t *o)
+/* [ofs, ofs + len) inside a buffer of size bytes (no wrap of the sum) */
+static int inside(unsigned int ofs, unsigned int len, unsigned int size)
+{
+	return ofs <= size && len <= size - ofs;
+}
+
+int vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
+		  unsigned long long ts, unsigned int new_bs, vpd_dout_bs_t *o)
 {
 	unsigned int len1, len2 = 0;
+	int ok;
 
 	memset(o, 0, sizeof(*o));
-	/* the vendor splits by the buffer size, not counting the offset */
-	if (in->bs_len >= m->size) {
-		len1 = m->size;
-		len2 = in->bs_len - m->size;
+	/*
+	 * What does not fit in buf[0] after the offset continues at buf[1].
+	 * (The vendor splits by the buffer size alone, which reads offset
+	 * bytes past buf[0] and leaves out as many at the wrap.)
+	 */
+	if (in->bs_offset < m->size && in->bs_len > m->size - in->bs_offset) {
+		len1 = m->size - in->bs_offset;
+		len2 = in->bs_len - len1;
 	} else {
 		len1 = in->bs_len;
 	}
@@ -1311,6 +1322,12 @@ void vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
 			o->bs2_len = len2;
 		}
 	}
+	if (in->slice_type == 5)
+		ok = inside(in->bs_offset, in->bs_len, m->size) &&
+		     (!in->au_bs_len || inside(in->au_bs_offset, in->au_bs_len, m->size));
+	else
+		ok = inside(in->bs_offset, len1, m->size) &&
+		     (!len2 || (m->pa2 && inside(0, len2, m->size2)));
 	o->new_bs = new_bs & (VPD_FLAG_NEW_FRAME_RATE | VPD_FLAG_NEW_GOP | VPD_FLAG_NEW_DIM |
 			      VPD_FLAG_NEW_BITRATE);
 	o->codec = in->codec;
@@ -1328,6 +1345,7 @@ void vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
 	memcpy(&o->intra_32_cu_num, in->cu, sizeof(in->cu));
 	memcpy(&o->psnr_y_mse, in->psnr_qp_evbr, sizeof(in->psnr_qp_evbr));
 	o->motion_ratio = in->motion_ratio;
+	return ok ? 0 : -1;
 }
 
 /* ---- buffers pulled from an entity ---- */
@@ -1586,5 +1604,79 @@ void vpd_au_info_build(unsigned char *au, const char *text)
 				snprintf((char *)e + 28, VPD_AU_GRAB_SIZE - 28, "TX(%#x) Loopback", txeng);
 			}
 		}
+	}
+}
+
+/* ---- the vendor build: VPD_PUT_COPY_MULTI_DIN entries ---- */
+
+int vpd_build = VPD_BUILD_V2133;
+
+int vpd_set_vendor_build(const char *name)
+{
+	if (!name || !*name || !strcmp(name, "v2.133"))
+		vpd_build = VPD_BUILD_V2133;
+	else if (!strcmp(name, "v2.132"))
+		vpd_build = VPD_BUILD_V2132;
+	else
+		return -1;
+	return 0;
+}
+
+const char *vpd_vendor_build_name(void)
+{
+	return vpd_build == VPD_BUILD_V2132 ? "v2.132" : "v2.133";
+}
+
+unsigned int vpd_din_entry_size(void)
+{
+	return vpd_build == VPD_BUILD_V2132 ? sizeof(vpd_multi_din_v2132_t) :
+					      sizeof(vpd_multi_din_t);
+}
+
+void vpd_din_from_user(vpd_multi_din_t *m, const void *entry)
+{
+	vpd_put_copy_din_t *d = &m->din;
+
+	if (vpd_build == VPD_BUILD_V2132) {
+		const vpd_multi_din_v2132_t *u = entry;
+		const vpd_din_buf_v2132_t *ub = &u->din.din_buf;
+
+		memset(m, 0, sizeof(*m));
+		memcpy(m->user_private, u->user_private, sizeof(m->user_private));
+		d->channel_fd = u->din.channel_fd;
+		d->bs_len = u->din.bs_len;
+		d->bs_buf = u->din.bs_buf;
+		d->time_align_by_user = u->din.time_align_by_user;
+		d->timeout_ms = u->din.timeout_ms;
+		d->din_buf.va = ub->va;
+		d->din_buf.pa = ub->pa;
+		d->din_buf.size = ub->size;
+		d->din_buf.total = ub->size;
+		d->din_buf.used_size = ub->used_size;
+		d->din_buf.user_flag = ub->user_flag;
+		d->din_buf.fail_job_count = ub->fail_job_count;
+		d->din_buf.reserved = ub->reserved;
+		d->din_buf.time_ofs = ub->time_ofs;
+		d->din_buf.timestamp = ub->timestamp;
+		d->din_buf.ap_timestamp = ub->ap_timestamp;
+		d->din_buf.priv = ub->priv;
+		memcpy(d->reserved, u->din.reserved, sizeof(d->reserved));
+	} else {
+		memcpy(m, entry, sizeof(*m));
+	}
+	/* what both vendor builds take from the tail before using the entry */
+	d->din_buf.ap_timestamp = (unsigned long long)d->reserved[1] << 32 | d->reserved[0];
+	d->din_buf.user_flag = d->reserved[2];
+	d->din_buf.reserved = d->reserved[4];
+}
+
+void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs)
+{
+	if (vpd_build == VPD_BUILD_V2132) {
+		*fail_job_count = offsetof(vpd_multi_din_v2132_t, din.din_buf.fail_job_count);
+		*time_ofs = offsetof(vpd_multi_din_v2132_t, din.din_buf.time_ofs);
+	} else {
+		*fail_job_count = offsetof(vpd_multi_din_t, din.din_buf.fail_job_count);
+		*time_ofs = offsetof(vpd_multi_din_t, din.din_buf.time_ofs);
 	}
 }

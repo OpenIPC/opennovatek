@@ -5,7 +5,8 @@
  * (and open_nvt_vencrc if loaded) -- the way HDAL's user triggers use it.
  *
  * It encodes a 320x240 NV12 gradient: H.264 and H.265 (five pictures each,
- * synchronous, then two with a callback) and JPEG (two pictures), and
+ * synchronous, then two with a callback), both again from a YUV420 SCE
+ * buffer (three pictures each) and JPEG (two pictures), and
  * checks what comes back: a bitstream length, the slice type (the first
  * picture I), Annex-B start codes, the parameter set NAL units on the
  * IDR, JPEG SOI/EOI. Every check is logged ("venc_e2e: ... PASS/FAIL");
@@ -28,6 +29,8 @@
 #define W		320
 #define H		240
 #define FRAME_SZ	(W * H * 3 / 2)
+#define SCE_N		(((W + 31) & ~31) * 3 / 4)	/* a stand-in line's bytes */
+#define SCE_LOFS	((SCE_N + 15) & ~15)		/* HDAL's SCE line offset */
 #define BS_SZ		(256 * 1024)
 
 static int checks, failures;
@@ -43,7 +46,7 @@ MODULE_PARM_DESC(dump_bs, "log the H.26x bitstreams for venc_psnr.py (default 1)
 	} \
 } while (0)
 
-static u8 *frame, *bs;
+static u8 *frame, *sce_frame, *bs;
 
 static void buf(usr_buffer_info_t *b, void *va, int size)
 {
@@ -80,9 +83,18 @@ static int enc_cb(void *cb_info, void *user_data)
 	return 0;
 }
 
-static void test_h26x(int h265)
+/*
+ * sce: the frame as a YUV420 SCE buffer (VPD_BUFTYPE_YUV420_SCE): kflow
+ * gives kdrv a compressed source with HDAL's SCE line offsets (240 for
+ * 320 pixels); the buffer holds the diagonal in qemu-bench's nvt-sce.h
+ * stand-in, what both chips' captures write for an SCE output and the
+ * encoder reads back (venc_psnr.py's "diag_sce").
+ */
+static void test_h26x(int h265, int sce)
 {
-	const char *name = h265 ? "H.265" : "H.264";
+	const char *name = sce ? (h265 ? "H.265 SCE" : "H.264 SCE") : h265 ? "H.265" : "H.264";
+	const char *stream = sce ? (h265 ? "e2e265s" : "e2e264s") : h265 ? "e2e265" : "e2e264";
+	unsigned int pics = sce ? 3 : 5;
 	usr_video_adv_h26xenc_param_t p;
 	VG_H26XENC_FEATURE feat;
 	VG_H26XENC_RATE_CONTROL rc;
@@ -100,7 +112,7 @@ static void test_h26x(int h265)
 	memset(&p, 0, sizeof(p));
 	memset(&feat, 0, sizeof(feat));
 	memset(&rc, 0, sizeof(rc));
-	p.in_frame_info.type = VPD_BUFTYPE_YUV420_SP;
+	p.in_frame_info.type = sce ? VPD_BUFTYPE_YUV420_SCE : VPD_BUFTYPE_YUV420_SP;
 	p.in_frame_info.dim.w = W;
 	p.in_frame_info.dim.h = H;
 	p.enc_type = h265 ? VPUSR_ENC_TYPE_H265 : VPUSR_ENC_TYPE_H264;
@@ -122,10 +134,10 @@ static void test_h26x(int h265)
 	p.params.p_enc_feature = &feat;
 	p.params.p_rate_control = &rc;
 	p.param_ver = 1;
-	buf(&in, frame, FRAME_SZ);
+	buf(&in, sce ? sce_frame : frame, FRAME_SZ);
 	buf(&ref, NULL, 0);
 
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < pics; i++) {
 		memset(bs, 0xa5, 64);
 		vos_cpu_dcache_sync((VOS_ADDR)bs, 64, VOS_DMA_TO_DEVICE);
 		buf(&out, bs, BS_SZ);
@@ -147,13 +159,13 @@ static void test_h26x(int h265)
 			name, i, res.out_bs_length, res.slice_type, t, 16, bs);
 		if (dump_bs && res.out_bs_length > 0 && res.out_bs_length <= BS_SZ) {
 			vos_cpu_dcache_sync((VOS_ADDR)bs, res.out_bs_length, VOS_DMA_FROM_DEVICE);
-			venc_bs_dump("venc_e2e", h265 ? "e2e265" : "e2e264", h265, "diag", W, H,
-				     i, bs, res.out_bs_length);
+			venc_bs_dump("venc_e2e", stream, h265, sce ? "diag_sce" : "diag", W, H, i, bs,
+				     res.out_bs_length);
 		}
 	}
 
 	/* with a callback */
-	for (i = 0; i < 2; i++) {
+	for (i = 0; !sce && i < 2; i++) {
 		init_completion(&cw.done);
 		buf(&out, bs, BS_SZ);
 		memset(&res, 0, sizeof(res));
@@ -171,8 +183,8 @@ static void test_h26x(int h265)
 			cw.info.bs_len, cw.info.slice_type, cw.info.qp, cw.info.status);
 		if (dump_bs && cw.info.bs_len <= BS_SZ) {
 			vos_cpu_dcache_sync((VOS_ADDR)bs, cw.info.bs_len, VOS_DMA_FROM_DEVICE);
-			venc_bs_dump("venc_e2e", h265 ? "e2e265" : "e2e264", h265, "diag", W, H,
-				     5 + i, bs, cw.info.bs_len);
+			venc_bs_dump("venc_e2e", stream, h265, sce ? "diag_sce" : "diag", W, H, pics + i, bs,
+				     cw.info.bs_len);
 		}
 	}
 	usr_stop_fd(fd);
@@ -192,7 +204,12 @@ static void test_jpeg(void)
 	if (!fd)
 		return;
 	memset(&p, 0, sizeof(p));
+#ifdef VENC_E2E_JPEG_MB
+	/* NA51068's JPEG takes YUV420 MB only (the picture: its tiles, unchecked) */
+	p.in_frame_info.type = VPD_BUFTYPE_YUV420_MB;
+#else
 	p.in_frame_info.type = VPD_BUFTYPE_YUV420_SP;
+#endif
 	p.in_frame_info.dim.w = W;
 	p.in_frame_info.dim.h = H;
 	p.enc_type = VPUSR_ENC_TYPE_JPEG;
@@ -225,8 +242,9 @@ static void test_jpeg(void)
 	usr_free_fd(fd);
 }
 
-static int run_h264 = 1, run_h265 = 1, run_jpeg = 1;
+static int run_h264 = 1, run_h265 = 1, run_jpeg = 1, run_sce = 1;
 module_param(run_h264, int, 0444);
+module_param(run_sce, int, 0444);
 module_param(run_h265, int, 0444);
 module_param(run_jpeg, int, 0444);
 
@@ -235,10 +253,13 @@ static int __init venc_e2e_init(void)
 	unsigned int x, y;
 
 	frame = alloc_pages_exact(PAGE_ALIGN(FRAME_SZ), GFP_KERNEL);
+	sce_frame = alloc_pages_exact(PAGE_ALIGN(FRAME_SZ), GFP_KERNEL);
 	bs = alloc_pages_exact(BS_SZ, GFP_KERNEL);
-	if (!frame || !bs) {
+	if (!frame || !sce_frame || !bs) {
 		if (frame)
 			free_pages_exact(frame, PAGE_ALIGN(FRAME_SZ));
+		if (sce_frame)
+			free_pages_exact(sce_frame, PAGE_ALIGN(FRAME_SZ));
 		if (bs)
 			free_pages_exact(bs, BS_SZ);
 		return -ENOMEM;
@@ -248,15 +269,30 @@ static int __init venc_e2e_init(void)
 			frame[y * W + x] = (x + y) & 0xff;
 	memset(frame + W * H, 0x80, W * H / 2);
 	vos_cpu_dcache_sync((VOS_ADDR)frame, FRAME_SZ, VOS_DMA_TO_DEVICE);
+	/*
+	 * The stand-in: lines of SCE_N bytes at the SCE line offset (240 for
+	 * 320), byte i holding pixel ceil(i * W / SCE_N); the CbCr lines (all
+	 * 0x80) H lines on
+	 */
+	memset(sce_frame, 0x80, FRAME_SZ);
+	for (y = 0; y < H; y++)
+		for (x = 0; x < SCE_N; x++)
+			sce_frame[y * SCE_LOFS + x] = ((x * W + SCE_N - 1) / SCE_N + y) & 0xff;
+	vos_cpu_dcache_sync((VOS_ADDR)sce_frame, FRAME_SZ, VOS_DMA_TO_DEVICE);
 
 	if (run_h264)
-		test_h26x(0);
+		test_h26x(0, 0);
 	if (run_h265)
-		test_h26x(1);
+		test_h26x(1, 0);
+	if (run_sce && run_h264)
+		test_h26x(0, 1);
+	if (run_sce && run_h265)
+		test_h26x(1, 1);
 	if (run_jpeg)
 		test_jpeg();
 
 	free_pages_exact(frame, PAGE_ALIGN(FRAME_SZ));
+	free_pages_exact(sce_frame, PAGE_ALIGN(FRAME_SZ));
 	free_pages_exact(bs, BS_SZ);
 	pr_info("venc_e2e: %d checks, %d failed: %s\n", checks, failures,
 		failures ? "FAIL" : "PASS");

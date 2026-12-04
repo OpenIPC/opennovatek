@@ -115,6 +115,12 @@ static void test_abi(void)
 {
 	CHECK_EQ(VCAP_IOC_VERSION, 0x203);
 	CHECK_EQ(VCAP_KDRV_VERSION, 0x202);
+	/* structures 0x203 (0.2.12) and 0x202 (0.2.11, the AHB88N04R-LM's HDAL) */
+	CHECK(vcap_ioc_version_ok(0x203));
+	CHECK(vcap_ioc_version_ok(0x202));
+	CHECK(!vcap_ioc_version_ok(0x301));
+	CHECK(!vcap_ioc_version_ok(0x201));
+	CHECK(!vcap_ioc_version_ok(0));
 	CHECK_EQ(sizeof(struct vcap_ioc_host_t), 0xb0);
 	CHECK_EQ(VCAP_IOC_SIZE(VCAP_IOC_HOST_INIT), 0xb0);
 	CHECK_EQ(offsetof(struct vcap_ioc_host_t, md), 0x8c);
@@ -176,17 +182,26 @@ static void test_inmux(void)
 	struct vcap_input_dev_t in;
 
 	memset(&in, 0, sizeof(in));
-	CHECK_EQ(vcap68_inmux_byte(&in), 0);
+	/* BT.656: port 1 on its own clock, the pad's byte (bits 1, 5, 6) */
+	CHECK_EQ(vcap68_inmux_byte(&in), 0x62);
 	in.clk_inv[0] = 1;
-	CHECK_EQ(vcap68_inmux_byte(&in), 0x01);
+	CHECK_EQ(vcap68_inmux_byte(&in), 0x63);
 	in.clk_dly[0] = 5;
-	CHECK_EQ(vcap68_inmux_byte(&in), 0x81);
+	CHECK_EQ(vcap68_inmux_byte(&in), 0xe3);	/* the AHB80N04R-MH's Sofia: 0xe3 */
 	in.data_swap[0] = 1;
 	in.data_swap[1] = 1;
-	CHECK_EQ(vcap68_inmux_byte(&in), 0x99);
+	CHECK_EQ(vcap68_inmux_byte(&in), 0xfb);
 	in.clk_inv[1] = 1;			/* port 1's invert: not in the mux */
 	in.clk_dly[0] = 0x10;			/* only the nibble counts */
-	CHECK_EQ(vcap68_inmux_byte(&in), 0x19);
+	CHECK_EQ(vcap68_inmux_byte(&in), 0x7b);
+	/* 1CH_2P_DUP: port 1 repeats port 0 (clock and data 0) */
+	memset(&in, 0, sizeof(in));
+	in.tdm = VCAP_IOC_VI_TDM_1CH_2P_DUP;
+	CHECK_EQ(vcap68_inmux_byte(&in), 0);
+	/* BT.1120: port 0's clock, the pair's high byte (bits 2, 5) */
+	in.tdm = VCAP_IOC_VI_TDM_1CH_BYPASS;
+	in.vi_fmt = VCAP_IOC_VI_FMT_BT1120;
+	CHECK_EQ(vcap68_inmux_byte(&in), 0x24);
 }
 
 int main(void)

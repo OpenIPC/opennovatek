@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * open_kflow_audio: the HDAL audio flow on NA51103. Two em entities,
- * "acap" (record, TYPE_AU_GRAB, devices 0..3) and "aout" (playback,
- * TYPE_AU_RENDER, devices 0..4), run em jobs on the open_nvt_audio
- * engines; /dev/kflow_audioio configures the devices (ioctls in
+ * "acap" (record, TYPE_AU_GRAB: devices 0..3 the DAIs' RX, 4..7 their TX
+ * loopback) and "aout" (playback, TYPE_AU_RENDER: devices 0..4 the DAIs'
+ * TX1, 5..9 their TX2), run em jobs on the open_nvt_audio engines;
+ * /dev/kflow_audioio configures the devices (ioctls in
  * include/audioio/kflow_audioio.h) and /proc/videograph/kflow_audioio
  * shows them. Live sound plays one recorded channel on playback devices
- * in the kernel.
+ * in the kernel, converted to each one's rate (integer ratios).
  *
  * Record: once a device is opened (KFLOW_AUDIOIO_IOC_FD_OPEN) its engine
  * records continuously into a ring of driver-owned blocks (one plane per
@@ -14,7 +15,10 @@
  * record jobs in order: a job holds au_frame_samples (0xc02) samples of
  * each channel, plane k at k * size / channels, and finishes when full
  * with its plane distance (0xc05) and channel lengths (0xc06) as output
- * properties. Live sound targets get the same block.
+ * properties. Live sound targets get the same block. A loopback device
+ * (4 + DAI, the vendor's LB device) records what the DAI plays, one plain
+ * plane (mono, or stereo interleaved); it opens only while the DAI's RX
+ * device is open, as the vendor's.
  *
  * Playback: jobs are played from their own buffer (volume applied in
  * place, as the vendor does) in the order put; when the engine is idle the
@@ -106,8 +110,8 @@ static int log_level;	/* /proc .../dbglevel: 0 none, 1 flow, 2 detail */
 } while (0)
 #define af_err(fmt, ...) pr_err("kflow_audio: " fmt, ##__VA_ARGS__)
 
-#define RX_DEVS		KFLOW_AUDIOIO_RX_DEVS
-#define TX_DEVS		KFLOW_AUDIOIO_TX_DEVS
+#define RX_DEVS		(KFLOW_AUDIOIO_LB_DEV0 + KFLOW_AUDIOIO_LB_DEVS)	/* RX, then loopback */
+#define TX_DEVS		(KFLOW_AUDIOIO_TX2_DEV0 + KFLOW_AUDIOIO_TX2_DEVS)	/* TX1, then TX2 */
 #define RX_BLOCKS	4	/* ring blocks in the engine */
 #define LIVE_TARGETS	5
 #define LIVE_MAX_INFLIGHT 4	/* live buffers queued on one playback device */
@@ -154,10 +158,12 @@ struct au_tx {
 struct au_live_target {
 	struct au_tx *tx;
 	unsigned int ch;
+	struct au_rs rs;		/* the record rate to the playback rate */
 };
 
 struct au_rx {
 	int dev;
+	bool lb;			/* a TX loopback device */
 	int handle;
 	unsigned int fd;
 	bool fd_open;
@@ -166,6 +172,8 @@ struct au_rx {
 	/* the ring */
 	bool ring_on;
 	unsigned int planes, blk;	/* planes, bytes of a plane */
+	unsigned int fb;		/* bytes of a sample frame of a plane */
+	unsigned int nch;		/* channels: the planes, or a loopback's 1 or 2 interleaved */
 	void *block[RX_BLOCKS];
 	/* jobs */
 	spinlock_t lock;
@@ -183,6 +191,30 @@ struct au_rx {
 
 static struct au_rx rxs[RX_DEVS];
 static struct au_tx txs[TX_DEVS];
+
+/* the kdrv engine of a device */
+static unsigned int rx_engine(unsigned int dev)
+{
+	return dev >= KFLOW_AUDIOIO_LB_DEV0 ? KDRV_AUDIO_ENG_TXLB(dev - KFLOW_AUDIOIO_LB_DEV0) :
+	       KDRV_AUDIO_ENG_RX(dev);
+}
+
+static unsigned int tx_engine(unsigned int dev)
+{
+	return dev >= KFLOW_AUDIOIO_TX2_DEV0 ? KDRV_AUDIO_ENG_TX2(dev - KFLOW_AUDIOIO_TX2_DEV0) :
+	       KDRV_AUDIO_ENG_TX(dev);
+}
+
+static unsigned int dev_engine(bool tx, unsigned int dev)
+{
+	return tx ? tx_engine(dev) : rx_engine(dev);
+}
+
+/* the RX device a loopback device belongs to */
+static struct au_rx *lb_partner(const struct au_rx *rx)
+{
+	return &rxs[rx->dev - KFLOW_AUDIOIO_LB_DEV0];
+}
 static DEFINE_MUTEX(dev_lock);		/* open/close/configure */
 static struct proc_dir_entry *proc_root;
 
@@ -257,7 +289,7 @@ static void au_read_cfg(int handle, struct au_cfg *c, bool tx)
 /* the configuration of a device that is not open: open its engine for a moment */
 static int au_peek_cfg(bool tx, int dev, struct au_cfg *c)
 {
-	int h = kdrv_audioio_open(0, tx ? KDRV_AUDIO_ENG_TX(dev) : KDRV_AUDIO_ENG_RX(dev));
+	int h = kdrv_audioio_open(0, dev_engine(tx, dev));
 
 	if (h < 0)
 		return -ENODEV;
@@ -481,7 +513,7 @@ static bool rx_job_begin(struct au_rx *rx, struct au_item *it)
 		rx->ch_bmp = v;
 	rx->fill_va = au_map(b, false, &rx->fill_unmap);
 	if (au_rx_fill_init(&rx->fill, rx->fill_va, b->size, rx->planes, rx->ch_bmp,
-			    job->in_prop.p, max, rx->frame_samples, rx->cfg.width / 8)) {
+			    job->in_prop.p, max, rx->frame_samples, rx->fb)) {
 		rx->fill_va = NULL;
 		return false;
 	}
@@ -558,9 +590,18 @@ static int rx_ring_start(struct au_rx *rx)
 	unsigned int samples, i;
 
 	au_read_cfg(rx->handle, &rx->cfg, false);
-	rx->planes = rx->cfg.tdm > 2 ? rx->cfg.tdm : 2;
+	if (rx->lb) {
+		/* the loopback's buffers are plain: one plane, stereo interleaved */
+		rx->planes = 1;
+		rx->nch = rx->cfg.stereo ? 2 : 1;
+		rx->fb = au_frame_bytes(rx->cfg.width, rx->cfg.stereo);
+	} else {
+		rx->planes = rx->cfg.tdm > 2 ? rx->cfg.tdm : 2;
+		rx->nch = rx->planes;
+		rx->fb = rx->cfg.width / 8;
+	}
 	samples = rx->cfg.rate / (au_ls_fps > 0 ? au_ls_fps : 25);
-	rx->blk = ALIGN(samples * (rx->cfg.width / 8), 64);
+	rx->blk = ALIGN(samples * rx->fb, 64);
 	for (i = 0; i < RX_BLOCKS; i++) {
 		rx->block[i] = kzalloc(rx->planes * rx->blk, GFP_KERNEL);
 		if (!rx->block[i])
@@ -710,16 +751,17 @@ undo:
 }
 
 /*
- * Play one channel of a recorded block on every live target. A target whose
- * engine has nothing queued (first block, or after an underrun) gets
- * LIVE_PREFILL blocks of silence first, so playback runs that far behind
- * the recording and a block arriving just after the playback took its
- * last buffer does not stop it.
+ * Play one channel of a recorded block on every live target, converted to
+ * its rate. A target whose engine has nothing queued (first block, or
+ * after an underrun) gets LIVE_PREFILL blocks of silence first, so
+ * playback runs that far behind the recording and a block arriving just
+ * after the playback took its last buffer does not stop it.
  */
 static void rx_live_out(struct au_rx *rx, const void *block)
 {
-	unsigned int samples = rx->blk / (rx->cfg.width / 8), i, k, nlive;
+	unsigned int samples = rx->blk / rx->fb, i, k, nlive, n;
 	struct au_live_target live[LIVE_TARGETS];
+	short *mono = NULL, *out;
 	unsigned long flags;
 
 	if (rx->cfg.width != 16)
@@ -728,18 +770,43 @@ static void rx_live_out(struct au_rx *rx, const void *block)
 	nlive = rx->nlive;
 	memcpy(live, rx->live, sizeof(live));
 	spin_unlock_irqrestore(&rx->lock, flags);
+	if (rx->nch > rx->planes) {	/* interleaved: one channel taken out */
+		mono = kmalloc(samples * sizeof(short), GFP_ATOMIC);
+		if (!mono)
+			return;
+	}
 	for (i = 0; i < nlive; i++) {
 		struct au_tx *tx = live[i].tx;
 		unsigned int queued = 1;
+		const short *src;
 
-		if (tx->handle < 0 || live[i].ch >= rx->planes)
+		if (tx->handle < 0 || live[i].ch >= rx->nch)
 			continue;
+		if (mono) {
+			au_ch_extract(mono, (const short *)block + live[i].ch, samples, rx->nch);
+			src = mono;
+		} else {
+			src = (const short *)((const char *)block + live[i].ch * rx->blk);
+		}
+		n = au_rs_out_len(&live[i].rs, samples);
+		out = kmalloc(n * sizeof(short), GFP_ATOMIC);
+		if (!out)
+			continue;
+		n = au_rs_run(&live[i].rs, out, src, samples);
 		kdrv_audioio_get(tx->handle, KDRV_AUDIO_OUT_QUEUED, &queued);
 		if (!queued)
 			for (k = 0; k < LIVE_PREFILL; k++)
-				live_send(tx, NULL, samples);
-		live_send(tx, (const short *)((const char *)block + live[i].ch * rx->blk), samples);
+				live_send(tx, NULL, n);
+		live_send(tx, out, n);
+		kfree(out);
+		/* the converter's state goes on with the target, if it is still there */
+		spin_lock_irqsave(&rx->lock, flags);
+		for (k = 0; k < rx->nlive; k++)
+			if (rx->live[k].tx == tx)
+				rx->live[k].rs.last = live[i].rs.last;
+		spin_unlock_irqrestore(&rx->lock, flags);
 	}
+	kfree(mono);
 }
 
 /* ---- device open / close (dev_lock held) ---- */
@@ -750,7 +817,12 @@ static int rx_open(struct au_rx *rx)
 
 	if (rx->handle >= 0)
 		return 0;
-	rx->handle = kdrv_audioio_open(0, KDRV_AUDIO_ENG_RX(rx->dev));
+	if (rx->lb && lb_partner(rx)->handle < 0) {
+		af_err("RX chip(0) dev_no(%d), this is a loopback device. Open the corresponding RX chip(0) dev_no(%d) first.\n",
+		       rx->dev, lb_partner(rx)->dev);
+		return -EINVAL;
+	}
+	rx->handle = kdrv_audioio_open(0, rx_engine(rx->dev));
 	if (rx->handle < 0)
 		return -ENODEV;
 	ret = rx_ring_start(rx);
@@ -775,7 +847,7 @@ static int tx_open(struct au_tx *tx)
 {
 	if (tx->handle >= 0)
 		return 0;
-	tx->handle = kdrv_audioio_open(0, KDRV_AUDIO_ENG_TX(tx->dev));
+	tx->handle = kdrv_audioio_open(0, tx_engine(tx->dev));
 	if (tx->handle < 0)
 		return -ENODEV;
 	au_read_cfg(tx->handle, &tx->cfg, true);
@@ -883,6 +955,7 @@ static int ioc_fd_close(unsigned int fd)
 
 static int ioc_live(const struct kflow_audioio_livesound *ls)
 {
+	struct au_rs rs;
 	struct au_rx *rx;
 	struct au_tx *tx;
 	unsigned long flags;
@@ -921,8 +994,9 @@ static int ioc_live(const struct kflow_audioio_livesound *ls)
 		return ret;
 	tx->live_refs++;
 	ret = rx_open(rx);
-	if (!ret && (rx->cfg.rate != tx->cfg.rate || rx->cfg.width != 16 || tx->cfg.width != 16)) {
-		af_err("live sound needs the same rate on both sides and 16-bit PCM (%u/%u Hz)\n",
+	if (!ret && (au_rs_init(&rs, rx->cfg.rate, tx->cfg.rate) || rx->cfg.width != 16 ||
+		     tx->cfg.width != 16)) {
+		af_err("live sound needs rates that are integer multiples of each other and 16-bit PCM (%u -> %u Hz)\n",
 		       rx->cfg.rate, tx->cfg.rate);
 		ret = -EINVAL;
 	}
@@ -935,6 +1009,7 @@ static int ioc_live(const struct kflow_audioio_livesound *ls)
 	spin_lock_irqsave(&rx->lock, flags);
 	rx->live[rx->nlive].tx = tx;
 	rx->live[rx->nlive].ch = ls->rx_ch;
+	rx->live[rx->nlive].rs = rs;
 	rx->nlive++;
 	spin_unlock_irqrestore(&rx->lock, flags);
 	return 0;
@@ -982,11 +1057,14 @@ static int one_param(struct kflow_audioio_one_param *p, bool set, bool init)
 	ret = dev_handle(p->is_tx, p->chip, p->dev, &h);
 	if (ret)
 		return ret;
+	if (set && !p->is_tx && rxs[p->dev].lb) {
+		af_err("RX init dev_no(%d): can't set init param for the loopback device\n", p->dev);
+		return -EINVAL;
+	}
 	if (h < 0) {
 		if (!init)
 			return -ENODEV;
-		tmp = kdrv_audioio_open(0, p->is_tx ? KDRV_AUDIO_ENG_TX(p->dev) :
-					KDRV_AUDIO_ENG_RX(p->dev));
+		tmp = kdrv_audioio_open(0, dev_engine(p->is_tx, p->dev));
 		if (tmp < 0)
 			return -ENODEV;
 		h = tmp;
@@ -1022,6 +1100,13 @@ static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 	}
 	if (h < 0)
 		return -ENODEV;
+	if (!b->is_tx && rxs[b->dev].lb) {
+		/* the vendor's: the loopback follows its DAI */
+		if (b->sample_rate || b->sample_size || b->channel_type)
+			af_err("RX Warning. Loopback device's paramaters(sr,bit,mode) can't change. chip(%d) dev_no(%d)\n",
+			       b->chip, b->dev);
+		return 0;
+	}
 	if (!b->is_tx && rxs[b->dev].ring_on && (b->sample_rate || b->sample_size ||
 						 b->channel_type)) {
 		/* the record engine runs from open to close: stop it for the change */
@@ -1235,7 +1320,7 @@ static int param_show(struct seq_file *m, void *v)
 			kdrv_audioio_get(rxs[n].handle, KDRV_AUDIO_CAP_QUEUED, &q);
 		else if (au_peek_cfg(false, n, &c))
 			memset(&c, 0, sizeof(c));
-		show_cfg(m, "RX", n, rxs[n].handle, KDRV_AUDIO_ENG_RX(n), &c, q);
+		show_cfg(m, rxs[n].lb ? "LB" : "RX", n, rxs[n].handle, rx_engine(n), &c, q);
 	}
 	for (n = 0; n < TX_DEVS; n++) {
 		struct au_cfg c = txs[n].cfg;
@@ -1245,7 +1330,7 @@ static int param_show(struct seq_file *m, void *v)
 			kdrv_audioio_get(txs[n].handle, KDRV_AUDIO_OUT_QUEUED, &q);
 		else if (au_peek_cfg(true, n, &c))
 			memset(&c, 0, sizeof(c));
-		show_cfg(m, "TX", n, txs[n].handle, KDRV_AUDIO_ENG_TX(n), &c, q);
+		show_cfg(m, "TX", n, txs[n].handle, tx_engine(n), &c, q);
 	}
 	mutex_unlock(&dev_lock);
 	seq_puts(m, "#  type: 0(mono) 1(stereo)\n");
@@ -1283,8 +1368,7 @@ static ssize_t param_write(struct file *f, const char __user *ub, size_t len, lo
 	mutex_lock(&dev_lock);
 	ret = dev_handle(dir == 't', 0, dev, &h);
 	if (!ret) {
-		int tmp = h < 0 ? kdrv_audioio_open(0, dir == 't' ? KDRV_AUDIO_ENG_TX(dev) :
-						    KDRV_AUDIO_ENG_RX(dev)) : -1;
+		int tmp = h < 0 ? kdrv_audioio_open(0, dev_engine(dir == 't', dev)) : -1;
 
 		ret = (h >= 0 || tmp >= 0) && !kdrv_audioio_set(h >= 0 ? h : tmp, id, &val) ?
 		      0 : -EINVAL;
@@ -1338,9 +1422,10 @@ static int acap_param_show(struct seq_file *m, void *v)
 	for (n = 0; n < RX_DEVS; n++) {
 		struct au_rx *rx = &rxs[n];
 
-		seq_printf(m, "  dev(%d): fd(%#x) kdrv_handle(%#x) %s, planes %u x %u bytes, frame_samples %u, ch_bmp %#x\n",
-			   n, rx->fd, rx->handle, rx->ring_on ? "recording" : "idle", rx->planes,
-			   rx->blk, rx->frame_samples, rx->ch_bmp);
+		seq_printf(m, "  dev(%d)%s: fd(%#x) kdrv_handle(%#x) %s, planes %u x %u bytes, frame_samples %u, ch_bmp %#x\n",
+			   n, rx->lb ? " loopback" : "", rx->fd, rx->handle,
+			   rx->ring_on ? "recording" : "idle", rx->planes, rx->blk, rx->frame_samples,
+			   rx->ch_bmp);
 		for (k = 0; k < MAX_MINORS; k++)
 			if (rx->target_rate[k])
 				seq_printf(m, "    ch%d target rate %u (not resampled)\n", k,
@@ -1354,8 +1439,9 @@ static int aout_param_show(struct seq_file *m, void *v)
 	int n;
 
 	for (n = 0; n < TX_DEVS; n++)
-		seq_printf(m, "  dev(%d): fd(%#x) kdrv_handle(%#x) volume %u, accumulate %d ms\n", n,
-			   txs[n].fd, txs[n].handle, txs[n].volume, kflow_audio_start_accum_ms);
+		seq_printf(m, "  dev(%d)%s: fd(%#x) kdrv_handle(%#x) volume %u, accumulate %d ms\n", n,
+			   n >= KFLOW_AUDIOIO_TX2_DEV0 ? " tx2" : "", txs[n].fd, txs[n].handle,
+			   txs[n].volume, kflow_audio_start_accum_ms);
 	return 0;
 }
 
@@ -1364,7 +1450,9 @@ static int aout_param_show(struct seq_file *m, void *v)
  * open_vpd's (and the vendor's) slvsys_parsing_AuRxInfoParam() /
  * AuTxInfoParam() read into the platform info's audio entries; libhdal's
  * audio capture and output find their devices there. Loopback (LB) rows
- * are not printed: the TX loopback record engines are not supported.
+ * name the playback engine they record (the vendor's "tx(0x7001)"); our
+ * TX2 devices are not in the table (the vendor has none: libhdal's
+ * output devices stay what they were).
  */
 #define VG_INFO_ROW "   %s     %d      %d: 0x%08x        %6u          %2u     %2u,         %4u          %4u   %4d   %s"
 
@@ -1379,12 +1467,18 @@ static int vg_info_show(struct seq_file *m, void *v)
 
 		if (rxs[n].handle < 0 && au_peek_cfg(false, n, &c))
 			continue;	/* no such device */
-		seq_printf(m, VG_INFO_ROW "\n", "RX", 0, n, KDRV_AUDIO_ENG_RX(n), c.rate, c.width,
-			   c.stereo, c.tdm, c.ratio, c.depth, c.master ? "master" : " slave");
+		if (rxs[n].lb)
+			seq_printf(m, VG_INFO_ROW " tx(%#x)\n", "LB", 0, n, rx_engine(n), c.rate,
+				   c.width, c.stereo, c.tdm, c.ratio, c.depth,
+				   c.master ? "master" : " slave",
+				   KDRV_AUDIO_ENG_TX(n - KFLOW_AUDIOIO_LB_DEV0));
+		else
+			seq_printf(m, VG_INFO_ROW "\n", "RX", 0, n, rx_engine(n), c.rate, c.width,
+				   c.stereo, c.tdm, c.ratio, c.depth, c.master ? "master" : " slave");
 	}
-	for (n = 0; n < TX_DEVS; n++) {
+	for (n = 0; n < KFLOW_AUDIOIO_TX_DEVS; n++) {
 		struct au_cfg c = txs[n].cfg;
-		unsigned int eng = KDRV_AUDIO_ENG_TX(n);
+		unsigned int eng = tx_engine(n);
 
 		if (txs[n].handle < 0 && au_peek_cfg(true, n, &c))
 			continue;
@@ -1507,6 +1601,7 @@ static int __init kflow_audio_init(void)
 
 	for (n = 0; n < RX_DEVS; n++) {
 		rxs[n].dev = n;
+		rxs[n].lb = n >= KFLOW_AUDIOIO_LB_DEV0;
 		rxs[n].handle = -1;
 		spin_lock_init(&rxs[n].lock);
 		atomic_set(&rxs[n].cb_active, 0);

@@ -30,6 +30,8 @@
 #define VENC_H264_FUNC0_B26	0	/* h264Enc_wrapSeqCfg leaves it 0 */
 #define VENC_PIC_FIRST		0	/* no "first pictures" bit */
 #define VENC_H264_WIDE_MAX	2175	/* width < 0x880 */
+/* h264/h265Enc_queryPaMemSize: NA51068's sizes (venc_ref_size) */
+#define VENC_REF_SIZE_NA51068	1
 /* TMNR: NA51068's own layout, buffers and defaults (venc68_tmnr.c) */
 #define VENC_TMNR_IMPL		"../h26xenc/venc68_tmnr.c"
 #define VENC_TMNR_CHIP_FIELDS \

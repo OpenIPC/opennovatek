@@ -16,6 +16,13 @@
 /* source formats the encoders take (em src_fmt, vpd buffer types) */
 #define VENC_FMT_YUV420		0x10	/* NV12 */
 #define VENC_FMT_YUV420_SCE	0x11	/* NA51103's compressed 4:2:0 */
+#define VENC_FMT_YUV420_MB	0x12	/* 16x16 tiles (NA51068's JPEG source) */
+
+/* a YUV420 SCE buffer's line offset for a width (HDAL's FORMAT_SIZE_YUV420_SCE) */
+static inline unsigned int venc_sce_lofs(unsigned int w)
+{
+	return (((w + 31) / 32 * 3 + 1) / 2) * 16;
+}
 
 /* em property ids the encoders read */
 #define VENC_PROP_SRC_FMT	0x001
@@ -166,6 +173,11 @@ void venc_jpeg_parse_props(struct venc_jpeg_in *in, const struct video_property_
 			   unsigned int max);
 int venc_jpeg_param(const struct venc_jpeg_in *in, const struct video_entity_job_t *job,
 		    KDRV_VDOJPGE_PARAM *p, const char **why);
+#ifdef VENC_OSG_ALPHA_8BIT
+#define VENC_OSG_ALPHA_MAX	255
+#else
+#define VENC_OSG_ALPHA_MAX	7
+#endif
 unsigned char venc_osg_alpha(unsigned int a, int *clamped);
 void venc_jpeg_rc(const struct venc_jpeg_in *in, KDRV_VDOJPGE_RC *rc);
 unsigned int venc_jpeg_result_props(const KDRV_VDOJPGE_RESULT *r, struct video_property_t *p,

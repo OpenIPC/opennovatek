@@ -20,6 +20,17 @@
 #define INMUX_SWAP0	(1u << 3)
 #define INMUX_SWAP1	(1u << 4)
 #define INMUX_DLY_ON	(1u << 7)
+/*
+ * port 1's sources, as the vendor's vcap_plat_vi_init sets them for the
+ * VI's mode (vcap_plat_set_vi_clk_src ids 2 / 3, _data_src ids 5 / 7):
+ * BT.656 from one pad: clock 1 (its own: bits 1, 6), data 2 (that pad's
+ * byte on it: bit 5); BT.656 duplicated to port 1 (1CH_2P_DUP): port 0's
+ * clock and data (0); BT.1120: port 0's clock, data 1 (the pair's high
+ * byte: bits 2, 5)
+ */
+#define INMUX_P1_CLK	(1u << 1 | 1u << 6)
+#define INMUX_P1_DAT2	(1u << 5)
+#define INMUX_P1_HI8	(1u << 2 | 1u << 5)
 
 struct vi_mux {
 	u32 vcap_clr, vcap_set, int_clr, int_set;
@@ -97,8 +108,17 @@ static inline int vcap68_vi_mux(int vi, bool bt1120, u32 src, u32 pin, struct vi
 
 static inline u8 vcap68_inmux_byte(const struct vcap_input_dev_t *in)
 {
+	u8 p1;
+
+	if (in->vi_fmt == VCAP_IOC_VI_FMT_BT1120)
+		p1 = INMUX_P1_HI8;
+	else if (in->tdm == VCAP_IOC_VI_TDM_1CH_2P_DUP)
+		p1 = 0;
+	else
+		p1 = INMUX_P1_CLK | INMUX_P1_DAT2;
 	return (in->clk_inv[0] ? INMUX_CLK_INV : 0) | (in->data_swap[0] ? INMUX_SWAP0 : 0) |
-	       (in->data_swap[1] ? INMUX_SWAP1 : 0) | ((in->clk_dly[0] & 0xf) ? INMUX_DLY_ON : 0);
+	       (in->data_swap[1] ? INMUX_SWAP1 : 0) | ((in->clk_dly[0] & 0xf) ? INMUX_DLY_ON : 0) |
+	       p1;
 }
 
 

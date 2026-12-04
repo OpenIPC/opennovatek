@@ -10,12 +10,19 @@
  *    with em_get_entity_info_by_fd, as em_putjob would call it): a D1
  *    field pair, a two-stripe 1920-wide job, a chain of two jobs, a job
  *    with bad properties (fails, still calls back).
+ *  - pixels (pixels=1, qemu-bench's DEI model deinterlaces): a
+ *    progressive picture whose bottom field has a block the top one has
+ *    not comes back whole through motion-adaptive deinterlacing (kdrv
+ *    4:2:2, and an em job with kflow's defaults into 4:2:0); all static
+ *    keeps the block (a weave), all motion (bob) loses the last odd row
+ *    to its neighbour; without detectors the fields are woven.
  *
- * The buffers are at 0x09600000.. (free HDAL memory on the AHB board's
- * layout); in qemu-bench the engine touches no pixels. Every check is
- * logged; insmod fails (-EINVAL) if one does not hold.
+ * The buffers are at 0x09600000.. (past Linux and the HDAL area on the AHB
+ * board's layout). Every check is logged; insmod fails (-EINVAL) if one
+ * does not hold.
  */
 #include <linux/completion.h>
+#include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -44,6 +51,56 @@ static int failures, checks;
 
 #define SRC_PA	0x09600000
 #define DST_PA	0x09800000
+#define AREA	0x00600000	/* SRC_PA.. mapped for the pixel checks */
+
+static int pixels;
+module_param(pixels, int, 0444);
+MODULE_PARM_DESC(pixels, "check the destination pixels (needs the engine model)");
+
+static u8 *area;
+#define VA(pa)	(area + ((pa) - SRC_PA))
+
+/*
+ * A progressive 64 x 2h picture (a ramp without wraps, Cb by the line) as
+ * an interleaved frame at SRC_PA (line stride 64 * 2); its bottom field
+ * has a 16x6 block (Y 0xeb) at x 16, field rows 4..9, the top one not.
+ */
+static u8 prog_px(unsigned int x, unsigned int y, unsigned int c)
+{
+	switch (c) {
+	case 0: return 0x50 + y;		/* Cb */
+	case 2: return 0x90;			/* Cr */
+	default: return x + (c == 3) + 2 * y;	/* Y0, Y1 */
+	}
+}
+
+static void fill_prog(unsigned int h2)
+{
+	unsigned int x, y;
+
+	for (y = 0; y < h2; y++)
+		for (x = 0; x < 64 * 2; x++) {
+			u8 v = prog_px(x / 4 * 2, y, x % 4);
+
+			if ((y & 1) && y / 2 >= 4 && y / 2 < 10 && x / 2 >= 16 && x / 2 < 32 && (x & 1))
+				v = 0xeb;
+			VA(SRC_PA)[y * 128 + x] = v;
+		}
+}
+
+/* 4:2:2 destination rows (64 wide) that differ from the picture */
+static unsigned int check_prog(unsigned int h2)
+{
+	unsigned int x, y, bad = 0;
+
+	for (y = 0; y < h2; y++)
+		for (x = 0; x < 64 * 2; x++)
+			if (VA(DST_PA)[y * 128 + x] != prog_px(x / 4 * 2, y, x % 4)) {
+				bad++;
+				break;
+			}
+	return bad;
+}
 
 /* ---- kdrv ---- */
 
@@ -162,6 +219,42 @@ static void test_kdrv(void)
 		ST_EQ(s[i].head.status, DEI_DRV_STS_DONE);
 		ST_EQ(s[i].calls, 1);
 	}
+
+	/* pixels: 64x32 fields of an interleaved frame into a 64x64 4:2:2 frame */
+	for (i = 0; pixels && area && i < 4; i++) {
+		struct dei_drv_job_cfg *c = &s[0].jobs[0].cfg;
+
+		fill_prog(64);
+		memset(VA(DST_PA), 0, 64 * 64 * 2);
+		st_head_init(&s[0], 1);
+		c->src.addr[1] = SRC_PA + 64 * 2;
+		c->src.bg_w = c->src.w = 64;
+		c->src.bg_h = c->src.h = 32;
+		c->src.x = c->dst.x = 0;
+		c->dst.fmt = DEI_DRV_DST_YUV422;
+		c->dst.bg_w = c->dst.w = 64;
+		c->dst.bg_h = c->dst.h = 64;
+		c->di.md_th = 10;
+		c->di.ela_l_th = 20;
+		c->di.all_static = i == 1;
+		c->di.all_motion = i == 2;
+		if (i == 3)
+			c->di.top_motion_en = c->di.bot_motion_en = 0;
+		ST_EQ(dei_drv_ctl_put_job(&s[0].head), DEI_DRV_STS_OK);
+		ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
+		ST_EQ(s[0].jobs[0].status, DEI_DRV_STS_DONE);
+		if (i == 0) {			/* motion-adaptive: the picture */
+			ST_EQ(check_prog(64), 0);
+		} else if (i == 2) {		/* bob: the last row is the one above */
+			ST_EQ(check_prog(63), 0);
+			ST_EQ(VA(DST_PA)[63 * 128 + 1], prog_px(0, 62, 1));
+		} else {			/* a weave: the block in its 6 rows */
+			ST_EQ(check_prog(64), 6);
+			ST_EQ(VA(DST_PA)[9 * 128 + 16 * 2 + 1], 0xeb);
+		}
+	}
+	if (pixels && area)
+		pr_info("dei_selftest: kdrv pixels: motion-adaptive, all static, all motion, no detectors\n");
 	kfree(s);
 }
 
@@ -273,6 +366,25 @@ static void test_kflow(void)
 	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
 	ST_EQ(s[1].job.status, JOB_STATUS_FINISH);
 
+	/* pixels: kflow's DIE defaults (every detector on, threshold 10), 4:2:0 */
+	if (pixels && area) {
+		unsigned int i, bad = 0;
+
+		fill_prog(64);
+		memset(VA(DST_PA), 0, 64 * 64 * 2);
+		st_job_init(&s[0], e, 64, 32, 0x20);
+		reinit_completion(&root_done);
+		ST_EQ(e->ops->putjob(&s[0].job), 0);
+		ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+		ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
+		for (i = 0; i < 64 * 64; i++)
+			bad += VA(DST_PA)[i] != prog_px((i % 64) & ~1u, i / 64, 1 + 2 * (i & 1));
+		for (i = 0; i < 64 * 32; i++)
+			bad += VA(DST_PA)[64 * 64 + i] != prog_px(0, i / 64 * 2, (i & 1) * 2);
+		ST_EQ(bad, 0);
+		pr_info("dei_selftest: kflow pixels: the interleaved frame deinterlaced into 4:2:0\n");
+	}
+
 	/* bad properties: the job fails, the callback still comes */
 	st_job_init(&s[0], e, 720, 288, 0x20);
 	s[0].in[0].value = 0x10;	/* a YUV420 source */
@@ -369,9 +481,15 @@ static void test_refs(void)
 
 static int __init dei_selftest_init(void)
 {
+	if (pixels) {
+		area = memremap(SRC_PA, AREA, MEMREMAP_WB);
+		ST_CHECK(area != NULL);
+	}
 	test_kdrv();
 	test_kflow();
 	test_refs();
+	if (area)
+		memunmap(area);
 	pr_info("dei_selftest: %d checks, %d failed\n", checks, failures);
 	return failures ? -EINVAL : 0;
 }

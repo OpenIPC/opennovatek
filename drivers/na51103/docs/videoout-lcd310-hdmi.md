@@ -60,7 +60,14 @@ All 32 bits. "pair(hi, lo)" is `hi << 16 | lo`.
 | 0x40C + 0x14·n | SDI n | +0 source pair(h, w), +4 destination, +8 step pair(h·4096/dh, w·4096/dw), +0xC divisor pair(v, h), +0x10 averaging (0x300 << 16 \| vmask << 8 \| hmask) |
 | 0x45C + 8·n | SDI crop | pair(w, 0), pair(h, 0) |
 | 0x500..0x518 | SDO | output scaler, desktop to screen: bypass (bit 8 on, [1:0] = 3 for 1:1), algorithm, source, destination, step, divisor, averaging as SDI |
-| 0x52C..0x534 | write-back | 0 (off) |
+| 0x51C..0x528 | SDO1 | the second output scaler (the write-back's): destination, step, divisor, averaging as SDO; `0x500` bit 1 bypass, bit 5 its crop, bit 9 on |
+| 0x52C + 8·n | SDO n crop | x \| w << 16, then y \| h << 16 (0: off) |
+| 0x53C | WB_CTRL | write-back: bit 0 on, bit 2 the CbCr DMA (4:2:0, NA51103), bit 4 the source (0 SDO1, 1 the screen as the timing generator sends it), [12:8] FIFO threshold (16); NA51068 writes its DMA channel in bit 3 |
+| 0x540 | WB_XY | pair(y, x): the picture in the buffer (x even) |
+| 0x544 | WB_SIZE | pair(h, w): the buffer (at most 1920x1080) |
+| 0x548 / 0x550 | WB_ADDR / WB_CADDR | the buffer; the CbCr plane (4:2:0: + w·h) |
+| 0x558 | WB_FMT | 0 YUV 4:2:2 (U Y0 V Y1), 1 4:2:0, 2 SCE (NA51103; NA51068 has no format: 4:2:2) |
+| 0x564 / 0x568 | WB_LOFS / WB_CLOFS | line offsets in 32-bit words (NA51103) |
 | 0x800 | VTC_CTRL | bit 0 timing generator on; bits 19, 16, 7, 1: the mode the vendor runs (RGB out, HDTV) |
 | 0x804 / 0x808 | H timing | pair(back porch, front porch); pair(sync, active) |
 | 0x80C / 0x810 | V timing | the same, lines |
@@ -80,12 +87,15 @@ Channel registers (base 0x010 + 0x28·n):
 | 0x14 / 0x18 | Y_OFS / CBR_OFS | bytes skipped at each line end |
 | 0x1C | SC_SIZE | after the input scaler, pair(h, w) |
 | 0x20 | ALPHA | [31:24] alpha for ARGB1555 A=1, [23:16] for A=0, [15:8] global |
-| 0x24 | CTRL | bit 31 on, [3:0] format; the driver always sets `4 << 20 \| 1 << 18 \| 0xC000 \| 32 << 4` (reload, burst) |
+| 0x24 | CTRL | bit 31 on, bit 30 byte order (`fmt_swap`), [3:0] format; the driver always sets `4 << 20 \| 1 << 18 \| 0xC000 \| 32 << 4` (reload, burst) |
 
-Formats (CTRL [3:0]): 1 ARGB1555, 2 RGB888 in 32 bits, 3 RGB565,
-5 ARGB8888, 8 YUV 4:2:2 packed, 9 YUV 4:2:0 (luma plane, then CbCr
-interleaved). Codes 0, 4, 6, 7 are the palette and compressed formats, not
-used here. The controller fetches 128 bits at a time: buffer and crop
+Formats (CTRL [3:0], `lcd310_logic.h`): 0 RGB565, 1 ARGB1555, 2 RGB888 in
+32 bits, 3 ARGB8888, 4..7 1/2/4/8 bits a pixel through the palette, 8 YUV
+4:2:2 packed, 9 YUV 4:2:0 (luma plane, then CbCr interleaved). CTRL bit 30
+is the SDK's `channel_t.fmt_swap` ("0: ARGB/CbYCrY format, 1: RGBA/YCbrYCr
+format"; the vendor's `dev_channel_cfg()` writes it there): both vendors
+and this driver leave it clear, so 4:2:2 is Cb Y0 Cr Y1 (the HDAL's
+`YUV422_ONE`, "UYVY"), the order the write-back writes and LCD210 reads. The controller fetches 128 bits at a time: buffer and crop
 offsets must be 16-byte aligned.
 
 Input scaler coefficients (from the vendor driver's tables): divisor
@@ -153,7 +163,14 @@ has no HDMI block); packets 0xC33; unmute and wait (≤ 100 ms) for bit 10.
 
 EDID: over an ordinary I2C adapter (bus 3 on these boards, as the vendor's
 `i2c_get_adapter(3)`), E-DDC segment pointer 0x30 for blocks past the
-second. The parser fills the vendor's `struct edid_info` list from the
+second.
+
+Hotplug, as the vendor's `hdmi_isr()` and polling thread use it: interrupt
+`0x020` bit 2 (a hotplug change; bit 1 receiver sense) with `0x000` bit 13
+low is an unplug; a plug-in is found by looking at bit 13 (the vendor every
+50 ms, the open driver every 100 ms and on the interrupt). The open driver
+also takes an interrupt with the monitor in before and after as a possible
+monitor swap: it reads the EDID again and restarts if it changed. The parser fills the vendor's `struct edid_info` list from the
 standard, established and detailed timings and the CEA video data block.
 
 ## lcd_codec
@@ -166,13 +183,92 @@ Codec ids are the vendor's `output_type_t` numbers. HDMI (open_nvt_hdmi20):
 VGA (open_nvt_tve100): 7 800x600, 8 1024x768, 11 1080p, 13 1280x1024,
 16 1600x1200, 18 720p, 19 2560x1440. CVBS: 0 NTSC, 1 PAL.
 
+## Write-back
+
+The vendor's `flcd300-drv` (`dev_output_scaler1()`,
+`dev_setting_write_back()`, the register writes of its tasklet; NA51068's
+`flcd300-pip` writes the same registers without the format, CbCr and
+line-offset ones) and `flcd300-pip` (the ioctls, `lcd_vg_push_new_wbidx()`),
+reversed from the AHB80N04R-MH-V3 and AHB80N16T-LM-V2 builds:
+
+- The picture is the desktop scaled by SDO1 to the buffer's size less the
+  margins (`wb_lx`, `wb_ty`, `wb_rx`, `wb_by`; `wb_lx`/`wb_rx` made even),
+  placed at (`wb_lx`, `wb_ty`) of a `wb_width` x `wb_height` buffer. The
+  vendor limits this "FHD path" to 1920x1080.
+- `LCD300_IOC_SET_FHD_WB` (32 bytes; the AHB80N04R-MH-V3 App sets it at
+  start, from `XmCap_Comm_changeVoWbcStatus`, with its SD output's size):
+  one buffer, the format as it was (4:2:2); enabled without memory it
+  fails (`-EFAULT`, the vendor's "no writeback memory").
+- `LCD300_IOC_SET_WRITEBACK`: XM's 52-byte `struct lcd300_write_back_xm`
+  (format 0 / 1 / 2) on NA51103; the SDK's 16-byte `struct
+  lcd300_write_back` (whole desktop, 4:2:2) on NA51068.
+- `LCD300_IOC_SET_WBADDR_EX`: a ring of 3..5 buffers and a shared memory
+  (64-byte aligned, a multiple of 128 bytes). Its first half is LCD310's,
+  `{ 0x35738968, write index }`, its second LCD210's, `{ 0x35738968, read
+  index }` (`LCD200_IOC_SET_WBADDR_EX` on LCD210's framebuffer, the
+  vendor's `dev_set_write_back()`, writes it with index -1). At each
+  LCD310 frame end, once both halves carry the magic, `0x548` takes
+  `wb_ba[write % n]` and the write index moves on; at each LCD210 frame,
+  read = write - `wb_guard_buf`, plane 0 shows `wb_ba[read % n]` (4:2:2):
+  the HD picture on the CVBS output.
+- The vendor's IRQ handler counts `0x1A4` bit 4 (underrun) and bit 6
+  (write-back FIFO over-run); a written frame has no status bit of its
+  own, it is in memory at the next frame end.
+- XM's write-back jobs (the vendor's `wb_add_one()`, `set_wb_action()`,
+  `lcdvg_get_wb_doqueue_addr()`): `LCD300_IOC_WB_52` queues a 44-byte
+  `struct lcd300_wb_job` (width, height, a control bit, format, valid,
+  paddr, margins; valid 0: not queued); at the next frame end the
+  write-back goes to its buffer, at the one after it is finished;
+  `LCD300_IOC_WB_53` (an `_IOW` number that copies out) takes the oldest
+  finished one, `{ width, height, 0.., paddr, 0.. }`, waiting up to 100
+  jiffies (-2, `-ENOENT`, then: "timeout!!!"); `LCD300_IOC_WB_56` copies
+  out a constant `{ 80, 80, 80, 0 }` from the vendor's rodata. The vendor
+  leaves the write-back on the last job's buffer (still writing it while
+  the caller reads it); the open driver goes back to the setting from
+  before the jobs. The stock Apps send none of the three.
+
+The open modules: `l3_wb_regs()` / `l3_write_wb()` (`lcd310_logic.h`),
+`lcd310_set_writeback()` / `lcd310_writeback_addr()` (open_flcd300-drv),
+the ioctls and the ring in `flcd300-pip/flcd300_wb.c`, the LCD210 side in
+open_flcd200-pip.
+
+## Colour blocks and the hardware cursor
+
+From the vendor's NA51103 `flcd300-drv` (`dev_construct()`, its tasklet,
+`dev_setting_contrast_enhance()`, `lcd310_dev_set_sharpness()`, the IQ
+proc files, `dev_ioctl()`'s cursor case) and NA51068's `flcd300-pip`
+(the same blocks, channel 0 only), with the SDK's `dev.h` names. "Plane"
+is the input channel: 0 the video (fb0), 1 the GUI (fb1); channel 2 has
+none of these.
+
+| Offset | | |
+|---|---|---|
+| 0x0B0 + 0x28·n | CSC n, RGB to YUV | +0 in_off0 \| in_off1 << 16, +4 in_off2, +8 out_off0 \| out_off1 << 16, +0xC out_off2, +0x10..+0x20 c0..c8 two a word; rows Y, Cb, Cr, columns G, B, R, in 2048ths on 12-bit samples; +0x24 clips. The vendor loads BT.601 limited ([1032, 201, 526], [−596, 899, −303], [−754, −145, 899], out offsets 256, 2048, 2048) on every channel (a YUV format bypasses it); plane 1's Y offset is 0x100 − `dark_level` (64) |
+| 0x204 + 0x18·n | contrast enhancement | +0 / +4 two block sizes pair(h − 1, w − 1), +8 / +0xC 2^27 / (w·h), +0x10 blend [7:0] (128), threshold [15:8] (3), strength [25:16], bit 31 on. The blocks: the smallest s with W / (16 << s) and H / (9 << s) at most 256 (then 5 and 3), w rounded down to 4, h to 2 |
+| 0x300 + 0x14·n | YUV adjust | bit 0 brightness on, 1 contrast on, 2 hue / saturation on, [5:4] contrast mode (0 standard, 1 shadow, 2 highlight), [15:8] brightness (signed), [23:16] contrast (128 unchanged); +4 / +8 the six sectors' hue (signed degrees, −45..45), +0xC / +0x10 their saturation (128 unchanged) |
+| 0x340 + 0x14·n | Y gamma | four words of segment start indexes (a byte each), +0x10 sixteen 2-bit splits (1 << split points a segment); 0x380 + 0x40·n the 32 12-bit points two a word; 0x368 bit n on |
+| 0x600..0x6C0 | sharpness filters | shared: two 5x5 high-pass filters, edge weights, a Gaussian, non-linear gains (the vendor's table) |
+| 0x6C4 / 0x6C8 + 0x18·n | sharpness | bit n on / six words: filter enables, gains [9:0], clips, coring, peak gains |
+| 0x700 | cursor | [11:0] x, [27:16] y of the image's top left (no hot spot), bit 30 the twin display's side, bit 31 on |
+| 0x704 + 4·k | cursor colours | pixel value k + 1: Y << 16 \| Cb << 8 \| Cr (from RGB: Y = (257R + 504G + 98B)/1000 + 16 ..., the low byte of each component) |
+| 0xE000..0xE7FC | cursor image | 64x64 at 4 bits a pixel, 32 bytes a line: fb_cursor's image (first pixel in the high nibble) and its mask anded, the nibbles swapped |
+| 0x814..0x838 | the screen's CSC | YUV to RGB, the channels' layout, rows G, B, R (BT.601 limited: in offsets −256, −2048, −2048; [2384, −803, −1665], [2384, 4131, 0], [2384, 0, 3269]); 0x838 = 3 |
+
+The vendor's defaults, written at the first update and by the open driver
+at each mode: YUV adjust off (contrast 128, saturations 128), the Y
+gamma on with its curve (indexes `0x0c0a0800 0x100f0e0d 0x14131211
+0x1c181615`, splits `0xa4000017`, 32 points from 0x1f to 0xfff: identity
+on 8-bit samples), contrast enhancement on at strength 20, sharpness off
+(gains 8 and 16), the cursor's 15 colours, the cursor off. The
+arithmetic of the blocks is not in the vendor's code; qemu-bench applies
+an approximation (its docs).
+
 ## Not implemented / not verified
 
-- IQ (brightness, contrast, hue, saturation, sharpness, contrast
-  enhancement, gamma): the `/proc/flcd300/*` files and `LCD300_IOC_SET_IQ`
-  keep the values; their registers were not worked out.
-- Write-back (display capture), RLE GUI compression, palette formats,
-  the hardware cursor image (the cursor plane is an ARGB plane),
+- The colour blocks' arithmetic on silicon (qemu-bench approximates it);
+  NA51068's vendor programs channel 0 only, the open driver both on both
+  chips.
+- RLE GUI compression, palette formats,
   BT.1120 / external RGB pin output, twin monitor, LCD310 #1.
 - HDMI audio, CEC, HDCP, SCDC/scrambling, the vendor's per-monitor PHY
   "hotfix" table.

@@ -43,11 +43,47 @@ static void test_timings(void)
 		CHECK(t->pclk_khz * 1000ULL * 1000 / tot > t->fps * 990ULL);
 		CHECK(t->pclk_khz * 1000ULL * 1000 / tot < t->fps * 1010ULL);
 	}
-	CHECK_EQ(n, 30);
+	CHECK_EQ(n, 32);
 	t = l3_otype_timing(LCD300_OTYPE_VGA_1024x768x60, &out);
 	CHECK(t && out == L3_OUT_VGA && t->w == 1024 && !t->vic);
 	CHECK(!l3_otype_timing(LCD300_OTYPE_CVBS_NTSC, &out));
 	CHECK(!l3_otype_timing(LCD300_OTYPE_MAX, &out));
+}
+
+/*
+ * The App's otype numbers are the vendor's: flcd300-pip's __otype_to_outputtype()
+ * turns otype n into the lcd_codec output id vendor_out[n] (-1: none). Every
+ * otype LCD310 drives here must come out on that output (HDMI or VGA codec),
+ * except VGA 1440x900, 1680x1050 and 1920x1200 (outputs 9, 17, 10), for which
+ * open_nvt_tve100 registers no codec (l3_codec_ids() gives -1).
+ */
+static void test_otype_numbers(void)
+{
+	static const signed char vendor_out[LCD300_OTYPE_MAX] = {
+		0, 1, 31, 7, 8, 18, 13, 16, 11, 42, 43, 46, 53, 50, 57, 51, 56, 54, 52, 9,
+		17, 10, 40, 49, 41, 45, 92, 93, 81, 94, 83, 82, 97, 95, 96, 70, 85, 84, 71, 73,
+		72, 74, 98, 91, 100, 87, 86, 101, 102,
+	};
+	enum l3_out out;
+	int o, hd, vg, n = 0;
+
+	CHECK_EQ(LCD300_OTYPE_MAX, 49);
+	CHECK_EQ(LCD300_OTYPE_HDMI_1280x1024x60, 13);	/* the NBD80N32RA-KL-V3 App's */
+	CHECK_EQ(LCD300_OTYPE_HDMI_1920x1080x60, 15);
+	for (o = 0; o < LCD300_OTYPE_MAX; o++) {
+		const struct l3_timing *t = l3_otype_timing(o, &out);
+
+		if (!t || out == L3_OUT_BT1120)
+			continue;
+		l3_codec_ids(t, &hd, &vg);
+		if (o == LCD300_OTYPE_VGA_1440x900x60 || o == LCD300_OTYPE_VGA_1680x1050x60 ||
+		    o == LCD300_OTYPE_VGA_1920x1200x60)
+			CHECK_EQ(vg, -1);
+		else
+			CHECK_EQ(out == L3_OUT_VGA ? vg : hd, vendor_out[o]);
+		n++;
+	}
+	CHECK_EQ(n, 31);
 }
 
 static void test_indim_fmt_ids(void)
@@ -197,7 +233,7 @@ static void test_mode(void)
 	CHECK_EQ(regs[L3_SDO_DST / 4], 1080u << 16 | 1920);
 	/* the vendor's YUV-to-RGB coefficients, packed in pairs */
 	CHECK_EQ(regs[L3_VTC_CSC / 4], (unsigned int)(-2048 & 0xFFFF) << 16 | (unsigned int)(-256 & 0xFFFF));
-	CHECK_EQ(regs[L3_VTC_CSC_EN / 4], 1);
+	CHECK_EQ(regs[L3_VTC_CSC_EN / 4], 3);
 	/* the desktop equal to the screen: bypass */
 	CHECK_EQ(l3_write_mode(&io, t, 1920, 1080), 0);
 	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | 3);
@@ -235,13 +271,179 @@ static void test_write_plane(void)
 	CHECK_EQ(regs[(L3_CH(2) + CH_CTRL) / 4] & CH_EN, 0);
 }
 
+/* the write-back: l3_wb_regs() / l3_write_wb() (the vendor's FHD path) */
+static void test_writeback(void)
+{
+	struct l3_wb wb = { 0 };
+	struct l3_wb_regs r;
+
+	/* off: nothing */
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl, 0);
+	/* the AHB80N04R-MH-V3 App's: 720x480 4:2:2 from a 1080p desktop */
+	wb.enable = 1;
+	wb.w = 720;
+	wb.h = 480;
+	wb.pa = 0x8000000;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl, WB_EN | WB_FIFO_TH(16));
+	CHECK_EQ(r.size, 480u << 16 | 720);
+	CHECK_EQ(r.xy, 0);
+	CHECK_EQ(r.lofs, 720 / 2);		/* 32-bit words */
+	CHECK_EQ(r.sdo1_dst, 480u << 16 | 720);
+	CHECK_EQ(r.sdo1_step, ((1080u << 12) / 480) << 16 | (1920u << 12) / 720);
+	CHECK_EQ(r.sdo1_div, l3_pair(l3_vdiv(1080, 480), l3_hdiv(1920, 720)));
+	CHECK(!r.bypass);
+	memset(regs, 0, sizeof(regs));
+	regs[L3_SDO_BYPASS / 4] = 1u << 8 | 3;
+	l3_write_wb(&io, &r, 0);
+	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_EN | WB_FIFO_TH(16));
+	CHECK_EQ(regs[L3_WB_ADDR / 4], 0x8000000);
+	CHECK_EQ(regs[L3_WB_FMT / 4], L3_WB_YUV422);
+	CHECK_EQ(regs[L3_WB_LOFS / 4], 360);
+	CHECK_EQ(regs[L3_SDO1_DST / 4], 480u << 16 | 720);
+	/* SDO1 on and scaling, SDO0 as it was */
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | 1 | SDO1_EN);
+	/* a margin: lx / rx even, the scaler's size the inside */
+	wb.lx = 9;
+	wb.rx = 8;
+	wb.ty = 4;
+	wb.by = 4;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.xy, 4u << 16 | 8);
+	CHECK_EQ(r.sdo1_dst, 472u << 16 | 704);
+	/* 4:2:0: CbCr after the Y plane, two DMAs; not on NA51068 */
+	wb.lx = wb.rx = wb.ty = wb.by = 0;
+	wb.fmt = L3_WB_YUV420;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl & WB_CBR_DMA, WB_CBR_DMA);
+	CHECK_EQ(r.caddr, 0x8000000 + 720 * 480);
+	CHECK_EQ(r.lofs, 180);
+	CHECK_EQ(r.clofs, 180);
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 1, &r), -EINVAL);
+	/* NA51068: no format / CbCr / line offset registers written */
+	wb.fmt = L3_WB_YUV422;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 1, &r), 0);
+	memset(regs, 0, sizeof(regs));
+	l3_write_wb(&io, &r, 1);
+	CHECK_EQ(regs[L3_WB_LOFS / 4], 0);
+	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_EN | WB_FIFO_TH(16));
+	/* the screen instead: no scaler */
+	wb.from_vtc = 1;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	CHECK_EQ(r.ctrl, WB_EN | WB_FIFO_TH(16) | WB_FROM_VTC);
+	CHECK_EQ(r.sdo1_dst, 0);
+	memset(regs, 0, sizeof(regs));
+	l3_write_wb(&io, &r, 0);
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4] & SDO1_EN, 0);
+	wb.from_vtc = 0;
+	/* refused: no memory, unaligned, past the FHD path, nothing inside, past 1/8 */
+	wb.pa = 0;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.pa = 0x8000004;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.pa = 0x8000000;
+	wb.w = 1922;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.w = 720;
+	wb.lx = 360;
+	wb.rx = 360;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.lx = wb.rx = 0;
+	wb.w = 200;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);
+	wb.w = 721;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), -EINVAL);	/* odd 4:2:2 width */
+	/* off: SDO1 bypassed and disabled */
+	wb.enable = 0;
+	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
+	regs[L3_SDO_BYPASS / 4] = 1u << 8 | SDO1_EN;
+	regs[L3_WB_CTRL / 4] = WB_EN | WB_FIFO_TH(16);
+	l3_write_wb(&io, &r, 0);
+	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_FIFO_TH(16));
+	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | SDO1_BYPASS);
+	CHECK_EQ(L3_WB_MAGIC, 0x35738968u);
+}
+
+/* the colour blocks and the cursor, against what the vendor's flcd300 writes */
+static void test_iq_cursor(void)
+{
+	static const struct { unsigned int w, h, r[5]; } cev[] = {
+		{ 1920, 1080, { 0x00770077, 0x00b300bf, 0x2468, 0x0f2b, 0x80140380 } },
+		{ 1280, 720, { 0x004f004f, 0x00ef00ff, 0x51eb, 0x0888, 0x80140380 } },
+		{ 3840, 2160, { 0x00ef00ef, 0x00b300bf, 0x091a, 0x0f2b, 0x80140380 } },
+	};
+	unsigned int r[16], idx[5], font[512];
+	unsigned char img[2048], mask[2048];
+	struct l3_iq q;
+	int i, k;
+
+	l3_iq_default(&q);
+	CHECK_EQ(l3_iq_check(&q), 0);
+	l3_yuvadj_regs(&q, r);
+	CHECK_EQ(r[0], 0x00800000);			/* dev_construct()'s 0x300 */
+	CHECK_EQ(r[1], 0);
+	CHECK_EQ(r[3], 0x80808080);
+	CHECK_EQ(r[4], 0x8080);
+	l3_gamma_regs(&q, idx, r);
+	for (i = 0; i < 5; i++)
+		CHECK_EQ(idx[i], l3_gamma_default_idx[i]);
+	CHECK_EQ(r[0], 0x003f001f);
+	CHECK_EQ(r[12], 0x0e800e3f);
+	CHECK_EQ(r[15], 0x0fff0fc1);
+	for (i = 0; i < 3; i++) {
+		l3_ce_regs(&q, cev[i].w, cev[i].h, r);
+		for (k = 0; k < 5; k++)
+			CHECK_EQ(r[k], cev[i].r[k]);
+	}
+	l3_sharp_regs(&q, r);
+	CHECK_EQ(r[1], 0x80800008);
+	CHECK_EQ(r[3], 0x80800010);
+	CHECK_EQ(r[5], 0x00108080);
+	q.brightness = -20;
+	q.contrast = 64;
+	q.contrast_mode = 2;
+	q.hue_sat_enable = 1;
+	q.hue[0] = -45;
+	q.hue[5] = 30;
+	q.sat[4] = 0;
+	l3_yuvadj_regs(&q, r);
+	CHECK_EQ(r[0], 1 | 2 | 4 | 2 << 4 | 0xec << 8 | 64 << 16);
+	CHECK_EQ(r[1], 0xd3);
+	CHECK_EQ(r[2], 30 << 8);
+	CHECK_EQ(r[4], 0x8000);
+	q.hue[1] = 46;
+	CHECK_EQ(l3_iq_check(&q), -EINVAL);
+	/* the cursor: position, colours, the font's nibble swap and mask */
+	CHECK_EQ(l3_cursor_pos(1, 100, 50), 1u << 31 | 50 << 16 | 100);
+	CHECK_EQ(l3_cursor_pos(0, 4096 + 3, 2), 2 << 16 | 3);
+	CHECK_EQ(l3_cursor_color(0, 0, 0), 16 << 16 | 128 << 8 | 128);
+	CHECK_EQ(l3_cursor_color(0xff, 0xff, 0xff), 235 << 16 | 128 << 8 | 128);
+	/* the low byte; C's division: (81, 91, 239) */
+	CHECK_EQ(l3_cursor_color(0x12ff, 0, 0), 81 << 16 | 91 << 8 | 239);
+	memset(img, 0, sizeof(img));
+	memset(mask, 0xff, sizeof(mask));
+	img[0] = 0x12;					/* pixel 0: 1, pixel 1: 2 */
+	img[1] = 0xf0;
+	img[32] = 0x33;
+	mask[32] = 0x0f;
+	l3_cursor_font(img, mask, font);
+	CHECK_EQ(font[0], 0x0f21);
+	CHECK_EQ(font[8], 0x30);			/* line 1: pixel 1 masked out */
+	l3_cursor_font(img, NULL, font);
+	CHECK_EQ(font[8], 0x33);
+}
+
 int main(void)
 {
 	test_timings();
+	test_otype_numbers();
 	test_indim_fmt_ids();
 	test_scaler();
 	test_plane();
 	test_mode();
 	test_write_plane();
+	test_writeback();
+	test_iq_cursor();
 	TEST_DONE();
 }

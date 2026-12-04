@@ -6,8 +6,9 @@ LCD310 #0 as user space sees it. Load after `open_flcd300-drv.ko`, with
 - `/dev/hdal_lcd300_0`: the HDAL's module parameters.
 - `/dev/fb0`, `/dev/fb1`, `/dev/fb2`: the three planes (video, GUI, cursor as
   the NVR firmware uses them) with the `LCD300_IOC_*` ioctls. Needs
-  `CONFIG_FB` in the kernel (the OpenIPC NA51103 config has none yet: then
-  there are no `/dev/fbN`, everything else works).
+  `CONFIG_FB` in the kernel (the OpenIPC nt98331 / nt98332 kernels have it
+  since firmware #3068; without it there are no `/dev/fbN`, everything
+  else works).
   Numbering, as the vendor's: the HDAL in App takes `/dev/fb0` as LCD310's
   first plane and `/dev/fb3` as LCD210's (its strings "/dev/fb0",
   "/dev/fb3", "/dev/fb%d" for the plane offset), and the XM GUI draws into
@@ -41,19 +42,35 @@ Unknown commands return 0, as the vendor's.
 
 Implemented: `GET_EDID` (the monitor's modes as `lcd300_otype`s, from
 `open_nvt_hdmi20`), `GET_FBPADDR`, `GET/SET_INDIM_OTYPE`, `SET_IOCURSOR`
-(cursor plane position, `x << 16 | y`), `SET_COLOR_KEY`, `GET/SET_INFMT`,
+(the hardware cursor, as the vendor's: the argument is a pointer to a
+32-bit `struct fb_cursor`, `struct lcd300_fb_cursor32`; `FB_CUR_SETPOS`
+places it, `SETCMAP` sets up to 15 colours, `SETIMAGE` / `SETSHAPE` load
+a 64x64 4-bit image and mask, `enable` shows it -- Sofia moves and shows
+it this way; NA51068 scales the place by the output scaler's ratio, as
+its vendor), `SET_COLOR_KEY`, `GET/SET_INFMT`,
 `GET/SET_ALPHA_ARGB1555`, `GET/SET_PLANE_STATE`, `GET/SET_LAYER_MAPPING`,
 `GET/SET_BLENDING`, `GET_INFO`, `SET_DISPDEV` (HDMI and/or VGA),
 `GET/SET_CHSCALE` (a plane's source size and window), `SET_VGADAC_STATE`,
 `GET_DEVICE_CAPABILITY` (the HDMI EDID table).
-Accepted, kept, not applied: `GET/SET_IQ`, `SET_HUESAT`, `SET_YGAMMA`,
-`SET_EDID`, the RLE refresh calls, `SET_PALETTE`, `SET_FHD_WB` (the FHD
-write-back of the HD picture into a buffer for the SD output, which the
-vendor passes to the LCD310 and the AHB80N04R-MH-V3 App sets at start;
-`GET_FHD_WB` returns what was set); `GET_HUESAT`, `GET_YGAMMA`,
-`GET_WBADDR_EX` return zeros.
-Refused (`-EOPNOTSUPP`): the other write-back calls (`SET_WRITEBACK`,
-`SET_WBADDR_EX`, 52, 53, 56). Other `'g'` numbers: `-ENOTTY`.
+The write-back (`flcd300_wb.c`, [docs](../docs/videoout-lcd310-hdmi.md#write-back)):
+`SET_FHD_WB` / `GET_FHD_WB` (one 4:2:2 buffer; the AHB80N04R-MH-V3 App
+sets it at start for its SD output), `SET_WRITEBACK` (XM's 52 bytes, 4:2:2
+or 4:2:0; NA51068's 16 bytes), `SET_WBADDR_EX` / `GET_WBADDR_EX` (the ring
+LCD210 shows, with open_flcd200-pip's `SET_WBADDR_EX`): LCD310 writes the
+desktop, scaled by its second output scaler, into the buffer once a
+frame. Exported for kernel users: `flcd300_set_writeback()`,
+`flcd300_set_wbaddr_ex()`, `flcd300_wb_frames()` (`videoout/lcd310.h`).
+Plane 0's colour blocks, as the vendor's (open_flcd300-drv applies them):
+`GET/SET_IQ` (brightness, contrast enhancement, sharpness, contrast and
+its mode, hue / saturation of six sectors; the vendor's SET_IQ always
+turned sharpness off, a bug not kept), `GET/SET_HUESAT` (the six
+saturations), `GET/SET_YGAMMA` (the curve: 16 `split << 8 | index`, 32
+12-bit points); out of range: `-EINVAL`. Accepted, not applied:
+`SET_EDID`, the RLE refresh calls, `SET_PALETTE`.
+XM's write-back jobs: `WB_52` queues a buffer, `WB_53` takes a finished one
+(waits up to a second, `-ENOENT`), `WB_56` the vendor's constant; for
+kernel users `flcd300_wb_ioctl()` takes any write-back command. Other
+`'g'` numbers: `-ENOTTY`.
 Standard fbdev: `FBIOGET/PUT_VSCREENINFO` (16 bpp ARGB1555/RGB565, 32 bpp
 ARGB8888/RGB888; the plane follows), `FBIOPAN_DISPLAY` (y), blanking (plane
 off), `mmap` of the plane's memory.
@@ -73,7 +90,7 @@ frames fail.
 `suspend_state` (1: wait for the HDAL, keep U-Boot's logo; 0: start at once
 with `desk_res` / `output_type` and memory of its own for the GUI plane — a
 plain framebuffer without the HDAL), `desk_res` (`enum lcd300_indim`, 5 =
-720p), `output_type` (`enum lcd300_otype`, 14 = HDMI 1080p60), `gui_bpp` (16
+720p), `output_type` (`enum lcd300_otype`, the vendor's numbers: HDMI 1080p60 is 15 on NA51103, 14 on NA51068), `gui_bpp` (16
 or 32), `fb1_pan_display`, `not_clean_screen`, `lcdc_freeze`; accepted:
 `gui_ddr`.
 
@@ -86,9 +103,11 @@ Mode, outputs, each plane's state and memory, the entity's counters.
 - The planes' memory without the HDAL (`suspend_state=0`) comes from
   `dma_alloc_coherent()`: with no CMA area a 1080p 16-bit GUI (4 MiB) does not
   fit in one allocation (the default desktop is 720p).
-- No write-back, RLE, palette, frame-rate conversion, twin monitor, LCD310 #1
+- No RLE, palette, frame-rate conversion, twin monitor, LCD310 #1
   (`flcd300_1` has no pip), IQ registers.
 - Tested in qemu-bench (`tests/flcd300_selftest`, `tools/flcd300`): modes,
   colour bars on the GUI plane scaled to the desktop, a 4:2:0 frame through em
-  on plane 0, the ioctls. qemu-bench draws planes 1:1 and ignores the
-  scalers and positions, so those are checked only on the host.
+  on plane 0, the ioctls; the frame read back through the write-back
+  (pixel checks of the HD picture, 2x up and 1/2 down). `tests/wb_selftest`:
+  one buffer (4:2:2 with a margin, 4:2:0) and the ring mirrored on LCD210,
+  pixel checks and a CVBS screendump (`cvbswb`).

@@ -2,7 +2,7 @@
 /*
  * Host tests for open_kflow_audio: the ioctl layouts and numbers, record job
  * filling and its output properties, playback properties, volume, live
- * sound's channel copy.
+ * sound's channel copy and rate conversion, the device numbering.
  */
 #include "host.h"
 #include <stddef.h>
@@ -39,6 +39,11 @@ static void test_ioctl_numbers(void)
 	CHECK_EQ(KFLOW_AUDIOIO_IOC_KDRV_STATUS, 0xc010611c);
 	CHECK_EQ(offsetof(struct kflow_audioio_basic_param, target_rate), 28);
 	CHECK_EQ(offsetof(struct kflow_audioio_one_param, value), 16);
+	/* the DAIs' own devices keep their numbers; loopback and TX2 follow */
+	CHECK_EQ(KFLOW_AUDIOIO_LB_DEV0, KFLOW_AUDIOIO_RX_DEVS);
+	CHECK_EQ(KFLOW_AUDIOIO_TX2_DEV0, KFLOW_AUDIOIO_TX_DEVS);
+	CHECK_EQ(KFLOW_AUDIOIO_LB_DEV0 + KFLOW_AUDIOIO_LB_DEVS, 8);
+	CHECK_EQ(KFLOW_AUDIOIO_TX2_DEV0 + KFLOW_AUDIOIO_TX2_DEVS, 10);
 }
 
 static void test_props(void)
@@ -176,11 +181,64 @@ static void test_pcm(void)
 	CHECK_EQ(au_bytes_to_ms(100, 0, 2), 0);
 }
 
+static void test_resample(void)
+{
+	short in[4] = { 0, 600, -600, 1200 }, out[32], st[8] = { 1, -1, 2, -2, 3, -3, 4, -4 };
+	struct au_rs r;
+	unsigned int i;
+
+	/* same rate: a copy */
+	CHECK_EQ(au_rs_init(&r, 8000, 8000), 0);
+	CHECK_EQ(au_rs_out_len(&r, 4), 4);
+	CHECK_EQ(au_rs_run(&r, out, in, 4), 4);
+	CHECK_EQ(out[1], 600);
+	CHECK_EQ(out[3], 1200);
+	/* 8 -> 48 kHz: 6 a sample, a line from the one before */
+	CHECK_EQ(au_rs_init(&r, 8000, 48000), 0);
+	CHECK_EQ(r.up, 6);
+	CHECK_EQ(au_rs_out_len(&r, 4), 24);
+	CHECK_EQ(au_rs_run(&r, out, in, 4), 24);
+	for (i = 0; i < 6; i++)
+		CHECK_EQ(out[i], 0);		/* from 0 (no sample before) to 0 */
+	CHECK_EQ(out[6], 100);
+	CHECK_EQ(out[11], 600);
+	CHECK_EQ(out[12], 400);
+	CHECK_EQ(out[17], -600);
+	CHECK_EQ(out[23], 1200);
+	/* the next block goes on from the last sample */
+	in[0] = 1800;
+	CHECK_EQ(au_rs_run(&r, out, in, 1), 6);
+	CHECK_EQ(out[0], 1300);
+	CHECK_EQ(out[5], 1800);
+	/* 48 -> 16 kHz: the mean of each 3 */
+	CHECK_EQ(au_rs_init(&r, 48000, 16000), 0);
+	CHECK_EQ(r.down, 3);
+	{
+		short d[7] = { 3, 6, 9, -3, -6, -9, 100 };
+
+		CHECK_EQ(au_rs_out_len(&r, 6), 2);
+		CHECK_EQ(au_rs_run(&r, out, d, 7), 2);	/* the 7th is not a whole group */
+		CHECK_EQ(out[0], 6);
+		CHECK_EQ(out[1], -6);
+	}
+	/* not integer ratios */
+	CHECK_EQ(au_rs_init(&r, 16000, 24000), -1);
+	CHECK_EQ(au_rs_init(&r, 48000, 32000), -1);
+	CHECK_EQ(au_rs_init(&r, 0, 8000), -1);
+	/* one channel of interleaved stereo (a stereo loopback) */
+	au_ch_extract(out, st, 4, 2);
+	CHECK_EQ(out[0], 1);
+	CHECK_EQ(out[3], 4);
+	au_ch_extract(out, st + 1, 4, 2);
+	CHECK_EQ(out[2], -3);
+}
+
 int main(void)
 {
 	test_ioctl_numbers();
 	test_props();
 	test_fill();
 	test_pcm();
+	test_resample();
 	TEST_DONE();
 }

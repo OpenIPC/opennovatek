@@ -149,6 +149,21 @@ static ssize_t frame_filter_write(struct file *file, const char __user *buf, siz
 	return count;
 }
 
+/*
+ * FD_Start is the sn libhdal gives a capture entity (cap_info's
+ * engine_minor + path). NA51068's vpd reads sns as chip 19:16, engine 15:8,
+ * minor 7:0 (the vendor's 0.2.12 vcap316: 0x10000000 | vch << 8), not as
+ * the em fd.
+ */
+static u32 vg_info_fd(u32 vch)
+{
+#ifdef CHIP_NA51068
+	return (u32)TYPE_CAPTURE << 24 | vch << 8;
+#else
+	return vcap_fd(0, vch, 0);
+#endif
+}
+
 static int vg_info_show(struct seq_file *m, void *v)
 {
 	struct vcap_ioc_vg_info_t info;
@@ -162,7 +177,7 @@ static int vg_info_show(struct seq_file *m, void *v)
 
 		/* VLOS Yes / No as the vendor's: vpd parses this table */
 		seq_printf(m, "%-5d %-6d %-9d %-9d %-6d 0x%08x  %4ux%-6u %-5s %-4d %s\n",
-			   info.vch[i].vch_id, 0, 0, vch, VCAP_PATH_MAX, vcap_fd(0, vch, 0),
+			   info.vch[i].vch_id, 0, 0, vch, VCAP_PATH_MAX, vg_info_fd(vch),
 			   x & 0x3fff, (x >> 14) & 0x3fff, x & BIT(29) ? "Yes" : "No", info.vch[i].fps,
 			   x & BIT(28) ? "P" : "I");
 	}
@@ -518,6 +533,12 @@ static int ability_show(struct seq_file *m, void *v)
 	seq_printf(m, "Mask windows: %u  Palette: %u  MD MB: %ux%u  PatGen: %u  DMA formats: %#x\n",
 		   a.mask_win_max, a.palette_max, a.md_mb_x_num_max, a.md_mb_y_num_max,
 		   a.patgen_ability, a.dma_out_fmt_ability);
+	/* the vendor's lines, which open_vpd reads (slvsys_parsing_cap_ability) */
+	seq_printf(m, "Scaler_H_Size_Max        : %u\n", a.scaler_h_size_max);
+	seq_printf(m, "Scaler_H_SD_Ratio_Max    : %u\n", a.scaler_h_ratio_max);
+	seq_printf(m, "Scaler_V_SD_Ratio_Max    : %u\n", a.scaler_v_ratio_max);
+	seq_printf(m, "Scaler_H_SD_Ratio_QTY_Max: %u\n", a.scaler_h_ratio_qty_max);
+	seq_printf(m, "Scaler_V_SD_Ratio_QTY_Max: %u\n", a.scaler_v_ratio_qty_max);
 	return 0;
 }
 

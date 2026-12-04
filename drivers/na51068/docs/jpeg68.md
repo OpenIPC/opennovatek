@@ -97,8 +97,12 @@ symbol has no code. The vendor loads only the Annex K tables. Examples
    interval is set, SOS. The vendor's is a 589-byte template (595 with
    DRI), no APP0; the engine's scan follows it directly in the buffer.
 4. Huffman tables into 0x18000.. .
-5. The source through the local DMA's chain: command 0 Y, command 1 CbCr
-   (NV12), command 2 unused; control words 0xA000 / 0 / 0x14A01040,
+5. The source through the local DMA's chain: command 0 Y, command 1 CbCr,
+   command 2 unused -- YUV420 MB, the only source format NA51068's
+   kflow_videoenc.ko takes for JPEG (`0x12`, "JPEGENC only supports
+   KDRV_JPEGYUV_FORMAT_420"; `in_fmt` 2): NV12 with the luma in 16x16
+   tiles (the chain's 256-byte blocks) and the CbCr in 16x8 tiles (128),
+   raster order, read in MB scan (FRAMEINFO1 bit 29); control words 0xA000 / 0 / 0x14A01040,
    0xA080 / 0 / 0x802020, 0xA080 / 0 / 0. (`jpeg_set_localmemenc` mode 3:
    the vendor first writes the decode-mode chain, then these.)
 6. FRAMEINFO2 restart interval; INTMASK frame done | sysbuf full | sysbuf

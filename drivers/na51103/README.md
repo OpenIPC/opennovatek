@@ -38,7 +38,7 @@ link lists, job flows, ioctls, [LCD310 and HDMI](docs/videoout-lcd310-hdmi.md)
 (display controller, HDMI transmitter and PHY, codec ids), [LCD210 and TVE100](docs/videoout-lcd210-tve.md)
 (CVBS/VGA path, video DACs), [audio](docs/audio.md) (DAI I2S/TDM engines, em
 audio entities), [video input chips](docs/xmvideo.md) (`/dev/fvideodev`),
-[AI engines (not replaced)](docs/ai.md).
+[AI engines (the ABI layer; engines not implemented)](docs/ai.md).
 The capture block has its own pair: [VCAP316 hardware](docs/vcap316-hw.md)
 (registers, LLI commands, interrupt, bring-up) and
 [vcap316 software interface](docs/vcap316-sw.md) (exports, em entity,
@@ -99,7 +99,16 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   (`=== shot NAME`): `cvbs`, LCD210 through the TV encoder (qemu-bench's
   `lcd210` console), must show `flcd200_selftest`'s video bars at NTSC
   (and `flcd200 bars`' GUI bars over them on a kernel with
-  framebuffers; the OpenIPC 5.10 kernel has none). The guest cannot
+  framebuffers: the nt98331 / nt98332 kernels have CONFIG_FB since
+  firmware #3068, and the smoke test then sets LCD310 up through
+  `lcd300mp` and runs `flcd300_selftest`); `cvbswb`, the same
+  console, `wb_selftest`'s HD -> CVBS mirror (LCD310's write-back of its
+  desktop shown by LCD210: four colour stripes); `cvbsiq` (LCD210's
+  brightness over the GUI bars), `cvbscursor` and `hdcursor` (the two
+  controllers' hardware cursors). A line `=== qom PATH PROP VALUE` the
+  guest prints is run as HMP `qom-set` on the model: `hdmi_selftest`
+  plugs HDMI monitors in, swaps and pulls them out this way, and the
+  smoke test the CVBS TV for `open_nvt_tve100`'s plug detection. The guest cannot
   power off: QEMU is stopped once `SMOKE-RC=` is out. `QEXTRA` adds QEMU
   options (`-global nvt-h26xdec.hevc-16x2=on` for the H.265 decoder
   test).
@@ -123,17 +132,26 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   `gfx_test` tools exercise the ioctls and the job paths end to end; the
   VPE model also scales and fills, and its output pixels are checked.
   The OSG model draws masks and the SSCA model scales, which
-  `osg_selftest.ko` and `gfx_test pixels` check. These need qemu-bench's
+  `osg_selftest.ko` and `gfx_test pixels` check; the DEI model
+  deinterlaces (weave, motion-adaptive, bob, TMNR), which
+  `dei_selftest.ko pixels=1` checks, and the capture model crops, masks,
+  scales and runs motion detection on its moving test object, which
+  `vcap_selftest.ko` checks. These need qemu-bench's
   NA51103 media-model fixes (qemu-bench branch `na51103-hdal-models`): with older
   builds the OSG list checks and AGE jobs (status read as busy) fail.
   The display, audio and video-input modules: `tools/flcd300`,
   `tools/flcd200`, `tools/kflow_audioio`, `tools/xm_video` exercise their
   devices; `flcd300_selftest.ko`, `flcd200_selftest.ko` and
   `au_selftest.ko` put frames and audio blocks through em to the display
-  and audio entities. qemu-bench models LCD310 (planes drawn 1:1, frame
-  interrupt), the HDMI transmitter's status registers and the DAIs; LCD210,
-  the TV encoder/DACs and the video input chips are unmodelled windows,
-  where only loading, the ioctls and the absence of hangs are checked.
+  and audio entities (`flcd300_selftest` also reads plane 0's colour
+  blocks back through the write-back, `au_selftest` the TX loopback);
+  `wb_selftest.ko` checks LCD310's write-back and its mirror on LCD210;
+  `hdmi_selftest.ko` the HDMI hotplug and EDID changes. qemu-bench models
+  LCD310 and LCD210 (planes, colour blocks, cursors, frame interrupts), the
+  HDMI transmitter with a monitor that comes and goes, the TV encoder /
+  DACs with plug detection, and the DAIs; the video input chips are
+  unmodelled windows, where only loading, the ioctls and the absence of
+  hangs are checked.
 - The stock modules above em/ms (vcap316, kflow_videoenc, ...) cannot be
   tried against open_em/open_ms: they are 4.19.148 builds and 5.10
   refuses them (version magic); the smoke test shows that, uncounted, for
@@ -182,6 +200,7 @@ from the vendor module.
 | `XmEs8310.ko` | [`open_XmEs8310.ko`](XmEs8310/) | `/dev/xm_es8310`: ES8310 codec start-up | NBD |
 | `XmLT8612C.ko` | [`open_XmLT8612C.ko`](XmLT8612C/) | `/dev/xmlt8612c`: LT8619C HDMI receiver + NVP6201 | both |
 | `XmVideo.ko` | [`open_XmVideo.ko`](XmVideo/) | `/dev/fvideodev`: video input chips' clocks, reset, I2C register access | both |
+| (kernel, `init/main.c`) | [`open_XmInfo.ko`](XmInfo/) | `/proc/xm/xminfo` from U-Boot's `xm_bootargs`, which the stock rcS mounts by | both |
 | `mtprealloc.ko` | [`open_mtprealloc.ko`](mtprealloc/) | `RTMPQMemAddr`: buffers for the MT7601U Wi-Fi driver | both |
 | `vos/kwrap/kwrap.ko` | [`open_kwrap.ko`](kwrap/) | VOS kernel wrapper (90 exports), `/dev/nvt_vos` | both |
 | `hdal/comm/drv_sys/nvt_drv_sys.ko` | [`open_nvt_drv_sys.ko`](nvt_drv_sys/) | hardware timers, hwclock, nvt jiffies | both |
@@ -195,7 +214,7 @@ from the vendor module.
 | `hdal/kflow_common/vpd/vpd.ko` | [`open_vpd.ko`](vpd/) | `/dev/vpd`: HDAL graphs, pools, user triggers, bitstream transfer ([docs](docs/vpd.md)) | both |
 | `hdal/kflow_common/usr/usr_proc.ko` | [`open_usr_proc.ko`](usr_proc/) | user-trigger jobs into em (resolved at run time) | both |
 | `hdal/kflow_videocapture/vcap316/vcap316_common.ko`, `vcap316_host0.ko` | [`open_vcap316_common.ko`, `open_vcap316_host0.ko`](vcap316/) | video capture: em entity `vcap0`, `/dev/vcap0`, LLI engine | AHB |
-| `hdal/kdrv_videojpeg/kdrv_jpg.ko` | [`open_kdrv_jpg.ko`](kdrv_jpg/) | JPEG encoder (+ rate control), decode channels via kdrv_jpgdec | both |
+| `hdal/kdrv_videojpeg/kdrv_jpg.ko` | [`open_kdrv_jpg.ko`](kdrv_jpg/) | JPEG encoder (+ rate control), decoder (baseline 4:2:0 on the engine, the rest via kdrv_jpgdec) | both |
 | `hdal/kdrv_videoenc/kdrv_venc.ko` | [`open_kdrv_venc.ko`](kdrv_venc/) | H.264/H.265 encoder (kdrv_videoenc API, rate control hooks) | both |
 | `hdal/nvt_vencrc/nvt_vencrc.ko` | [`open_nvt_vencrc.ko`](nvt_vencrc/) | H.26x rate control (own algorithm), `/proc/vencrc` | both |
 | `hdal/kflow_videoenc/kflow_videoenc.ko` | [`open_kflow_videoenc.ko`](kflow_videoenc/) | encode flow: em entities `h26xenc`, `mje`; `/dev/videoenc` | both |
@@ -218,8 +237,8 @@ from the vendor module.
 | `hdal/kflow_videoout/lcd310/flcd300-pip.ko` | [`open_flcd300-pip.ko`](flcd300-pip/) | LCD310: `/dev/hdal_lcd300_0`, `/dev/fb0..2`, em `lcd0vg`, HDMI/VGA outputs | both |
 | `hdal/kdrv_videoout/lcd210/flcd200-common.ko`, `flcd200-drv.ko` | [`open_flcd200-common.ko`](flcd200-common/), [`open_flcd200-drv.ko`](flcd200-drv/) | LCD210 (CVBS/VGA) framebuffers, registers, frame interrupt | both |
 | `hdal/kflow_videoout/lcd210/flcd200-pip.ko` | [`open_flcd200-pip.ko`](flcd200-pip/) | LCD210: `/dev/hdal_lcd200_0`, em `lcd200vg`, CVBS/VGA outputs | both |
-| `hdal/kdrv_audioio/nvt_audio.ko` | [`open_nvt_audio.ko`](nvt_audio/) | the five DAI (I2S/TDM, HDMI audio) record/playback engines | both |
-| `hdal/kflow_audioio/kflow_audio.ko` | [`open_kflow_audio.ko`](kflow_audio/) | em audio entities `acap`/`aout`, `/dev/kflow_audioio`, live sound | both |
+| `hdal/kdrv_audioio/nvt_audio.ko` | [`open_nvt_audio.ko`](nvt_audio/) | the five DAI (I2S/TDM, HDMI audio) record/playback engines, the TX loopback record, TX2 | both |
+| `hdal/kflow_audioio/kflow_audio.ko` | [`open_kflow_audio.ko`](kflow_audio/) | em audio entities `acap`/`aout` (with loopback and TX2 devices), `/dev/kflow_audioio`, live sound with rate conversion | both |
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.
@@ -236,8 +255,11 @@ under the driver's parameter sets and slice headers (`tests/venc_psnr.py`
 decodes the selftests' logged pictures against their source), without
 them the slice data is a filler NAL.
 
-`hdal/kdrv_ai/kdrv_ai.ko` and `hdal/kflow_ai/kflow_ai.ko` (the NPU) are not
-replaced: see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB
+`open_kdrv_ai` and `open_kflow_ai` replace `hdal/kdrv_ai/kdrv_ai.ko` and
+`hdal/kflow_ai/kflow_ai.ko` (the NPU) as far as user space sees them, in
+`Load_NT98331`'s order after the media drivers: the App's AI set-up
+succeeds, but the NPU engines are not implemented, so every network it
+runs is reported failed; see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB
 Wi-Fi driver) is not replaced either: mainline's `mt7601u` driver serves the
 same chip (`CONFIG_MT7601U` and its firmware), and `open_mtprealloc` only
 exists for the vendor driver's preallocation.

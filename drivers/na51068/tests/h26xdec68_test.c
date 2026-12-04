@@ -104,6 +104,18 @@ static void test_list(void)
 	/* no NA51103-only words */
 	for (i = 0; i < n; i++)
 		CHECK(got[i].reg != 0x1808 && got[i].reg != 0x1104);
+
+	/* the vendor's default, disable_mv_wo: REC_COL 0, EOS_ERR_MODE 0xf */
+	c.col = 0;
+	h26xd_ll_init(&ll, buf, 0x1000, 256, 7);
+	h264d_build_ll(&ll, &c);
+	n = decode(buf, ll.n, got);
+	for (i = 0; i < n; i++) {
+		if (got[i].reg == 0x1048)
+			CHECK_EQ(got[i].val, 0);
+		if (got[i].reg == 0x10d8)
+			CHECK_EQ(got[i].val, 0xf);
+	}
 }
 
 static void test_sub(void)

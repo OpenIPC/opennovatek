@@ -14,8 +14,8 @@
  * parameters behind kdrv_audioio_set/get with the vendor's numbering and
  * semantics, the channel layout (record channels, playback devices),
  * opening and closing (the SSPs' clocks, the engine), the transfers,
- * /dev/gm_audev and /proc/dsp. The PCM engine (SSP, DMA rings, the poll)
- * is au68_engine.c.
+ * /dev/gm_audev and /proc/dsp. The PCM engine (SSP, DMA rings, the poll,
+ * live sound) is au68_engine.c.
  */
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
@@ -126,9 +126,8 @@ static struct {
 	struct au68_layout lay;
 	struct clk *clk[AU68_SSP_PORTS];
 	unsigned int rec_owner;		/* bit per record channel */
-	unsigned int pb_owner;		/* bit per playback device */
 	int rec_ch, pb_dev;		/* the "current" ones (REC_CH, PLAY_SSP) */
-	int playout_ch[AU68_SSP_PORTS];	/* live sound source per playback device */
+	int playout_ch[AU68_SSP_PORTS];	/* live sound source per playback device (lv_src_chan) */
 	int vol_active;
 	unsigned int rec_over, pb_under, refused;
 	struct proc_dir_entry *proc;
@@ -193,6 +192,21 @@ int kdrv_audioio_open(void)
 		return -EINVAL;
 	}
 	dma_route_sel = au.lay.dma_route;
+	/*
+	 * The vendor's live sound source of each playback device: record
+	 * channel 0 when anything records, else the slot's live_sound_ch,
+	 * written back to live_sound_ch (the 9th audio_in_part column).
+	 */
+	for (s = 0; s < AU68_SSP_PORTS; s++)
+		au.playout_ch[s] = -1;
+	for (s = 0; s < au.lay.pb_dev; s++) {
+		int slot = au.lay.pb_slot[s];
+
+		au.playout_ch[s] = au.lay.rec_ch ? 0 : lv_snd_ch[slot];
+		lv_snd_ch[slot] = au.playout_ch[s];
+	}
+	au68e.pb_mode = pb_mode;
+	au68e.lv_src = au.playout_ch;
 	for (s = 0; s < AU68_SSP_PORTS; s++) {
 		const char *name;
 
@@ -230,7 +244,7 @@ int kdrv_audioio_open(void)
 		mutex_unlock(&au.lock);
 		return ret;
 	}
-	au.rec_owner = au.pb_owner = 0;
+	au.rec_owner = 0;
 	au.rec_ch = au.pb_dev = 0;
 	au.open = 1;
 	pr_info("nvt_audio: %d SSPs, %d record channels, %d playback devices, route %d\n",
@@ -276,9 +290,8 @@ static void au68_set_param(int param, int v)
 		if (au.rec_ch >= 0 && au.rec_ch < 32)
 			au.rec_owner = (au.rec_owner & ~(1u << au.rec_ch)) | (!!v << au.rec_ch);
 		break;
-	case AU68_PARM_PB_OWNER:
-		if (au.pb_dev >= 0 && au.pb_dev < 32)
-			au.pb_owner = (au.pb_owner & ~(1u << au.pb_dev)) | (!!v << au.pb_dev);
+	case AU68_PARM_PB_OWNER:	/* bit 0: 1 an application writes, live sound stops */
+		au68_engine_own(au.pb_dev, v & 1);
 		break;
 	case AU68_PARM_PLAY_MODE:	/* playing slots only, as the vendor */
 		if (pb_slot_of(au.pb_dev) >= 0)
@@ -291,8 +304,19 @@ static void au68_set_param(int param, int v)
 		au.pb_dev = v;
 		break;
 	case AU68_PARM_PLAYOUT_CH:
-		if (pb_slot_of(au.pb_dev) >= 0)
-			au.playout_ch[au.pb_dev] = v;
+		/*
+		 * The vendor's lv_src_chan and the slot's live_sound_ch; it
+		 * checks no range (its engine would index past its tables):
+		 * here a channel that is not recorded is refused.
+		 */
+		if (pb_slot_of(au.pb_dev) < 0)
+			break;
+		if (!au.open || v < 0 || v >= au.lay.rec_ch) {
+			pr_info("nvt_audio: set: live sound source %d is not a record channel\n", v);
+			break;
+		}
+		WRITE_ONCE(au.playout_ch[au.pb_dev], v);
+		lv_snd_ch[pb_slot_of(au.pb_dev)] = v;
 		break;
 	case AU68_PARM_DRV_DBG:
 		dbg_en = v;
@@ -337,7 +361,7 @@ static int au68_get_param(int param)
 	case AU68_PARM_MAXPB_CH:
 		return au.open ? au.lay.pb_dev : 0;
 	case AU68_PARM_PB_OWNER:
-		return au.pb_dev >= 0 && au.pb_dev < 32 ? !!(au.pb_owner & (1u << au.pb_dev)) : 0;
+		return au.open ? au68_engine_owner(au.pb_dev) : 0;
 	case AU68_PARM_PLAY_MODE:
 		return au.pb_dev >= 0 && au.pb_dev < AU68_SSP_PORTS ? pb_mode[au.pb_dev] : 0;
 	case AU68_PARM_PLAYOUT_CH:
@@ -349,7 +373,7 @@ static int au68_get_param(int param)
 	case AU68_PARM_REC_OVERCNT:
 		return au.rec_ch >= 0 && au.rec_ch < au68e.nrx ? au68e.rx[au.rec_ch].overrun : 0;
 	case AU68_PARM_PB_UNDERCNT:
-		return au.pb_dev >= 0 && au.pb_dev < au68e.ntx ? au68e.tx[au.pb_dev].underrun : 0;
+		return au.pb_dev >= 0 && au.pb_dev < au68e.ntx ? au68e.tx[au.pb_dev].pb.underrun : 0;
 	case AU68_PARM_DRV_DBG:
 		return dbg_en;
 	case AU68_PARM_SSP_DUMP:
@@ -555,12 +579,24 @@ static int ssp_status_show(struct seq_file *m, void *v)
 				   au68e.slot_ssp[au68e.rx[i].slot], au68e.rx[i].tdm, au68e.rx[i].dmac,
 				   au68e.rx[i].dch, au68e.rx[i].req, au68e.rx[i].ring,
 				   au68e.rx[i].wr, au68e.rx[i].rd, au68e.rx[i].overrun);
-		for (i = 0; i < au68e.ntx; i++)
+		for (i = 0; i < au68e.ntx; i++) {
+			struct au68_tx *t = &au68e.tx[i];
+			int src = au.playout_ch[i];
+
 			seq_printf(m, "play %d: SSP%d x%d, FTDMAC030 ch %d req %d, ring %u, "
-				   "period %llu, written %llu, underruns %u\n", i,
-				   au68e.slot_ssp[au68e.tx[i].slot], au68e.tx[i].ratio, au68e.tx[i].dch,
-				   au68e.tx[i].req, au68e.tx[i].ring, au68e.tx[i].cons,
-				   au68e.tx[i].filled, au68e.tx[i].underrun);
+				   "period %llu, written %llu, owner %d, underruns %u\n", i,
+				   au68e.slot_ssp[t->slot], t->ratio, t->dch, t->req, t->ring,
+				   t->pb.cons, t->pb.filled, t->pb.owner, t->pb.underrun);
+			seq_printf(m, "play %d: mode %d (%s), live source %d", i, pb_mode[i],
+				   pb_mode[i] ? "playback" : "live sound", src);
+			if (t->pb.lv.src >= 0 && t->pb.lv.src < au68e.nrx)
+				seq_printf(m, ", live from %d, delay %d periods",
+					   t->pb.lv.src, au68_live_delay(&t->pb.lv, (u32)t->pb.cons,
+						   au68e.rx[t->pb.lv.src].wr_per));
+			seq_printf(m, ", live periods %u, resyncs %u, played %u, gaps %u, stall %u\n",
+				   t->pb.lv.periods, t->pb.lv.resyncs, t->pb.lv.played,
+				   t->pb.lv.gaps, t->pb.stall);
+		}
 	}
 	mutex_unlock(&au.lock);
 	return 0;
@@ -597,14 +633,65 @@ static const struct proc_ops int_ops = {
 	.proc_release	= single_release,
 };
 
+/*
+ * /proc/dsp/dsp_playmode and dsp_playch, as the vendor's: the current
+ * playback device's PLAY_MODE (0 live sound, 1 playback) and live sound
+ * source (PLAYOUT_CH); writes take 0..1 and 0..15.
+ */
+static int play_show(struct seq_file *m, void *v)
+{
+	struct au68_cfg c = { .param = (int)(uintptr_t)m->private };
+	int val = kdrv_audioio_get(AU68_CFG_NORMAL, &c);
+
+	if (c.param == AU68_PARM_PLAY_MODE)
+		seq_printf(m, "current play mode = %d\n", val);
+	else
+		seq_printf(m, "current play ch = %d\n", val);
+	return 0;
+}
+
+static int play_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, play_show, PDE_DATA(inode));
+}
+
+static ssize_t play_write(struct file *file, const char __user *ubuf, size_t len, loff_t *pos)
+{
+	struct au68_cfg c = {
+		.param = (int)(uintptr_t)((struct seq_file *)file->private_data)->private,
+	};
+	unsigned int v;
+
+	if (kstrtouint_from_user(ubuf, len, 0, &v))
+		return -EINVAL;
+	if (v > (c.param == AU68_PARM_PLAY_MODE ? 1 : 15)) {
+		if (c.param == AU68_PARM_PLAY_MODE)
+			pr_info("[DSP] fail to set play mode. 0:LV_SOUND_MODE 1:PLACKBACK_MODE\n");
+		else
+			pr_info("[DSP] fail to set play ch. range is 0~15\n");
+		return len;
+	}
+	c.value = v;
+	kdrv_audioio_set(AU68_CFG_NORMAL, &c);
+	return len;
+}
+
+static const struct proc_ops play_ops = {
+	.proc_open	= play_open,
+	.proc_read	= seq_read,
+	.proc_write	= play_write,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
+
 static void au68_proc_init(void)
 {
 	au.proc = proc_mkdir("dsp", NULL);
 	if (!au.proc)
 		return;
 	proc_create_single("dsp_dump_ssp_status", 0444, au.proc, ssp_status_show);
-	proc_create_data("dsp_playch", 0644, au.proc, &int_ops, &au.pb_dev);
-	proc_create_data("dsp_playmode", 0644, au.proc, &int_ops, &pb_mode[0]);
+	proc_create_data("dsp_playch", 0644, au.proc, &play_ops, (void *)AU68_PARM_PLAYOUT_CH);
+	proc_create_data("dsp_playmode", 0644, au.proc, &play_ops, (void *)AU68_PARM_PLAY_MODE);
 	proc_create_data("dsp_drv_dbg", 0644, au.proc, &int_ops, &dbg_en);
 	proc_create_data("playback_volume_active", 0644, au.proc, &int_ops, &au.vol_active);
 }

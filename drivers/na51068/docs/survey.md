@@ -13,7 +13,7 @@ v1.02.024 GPL headers and the module binaries themselves.
 | AHB80N04R-MH | NT98321 | tree `/nvt_info/BIN_NAME = "FW98321A"` | 256 MiB (`dram` 0x10000000; Linux 0x65C9000, media 0x9A37000) | 1.2 GHz (`clock-frequency` 0x47868C00) | V4.03.R11 2023-09-18 |
 | AHB80N16T-LM-V2 | NT98323 | `FW98323A` | 512 MiB (media 0x19A37000) | 1.4 GHz (0x53724E00) | 2021-11-05 |
 | NBD80N32RA-KL | NT98323 | `FW98323A` | 512 MiB | 1.4 GHz | 2022-02-11 |
-| AHB88N04R-LM | NT98321 (probably) | no plain tree in the 8 MiB flash; `osmem=0x4600000`; older SDK build of every module | ? | ? | 2021-12-02 |
+| AHB88N04R-LM | NT98321 | `FW98321A`: its tree is BCL1 LZ (algorithm 9) in the loader partition at flash 0xE7B4 (no `fdt` partition in the 8 MiB layout); `osmem=0x4600000`; older SDK build of every module | 128 MiB (`dram` 0x8000000; Linux 0x5000000, media 0x3000000) | 1.2 GHz | 2021-12-02 |
 
 The App knows "NVT98321" / "NVT98323" (`CPU CHIP TYPE IS ...` in its
 `Fvideo` code) but decides from its own product tables, not from a kernel

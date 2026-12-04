@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: NA51103's hdmi_selftest.c, shared.
+include $(src)/../../chip.mk
+obj-m += hdmi_selftest.o

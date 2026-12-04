@@ -33,7 +33,7 @@ receiver); user space can use `/dev/xm_gpioi2c`.
 | Number | Name | Argument | Semantics |
 |---|---|---|---|
 | 0xc0484901 | `XM_GPIOI2C_REQUEST` | `struct xm_gpioi2c_request` (in/out) | `XmGpioI2cApi_request(req, 0)`, struct written back with handles |
-| 0x40044902 | `XM_GPIOI2C_CANCEL_REQUEST` | `u32 handle` | release bus and pins; -ENOENT |
+| 0x40044902 | `XM_GPIOI2C_CANCEL_REQUEST` | `u32 handle` | `XmGpioI2cApi_cancelRequest(handle)`; -ENOENT |
 | 0xc00c4903 | `XM_GPIOI2C_READ` | `struct xm_i2c_rw` (user pointers) | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_read, 1)`, a NACK is not an error |
 | 0x400c4904 | `XM_GPIOI2C_WRITE` | `struct xm_i2c_rw` | `XmComm_I2C_processReadWrite(arg, XmGpioI2cApi_write, 0)`, a NACK is not an error |
 
@@ -56,8 +56,8 @@ reg, len 1, data}` messages.
 
 | Symbol | Returns |
 |---|---|
-| `XmGpioI2cApi_request(struct xm_gpioi2c_request *req, int fixed)` | 0 (existing bus with the same pins: its handle) / XmGpioApi_request() error / -ENOMEM |
-| `XmGpioI2cApi_cancelRequest(u32 handle)` | 0 / -ENOENT / first GPIO cancel error |
+| `XmGpioI2cApi_request(struct xm_gpioi2c_request *req, int fixed)` | 0 (existing bus with the same pins: its handle, one more request on it) / XmGpioApi_request() error / -ENOMEM |
+| `XmGpioI2cApi_cancelRequest(u32 handle)` | 0 / -ENOENT / first GPIO cancel error; drops one request, the last one releases the bus and its pins |
 | `XmGpioI2cApi_write(struct xm_i2c_rw *rw)` | 0 / -EIO (a byte not acknowledged) / -ENOENT / -EINVAL (also a message with `len` and no `data`; kernel pointers, caller's buffers) |
 | `XmGpioI2cApi_read(struct xm_i2c_rw *rw)` | 0 / -EIO / -ENOENT / -EINVAL |
 | `XmGpioI2cApi_pollACK(u32 handle, u8 dev_addr, u32 timeout_ms)` | 0 / -ETIMEDOUT / -ENOENT |
@@ -75,6 +75,12 @@ waits for a running transfer.
 - If the SDA request fails the SCL request is released again (vendor
   leaked it).
 - pollACK reports -ETIMEDOUT.
+- A bus requested more than once (same SCL and SDA pins) is counted, and
+  only the last cancel releases it and its pins. The vendor freed the
+  shared bus on the first cancel, leaving the other user with a dangling
+  handle: with XmPse and XmLT8612C on GPIO2_8/GPIO2_9, XmLT8612C's
+  refused load (no LT8619C) took XmPse's bus away, and every PSE access
+  after it failed (`xm_pse info` then reported hwRev 0xffff).
 
 Tests: `tests/xm_gpioi2c_test.c` runs the sequencing against a simulated
 open-drain bus with an EEPROM-like slave (8- and 16-bit register

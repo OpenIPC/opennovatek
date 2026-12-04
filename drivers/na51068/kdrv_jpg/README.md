@@ -27,8 +27,13 @@ separate software-decoder module).
   bs_len}, user_data)` from the driver's workqueue, no lock held. With no
   callback set the trigger waits for the frame and, as the vendor, puts
   the JPEG's length in the stored block's `bs_size`.
-- The frame: NV12 4:2:0 at physical `y_addr` / `c_addr` with
-  `y_line_offset`, `encode_width` x `encode_height` (rounded up to 16),
+- The frame: 4:2:0 at physical `y_addr` / `c_addr` with
+  `y_line_offset`, in YUV420 MB (`in_fmt` `KDRV_JPEGYUV_FORMAT_420MB`:
+  NV12 with the luma in 16x16 and the CbCr in 16x8 tiles, raster order):
+  the engine reads the source in MB scan (FRAMEINFO1 bit 29, which the
+  vendor's encode always sets), and NA51068's kflow_videoenc takes only
+  that format for JPEG (`0x12`; open_kflow_videoenc built with
+  `VENC_JPEG_MB` too); `encode_width` x `encode_height` (rounded up to 16),
   quality 1..100, restart interval, `rotation_type` 0 / 1 (90°
   counter-clockwise) / 2 (90° clockwise), into the bitstream buffer at
   `bs_addr_pa` (`bs_addr_va` for cache maintenance) of `bs_size` bytes.

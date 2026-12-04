@@ -118,13 +118,15 @@ static int copy_part(unsigned int user, unsigned int kva, unsigned int len, unsi
 	       -1 : 0;
 }
 
-/* one entry: its retval */
-static int get_one(vpd_get_copy_dout_t *d)
+/*
+ * One entry: its retval. fd was looked up under vpd_lock; the copies run
+ * without it, so a copy that fails cannot leave the lock held (the dt
+ * calls take dt_lock themselves).
+ */
+static int get_one(vpd_get_copy_dout_t *d, unsigned int fd)
 {
-	unsigned int fd;
 	int bs, extra, key;
 
-	fd = vpd_channel_fd(d->channel_fd.id, d->channel_fd.line_idx, 0);
 	d->channel_fd.gs_ver_id = fd;
 	if (!fd) {
 		d->bs.bs_len = d->bs.bs2_len = d->bs.extra_len = 0;
@@ -162,6 +164,7 @@ static long do_getcp(void __user *arg)
 {
 	vpd_get_copy_multi_bs_t g;
 	vpd_multi_dout_t *m;
+	unsigned int *fds;
 	size_t size;
 	unsigned int i;
 	long n = 0;
@@ -178,17 +181,27 @@ static long do_getcp(void __user *arg)
 		vfree(m);
 		return -1;
 	}
+	fds = kcalloc(g.nr_bs, sizeof(*fds), GFP_KERNEL);
+	if (!fds) {
+		vfree(m);
+		return -1;
+	}
 	mutex_lock(&vpd_lock);
+	for (i = 0; i < g.nr_bs; i++)
+		if (m[i].dout.channel_fd.id)
+			fds[i] = vpd_channel_fd(m[i].dout.channel_fd.id,
+						m[i].dout.channel_fd.line_idx, 0);
+	mutex_unlock(&vpd_lock);
 	for (i = 0; i < g.nr_bs; i++) {
 		vpd_get_copy_dout_t *d = &m[i].dout;
 
 		if (!d->channel_fd.id)
 			continue;
-		d->retval = get_one(d);
+		d->retval = get_one(d, fds[i]);
 		if (!d->retval)
 			n++;
 	}
-	mutex_unlock(&vpd_lock);
+	kfree(fds);
 	if (copy_to_user((void __user *)(unsigned long)g.multi_bs, m, size))
 		n = -1;
 	vfree(m);
@@ -198,12 +211,11 @@ static long do_getcp(void __user *arg)
 /* ---- VPD_PUT_COPY_MULTI_DIN ---- */
 
 /* 1 when put, 0 not yet (no datain job), < 0 failed (counts as done) */
-static int put_one(vpd_put_copy_din_t *d)
+static int put_one(vpd_put_copy_din_t *d, unsigned int fd, unsigned int fail_fd)
 {
 	vpd_din_buf_t *b = &d->din_buf;
-	unsigned int fd, first;
+	unsigned int first;
 
-	fd = vpd_channel_fd(d->channel_fd.id, d->channel_fd.line_idx, 1);
 	d->channel_fd.gs_ver_id = fd;
 	if (!fd)
 		return -1;
@@ -235,8 +247,7 @@ static int put_one(vpd_put_copy_din_t *d)
 	 */
 	b->timestamp = d->time_align_by_user == 2 ? b->ap_timestamp : get_nvt_jiffies_u64() * 1000;
 	dt_put(fd, b, 0);
-	b->fail_job_count = em_get_entity_fail_count(vpd_channel_fd(d->channel_fd.id,
-								    d->channel_fd.line_idx, 2));
+	b->fail_job_count = em_get_entity_fail_count(fail_fd);
 	b->va = b->va2 = 0;
 	return 1;
 }
@@ -244,15 +255,20 @@ static int put_one(vpd_put_copy_din_t *d)
 /*
  * Puts every entry with a graph id and a length, waiting up to timeout_ms
  * for datain jobs; 0 when all were put, -4 on timeout. fail_job_count and
- * time_ofs of each entry are written back.
+ * time_ofs of each entry are written back. The user's entries are those
+ * of the vendor build in vendor_build (v2.132: 176 bytes, no second
+ * fragment), converted to vpd_multi_din_t on the way in; the two words
+ * go back at that build's offsets.
  */
 static long do_putcp(void __user *arg)
 {
 	vpd_put_copy_multi_bs_t p;
 	vpd_multi_din_t *m;
+	unsigned char *raw;
+	unsigned int *fds;
 	unsigned char *done;
 	unsigned long deadline;
-	size_t size;
+	unsigned int esize = vpd_din_entry_size(), off_fail, off_tofs;
 	unsigned int i, want = 0, got = 0;
 	long ret = 0;
 
@@ -260,14 +276,22 @@ static long do_putcp(void __user *arg)
 		return -1;
 	if (!p.nr_bs || p.nr_bs > VPD_MAX_MULTI)
 		return -1;
-	size = p.nr_bs * sizeof(*m);
-	m = vmalloc(size);
+	m = vmalloc(p.nr_bs * sizeof(*m));
+	raw = vmalloc(p.nr_bs * esize);
 	done = kzalloc(p.nr_bs, GFP_KERNEL);
-	if (!m || !done || copy_from_user(m, (void __user *)(unsigned long)p.multi_bs, size)) {
+	fds = kcalloc(2 * p.nr_bs, sizeof(*fds), GFP_KERNEL);
+	if (!m || !raw || !done || !fds ||
+	    copy_from_user(raw, (void __user *)(unsigned long)p.multi_bs, p.nr_bs * esize)) {
 		vfree(m);
+		vfree(raw);
 		kfree(done);
+		kfree(fds);
 		return -1;
 	}
+	for (i = 0; i < p.nr_bs; i++)
+		vpd_din_from_user(&m[i], raw + i * esize);
+	vfree(raw);
+	vpd_din_out_offsets(&off_fail, &off_tofs);
 	for (i = 0; i < p.nr_bs; i++) {
 		if (m[i].din.channel_fd.id && m[i].din.bs_len)
 			want++;
@@ -280,19 +304,28 @@ static long do_putcp(void __user *arg)
 	for (;;) {
 		unsigned int gen = atomic_read(&vpd_dt_gen);
 
+		/* fds under vpd_lock, the copies (into the job's buffer) without it */
 		mutex_lock(&vpd_lock);
+		for (i = 0; i < p.nr_bs; i++)
+			if (!done[i]) {
+				vpd_put_copy_din_t *d = &m[i].din;
+
+				fds[2 * i] = vpd_channel_fd(d->channel_fd.id, d->channel_fd.line_idx, 1);
+				fds[2 * i + 1] = vpd_channel_fd(d->channel_fd.id,
+								d->channel_fd.line_idx, 2);
+			}
+		mutex_unlock(&vpd_lock);
 		for (i = 0; i < p.nr_bs; i++) {
 			int r;
 
 			if (done[i])
 				continue;
-			r = put_one(&m[i].din);
+			r = put_one(&m[i].din, fds[2 * i], fds[2 * i + 1]);
 			if (r) {
 				done[i] = 1;
 				got++;
 			}
 		}
-		mutex_unlock(&vpd_lock);
 		if (got >= want)
 			break;
 		if (time_after(jiffies, deadline)) {
@@ -306,16 +339,17 @@ static long do_putcp(void __user *arg)
 		}
 	}
 	for (i = 0; i < p.nr_bs; i++) {
-		vpd_multi_din_t __user *u = (vpd_multi_din_t __user *)(unsigned long)p.multi_bs + i;
+		unsigned char __user *u = (unsigned char __user *)(unsigned long)p.multi_bs + i * esize;
 
-		if (put_user(m[i].din.din_buf.fail_job_count, &u->din.din_buf.fail_job_count) ||
-		    put_user(m[i].din.din_buf.time_ofs, &u->din.din_buf.time_ofs)) {
+		if (put_user(m[i].din.din_buf.fail_job_count, (unsigned int __user *)(u + off_fail)) ||
+		    put_user(m[i].din.din_buf.time_ofs, (unsigned int __user *)(u + off_tofs))) {
 			ret = -EFAULT;
 			break;
 		}
 	}
 	vfree(m);
 	kfree(done);
+	kfree(fds);
 	return ret;
 }
 

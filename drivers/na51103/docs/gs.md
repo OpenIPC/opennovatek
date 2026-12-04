@@ -108,7 +108,28 @@ as one chain (`LINK_JOBS`). Real buffers: per buffer of the template,
 `ms_fixed_buf_alloc(pool_i, size, token, name, MS_GS, fd)` (mtype
 `TYPE_FIX_MEM` 0x2002) or `ms_varlen_buf_alloc(pool, slot = producer fd,
 win, &realloc, ...)`; freed with `ms_buf_free(header, MS_GS)`; a job that
-finds no buffer waits (`ms_fixed_buf_start_to_wait`). On-site entities
+finds no buffer waits (`ms_fixed_buf_start_to_wait`).
+
+Variable-size buffers come in two steps, the same in both builds
+(`allocate_real_buffer(rb, can_from_free, first, jid, rb_id, name, fd)`,
+NBD 0x23b5c, AHB 0x23b60). `prepare_job_for_entity` →
+`do_alloc_real_buffer` (first = 1) runs it for a new run buffer, whose
+bufinfo is zeroed (`do_em_alloc_buffer_struct`): the realloc byte passed
+to ms is the buffer's `need_realloc_val`, 0, so ms only probes and
+allocates nothing; the buffer is stored with no address and
+`need_realloc_val` 1 (NBD always; AHB only when ms answered 1, else -2).
+Queued jobs hold no memory. em's h26x, jpeg and datain preprocess see
+`need_realloc_val` and call `buffer_realloc_func` =
+`fn_sch_realloc_job_buffer_by_user` (NBD 0x20c00, AHB 0x20c04): run buffer
+(magic 0x6C11B6D3), `allocate_real_buffer(rb, 0, 0, jid, ...)`, which
+skips buffers that already have an address and allocates the others
+for real (realloc byte 1, size = the template's `vari_win_size`, slot =
+the producer's fd); -1 when ms had none, else the run buffer's bufinfo
+is copied into the job's (`do_copy_video_bufinfo`). ms allows one incomplete buffer
+per slot, so only the job the entity starts holds one; the decoder (or
+dataout) keeps completed ones. `sch_get_var_allocate_count_by_entity`
+asks ms (`ms_varlen_get_usedbuf_counter(pool, fd)`) rather than counting
+run buffers. On-site entities
 (input and output buffer node of the same name, e.g. osg) get a "dup" of
 the input as output.
 
@@ -123,7 +144,7 @@ em's buffer operations registered by gs:
 | `buffer_reserve_func(job, index, dir, bitmap)` | for each buffer of the job's in (dir 0) or out run buffer, all (index 0) or index-1: `ms_reserve_buffer(pa, bitmap, ddr, fd)` |
 | `buffer_free_func(binfo, index, bitmap)` | `ms_buf_free(buf[i].buf_header_addr, bitmap)` |
 | `buffer_alloc_func` | not supported, -1 |
-| `buffer_realloc_func(binfo, jid)` | reallocate the run buffer's variable buffer, copy its bufinfo back |
+| `buffer_realloc_func(binfo, jid)` | the run buffer's real variable buffer (only probed at the run buffer's allocation), its bufinfo copied back; a buffer with an address is kept |
 | `buffer_complete_func(binfo, arg)` | `ms_varlen_buf_complete(pool, slot, header, arg)`; fixed: logs, 0 |
 | `buffer_va_to_pa` | `ms_phy_address` |
 | `entity_clock_tick(clk, jiffies, job)` | time from the entity's jiffies, `fn_clock_tick` per period |

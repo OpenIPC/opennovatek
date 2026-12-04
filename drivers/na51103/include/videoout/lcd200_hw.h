@@ -43,6 +43,16 @@ void lcd200_hw_set_ckey(int enable, unsigned int rgb888);
 void lcd200_hw_set_palette(int index, unsigned int rgb565);
 void lcd200_hw_set_iq(const lcd200_drv_iq_t *iq);
 /*
+ * The hardware cursor (32x32, 2 bits a pixel, 0 transparent, 1..3 colours
+ * YCbCr), as the vendor's dev_cursor(): its place (rewritten at each
+ * frame while it is on, as the vendor's interrupt does), colour k (1..3),
+ * the image (lcd200_cursor_words()), on / off (FEATURE bit 12).
+ */
+void lcd200_hw_cursor_pos(int x, int y);
+void lcd200_hw_cursor_color(int k, unsigned int ycbcr);
+void lcd200_hw_cursor_image(const unsigned int words[64]);
+void lcd200_hw_cursor_enable(int on);
+/*
  * cb(data) runs in hard IRQ context at each frame done, and from a
  * timer standing in for it while the controller is off or its interrupt
  * does not come (no monitor clock, emulation): video jobs still finish.
@@ -50,6 +60,16 @@ void lcd200_hw_set_iq(const lcd200_drv_iq_t *iq);
 void lcd200_hw_set_vsync_cb(void (*cb)(void *data), void *data);
 /* the frames per second the current mode runs at (0 when off) */
 unsigned int lcd200_hw_fps(void);
+
+/* ---- open_flcd200-pip ---- */
+
+/*
+ * LCD200_IOC_SET_WBADDR_EX for kernel users: plane 0 shows LCD310's
+ * write-back ring (open_flcd300-pip's SET_WBADDR_EX with the same
+ * buffers and shared memory). 0, -EINVAL, -ENOMEM.
+ */
+struct lcd200_wbaddr_ex;
+int flcd200_set_wbaddr_ex(const struct lcd200_wbaddr_ex *wb);
 
 /* ---- open_flcd200-common: framebuffers ---- */
 

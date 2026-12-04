@@ -2,7 +2,8 @@
 /*
  * jpg68_selftest.ko: on-target test of NA51068's open_kdrv_jpg through the
  * kdrv API, as kflow_videoenc / kflow_videodec use it.  Encodes a 320x240
- * NV12 gradient (synchronously, with no callback set, then with the
+ * gradient in YUV420 MB (NV12 in 16x16 tiles, what NA51068's engine reads
+ * and its kflow_videoenc takes: the vendor encodes in MB scan) (synchronously, with no callback set, then with the
  * callback; rotated 90 both ways; with a restart interval; into a buffer
  * too small), checks each JPEG's markers and size, then decodes them back
  * through the decode API (synchronously and with a callback) and compares
@@ -89,18 +90,31 @@ static KDRV_CALLBACK_FUNC enc_cbf = { .callback = enc_cb };
 static KDRV_CALLBACK_FUNC dec_cbf = { .callback = dec_cb };
 
 /* a gradient with a bright square: something a decoder has to get right */
+static u8 src_y(u32 x, u32 y)
+{
+	return (x >= 96 && x < 160 && y >= 64 && y < 128) ? 235 :
+	       (u8)(16 + (x + y) * 200 / (W + H));
+}
+
+/*
+ * The source in YUV420 MB: luma in 16x16 tiles of 256 bytes, chroma
+ * (CbCr interleaved, a line for two) in 16x8 tiles of 128 bytes, both in
+ * raster order, a tile row W * 16 / W * 8 bytes; chroma after W * H.
+ */
 static void fill_source(u8 *p)
 {
 	u32 x, y;
 
 	for (y = 0; y < H; y++)
 		for (x = 0; x < W; x++)
-			p[y * W + x] = (x >= 96 && x < 160 && y >= 64 && y < 128) ? 235 :
-				       (u8)(16 + (x + y) * 200 / (W + H));
+			p[(y / 16) * W * 16 + (x / 16) * 256 + (y % 16) * 16 + x % 16] =
+				src_y(x, y);
 	for (y = 0; y < H / 2; y++)
 		for (x = 0; x < W; x += 2) {
-			p[W * H + y * W + x] = (u8)(64 + x * 128 / W);		/* Cb */
-			p[W * H + y * W + x + 1] = (u8)(192 - y * 128 / (H / 2));	/* Cr */
+			u8 *c = p + W * H + (y / 8) * W * 8 + (x / 16) * 128 + (y % 8) * 16 + x % 16;
+
+			c[0] = (u8)(64 + x * 128 / W);			/* Cb */
+			c[1] = (u8)(192 - y * 128 / (H / 2));		/* Cr */
 		}
 }
 
@@ -143,7 +157,7 @@ static void param(KDRV_VDOJPGE_PARAM *p, struct st_buf *b, u32 size, u32 rot, u3
 	p->retstart_interval = rst;
 	p->encode_width = W;
 	p->encode_height = H;
-	p->in_fmt = KDRV_JPEGYUV_FORMAT_420;
+	p->in_fmt = KDRV_JPEGYUV_FORMAT_420MB;
 	p->rotation_type = rot;
 }
 
@@ -210,7 +224,6 @@ static void run_encode(int id)
 /* mean absolute difference of the luma, the source rotated as asked */
 static u32 luma_diff(const u8 *d, u32 stride, int rot)
 {
-	const u8 *s = src.va;
 	u32 x, y, ow = rot ? H : W, oh = rot ? W : H;
 	u64 sum = 0;
 
@@ -219,7 +232,7 @@ static u32 luma_diff(const u8 *d, u32 stride, int rot)
 			/* 1: 90 ccw -- output (x, y) is source (W - 1 - y, x); 2: cw */
 			u32 sx = rot == 1 ? W - 1 - y : rot == 2 ? y : x;
 			u32 sy = rot == 1 ? x : rot == 2 ? H - 1 - x : y;
-			int a = d[y * stride + x], b = s[sy * W + sx];
+			int a = d[y * stride + x], b = src_y(sx, sy);
 
 			sum += a > b ? a - b : b - a;
 		}

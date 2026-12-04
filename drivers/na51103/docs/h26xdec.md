@@ -95,7 +95,7 @@ has the same layout at `0x1000`.
 | `0x103c` | INT_FLG | see Interrupts |
 | `0x1040` | REC_Y | picture Y |
 | `0x1044` | REC_UV | picture UV, interleaved |
-| `0x1048` | REC_COL | co-located (macroblock info) buffer, `w * h * 5 / 16` |
+| `0x1048` | REC_COL | co-located (macroblock info) buffer, `w * h * 5 / 16`; the vendor writes 0 (its `disable_mv_wo`, 1 by default) |
 | `0x104c` | MISC_URI | internal SRAM: vendor `0x14000` |
 | `0x1050` | DB_URI | vendor `0` |
 | `0x1054` | 2ND_SRAM | vendor `3` (both URIs in SRAM) |
@@ -108,7 +108,7 @@ has the same layout at `0x1000`.
 | `0x10c4` | NUM_CONCEALED_MB | [15:0] |
 | `0x10c8` | ERR_CONCEAL_MVY_RANGE | vendor `0x800` |
 | `0x10d0` | ERR_CONCEALMENT_OPT | vendor `0xffff0005` (all checks, intra concealment) |
-| `0x10d8` | EOS_ERR_MODE | vendor `3` (`0xb` with a module flag) |
+| `0x10d8` | EOS_ERR_MODE | vendor `0xb`: bit 3, no co-located write-out (`disable_mv_wo`, 1 by default); `3` with it off |
 | `0x1100` | WD_LOAD | hardware timeout, 0 none |
 | `0x1104` | SRAM_PW_CFG | vendor: two job words in [3:0] / [7:4] and `h264d_auto_sw_reset` in bit 8 (open_h26xdec writes 0, **unverified**) |
 
@@ -174,7 +174,7 @@ open_h26xdec builds it:
 5. `0x1024`, `0x180c`, `0x1004`, `0x100c`, `0x1010`, `0x1014`, `0x101c`,
    `0x1020`, `0x1008`, `0x1018`, `0x1028`, `0x102c`, `0x1030`, `0x1040`,
    `0x1044`, `0x1048`, `0x1068 = 1`, `0x10c8 = 0x800`,
-   `0x10d0 = 0xffff0005`, `0x10d8 = 3`
+   `0x10d0 = 0xffff0005`, `0x10d8 = 0xb` (`3` with `disable_mv_wo=0`)
 6. the reduced copy, `0x1894`..`0x18a0`
 7. reset BIN and core again as in 3, then `0x1814 = 2`, `0x1000 = 2`
 8. end header
@@ -197,10 +197,21 @@ qemu-bench's `nvt-h26xdec` (machines `nt98331` / `nt98332`) runs the link
 lists, resets, the done bits and both interrupts, and, built with
 libavcodec, decodes the access unit the descriptor at `0x102c` points at
 into `0x1040` / `0x1044` at the strides of `0x1008`, plus the reduced
-copy. It does not look at the sequence/picture words, the POCs, the
-reference tables or the scaling matrix: a decode that is right in qemu
-proves the list, buffer and interrupt handling, not those. For H.265 it
-reads only the bitstream table at `0x2094`, the size and the output
-addresses, and writes raster output (the hardware writes 16x2 tiles).
-With B-frames its libavcodec returns pictures in display order with a
-delay, so a job's buffer receives whatever picture comes out then.
+copy. H.265 goes out as 16x2 tiles (`hevc-16x2`, on by default), which
+its VPE reads back as source format 7.
+
+Before decoding it checks the job's register image against the access
+unit (`check`, on by default; its `nvt-h26xdec-check.c`): it parses the
+parameter sets and the first slice header itself, keeps each stream's
+decoded pictures and their marking, and compares the sequence/picture
+words, the POCs, the reference frame table and lists (H.264: after
+initialisation and modification; H.265: the RPS and the initial lists
+over 16 slots with their flags), the scaling matrices (coded order),
+the H.265 tile boundaries and slice-related lengths (`0x0d0`, `0x0d4`)
+and that no picture is written over one of its references. A mismatch
+fails the job: H.264 with `0x103c` bit 2 instead of done and `0x1098 =
+0x80000000 | offset`, H.265 with `0x211c` the same; it is logged with
+`-d guest_errors`. So a decode that is right in qemu now also proves the
+words derived from the bitstream, as this document describes them; the
+points marked **unverified** remain so on hardware (the model checks
+the reading given here, e.g. the coded order of the scaling lists).

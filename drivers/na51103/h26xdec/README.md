@@ -34,10 +34,12 @@ Load (`Load_NT98332`):
   words and choices not confirmed.
 - Not verified on hardware. The register fields come from the NA51068
   SDK's GPL register header, the offsets and sequences from the vendor
-  module; in qemu-bench the model decodes with libavcodec what the list
-  points it at, so qemu proves the list, buffers, strides and interrupt,
-  not the sequence/picture words, POCs, reference tables or scaling
-  matrix. The doc marks what is unverified.
+  module. In qemu-bench the model decodes with libavcodec what the list
+  points it at and checks the register image against the access unit
+  itself (sequence/picture words, POCs, reference tables and lists,
+  scaling matrices, the H.265 slice-related lengths; a mismatch fails the
+  job), so qemu proves what is derived from the bitstream as the doc
+  describes it; the doc marks what is unverified on hardware.
 
 ## Interface (`include/kdrv_videodec/kdrv_videodec.h`)
 
@@ -72,10 +74,15 @@ All of the vendor's are accepted. Used: `max_total_cam_ch` (1..128),
 `h26xd_max_width`, `h26xd_max_height`, `h264_max_support_sps` (<= 32),
 `h264_max_support_pps` (<= 256), `h265_max_support_sps` (<= 16),
 `h265_max_support_pps` (<= 64), `h26xd_dbglevel`, `h26xd_fail_damnit`
-(prints every failed job; the vendor stops the flow). Accepted and not
+(prints every failed job; the vendor stops the flow), `disable_mv_wo`
+(1, the vendor's default: H.264 pictures write no co-located MB info,
+`REC_COL` 0 and `0x10d8` bit 3 set, so an output buffer needs to hold
+the frame alone; 0: each picture writes its 80 bytes a macroblock at
+the flow's MB info address after the frame, when the flow says the
+buffer has that room, for B-frame temporal direct). Accepted and not
 used: `h26xd_max_buf_num`, `h265_max_support_vps`, `h265_max_support_st`, `h26xd_dbgpos`,
 `h26xd_dbg_mode`, `h26xd_hw_gate`, `h26xd_err_count_thd`,
-`address_check`, `disable_mv_wo`, `lose_pic_handle_flags`, `save_bs_cnt`,
+`address_check`, `lose_pic_handle_flags`, `save_bs_cnt`,
 `h264_gap_drop_counter`, `h265_gap_drop_counter`, `h265_fifo_mode`,
 `h264d_print_addr`, `h264d_auto_sw_reset`, `callback_wq`, `h264d_clk`,
 `h265d_clk`, `dump_bs_msg`, `dump_file_path`.
@@ -123,14 +130,21 @@ The vendor's `h26xd_dbg_mode`, `h26xd_dbgpos`, `local_buf_param`,
   and checks that every reference reserved is freed: the 176x144 H.264
   IDR + 5 P stream, the same IDR as a wrapped bitstream (two pieces), an
   H.264 IPBBPB stream, an x265 IDR + 5 P stream and an x265 B-pyramid
-  stream (H.265 output read as 16x2 tiles). It needs qemu-bench's
-  `nvt-h26xdec` with per-job output, replays for held pictures, the
-  whole bitstream block and `hevc-16x2` (qemu-bench branch `na51103-hdal-models`):
-  `-M nt98332,aarch32=on -global nvt-h26xdec.hevc-16x2=on`. There all
-  pass. What qemu still does not check: the sequence/picture words,
-  POCs, reference tables, lists and scaling matrices (libavcodec decodes
-  the access unit by itself), and the 16x2 byte order (the model's
-  guess).
+  stream (H.265 output read as 16x2 tiles); then, from
+  `tests/h26xdec_more.h`, H.264 with list reordering, two slices a
+  picture and the JVT matrices (fall-back rule A), H.264 B-pyramid with
+  MMCO, weighted P prediction and explicit PPS scaling lists, H.265
+  B-pyramid with two slices and the default scaling lists, and H.265
+  GOPs of an IDR then CRAs with explicit SPS scaling lists, each in
+  display order against ffmpeg. It needs qemu-bench's `nvt-h26xdec`
+  with per-job output, replays for held pictures, the whole bitstream
+  block, 16x2 output (`hevc-16x2`, on by default) and the register-image
+  check (`check`, on by default: a job whose sequence/picture words,
+  POCs, reference tables and lists or scaling matrices contradict its
+  access unit fails): `-M nt98332,aarch32=on`. There all pass. What qemu
+  does not check: the 16x2 byte order (no driver shows it; the model's
+  layout, which its VPE reads back), words the bitstream does not decide
+  (buffers, SRAM offsets, the reduced copy).
 
 ## Differences from the vendor module
 

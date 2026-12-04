@@ -22,7 +22,10 @@
  * rotation, flips and masks (inside, outside, outline, alpha, mosaic)
  * pixel for pixel, TMNR (toward the reference, its result written, off
  * out of the pipe), sharpening (in and out of the pipe), edge smoothing,
- * MRNR and the output's range conversion by their effect.
+ * MRNR and the output's range conversion by their effect; tiled sources
+ * (YUV422 / YUV420 MB, the H.265 decoder's 16x2) and a YUV422 MB copy
+ * pixel for pixel, the default bitmap mask, motion detection (the event
+ * map, a changed window, the scene-change status).
  */
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -52,8 +55,12 @@ static void cb(void *param) { complete(&done); }
 
 /* ---- pixel checks ---- */
 
-#define PX_SRC		0x07000000u	/* media area, not Linux's */
-#define PX_DST		0x08000000u
+/* the test buffers: 24 MiB of the media area (not Linux's) from pa */
+static ulong pa = 0x07000000;
+module_param(pa, ulong, 0444);
+MODULE_PARM_DESC(pa, "physical base of the 24 MiB of test buffers (the media area)");
+#define PX_SRC		((u32)pa)
+#define PX_DST		((u32)pa + 0x01000000u)
 #define PX_SIZE		0x00800000u
 #define PX_DST_INIT	0x11
 
@@ -239,9 +246,9 @@ static const struct px_job px_jobs[] = {
 #define F_IY		8
 #define F_IW		64
 #define F_IH		32
-#define PX_REF		0x07400000u
-#define PX_REFW		0x07600000u
-#define PX_MTN		0x07700000u
+#define PX_REF		((u32)pa + 0x00400000u)
+#define PX_REFW		((u32)pa + 0x00600000u)
+#define PX_MTN		((u32)pa + 0x00700000u)
 
 static u8 f_y(int x, int y) { return (x * 5 + y * 3 + ((x * y) & 7)) & 0xff; }
 static u8 f_cb(int x, int y) { return ((x & ~1) * 7 + y * 11) & 0xff; }
@@ -460,6 +467,192 @@ static u8 f_stair(int x, int y)
 	return x >= F_IX + 48 ? 200 : x >= F_IX + 8 + (y - F_IY) / 2 * 2 ? 140 : 40;
 }
 
+/*
+ * Tiled sources: the f_y / f_cb / f_cr picture written in the tiles of
+ * the source type (nvt-vpe-pix.c.inc's PIC_MB / PIC_T16X2), read back 1:1
+ * as the plain picture; NV12's chroma is the even row's.
+ */
+static u32 t_off(int type, int plane, int row, int xb)
+{
+	int nv12 = type != SRC_TYPE_YUV422_MB, lb = nv12 ? F_SW : 2 * F_SW;
+	u32 o = plane ? F_SW * F_SH : 0;
+
+	if (type == SRC_TYPE_HEVC)
+		return o + (row / 2) * lb * 2 + (xb / 16) * 32 + (row % 2) * 16 + xb % 16;
+	if (nv12)
+		return o + (row / (plane ? 8 : 16)) * lb * (plane ? 8 : 16) +
+		       (xb / 16) * (plane ? 128 : 256) + (row % (plane ? 8 : 16)) * 16 + xb % 16;
+	return (row / 16) * lb * 16 + (xb / 32) * 512 + (row % 16) * 32 + xb % 32;
+}
+
+static void t_fill(int type)
+{
+	int x, y;
+
+	for (y = 0; y < F_SH; y++)
+		for (x = 0; x < F_SW; x++) {
+			if (type == SRC_TYPE_YUV422_MB) {
+				writeb(f_y(x, y), px_src + t_off(type, 0, y, x * 2 + 1));
+				writeb(x & 1 ? f_cr(x, y) : f_cb(x, y),
+				       px_src + t_off(type, 0, y, (x & ~1) * 2 + (x & 1 ? 2 : 0)));
+				continue;
+			}
+			writeb(f_y(x, y), px_src + t_off(type, 0, y, x));
+			if (!(y & 1))
+				writeb(x & 1 ? f_cr(x, y) : f_cb(x, y),
+				       px_src + t_off(type, 1, y / 2, x));
+		}
+}
+
+static int t_type;
+
+static void w_tiled(int x, int y, u8 *p)
+{
+	int sx = F_IX + x, sy = F_IY + y;
+
+	if (t_type != SRC_TYPE_YUV422_MB)
+		sy &= ~1;
+	p[0] = f_y(sx, F_IY + y);
+	p[1] = f_cb(sx & ~1, sy);
+	p[2] = f_cr(sx & ~1, sy);
+}
+
+static void px_tiles(void)
+{
+	static const int types[] = { SRC_TYPE_YUV422_MB, SRC_TYPE_YUV420_MB, SRC_TYPE_HEVC };
+	unsigned int i;
+	int x, y, bad, ok;
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		t_type = types[i];
+		t_fill(t_type);
+		f_job(ROTATION_ROT_BYPASS, 0);
+		fc.glb_img_info.src_type = t_type;
+		ok = !f_run();
+		px_check(ok && !f_diff(w_tiled), "a tiled source", t_type, ok, 0);
+	}
+	/* a YUV422 MB copy: the plain copy in tiles of 16x16 pixels (512 bytes) */
+	f_fill(f_y);
+	f_job(ROTATION_ROT_BYPASS, 0);
+	fc.out_img_info[0].out_dup_info[0].des_type = DES_TYPE_YUV422_MB;
+	ok = !f_run();
+	for (bad = 0, y = 0; y < F_IH; y++)
+		for (x = 0; x < F_IW; x++) {
+			u32 o = (y / 16) * F_IW * 32 + (x / 16) * 512 + (y % 16) * 32;
+			u8 p[3];
+
+			f_src(F_IX + x, F_IY + y, p);
+			bad += readb(px_dst + o + (x % 16) * 2 + 1) != p[0] ||
+			       readb(px_dst + o + (x % 16 & ~1) * 2 + (x & 1 ? 2 : 0)) !=
+			       p[x & 1 ? 2 : 1];
+		}
+	px_check(ok && !bad, "a YUV422 MB copy", bad, ok, 0);
+}
+
+/*
+ * The default bitmap mask (mask_bitmap_en, did 0): the map at bm (2 bits
+ * an entry, 16 to a word, rows of width / 4 bytes; step 0, an entry 2x2
+ * pixels of the source picture): entries (12..15, 6..7) hit with palette
+ * entry 3, the rest untouched.
+ */
+static bool b_in(int x, int y) { return x >= 24 && x < 32 && y >= 12 && y < 16; }
+
+static void w_bmp(int x, int y, u8 *p)
+{
+	f_src(F_IX + x, F_IY + y, p);
+	if (b_in(F_IX + x, F_IY + y)) {
+		p[0] = 0x23;
+		p[1] = 0x43;
+		p[2] = 0x63;
+	}
+}
+
+static void px_bitmap(u8 __iomem *bm)
+{
+	int x, y, ok;
+
+	memset_io(bm, 0, 16 * 32);
+	for (y = 6; y < 8; y++)
+		for (x = 12; x < 16; x++)
+			writeb(readb(bm + y * 16 + x / 4) | 3 << (x % 4 * 2), bm + y * 16 + x / 4);
+	f_fill(f_y);
+	f_job(ROTATION_ROT_BYPASS, 0);
+	fc.mask_param.mask_bitmap_en = 1;
+	fc.mask_param.mask_bitmap_did = 0;
+	fc.mask_param.bitmap_step = 0;
+	fc.mask_param.bitmap_width = 64;
+	fc.mask_param.bitmap_height = 32;
+	fc.mask_param.mask_map_addr = PX_REF + 0x383000;
+	ok = !f_run();
+	px_check(ok && !f_diff(w_bmp), "the default bitmap mask", ok, 0, 0);
+}
+
+/*
+ * Motion detection: the 64x32 part in 16x16 windows (4 x 2, one column),
+ * the event map at md (row r in slot r + 1: slot 1 is row 0), the
+ * statistics at md + 0x1000, the level map (all level 0) at md + 0x2000
+ */
+static u8 md_y;		/* window (2, 0)'s luma; 0: every pixel 20 */
+static u8 f_md(int x, int y)
+{
+	if (!md_y)
+		return 20;
+	return x >= F_IX + 32 && x < F_IX + 48 && y < F_IY + 16 && y >= F_IY ? md_y :
+	       100 + ((x ^ y) & 7);
+}
+
+static int md_run(bool clr)
+{
+	struct md_param_s *m = &fc.md_param;
+	int l;
+
+	f_fill(f_md);
+	f_job(ROTATION_ROT_BYPASS, FUNC_MD_EN);
+	m->md_win_size = 0;		/* 16 */
+	m->md_win_width_num = F_IW / 16;
+	m->md_win_y_num = F_IH / 16;
+	m->md_clr = clr;
+	m->md_evt_duplicate = 1;
+	m->md_scene_change_th = 64;
+	for (l = 0; l < 4; l++) {
+		m->md_lv[l].alpha = 32;
+		m->md_lv[l].one_min_alpha = 0x7fe0;
+		m->md_lv[l].lum_diff_th = 150;
+		m->md_lv[l].tex_diff_th = 100;
+		m->md_lv[l].gm_md2_th = 50;
+		m->md_lv[l].tex_th = 50;
+	}
+	m->md_dma.md_evt_dp0_addr = PX_REF + 0x380000;
+	m->md_dma.md_star_addr = m->md_dma.md_staw_addr = PX_REF + 0x381000;
+	m->md_dma.md_lv_addr = PX_REF + 0x382000;
+	return !f_run();
+}
+
+static void px_md(u8 __iomem *md)
+{
+	int ok;
+
+	memset_io(md, 0, 0x3000);
+	md_y = 103;
+	ok = md_run(false);
+	px_check(ok && readb(md + 32) == 0xff && fc.col_info.col_size_info[0].md_win_x_num == 4,
+		 "MD: the first job learns: no event (both bits 1)", readb(md + 32), ok, 0);
+	md_y = 220;
+	ok = md_run(false);
+	px_check(ok && readb(md + 32) == 0xcf && !fc.md_param.md_scene_status,
+		 "MD: window (2, 0) changed: its two event bits 0, no scene change",
+		 readb(md + 32), fc.md_param.md_scene_status, 0);
+	/* a job's md_clr is not written to 0x008 [23] (the vendor's vpe321_drv neither) */
+	ok = md_run(true);
+	px_check(ok && readb(md + 32) == 0xcf, "MD: md_clr in the job, not in the registers",
+		 readb(md + 32), ok, 0);
+	md_y = 0;
+	ok = md_run(false);
+	px_check(ok && readb(md + 32) == 0 && fc.md_param.md_scene_status == 1,
+		 "MD: every window darker: all events, scene change (0x400 [9])",
+		 readb(md + 32), fc.md_param.md_scene_status, 0);
+}
+
 static void px_feat(void)
 {
 	u8 __iomem *ref = ioremap(PX_REF, 0x400000);
@@ -586,6 +779,10 @@ static void px_feat(void)
 	for (x = 2; x < F_IW - 2; x++)
 		ok &= f_oy(x, 4) >= 97 && f_oy(x, 4) <= 103;
 	px_check(ok, "MRNR", f_oy(2, 4), f_oy(3, 4), 0);
+
+	px_tiles();
+	px_bitmap(ref + 0x383000);
+	px_md(ref + 0x380000);
 
 	/* range conversion of the output (PC to TV) */
 	f_fill(f_flat110);

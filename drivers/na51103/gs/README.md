@@ -102,7 +102,14 @@ Per running version:
 - a **head** node (no input buffer node) gets a job whenever its output
   buffer node has fewer live frames than its count (`MAX_BUF_COUNT`, else
   `REAL_BUF_COUNT`, else 4) and ms gives a buffer; when ms has none, the
-  node is retried every 10 ms;
+  node is retried every 10 ms. A variable-size pool's buffer is only
+  probed then (`ms_varlen_buf_alloc` with `need_realloc` 0: nothing
+  allocated): the job waits with `need_realloc_val` 1 and no address, and
+  gets its buffer from `buffer_realloc_func` when the entity starts it
+  (em's h26x, jpeg and datain preprocess), as the vendor's. ms keeps one
+  incomplete buffer per slot (the producer's fd), so queued jobs must not
+  hold one: a datain's jobs wait for `VPD_PUT_COPY_MULTI_DIN` in any
+  number, an encoder's for the hardware;
 - a finished job's output frame becomes ready for every destination of
   its buffer node; each destination takes it once. With `METHOD_BY_RATIO`
   in:out (out < in) a node takes `out` of every `in` frames (the others
@@ -123,6 +130,19 @@ Per running version:
 - nodes of one group (`gs_set_entity_group_action`, same id, same entity
   type) that take the same frame in one pass go to em as one chain
   (`next_job`), the higher group priority first;
+- the sources of one buffer node write into the same frame, as the
+  vendor's `acquire_run_buffer`: a source joins the oldest frame still
+  being produced that it has not written, and the frame is READY when all
+  its producers are back (one succeeding is enough). A display's video
+  windows (one vpe per camera, all into the display's input) thus fill one
+  frame instead of each taking a frame of their own;
+- the jobs of a group for one such frame go to em as one chain once every
+  member (same id, same output buffer node, not `ENODE_NO_PJ`) had its
+  turn -- its tick, for flow-by-tick nodes; one without a new frame has its
+  turn without a job -- or 1 s after the first job (the vendor's
+  `add_job_to_group` / `check_to_put_group_job` / `fn_group_job_checker`);
+  a version switch fails the jobs still held. `/proc/videograph/gs/sch`
+  counts them (`group frames put`) and lists the held ones;
 - an on-site node (input and output buffer node with the same name, e.g.
   osg) works on its input frame: its output carries the same buffer, and
   the other destinations of that buffer node only see frames it produced.
@@ -147,7 +167,7 @@ Registered with `em_register_buffer_ops` at load (cleared at unload):
 | `buffer_reserve_func(job, index, dir, bitmap)` | `ms_reserve_buffer(pa, bitmap, ddr, fd)` for the job's in (dir 0) or out buffers, all (index 0) or index-1; gs records pa → header |
 | `buffer_free_func(binfo, index, bitmap)` | `ms_buf_free(header, bitmap)`, the header from that record (or `buf_header_addr`): em's handle may carry only pa and ddr |
 | `buffer_alloc_func` | -1, as the vendor |
-| `buffer_realloc_func(&job->out_buf, jid)` | new variable-size buffer for the run buffer (`ms_varlen_buf_alloc`, old one freed), copied into the job's out_buf; -1 for fixed buffers |
+| `buffer_realloc_func(&job->out_buf, jid)` | the run buffer's real variable-size buffer (`ms_varlen_buf_alloc` in the producer's slot, the node's window), copied into the job's out_buf (a buffer it already has is kept); -1 when ms has none, and for fixed buffers |
 | `buffer_complete_func(binfo, arg)` | `ms_varlen_buf_complete(pool, producer fd, header, arg)`, arg passed unchanged as by the vendor (AHB: a pointer to `unsigned int used[2]`; NBD: the length); fixed buffers: 0 |
 | `buffer_va_to_pa` | `ms_phy_address` |
 | `entity_clock_tick` | a tick of the clock (see above) |
@@ -249,7 +269,7 @@ not in the SDK).
 
 - Time-sync by timestamps between several heads (`METHOD_BY_TIMESTAMP`
   sets the head's filler flag only), latency limits (`sch_head_latency`),
-  group timers, `MODE_JOB_SEQUENCE`, `MODE_NEED_TWO_JOB`,
+  `MODE_JOB_SEQUENCE`, `MODE_NEED_TWO_JOB`,
   `MODE_LOW_FRAMERATE`: accepted and shown, not acted on.
 - The preset frame is stored, not shown on displays.
 - Buffer dumps (`dump_buffers`), the vendor's statistic periods, AV-sync
@@ -264,9 +284,14 @@ not in the SDK).
   building and errors, layouts (hybrid group in one ms call, variable
   pools, versions), the capture → encoder flow, failures, flow ratio,
   buffer counts, pool exhaustion and retry, reservations and frees with
-  pa-only handles, variable-buffer realloc/complete, version switch with
+  pa-only handles, variable buffers (probed while queued, allocated at
+  realloc, kept on a second realloc, fragments; an encoder and a datain
+  head with 7 jobs over a fake ms that keeps one incomplete buffer per
+  slot) and their completion, version switch with
   stops, no-em-stop, notifications, tagged frames, apply timeout, ticks
   (simulated and entity clocks, newest frame, repeat), groups as chains,
+  group frames (shared output frame, member turns, the timeout, a version
+  switch with jobs held),
   direct callback, non-blocking, on-site nodes, refused jobs, the `sch_*`
   queries and the `/proc` text.
 - qemu-bench `nt98331`: loads after open_kwrap, open_kdrv_hwcopy,

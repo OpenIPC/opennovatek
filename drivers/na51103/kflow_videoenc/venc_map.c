@@ -135,7 +135,16 @@ unsigned int venc_h26x_update(struct venc_h26x_cfg *cfg, const h26x_param_set *p
 		unsigned int w = cfg->in.src_dim >> 16, h = cfg->in.src_dim & 0xffff;
 		const VG_ENC_BUF_PARAM *b = &ps->enc_buf_param;
 
-		cfg->y_lofs = b->source_y_line_offset ? b->source_y_line_offset : w;
+		/*
+		 * As the vendor, the line offsets and the chroma offset are
+		 * enc_buf_param's. Left 0 they are the buffer's own: a line
+		 * of the width, or for a YUV420 SCE buffer a compressed line
+		 * (3 bytes for every 4 pixels of the width rounded up to 32,
+		 * then up to 16: HDAL's FORMAT_SIZE_YUV420_SCE, 720 for 960
+		 * pixels), the chroma that many lines down.
+		 */
+		cfg->y_lofs = b->source_y_line_offset ? b->source_y_line_offset :
+			      cfg->in.src_fmt == VENC_FMT_YUV420_SCE ? venc_sce_lofs(w) : w;
 		cfg->c_lofs = b->source_c_line_offset ? b->source_c_line_offset : cfg->y_lofs;
 		cfg->c_ofs = b->source_chroma_offset ? b->source_chroma_offset : cfg->y_lofs * h;
 	}
@@ -561,10 +570,21 @@ int venc_jpeg_param(const struct venc_jpeg_in *in, const struct video_entity_job
 		bw = w;
 		bh = h;
 	}
+#ifdef VENC_JPEG_MB
+	/*
+	 * NA51068's kflow_videoenc.ko takes only YUV420 MB (16x16 tiles) for
+	 * JPEG: its engine always reads the source in MB scan.
+	 */
+	if (in->src_fmt != VENC_FMT_YUV420_MB) {
+		*why = "JPEGENC only supports KDRV_JPEGYUV_FORMAT_420 (YUV420 MB)";
+		return -1;
+	}
+#else
 	if (in->src_fmt != VENC_FMT_YUV420 && in->src_fmt != VENC_FMT_YUV420_SCE) {
 		*why = "JPEGENC only supports YUV420";
 		return -1;
 	}
+#endif
 	if (!w || !h) {
 		*why = "source size";
 		return -1;
@@ -585,7 +605,8 @@ int venc_jpeg_param(const struct venc_jpeg_in *in, const struct video_entity_job
 	p->retstart_interval = in->restart;
 	p->encode_width = w;
 	p->encode_height = h;
-	p->in_fmt = KDRV_JPEGYUV_FORMAT_420;
+	p->in_fmt = in->src_fmt == VENC_FMT_YUV420_MB ? KDRV_JPEGYUV_FORMAT_420MB :
+		    KDRV_JPEGYUV_FORMAT_420;
 	p->rotation_type = in->rotate;
 	return 0;
 }
@@ -626,7 +647,19 @@ void venc_jpeg_rc(const struct venc_jpeg_in *in, KDRV_VDOJPGE_RC *rc)
  * OSG window alpha: the user's 0..7 to the engine's 0..255, as the vendor
  * (steps 0, 1, 2, 3, 4, 5, 6, 8 of 8); above 7 is taken as 7. *clamped
  * says whether it was.
+ *
+ * VENC_OSG_ALPHA_8BIT (NA51068): the user's value is the engine's already.
+ * NA51068's kflow_videoenc.ko copies H26X_ENC_IOC_SET_OSG_WIN's bg / fg
+ * alpha into the kdrv window unchanged (its HDAL of Nov 2021 sets fg 255),
+ * and has no "over max alpha" check or message.
  */
+#ifdef VENC_OSG_ALPHA_8BIT
+unsigned char venc_osg_alpha(unsigned int a, int *clamped)
+{
+	*clamped = a > 255;
+	return (unsigned char)(a > 255 ? 255 : a);
+}
+#else
 unsigned char venc_osg_alpha(unsigned int a, int *clamped)
 {
 	static const unsigned char step[8] = { 0, 1, 2, 3, 4, 5, 6, 8 };
@@ -636,3 +669,4 @@ unsigned char venc_osg_alpha(unsigned int a, int *clamped)
 		a = 7;
 	return (unsigned char)(255 * step[a] / 8);
 }
+#endif

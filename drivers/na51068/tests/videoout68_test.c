@@ -7,13 +7,52 @@
  * flcd200-pip.ko 2.0.34: lcd200_hdal_ioctl), and the structure sizes
  * those numbers carry.
  */
+#define CHIP_NA51068 1
 #include "host.h"
+#include <errno.h>
 #include <sys/ioctl.h>
 #include <videoout/lcd300.h>
 #include <videoout/lcd200.h>
+#include "../../na51103/flcd300-common/lcd310_logic.h"
+
+/*
+ * enum lcd300_otype is the vendor's numbering, which differs between the chips:
+ * NA51068's flcd300-pip 2.1.24 turns otype n into lcd_codec output vendor_out[n]
+ * (no VGA 720x480 at 2, unlike NA51103's). Each type LCD310 drives comes out on
+ * that output, except the VGA ones open_nvt_tve100 has no codec for.
+ */
+static void test_otype_numbers(void)
+{
+	static const signed char vendor_out[] = {
+		0, 1, 7, 8, 18, 13, 16, 11, 42, 43, 46, 53, 50, 57, 51, 56, 54, 52, 9, 17,
+		10, 40, 49, 41, 45, 92, 93, 81, 94, 83, 82, 97, 95, 96,
+	};
+	enum l3_out out;
+	int o, hd, vg, n = 0;
+
+	CHECK_EQ(LCD300_OTYPE_MAX, sizeof(vendor_out));
+	CHECK_EQ(LCD300_OTYPE_HDMI_1280x1024x60, 12);
+	CHECK_EQ(LCD300_OTYPE_HDMI_1920x1080x60, 14);
+	for (o = 0; o < LCD300_OTYPE_MAX; o++) {
+		const struct l3_timing *t = l3_otype_timing(o, &out);
+
+		if (!t || out == L3_OUT_BT1120)
+			continue;
+		l3_codec_ids(t, &hd, &vg);
+		if (o == LCD300_OTYPE_VGA_1440x900x60 || o == LCD300_OTYPE_VGA_1680x1050x60 ||
+		    o == LCD300_OTYPE_VGA_1920x1200x60)
+			CHECK_EQ(vg, -1);
+		else
+			CHECK_EQ(out == L3_OUT_VGA ? vg : hd, vendor_out[o]);
+		n++;
+	}
+	CHECK_EQ(n, 29);
+}
 
 int main(void)
 {
+	test_otype_numbers();
+
 	/* /dev/fbN of LCD310 */
 	CHECK_EQ(LCD300_IOC_GET_EDID, 0x80546701);
 	CHECK_EQ(LCD300_IOC_SET_EDID, 0x40046702);

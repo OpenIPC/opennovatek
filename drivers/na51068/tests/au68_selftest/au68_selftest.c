@@ -7,17 +7,23 @@
  * on playback device play_dev. The engine must be open (AU_DEV_INIT_DSP,
  * tools/audio68 init). With tone=1 (qemu-bench's nvt-ftssp010, where TDM
  * channel k hears 250 (k + 1) Hz) the grabbed planes are checked for
- * those tones.
+ * those tones. Between the two, live sound (open_nvt_audio's engine
+ * copying record channel 5 into playback device 0) through
+ * kdrv_audioio_set/get: the parameters, and the grab again while it runs
+ * (record readers are not affected). What live sound plays is checked on
+ * the host, in the model's output (tests/au68_live_check.py).
  *
  * insmod fails (-EINVAL) if a check does not hold; every check is logged.
  */
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <kflow_common/em.h>
 #include <kflow_common/usr.h>
+#include <audioio/audio68.h>
 
 static int rec_dev;
 module_param(rec_dev, int, 0444);
@@ -111,6 +117,55 @@ out:
 	kfree(buf);
 }
 
+static int aget(int param)
+{
+	struct au68_cfg c = { .param = param };
+
+	return kdrv_audioio_get(AU68_CFG_NORMAL, &c);
+}
+
+static void aset(int param, int v)
+{
+	struct au68_cfg c = { .param = param, .value = v };
+
+	kdrv_audioio_set(AU68_CFG_NORMAL, &c);
+}
+
+static void test_live(void)
+{
+	struct au68_cfg arr = { .param_array = AU68_ARR_LV_SND_CH };
+	int src, under, i;
+
+	aset(AU68_PARM_PLAY_SSP, 0);
+	/* a writer before us (tools/audio68 tone) may still be playing: its underrun first */
+	for (i = 0; i < 300 && aget(AU68_PARM_PB_OWNER); i++)
+		msleep(10);
+	AT_CHECK(aget(AU68_PARM_PB_OWNER) == 0);
+	src = aget(AU68_PARM_PLAYOUT_CH);
+	/* the source: a record channel; 99 is refused */
+	aset(AU68_PARM_PLAYOUT_CH, 99);
+	AT_CHECK(aget(AU68_PARM_PLAYOUT_CH) == src);
+	aset(AU68_PARM_PLAYOUT_CH, 5);
+	AT_CHECK(aget(AU68_PARM_PLAYOUT_CH) == 5);
+	/* mirrored into the slot's live_sound_ch (device 0 is slot 0 on the boards) */
+	kdrv_audioio_get(AU68_CFG_ARRAY, &arr);
+	AT_CHECK(arr.p_array && arr.p_array[0] == 5);
+	AT_CHECK(aget(AU68_PARM_PLAY_MODE) == 1);
+	under = aget(AU68_PARM_PB_UNDERCNT);
+	aset(AU68_PARM_PLAY_MODE, 0);
+	AT_CHECK(aget(AU68_PARM_PLAY_MODE) == 0);
+	msleep(300);
+	/* the record side as before, while live sound copies channel 5 */
+	test_grab();
+	AT_CHECK(aget(AU68_PARM_PB_OWNER) == 0);
+	AT_CHECK(aget(AU68_PARM_PB_UNDERCNT) == under);
+	pr_info("au68_selftest: live sound device 0 from channel %d, mode %d\n",
+		aget(AU68_PARM_PLAYOUT_CH), aget(AU68_PARM_PLAY_MODE));
+	aset(AU68_PARM_PLAY_MODE, 1);
+	AT_CHECK(aget(AU68_PARM_PLAY_MODE) == 1);
+	aset(AU68_PARM_PLAYOUT_CH, src);
+}
+
 static void test_render(void)
 {
 	usr_callback_func_t cb = { .callback = render_cb };
@@ -147,6 +202,7 @@ out:
 static int __init au68_selftest_init(void)
 {
 	test_grab();
+	test_live();
 	test_render();
 	pr_info("au68_selftest: %d checks, %d failed\n", checks, failures);
 	return failures ? -EINVAL : 0;

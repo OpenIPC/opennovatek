@@ -212,25 +212,40 @@ static void tve_vga_power(int down)
 
 /* ---- CVBS plug detection ---- */
 
+/*
+ * The vendor's nvt_tve100.ko sequence (plug_in_init(), tve100_handle_irq(),
+ * its plug task), both chips: while unplugged, each tick powers the CVBS
+ * DAC for 100 us around arming the firmware's plug-in check (fw_op_en) and
+ * its interrupt; the interrupt powers the DAC down again and counts an
+ * event. plug_in_event_th events make a plug-in: the DAC stays on, the
+ * hardware's plug-out watch (hw_op_en) and its interrupt are armed, and
+ * plug_out_event_th of those make a plug-out.
+ */
+#define TVE_DET_OP_SEL	(1u << 0)
+#define TVE_DET_FW_OP	(1u << 1)
+#define TVE_DET_HW_OP	(1u << 2)
+#define TVE_DET_CLR	(3u << 4)
+
+static void tve_cvbs_dac(int on)
+{
+	platform_video_dac_config(TVE_DAC_CVBS_PDA, !on);
+	platform_video_dac_config(TVE_DAC_CVBS_PDD, !on);
+}
+
 static void tve_plug_in_init(void)
 {
+	const struct tve_field test = { TVE_TEST_CTRL, 0, 2 };
+	const struct tve_field fixdc = { TVE_DAC_VAL, 0, 10 };
+	const struct tve_field ref = { TVE_DAC_PD_CTRL, 12, 2 };
+
 	plug_in_event_cnt = 0;
 	plug_out_event_cnt = 0;
-	/* detection off, its status cleared, comparator set up, then armed */
-	tve_set_field(&tve_dac_fields[TVE_DAC_CVBS_DET], 0);
+	tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) & ~7u);
 	tve_wr(TVE_DAC_COMP_INV, tve_rd(TVE_DAC_COMP_INV) | 1);
-	tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | 0x30);
-	{
-		const struct tve_field test = { TVE_TEST_CTRL, 0, 2 };
-		const struct tve_field fixdc = { TVE_DAC_VAL, 0, 10 };
-		const struct tve_field ref = { TVE_DAC_PD_CTRL, 12, 2 };
-
-		tve_set_field(&test, 2);
-		tve_set_field(&fixdc, cvbs_comp_in_fixdc);
-		tve_set_field(&ref, cvbs_comp_in_ref);
-	}
-	tve_wr(TVE_DET_INTEN, (tve_rd(TVE_DET_INTEN) & ~3) | 1);	/* plug in */
-	tve_set_field(&tve_dac_fields[TVE_DAC_CVBS_DET], 2);		/* firmware op */
+	tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | TVE_DET_CLR);
+	tve_set_field(&test, 2);
+	tve_set_field(&fixdc, cvbs_comp_in_fixdc);
+	tve_set_field(&ref, cvbs_comp_in_ref);
 }
 
 static irqreturn_t tve_isr(int irq, void *data)
@@ -240,40 +255,69 @@ static irqreturn_t tve_isr(int irq, void *data)
 
 	if (!(sts & en & 3))
 		return IRQ_NONE;
-	if (sts & en & 1) {		/* plug in seen */
-		tve_wr(TVE_DET_INTEN, en & ~1);
+	if (sts & en & 1) {		/* plug in seen: counted while the DAC was on */
+		tve_wr(TVE_DET_INTEN, tve_rd(TVE_DET_INTEN) & ~1u);
 		tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | 0x10);
-		plug_in_event_cnt++;
+		if (!(tve_rd(TVE_DAC_PD_CTRL) & 3)) {
+			tve_wr(TVE_DAC_PD_CTRL, tve_rd(TVE_DAC_PD_CTRL) | 3);
+			plug_in_event_cnt++;
+		}
 	}
 	if (sts & en & 2) {		/* plug out seen */
-		tve_wr(TVE_DET_INTEN, tve_rd(TVE_DET_INTEN) & ~2);
-		tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | 0x20);
+		tve_wr(TVE_DET_INTEN, tve_rd(TVE_DET_INTEN) & ~2u);
+		tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | TVE_DET_CLR);
 		plug_out_event_cnt++;
 	}
 	return IRQ_HANDLED;
 }
 
+/* plugged in: the DAC on, the plug-out watch armed (the vendor's order) */
+static void tve_plugged(void)
+{
+	const struct tve_field test = { TVE_TEST_CTRL, 0, 2 };
+	const struct tve_field ref = { TVE_DAC_PD_CTRL, 12, 2 };
+
+	plug_in_event_cnt = 0;
+	plug_out_event_cnt = 0;
+	tve_wr(TVE_DET_INTEN, tve_rd(TVE_DET_INTEN) & ~3u);
+	tve_wr(TVE_AUTO_DET_EN, (tve_rd(TVE_AUTO_DET_EN) & ~7u) | TVE_DET_OP_SEL);
+	tve_set_field(&test, 0);
+	tve_set_field(&ref, cvbs_comp_out_ref);
+	tve_cvbs_dac(1);
+	tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | TVE_DET_CLR);
+	tve_wr(TVE_DET_INTEN, 2);
+	tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | TVE_DET_HW_OP);
+}
+
 static void tve_plug_timer(struct timer_list *t)
 {
-	int now = tve_plug_state(cvbs_plug_sts, plug_in_event_cnt, plug_out_event_cnt,
-				 plug_in_event_th, plug_out_event_th);
+	unsigned long flags;
+	int now;
 
+	if (!cvbs_plug_sts) {
+		/* arm the plug-in check with the DAC on for a moment */
+		local_irq_save(flags);
+		tve_wr(TVE_DET_INTEN, tve_rd(TVE_DET_INTEN) & ~3u);
+		tve_cvbs_dac(1);
+		local_irq_restore(flags);
+		udelay(100);
+		tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | TVE_DET_FW_OP);
+		tve_wr(TVE_AUTO_DET_EN, tve_rd(TVE_AUTO_DET_EN) | TVE_DET_CLR);
+		tve_wr(TVE_DET_INTEN, (tve_rd(TVE_DET_INTEN) & ~2u) | 1);
+		udelay(100);
+		tve_wr(TVE_DAC_PD_CTRL, tve_rd(TVE_DAC_PD_CTRL) | 3);
+	} else {
+		tve_wr(TVE_DET_INTEN, (tve_rd(TVE_DET_INTEN) & ~1u) | 2);
+	}
+	now = tve_plug_state(cvbs_plug_sts, plug_in_event_cnt, plug_out_event_cnt,
+			     plug_in_event_th, plug_out_event_th);
 	if (now != cvbs_plug_sts) {
 		pr_info("tve100: CVBS DETECT PLUG %s\n", now ? "IN" : "OUT");
 		cvbs_plug_sts = now;
-		plug_in_event_cnt = 0;
-		plug_out_event_cnt = 0;
-		/* in: CVBS DAC on, watch for the plug going out; out: back to watching for in */
-		if (now) {
-			platform_video_dac_config(TVE_DAC_CVBS_PDA, 0);
-			platform_video_dac_config(TVE_DAC_CVBS_PDD, 0);
-			tve_wr(TVE_DET_INTEN, (tve_rd(TVE_DET_INTEN) & ~3) | 2);
-		} else {
+		if (now)
+			tve_plugged();
+		else
 			tve_plug_in_init();
-		}
-	} else {
-		/* re-arm the event the state waits for */
-		tve_wr(TVE_DET_INTEN, (tve_rd(TVE_DET_INTEN) & ~3) | (cvbs_plug_sts ? 2 : 1));
 	}
 	mod_timer(&tve->plug_timer, jiffies + msecs_to_jiffies(max(cvbs_time_intvl, 10)));
 }

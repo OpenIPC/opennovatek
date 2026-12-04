@@ -11,6 +11,15 @@
  * driver programs: the bitstream descriptor, the picture size, strides
  * and buffers, the link list and its interrupt. It also checks that an
  * H.265 picture fails cleanly and that every reference reserved is freed.
+ * Then four more streams (../h26xdec_more.h), decoded whole and checked in
+ * display order: H.264 with list reordering, two slices a picture and
+ * fall-back scaling matrices; H.264 B-pyramid with MMCO, weighted P
+ * prediction and explicit scaling lists; H.265 B-pyramid with two slices
+ * and the default scaling lists; H.265 GOPs of IDR then CRAs with explicit
+ * scaling lists. qemu-bench's decoder model checks every job's register
+ * image against its access unit (sequence / picture words, POC, reference
+ * tables and lists, scaling matrices) and fails the job on a mismatch, so
+ * these also check what open_h26xdec programs.
  */
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -20,6 +29,7 @@
 #include <kdrv_videodec/kdrv_videodec.h>
 #include <kwrap/cpu.h>
 #include "h26xdec_data.h"
+#include "h26xdec_more.h"
 
 #define W	176
 #define H	144
@@ -103,6 +113,21 @@ static void fill(KDRV_VDODEC_H26X_DATA *d, int i, u8 *bs, u32 len, u8 *out, u8 *
 	d->param.mbinfo_buffer.size = MB_SIZE;
 }
 
+struct more_stream {
+	const char *name;
+	int hevc;
+	const unsigned char *const *aus;
+	const unsigned int *lens, *y_fnv, *uv_fnv;
+	int n;
+};
+
+static const struct more_stream more[] = {
+	{ "hpm", 0, hpm_aus, hpm_lens, hpm_y_fnv, hpm_uv_fnv, HPM_N },
+	{ "bpyr", 0, bpyr_aus, bpyr_lens, bpyr_y_fnv, bpyr_uv_fnv, BPYR_N },
+	{ "hsl", 1, hsl_aus, hsl_lens, hsl_y_fnv, hsl_uv_fnv, HSL_N },
+	{ "hcra", 1, hcra_aus, hcra_lens, hcra_y_fnv, hcra_uv_fnv, HCRA_N },
+};
+
 static int run(int h, KDRV_VDODEC_H26X_DATA *d)
 {
 	reinit_completion(&done);
@@ -111,6 +136,79 @@ static int run(int h, KDRV_VDODEC_H26X_DATA *d)
 	if (!wait_for_completion_timeout(&done, 3 * HZ))
 		return -2;
 	return 0;
+}
+
+/*
+ * A stream of more[]: every picture queued with its own bitstream copy
+ * and buffer, the callbacks (display order) checked against ffmpeg's
+ * pictures in display order. Returns the failures.
+ */
+static int run_more(const struct more_stream *m, u8 *bs, u8 **out, u8 *mb, int fid0)
+{
+	KDRV_VDODEC_H26X_DATA *dm = kcalloc(m->n, sizeof(*dm), GFP_KERNEL);
+	int i, h, fails = 0, ok = 0;
+	u32 off = 0;
+
+	h = dm ? kdrv_videodec_h26x_open(0, m->hevc ? KDRV_VDODEC_ENGINE_H265 :
+					  KDRV_VDODEC_ENGINE_H264) : -1;
+	if (h < 0) {
+		kfree(dm);
+		return 1;
+	}
+	n_cb = 0;
+	reserved = freed = 0;
+	/*
+	 * nothing of an earlier stream between the pictures: H.265's table
+	 * gives the hardware the buffer from the first slice on
+	 */
+	memset(bs, 0, 65536);
+	for (i = 0; i < m->n; i++) {
+		if (off + m->lens[i] > 65536) {
+			fails++;
+			continue;
+		}
+		memcpy(bs + off, m->aus[i], m->lens[i]);
+		memset(out[i], 0, OUT_SIZE);
+		vos_cpu_dcache_sync((VOS_ADDR)out[i], OUT_SIZE, VOS_DMA_BIDIRECTIONAL);
+		fill(&dm[i], i, bs + off, m->lens[i], out[i], mb);
+		dm[i].param.frame_id = fid0 + i;
+		dm[i].param.codec_type = m->hevc ? KDRV_VDODEC_CODEC_H265 : KDRV_VDODEC_CODEC_H264;
+		if (kdrv_videodec_h26x_set(h, H26XD_SET_INIT, &dm[i]) ||
+		    kdrv_videodec_h26x_trigger(h, &dm[i]))
+			fails++;
+		msleep(100);
+		off = ALIGN(off + m->lens[i], 64);
+	}
+	kdrv_videodec_h26x_close(h);
+	for (i = 0; i < n_cb && i < m->n; i++) {
+		KDRV_VDODEC_H26X_CB_DATA *r = &cb_log[i];
+		int k = r->frame_id - fid0;
+		u32 y = 0, uv = 0;
+
+		if (k >= 0 && k < m->n) {
+			vos_cpu_dcache_sync((VOS_ADDR)out[k], OUT_SIZE, VOS_DMA_FROM_DEVICE);
+			if (m->hevc) {
+				y = fnv_tiled(out[k], H, W, 2 * BG_W);
+				uv = fnv_tiled(out[k] + BG_W * BG_H, H / 2, W, 2 * BG_W);
+			} else {
+				y = fnv(out[k], H, W, BG_W);
+				uv = fnv(out[k] + BG_W * BG_H, H / 2, W, BG_W);
+			}
+		}
+		pr_info("h26xdec_selftest: %s output %d: job %u status %d poc %d y %08x/%08x uv %08x/%08x\n",
+			m->name, i, r->frame_id, r->status, r->poc, y, m->y_fnv[i], uv, m->uv_fnv[i]);
+		if (r->status || (i && r->poc <= cb_log[i - 1].poc) ||
+		    y != m->y_fnv[i] || uv != m->uv_fnv[i])
+			fails++;
+		else
+			ok++;
+	}
+	if (n_cb != m->n || reserved != freed)
+		fails++;
+	pr_info("h26xdec_selftest: %s: %d/%d pictures in display order match ffmpeg (refs %d/%d)\n",
+		m->name, ok, m->n, reserved, freed);
+	kfree(dm);
+	return fails;
 }
 
 static int __init st_init(void)
@@ -362,6 +460,27 @@ h265_out:
 			okb, B_N, reserved, freed);
 b_out:
 		kfree(db);
+	}
+	/* the streams of h26xdec_more.h, H.265 through the CABAC buffer */
+	{
+		u32 sz[3] = { 0, W, H };
+		KDRV_VDODEC_H265_CABAC_BUF cb = { { 0 } };
+		u8 *cabac_buf;
+
+		kdrv_videodec_h26x_get(0, H265D_GET_CABAC_BUF_SIZE, sz);
+		cabac_buf = kzalloc(max_t(u32, sz[0], 65536), GFP_KERNEL);
+		if (!cabac_buf) {
+			fails++;
+		} else {
+			cb.cabac_buffer.addr_pa = virt_to_phys(cabac_buf);
+			cb.cabac_buffer.addr_va = (int)(uintptr_t)cabac_buf;
+			cb.cabac_buffer.size = max_t(u32, sz[0], 65536);
+			kdrv_videodec_h26x_set(0, H265D_SET_CABAC_BUF, &cb);
+			for (i = 0; i < ARRAY_SIZE(more); i++)
+				fails += run_more(&more[i], bs, out, mb, 500 + 100 * i);
+			kdrv_videodec_h26x_set(0, H265D_RELEASE_CABAC_BUF, &cb);
+			kfree(cabac_buf);
+		}
 	}
 	pr_info("h26xdec_selftest: %s (%d/%d pictures match ffmpeg, %d failures)\n",
 		fails ? "FAIL" : "PASS", ok, BP_N, fails);

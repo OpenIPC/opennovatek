@@ -274,26 +274,181 @@ static inline unsigned int lcd200_img_fmt(unsigned int word, int plane, int vim)
 	return word | (unsigned int)code << (4 * plane) | (unsigned int)ext << (24 + 2 * plane);
 }
 
-/* colour management words for brightness / saturation / hue / sharpness / contrast */
+/*
+ * Colour management (0x400..0x40c), as the vendor's flcd200 writes it
+ * (flcd200-pip pip_set_iq(), flcd200-drv's brightness / saturation / hue /
+ * sharpness / contrast proc files):
+ *   0x400  [7:0] brightness, sign (bit 7) and magnitude (-127..127);
+ *          [13:8] saturation 0..63, 32 unchanged
+ *   0x404  hue: [13:8] |cos| and bit 14 its sign, [5:0] |sin| and bit 6
+ *          its sign, in 32nds (32, 0: unchanged)
+ *   0x408  sharpness: [19:16] K0, [23:20] K1, [7:0] threshold 0, [15:8]
+ *          threshold 1
+ *   0x40c  contrast: [20:16] slope 1..31 in quarters (4 unchanged), [11:0]
+ *          |slope * 128 - 512| and bit 12 set when it is positive: the
+ *          offset that keeps mid grey (128) where it is
+ * Each comes with the mask the vendor writes it through.
+ */
+#define LCD200_CM0_BRIGHT_MASK	0xffu
+#define LCD200_CM0_SAT_MASK	0x3f00u
+#define LCD200_CM1_MASK		0x7fffu
+#define LCD200_CM2_MASK		0xffffffu
+#define LCD200_CM3_MASK		0x1fffffu
+
+static inline unsigned int lcd200_sign_mag(int v, unsigned int bits)
+{
+	unsigned int m = v < 0 ? -v : v;
+
+	return (m & ((1u << bits) - 1)) | (v < 0 ? 1u << bits : 0);
+}
+
 static inline unsigned int lcd200_cm0(int brightness, unsigned int saturation)
 {
-	return ((unsigned int)brightness & 0xff) << 8 | (saturation & 0x3f);
+	return (saturation & 0x3f) << 8 | lcd200_sign_mag(brightness, 7);
 }
 
 static inline unsigned int lcd200_cm1(int cos_val, int sin_val)
 {
-	return ((unsigned int)sin_val & 0x7f) << 8 | ((unsigned int)cos_val & 0x7f);
+	return lcd200_sign_mag(cos_val, 6) << 8 | lcd200_sign_mag(sin_val, 6);
 }
 
 static inline unsigned int lcd200_cm2(unsigned int k0, unsigned int k1, unsigned int th0,
 				      unsigned int th1)
 {
-	return (th1 & 0xff) << 16 | (th0 & 0xff) << 8 | (k1 & 0xf) << 4 | (k0 & 0xf);
+	return (k1 & 0xf) << 20 | (k0 & 0xf) << 16 | (th1 & 0xff) << 8 | (th0 & 0xff);
 }
 
 static inline unsigned int lcd200_cm3(unsigned int contrast)
 {
-	return (contrast & 0x1f) << 16;
+	int off = (int)(contrast & 0x1f) * 128 - 512;
+
+	return (contrast & 0x1f) << 16 | (off > 0 ? 1u << 12 : 0) |
+	       ((off < 0 ? -off : off) & 0xfff);
+}
+
+/* the fields back, as the vendor's pip_get_iq() and proc files read them */
+static inline int lcd200_cm_brightness(unsigned int cm0)
+{
+	return cm0 & 0x80 ? -(int)(cm0 & 0x7f) : (int)(cm0 & 0x7f);
+}
+
+static inline unsigned int lcd200_cm_saturation(unsigned int cm0)
+{
+	return (cm0 >> 8) & 0x3f;
+}
+
+static inline int lcd200_cm_cos(unsigned int cm1)
+{
+	int m = (cm1 >> 8) & 0x3f;
+
+	return cm1 & (1u << 14) ? -m : m;
+}
+
+static inline int lcd200_cm_sin(unsigned int cm1)
+{
+	int m = cm1 & 0x3f;
+
+	return cm1 & (1u << 6) ? -m : m;
+}
+
+#define LCD200_GAMMA(c)		(0x600 + 0x100 * (c))	/* R, G, B: 256 entries, four a word */
+#define LCD200_CURSOR_COL(k)	(0x1200 + 4 * (k))	/* k 1..3: Y << 16 | Cb << 8 | Cr */
+#define LCD200_CURSOR_DATA	0x1300			/* the 32x32 image, 64 words */
+#define  LCD200_CURSOR_32	(1u << 29)		/* in LCD200_CURSOR_POS */
+#define  LCD200_CURSOR_POS_ON	(1u << 28)		/* the vendor always sets it */
+#define LCD200_CURSOR_SIZE	32
+
+/*
+ * The vendor's LCD210 gamma tables (R, G, B), its dev200_construct()'s
+ * GammaTable: written on the RGB / VGA outputs (lcd200_ctrl_enable()).
+ */
+static const unsigned char lcd200_gamma_default[3][256] = {
+	{
+		0, 1, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+		19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 32, 33,
+		34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+		50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+		66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+		82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
+		98, 99, 100, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+		113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128,
+		129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144,
+		145, 146, 147, 148, 149, 150, 151, 152, 153, 155, 156, 157, 158, 159, 160, 161,
+		162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+		178, 179, 180, 181, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194,
+		195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210,
+		211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226,
+		227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 238, 239, 240, 241,
+		242, 243, 244, 245, 246, 247, 247, 248, 249, 250, 251, 252, 252, 253, 254, 255,
+	},
+	{
+		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 29, 30,
+		31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
+		47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+		63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78,
+		79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+		95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
+		111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126,
+		127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
+		143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158,
+		159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174,
+		175, 176, 177, 178, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+		192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
+		208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223,
+		224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 235, 236, 237, 238,
+		239, 240, 241, 242, 243, 244, 245, 246, 247, 249, 250, 251, 252, 253, 254, 255,
+	},
+	{
+		0, 1, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+		19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 32, 33,
+		34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+		50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+		66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+		82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97,
+		98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113,
+		114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129,
+		130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145,
+		146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161,
+		162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177,
+		178, 179, 180, 181, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194,
+		195, 196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211,
+		211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226,
+		227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 238, 239, 240, 241,
+		242, 243, 244, 245, 246, 247, 247, 248, 249, 250, 251, 252, 253, 253, 254, 255,
+	},
+};
+
+/* four gamma entries from k as the register word (entry k in [7:0]) */
+static inline unsigned int lcd200_gamma_word(const unsigned char *t, int k)
+{
+	return t[k] | t[k + 1] << 8 | t[k + 2] << 16 | (unsigned int)t[k + 3] << 24;
+}
+
+/* the cursor's place register, as the vendor's frame interrupt writes it */
+static inline unsigned int lcd200_cursor_pos(int x, int y, int big)
+{
+	return ((unsigned int)x & 0xfff) << 16 | ((unsigned int)y & 0xfff) | LCD200_CURSOR_POS_ON |
+	       (big ? LCD200_CURSOR_32 : 0);
+}
+
+/*
+ * The 32x32 cursor image at 2 bits a pixel (8 bytes a line, the first pixel
+ * in the first byte's top bits) as the 64 words of 0x1300.. the vendor
+ * writes: the bytes taken big-endian, the left 16 pixels of lines 0..15 at
+ * word r, their right 16 at 16 + r, lines 16..31 at 32 + r / 48 + r.
+ */
+static inline void lcd200_cursor_words(const unsigned char *img, unsigned int w[64])
+{
+	int r, h;
+
+	for (r = 0; r < 32; r++)
+		for (h = 0; h < 2; h++) {
+			const unsigned char *b = img + r * 8 + h * 4;
+
+			w[(r >= 16 ? 32 : 0) + h * 16 + (r & 15)] =
+				(unsigned int)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3];
+		}
 }
 
 /* palette RAM: entries 2n and 2n+1 share a word, the odd one in the high half */

@@ -72,6 +72,16 @@ static inline u32 venc_src_height(const struct venc_cfg *c)
 }
 
 /*
+ * A compressed (SCE) source line: 3 bytes for every 4 pixels of the
+ * width rounded up to 32 (the capture's DMA_CW).  HDAL sizes the line
+ * offset of a YUV420 SCE buffer to it, rounded up to 16.
+ */
+static inline u32 venc_sce_line(u32 width)
+{
+	return ((width + 31) & ~31u) * 3 / 4;
+}
+
+/*
  * Frame buffer indexes, the vendor's (h264/h265Enc_modifyRefFrm): the
  * short-term buffer, the long-term one, the second short-term one (three
  * layers), and "not a reference" (no reconstruction written; it aliases
@@ -93,12 +103,21 @@ static inline u32 venc_fb_count(u32 svc, u32 ltr)
 #define VENC_RRC_LEVELS		6
 
 /* the channel's working memory (frame buffers and the engine's side buffers) */
+/*
+ * A channel's working memory: nfb frame-buffer blocks of fb_stride bytes
+ * (each its reconstruction, side info and co-located MVs, fb_size bytes
+ * used: what the vendor takes a reference-pool buffer for), then the
+ * channel's own buffers (H.265 aux, row RC) from ext_off.  Offsets as
+ * one allocation of total bytes; the blocks may live apart (venc_ctx).
+ */
 struct venc_layout {
 	u32 nfb;		/* frame buffers */
 	u32 rec_y[VENC_FB_MAX], rec_c[VENC_FB_MAX];	/* reconstruction / reference */
 	u32 side[VENC_FB_MAX];	/* side info of each */
-	u32 colmv[VENC_FB_MAX];	/* H.265: co-located MVs of each; H.264: [0] only */
+	u32 colmv[VENC_FB_MAX];	/* co-located MVs of each (H.264 uses [0]'s) */
 	u32 rec_lofs;		/* bytes */
+	u32 fb_size, fb_stride;
+	u32 ext_off, ext_size;
 	u32 aux;
 	u32 rrc[VENC_RRC_LEVELS][2];	/* [frame level][write/read] */
 	u32 total;
@@ -282,7 +301,10 @@ struct venc_ctx {
 	u32 cbcr_iv;		/* the vendor's SourceCbCrIv (1) */
 	struct venc_seq seq;
 	struct venc_layout lay;
-	u32 work_pa;		/* base of the layout */
+	u32 work_pa;		/* base of the layout, as one allocation */
+	/* or, with split, where each frame-buffer block and the rest are */
+	bool split;
+	u32 fb_pa[VENC_FB_MAX], ext_pa;
 	u8 seq_hdr[VENC_SEQ_HDR_MAX];
 	u32 seq_len, vps_len, sps_len, pps_len;
 	/* picture order */
@@ -296,6 +318,7 @@ struct venc_ctx {
 /* a picture's buffers, physical */
 struct venc_io {
 	u32 src_y, src_c, src_y_lofs, src_c_lofs;	/* bytes */
+	u32 src_cmpr;		/* SCE: both planes compressed (FUNC_CFG0 bits 2, 3) */
 	u32 bs, bs_size;
 	u32 ctl_pa;		/* the control block */
 	u8 *ctl_va;
@@ -322,7 +345,52 @@ struct venc_result {
 int venc_ctx_init(struct venc_ctx *c, const struct venc_cfg *cfg);
 /* the layout for a size, and the memory it takes (both codecs' maximum) */
 void venc_layout(struct venc_layout *l, u32 codec, u32 width, u32 height, u32 nfb);
-u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr);
+/*
+ * The vendor's sizes (h264/h265Enc_queryPaMemSize of the chip's driver):
+ * a reference frame buffer of a channel coding width x height, as
+ * h26xenc_start_job takes it from the reference pool, and
+ * VDOENC_GET_MEM_SIZE's answer (h26xenc_get_mem_size; tile: its
+ * tile_mode_en, NA51103 only).
+ */
+u32 venc_ref_size(u32 codec, u32 width, u32 height);
+/* frame-buffer block k's address (k == nfb: the rest's) */
+u32 venc_fb_addr(const struct venc_ctx *c, u32 k);
+u32 venc_vendor_mem_size(u32 width, u32 height, u32 tile);
+/*
+ * VDOENC_GET_MEM_SIZE: the vendor's for one frame buffer, times the
+ * frame buffers of svc / ltr, at least what this driver's blocks take
+ * (either codec, either orientation).
+ */
+u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr, u32 tile);
+
+/*
+ * The reference pool's choices (the driver keeps the pool and its locks):
+ * an entry's size, its user (channel id + 1, 0 free) and the size that
+ * user took it for.
+ */
+struct venc_pool_ent {
+	u32 size, need;
+	u8 owner;
+};
+/* the smallest free entry of at least need bytes, or -1 */
+int venc_pool_pick(const struct venc_pool_ent *e, int n, u32 need);
+/*
+ * When none is free: the users holding an entry of at least need bytes
+ * that they took for less than need (allocate_buffer_from_mem_pool's
+ * second pass forces those whose entry is larger than what they took it
+ * for to give theirs back; a user that needs as much keeps it here, or
+ * two would take turns), not self (id + 1), each once, the one wasting
+ * most (entry size over its need) first. Returns how many were put in
+ * users[] (ids + 1, at most max).
+ */
+int venc_pool_victims(const struct venc_pool_ent *e, int n, u32 need, u8 self,
+		      u8 *users, int max);
+/*
+ * A picture's source against the set-up, as kdrv_videoenc_trigger takes
+ * it: line offsets a multiple of 4, the luma one at least a source line
+ * (a compressed one with cmpr).  0, or < 0.
+ */
+int venc_src_check(const struct venc_cfg *cfg, u32 y_lofs, u32 c_lofs, u32 cmpr);
 /* the next picture's type; force_idr makes it an IDR */
 u32 venc_next_type(const struct venc_ctx *c);
 /*

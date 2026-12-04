@@ -6,7 +6,10 @@
  * 4:2:0, DHT, SOS, EOI where bs_len says) and that the scan carries the
  * picture; then a synchronous encode, rotation, rate control (quality
  * must fall when the bit rate is too high for it), error paths, and the
- * decoder's channel API. Every check is logged; insmod fails (-EINVAL)
+ * decoder: the engine decodes a q90 JPEG of the gradient (pixels against
+ * the source and against the IJG decoder of open_kdrv_jpgdec), a picture
+ * the engine fails on goes to the software decoder, and the channel API
+ * with a stand-in software decoder. Every check is logged; insmod fails (-EINVAL)
  * if one does not hold. dump=1 prints the first JPEG as hex lines
  * ("jpg_selftest: hex ...") for checking with a real decoder on the host.
  */
@@ -339,15 +342,134 @@ static INT32 dec_cb(VOID *info, VOID *user_data)
 
 static KDRV_CALLBACK_FUNC dec_cb_func = { .callback = dec_cb };
 
-static void test_decoder(void)
+/* the software decoder (open_kdrv_jpgdec, the IJG library), if loaded */
+int jpeg_sw_decode(JpgSWDec *dec_param);
+
+#define OUT_SIZE	(W * H * 3 / 2)		/* ALIGN64(320) x ALIGN16(240), NV12 */
+
+static u8 *obuf, *sbuf, *jbuf;
+
+static void dec_param(KDRV_VDOJPGD_PARAM *dp, u32 job, const u8 *jpeg, u32 len)
+{
+	memset(dp, 0, sizeof(*dp));
+	dp->job_id = job;
+	dp->bs_addr_va = (UINT32)(uintptr_t)jpeg;
+	dp->bs_addr[0] = virt_to_phys(jpeg);
+	dp->bs_size[0] = len;
+	dp->y_addr = virt_to_phys(obuf);
+	dp->y_addr_va = (UINT32)(uintptr_t)obuf;
+	dp->raw_size = OUT_SIZE;
+}
+
+/* mean (x 100) and worst |a - b| over n bytes at stride step */
+static void diff(const u8 *a, const u8 *b, u32 n, u32 step, u32 *mean100, u32 *worst)
+{
+	u32 i, d, sum = 0;
+
+	*worst = 0;
+	for (i = 0; i < n; i += step) {
+		d = a[i] > b[i] ? a[i] - b[i] : b[i] - a[i];
+		sum += d;
+		if (d > *worst)
+			*worst = d;
+	}
+	*mean100 = sum * 100 / (n / step);
+}
+
+/*
+ * The engine decodes the 320x240 q90 JPEG of the gradient (bsbuf, len):
+ * synchronously with no software decoder registered (so no fallback can
+ * hide a failure), against the source and against the IJG decoder.
+ */
+static void test_hw_decode(INT32 id, u32 len)
+{
+	int (*sw)(JpgSWDec *) = symbol_get(jpeg_sw_decode);
+	KDRV_VDOJPGD_PARAM dp;
+	u32 my, wy, mc, wc, mc2, wc2;
+	JpgSWDec sd;
+	bool ok;
+
+	jpeg_deregister_func();
+	memset(obuf, 0xee, OUT_SIZE);
+	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)obuf, OUT_SIZE, VOS_DMA_TO_DEVICE);
+	dec_param(&dp, 601, bsbuf, len);
+	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, NULL), 0);
+	ST_EQ(dp.width, W);
+	ST_EQ(dp.height, H);
+	ST_EQ(dp.c_addr, dp.y_addr + W * H);
+	/* against the source: q90, a smooth gradient */
+	diff(obuf, ybuf, W * H, 1, &my, &wy);
+	diff(obuf + W * H, cbuf, W * H / 2, 1, &mc, &wc);
+	ST_CHECK(my < 150 && wy <= 12);
+	ST_CHECK(mc < 150 && wc <= 12);	/* uv swap on both sides: the source's order */
+	ok = my < 150 && wy <= 12 && mc < 150 && wc <= 12;
+	pr_info("jpg_selftest: engine decode 320x240 vs source: Y mean %u.%02u worst %u, CbCr mean %u.%02u worst %u %s\n",
+		my / 100, my % 100, wy, mc / 100, mc % 100, wc, ok ? "PASS" : "FAIL");
+	/* against the IJG library on the same JPEG (its CbCr order is its own) */
+	if (sw) {
+		memset(&sd, 0, sizeof(sd));
+		sd.jpeg_hdr_addr = bsbuf;
+		sd.bs_size = len;
+		sd.yuv_addr_va = sbuf;
+		sd.raw_size = OUT_SIZE;
+		ST_EQ(sw(&sd), 0);
+		ST_EQ(sd.error_type, 0);
+		symbol_put(jpeg_sw_decode);
+		diff(obuf, sbuf, W * H, 1, &my, &wy);
+		diff(obuf + W * H, sbuf + W * H, W * H / 2, 1, &mc, &wc);
+		diff(obuf + W * H, sbuf + W * H + 1, W * H / 2 - 1, 2, &mc2, &wc2);
+		if (wc2 < wc) {			/* swapped: compare Cr with Cr */
+			u32 m3, w3;
+
+			diff(obuf + W * H + 1, sbuf + W * H, W * H / 2 - 1, 2, &m3, &w3);
+			mc = (mc2 + m3) / 2;
+			wc = max(wc2, w3);
+		}
+		ST_CHECK(my < 50 && wy <= 2);
+		ST_CHECK(wc <= 2);
+		pr_info("jpg_selftest: engine vs IJG decode: Y mean %u.%02u worst %u, CbCr worst %u %s\n",
+			my / 100, my % 100, wy, wc, my < 50 && wy <= 2 && wc <= 2 ? "PASS" : "FAIL");
+	} else {
+		pr_info("jpg_selftest: open_kdrv_jpgdec not loaded, engine vs IJG skipped\n");
+	}
+	/* with a callback */
+	ST_EQ(kdrv_videodec_jpeg_set(id, VDODEC_SET_CB_FUNC, &dec_cb_func), 0);
+	reinit_completion(&dec_done);
+	dec_param(&dp, 602, bsbuf, len);
+	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, &dp), 0);
+	ST_CHECK(wait_for_completion_timeout(&dec_done, 5 * HZ) > 0);
+	ST_EQ(dec_res.status, 0);
+	ST_EQ(dec_res.job_id, 602);
+	ST_EQ(dec_res.width, W);
+	ST_EQ(dec_res.height, H);
+	ST_EQ(dec_res.bg_width, 320);
+	ST_EQ(dec_res.bg_height, 240);
+	ST_EQ(dec_res.dst_fmt, 4);
+	ST_CHECK(dec_user == &dp);
+	ST_EQ(kdrv_videodec_jpeg_set(id, VDODEC_SET_CB_FUNC, NULL), 0);
+	/* a buffer too small for the picture is refused */
+	dec_param(&dp, 603, bsbuf, len);
+	dp.raw_size = W * H;
+	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, NULL), -1);
+	pr_info("jpg_selftest: engine decode, callback, small buffer %s\n",
+		dec_res.status == 0 && dec_res.job_id == 602 ? "PASS" : "FAIL");
+}
+
+static void test_decoder(INT32 eid)
 {
 	KDRV_VDOJPGE_CHIP_INFO ci;
 	KDRV_VDOJPGD_PARAM dp;
 	KDRV_VDOJPGD_SHIFT sh;
-	u8 *out;
+	struct jpg_info ji;
+	u32 len = 0, cut;
+	u8 *sw_jpeg;
 	INT32 id;
 	bool ok;
 
+	/* a q90 JPEG of the gradient in bsbuf */
+	set_param(eid, 600, 90, 0);
+	ST_EQ(encode_cb(eid, &ji, &len), 0);
+	ST_CHECK(ji.eoi);
 	id = kdrv_videodec_jpeg_open(0, KDRV_VIDEODEC_ENGINE_JPEG);
 	ST_CHECK(id >= 0);
 	ST_EQ(KDRV_DEV_ID_ENGINE(id), KDRV_VIDEODEC_ENGINE_JPEG);
@@ -362,15 +484,16 @@ static void test_decoder(void)
 	sh.offset = 99;
 	ST_EQ(kdrv_videodec_jpeg_get(id, VDODEC_GET_JPEG_SHIFT_OFFSET, &sh), 0);
 	ST_EQ(sh.offset, 0);
+	test_hw_decode(id, len);
+
+	/*
+	 * The software decoder's pictures: the same JPEG one byte further on,
+	 * its scan no longer word aligned (the engine's DMA needs that).
+	 */
+	sw_jpeg = jbuf + 1;
+	memcpy(sw_jpeg, bsbuf, len);
 	/* no software decoder registered: refused, not hung */
-	memset(&dp, 0, sizeof(dp));
-	dp.job_id = 501;
-	dp.bs_addr_va = (UINT32)(uintptr_t)bsbuf;
-	dp.bs_addr[0] = virt_to_phys(bsbuf);
-	dp.bs_size[0] = BS_SIZE;
-	dp.y_addr = virt_to_phys(ybuf);
-	dp.y_addr_va = (UINT32)(uintptr_t)ybuf;
-	dp.raw_size = W * H;
+	dec_param(&dp, 501, sw_jpeg, len);
 	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, NULL), -1);
 	ST_EQ(dp.width, W);			/* the header was parsed */
 	ST_EQ(dp.height, H);
@@ -381,12 +504,11 @@ static void test_decoder(void)
 	ST_EQ(jpeg_register_func(&fake_func), 0);
 	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, NULL), 0);
 	ST_EQ(sw_calls, 1);
-	ST_CHECK(sw_seen.jpeg_hdr_addr == bsbuf);
-	ST_EQ(sw_seen.bs_size, BS_SIZE);
-	ST_EQ(sw_seen.raw_size, W * H);
+	ST_CHECK(sw_seen.jpeg_hdr_addr == sw_jpeg);
+	ST_EQ(sw_seen.bs_size, len);
+	ST_EQ(sw_seen.raw_size, OUT_SIZE);
 	ST_EQ(sw_seen.uv_swap, 1);		/* jpeg_dec_uv_swap default */
-	out = ybuf;
-	ST_EQ(out[0], 0x80);
+	ST_EQ(obuf[0], 0x80);
 	ST_EQ(kdrv_videodec_jpeg_set(id, VDODEC_SET_CB_FUNC, &dec_cb_func), 0);
 	reinit_completion(&dec_done);
 	dp.job_id = 502;
@@ -398,31 +520,46 @@ static void test_decoder(void)
 	ST_EQ(dec_res.bg_height, 240);
 	ST_CHECK(dec_user == &dp);
 	/*
+	 * the engine fails on a picture (its scan cut short by an EOI): the
+	 * software decoder gets it, and the job completes as its
+	 */
+	cut = ji.sos_off + 200;
+	memcpy(jbuf, bsbuf, cut);
+	jbuf[cut] = 0xff;
+	jbuf[cut + 1] = 0xd9;
+	reinit_completion(&dec_done);
+	dec_param(&dp, 505, jbuf, cut + 2);
+	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, &dp), 0);
+	ST_CHECK(wait_for_completion_timeout(&dec_done, 5 * HZ) > 0);
+	ST_EQ(dec_res.status, 0);
+	ST_EQ(dec_res.job_id, 505);
+	ST_EQ(sw_calls, 3);
+	ST_CHECK(sw_seen.jpeg_hdr_addr == jbuf);
+	pr_info("jpg_selftest: engine failure falls back to software %s\n",
+		sw_calls == 3 && dec_res.job_id == 505 ? "PASS" : "FAIL");
+	/*
 	 * a JPEG that wraps a ring buffer (bs_addr[1]): its first 100 bytes at
 	 * the ring's end, the rest at its start; the decoder gets it joined
 	 */
 	{
-		u32 ring_sz = BS_SIZE + PAGE_SIZE, cut = 100;
+		u32 ring_sz = BS_SIZE + PAGE_SIZE;
 		u8 *ring = kmalloc(ring_sz, GFP_KERNEL);
-		KDRV_VDOJPGD_PARAM wp = dp;
+		KDRV_VDOJPGD_PARAM wp;
 
+		cut = 100;
 		ST_CHECK(ring != NULL);
 		if (ring) {
 			memcpy(ring + ring_sz - cut, bsbuf, cut);
-			memcpy(ring, bsbuf + cut, BS_SIZE - cut);
-			wp.job_id = 504;
-			wp.bs_addr_va = (UINT32)(uintptr_t)(ring + ring_sz - cut);
-			wp.bs_addr[0] = virt_to_phys(ring + ring_sz - cut);
-			wp.bs_size[0] = cut;
+			memcpy(ring, bsbuf + cut, len - cut);
+			dec_param(&wp, 504, ring + ring_sz - cut, cut);
 			wp.bs_addr[1] = virt_to_phys(ring);
-			wp.bs_size[1] = BS_SIZE - cut;
-			wp.width = 0;
+			wp.bs_size[1] = len - cut;
 			sw_expect = bsbuf;
 			sw_match = 0;
 			ST_EQ(kdrv_videodec_jpeg_set(id, VDODEC_SET_CB_FUNC, NULL), 0);
 			ST_EQ(kdrv_videodec_jpeg_trigger(id, &wp, NULL), 0);
 			ST_EQ(wp.width, W);		/* the header across the wrap */
-			ST_EQ(sw_seen.bs_size, BS_SIZE);
+			ST_EQ(sw_seen.bs_size, len);
 			ST_EQ(sw_match, 1);
 			sw_expect = NULL;
 			/* a second segment outside the first's mapping: refused */
@@ -434,19 +571,18 @@ static void test_decoder(void)
 			ST_EQ(kdrv_videodec_jpeg_set(id, VDODEC_SET_CB_FUNC, &dec_cb_func), 0);
 		}
 	}
-	/* a decoder error comes back as status 0xffff */
-	reinit_completion(&dec_done);
-	dp.job_id = 503;
+	/* no output va: refused */
+	dec_param(&dp, 503, bsbuf, len);
 	dp.y_addr_va = 0;
-	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, &dp), -1);	/* no output va */
+	ST_EQ(kdrv_videodec_jpeg_trigger(id, &dp, &dp), -1);
 	ST_EQ(kdrv_videodec_jpeg_set(id, VDODEC_SET_CB_FUNC, NULL), 0);
 	jpeg_deregister_func();
 	ST_EQ(kdrv_videodec_jpeg_close(id), 0);
 	ST_EQ(kdrv_videodec_jpeg_close(id + 0x100000), -1);
-	ok = dp.width == W && dec_res.job_id == 502 && sw_calls == 3;
+	ok = dp.width == W && sw_calls == 4;
 	pr_info("jpg_selftest: decoder channels, header parse, software decoder hook %s\n",
 		ok ? "PASS" : "FAIL");
-	fill_gradient();			/* the fake decoder wrote into it */
+	ST_EQ(sw_calls, 4);
 }
 
 static int __init jpg_selftest_init(void)
@@ -457,10 +593,16 @@ static int __init jpg_selftest_init(void)
 	ybuf = kmalloc(W * H, GFP_KERNEL);
 	cbuf = kmalloc(W * H / 2, GFP_KERNEL);
 	bsbuf = kmalloc(BS_SIZE, GFP_KERNEL);
-	if (!ybuf || !cbuf || !bsbuf) {
+	jbuf = kmalloc(BS_SIZE + 4, GFP_KERNEL);
+	obuf = kmalloc(OUT_SIZE, GFP_KERNEL);
+	sbuf = kmalloc(OUT_SIZE, GFP_KERNEL);
+	if (!ybuf || !cbuf || !bsbuf || !jbuf || !obuf || !sbuf) {
 		kfree(ybuf);
 		kfree(cbuf);
 		kfree(bsbuf);
+		kfree(jbuf);
+		kfree(obuf);
+		kfree(sbuf);
 		return -ENOMEM;
 	}
 	fill_gradient();
@@ -480,13 +622,16 @@ static int __init jpg_selftest_init(void)
 		test_sync(id);
 		test_rc(id);
 		test_errors(id);
-		test_decoder();
+		test_decoder(id);
 		ST_EQ(kdrv_videoenc_jpeg_set(id, VDOJPGE_SET_JPEG_CB_FUN, NULL), 0);
 		ST_EQ(kdrv_videoenc_jpeg_close(id), 0);
 	}
 	kfree(ybuf);
 	kfree(cbuf);
 	kfree(bsbuf);
+	kfree(jbuf);
+	kfree(obuf);
+	kfree(sbuf);
 	pr_info("jpg_selftest: %d checks, %d failures, %d callbacks: %s\n", checks, failures,
 		cb_count, failures ? "FAIL" : "PASS");
 	return failures ? -EINVAL : 0;

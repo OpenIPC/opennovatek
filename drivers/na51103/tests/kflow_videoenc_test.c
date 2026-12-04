@@ -139,6 +139,34 @@ static void test_props_and_update(void)
 	CHECK_EQ(venc_h26x_update(&cfg, &ps), H26X_UPD_ENC_BUF_PARAM);
 	CHECK_EQ(cfg.y_lofs, 1344);
 	CHECK_EQ(cfg.c_ofs, 1344 * 736);
+
+	/*
+	 * YUV420 SCE: enc_buf_param's offsets as given (Sofia's 960x1080:
+	 * 720, chroma 720 lines down); left 0, HDAL's SCE buffer layout
+	 */
+	CHECK_EQ(venc_sce_lofs(960), 720);
+	CHECK_EQ(venc_sce_lofs(704), 528);
+	CHECK_EQ(venc_sce_lofs(352), 272);	/* 264, rounded up to 16 */
+	CHECK_EQ(venc_sce_lofs(1920), 1440);
+	prop(&p[0], VENC_PROP_SRC_FMT, VENC_FMT_YUV420_SCE);
+	prop(&p[1], VENC_PROP_SRC_DIM, 960 << 16 | 1080);
+	venc_h26x_parse_props(&cfg, p, 8);
+	ps.param_ver = 5;
+	ps.enc_buf_param.source_y_line_offset = 720;
+	ps.enc_buf_param.source_c_line_offset = 720;
+	ps.enc_buf_param.source_chroma_offset = 720 * 1080;
+	CHECK_EQ(venc_h26x_update(&cfg, &ps), 0xffffffff);
+	CHECK_EQ(cfg.y_lofs, 720);
+	CHECK_EQ(cfg.c_lofs, 720);
+	CHECK_EQ(cfg.c_ofs, 720 * 1080);
+	memset(&ps.enc_buf_param, 0, sizeof(ps.enc_buf_param));
+	prop(&p[1], VENC_PROP_SRC_DIM, 704 << 16 | 576);
+	venc_h26x_parse_props(&cfg, p, 8);
+	ps.param_ver = 6;
+	CHECK_EQ(venc_h26x_update(&cfg, &ps), 0xffffffff);
+	CHECK_EQ(cfg.y_lofs, 528);
+	CHECK_EQ(cfg.c_lofs, 528);
+	CHECK_EQ(cfg.c_ofs, 528 * 576);
 }
 
 static void test_init(void)
@@ -458,6 +486,10 @@ static void test_jpeg(void)
 	CHECK_EQ(kp.quality, 100);
 	in.src_fmt = 0x30;
 	CHECK(venc_jpeg_param(&in, &job, &kp, &why) < 0);
+	/* YUV420 MB: NA51103's kflow_videoenc.ko refuses it (NA51068's takes only it) */
+	in.src_fmt = VENC_FMT_YUV420_MB;
+	CHECK(venc_jpeg_param(&in, &job, &kp, &why) < 0);
+	in.src_fmt = VENC_FMT_YUV420;
 
 	r.status = KDRV_VDOJPGE_OK;
 	r.job_id = 77;

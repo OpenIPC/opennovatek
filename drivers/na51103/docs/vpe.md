@@ -72,7 +72,7 @@ words go into the job's link list [bin].
 | 0x804 | column: [12:0] TMNR reference read x, [28:16] reference write x | `_col_x_tmnr_ref*_xstart_` [bin] |
 | 0x808 | column: TMNR reference write crop, [12:0] x, [27:16] width, [31] on | [bin] |
 | 0x80C, 0x81C | column: motion-detection windows (not used) | [bin] |
-| 0x818 | column: [12:0] width | `_col_x_hsize_` [bin] |
+| 0x818 | column: [12:0] its x in the processed part (the running sum of the columns' widths less their overlap; the vendor's debug print calls it "colx") | `_col_x_hsize_` [bin] |
 | 0xA00..0xB1C | privacy mask, see [Privacy mask](#privacy-mask) | `vpe_eng_set_mask_*` [bin] |
 | 0xB88..0xB98 | TMNR reference compression table (fixed) | `_tmnr_ycc_qtbl_` [bin] |
 
@@ -123,6 +123,22 @@ The registers before them (source, processed part — the whole crop,
 "pre-scaler merge width" — steps, outputs) are written once, in the
 first segment.
 
+Flips and rotation [bin `vpe_eng_column_sca_config`, its switches on
+the direction; `vpe_eng_get_in_column_info`]: the engine sees the whole
+source turned and flipped, and the driver gives the crop, each output's
+scaler crop and the columns in that picture. An H flip's crop x is W −
+(x + w) (W the source width of 0x010, which stays the source's), a V
+flip's y H − (y + h); a clockwise turn's crop is (H − (y + h), x, h, w),
+a counter-clockwise one's (y, W − (x + w), h, w), the processed size
+0x01C and its y 0x020 in the turned picture; an output's scaler crop is
+moved the same way within the crop. The columns are then planned in that
+frame, left to right, with nothing else mirrored: column 0's source x
+(0x800) is the right end of the crop in memory for an H flip, and its
+window part (+0x54) is the window's left end. A flipped job of several
+columns is thus the mirror of the whole window. Rotation and flips
+together are refused; turned, a column is at most 512 source lines
+(the turned picture's width) and the vendor splits more into columns.
+
 The open driver's split ([`vpe_col_plan()`](../kdrv_vpe/vpe_drv_logic.h),
 its own, not the vendor's algorithm): the window of the job's single
 output is cut into n parts of equal width (16-aligned, 32 for SCE
@@ -132,8 +148,8 @@ unit of step (at most 48), 8-aligned, at most 2048. Per column:
 
 | Register | Value |
 |---|---|
-| 0x800 | [11:0] the column's source width (with margins), [28:16] crop x + its source x |
-| 0x818 | its source width |
+| 0x800 | [11:0] the column's source width (with margins), [28:16] crop x (in the turned / flipped frame) + its source x |
+| 0x818 | its source x in the crop |
 | +0x60 (scaler crop) | [10:0] where the mapped part starts in the column, [27:16] its width |
 | +0x50 | the part's width in the window |
 | +0x54 | [12:0] window x + the part's x, [27:16] its width |
@@ -143,7 +159,10 @@ unit of step (at most 48), 8-aligned, at most 2048. Per column:
 | 0x320 / 0x328 | TMNR: motion buffer + column × ⌈height / 8⌉ × 32 |
 
 A job of more than one column must have one output and no scaler crop;
-rotation is limited to one column (512 source lines).
+turned, a column is at most 512 wide in the turned picture (512 source
+lines). The open driver turns and flips the crop, the scaler crops and
+the privacy masks' lines into the engine's frame as the vendor does
+(`vpe_eng_rect()`, `vpe_eng_line()`: a mask stays on what it covers).
 
 ## Link list
 
@@ -323,9 +342,10 @@ the alignments of the driver's tables:
 
 ## In qemu-bench
 
-The VPE model (`nvt-engine`, `scaler=on`) does the NV12 work at every
+The VPE model (`nvt-engine`, `scaler=on`) does the work at every
 "next" and at the end of a list, from the registers then: per output, a
-nearest-neighbour scale of the column's part of the source (0x800 x and
+nearest-neighbour scale of the column's part of the (turned, flipped)
+source (0x800 x and
 width, the processed part's y and height 0x020 / 0x01C, the scaler crop
 +0x1C / +0x60) into the column's part of the window (+0x50 wide at
 +0x54 x, +0x08 high at +0x10 y, in the +0x0C frame at 0x360), minus the
@@ -336,15 +356,21 @@ source does is not known (the NVR's "clear window" jobs are what the
 model was written from).
 
 The model ignores the steps and the column phase (+0x24, +0x68: it maps
-the scaler crop to the window part linearly). Before the scale it does
-what 0x004 / 0x008 turn on (qemu-bench's docs/novatek.md, "VPE pixel
-work"): rotation and flips and the privacy masks (windows, outside,
-outline, alpha, mosaic) exactly, by its own definitions; TMNR (toward the
-reference read at 0x310, the result written to 0x318; the motion buffer
-is not touched), sharpening, MRNR and range conversion as approximations
+the scaler crop to the window part linearly). It reads a source of
+format 7 as the H.265 decoder's 16x2 tiles (a line of two rows, 32-byte
+tiles of 16 bytes of each; `nvt-h26xdec hevc-16x2=on`) and SCE (3) as
+the plain picture, and writes an output's format [13:11]: 0 packed
+4:2:2, 2 NV12, 3 / 4 plain, 5 ("420HEVC") 16x2 tiles. Before the scale
+it does what 0x004 / 0x008 turn on (qemu-bench's docs/novatek.md, "VPE
+pixel work"): rotation and flips (the engine's frame, as above) and the
+privacy masks (windows, outside, outline, alpha, mosaic) exactly, by its
+own definitions; TMNR (toward the reference read at 0x310, the result
+written to 0x318; the noise model, the 3D LUT, dithering, false-colour
+suppression; the motion buffers 0x320 / 0x328 read and written, a bit
+per 8x8 block), sharpening, MRNR and range conversion as approximations
 that follow the registers. `tests/vpe_selftest pixels=1` checks them
-through open_kdrv_vpe. The model before the column support (the base qemu-bench of
-this tree) did one scale from the final registers with 12-bit sizes and
-0x800 [15:0] as the stride: there only single-column jobs with a
-full-width crop at x = y = 0 come out right; `tests/vpe_selftest` checks
-column pixels only with `model_columns=1`.
+through open_kdrv_vpe (`model_columns=1`: a flipped and a turned job of
+several columns too). The model before the column support (the base
+qemu-bench of this tree) did one scale from the final registers with
+12-bit sizes and 0x800 [15:0] as the stride: there only single-column
+jobs with a full-width crop at x = y = 0 come out right.

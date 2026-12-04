@@ -205,11 +205,12 @@ unsigned int vpd_dout_changes(const struct vpd_dout_info *i, struct vpd_dout_las
 /* where the job's bitstream is */
 struct vpd_dout_mem {
 	unsigned int va, pa, size;	/* in_buf.buf[0] */
-	unsigned int va2, pa2;		/* in_buf.buf[1] (wrap) */
+	unsigned int va2, pa2, size2;	/* in_buf.buf[1] (wrap) */
 	unsigned int ddr_id;
 };
-void vpd_dout_fill(const struct vpd_dout_info *i, const struct vpd_dout_mem *m,
-		   unsigned long long timestamp_us, unsigned int new_bs, vpd_dout_bs_t *o);
+/* 0, or -1 when the bitstream does not lie inside the buffer(s): nothing to copy */
+int vpd_dout_fill(const struct vpd_dout_info *i, const struct vpd_dout_mem *m,
+		  unsigned long long timestamp_us, unsigned int new_bs, vpd_dout_bs_t *o);
 
 /* ---- buffers pulled from an entity ---- */
 
@@ -246,5 +247,31 @@ void vpd_vgbuf_fill(const struct vpd_vgbuf *b, vpd_vg_buffer_t *o);
 #define VPD_AU_RENDER_SIZE	76
 #define VPD_AU_RENDER_NUM	10
 void vpd_au_info_build(unsigned char *au, const char *text);
+
+/*
+ * The vendor build open_vpd stands in for (module parameter vendor_build):
+ * Xiongmai ships vpd v2.133 (Aug 2023, AHB80N04R-MH-V3; the default) and
+ * v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3), each with a libhdal of its own
+ * that lays some structures out differently.
+ */
+#define VPD_BUILD_V2133		0
+#define VPD_BUILD_V2132		1
+extern int vpd_build;
+/* "v2.133" or "v2.132" (NULL or "": v2.133); 0, -1 for anything else */
+int vpd_set_vendor_build(const char *name);
+const char *vpd_vendor_build_name(void);
+
+/*
+ * VPD_PUT_COPY_MULTI_DIN entries: vpd_multi_din_t (v2.133, 192 bytes) or
+ * vpd_multi_din_v2132_t (176). vpd_din_entry_size: the user's stride;
+ * vpd_din_from_user: one user entry into the vpd_multi_din_t open_vpd
+ * works on (a v2.132 entry has no second fragment), with the vendor's
+ * copies out of the tail (reserved[0..1] the user's timestamp, [2] the
+ * user flag, [4] din_buf.reserved); vpd_din_out_offsets: where in a user
+ * entry vpd writes back fail_job_count and time_ofs (all it writes).
+ */
+unsigned int vpd_din_entry_size(void);
+void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);
+void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs);
 
 #endif

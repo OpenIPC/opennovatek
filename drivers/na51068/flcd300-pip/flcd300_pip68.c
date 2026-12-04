@@ -4,8 +4,8 @@
  * have: accepted with the vendor's defaults and shown under
  * /sys/module/open_flcd300_pip/parameters, not acted on. The planes'
  * sizes come from the HDAL (LCD300_IOC_SET_MP_INIT) or, without it, from
- * desk_res; run-length GUI decoding and the write-back are not
- * implemented (see the README).
+ * desk_res; run-length GUI decoding is not implemented (see the
+ * README).
  */
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -38,7 +38,7 @@ module_param(dfb_size, int, 0444);
 MODULE_PARM_DESC(dfb_size, "accepted");
 static int vtc_wb;
 module_param(vtc_wb, int, 0444);
-MODULE_PARM_DESC(vtc_wb, "write-back from the timing generator (accepted, no write-back)");
+MODULE_PARM_DESC(vtc_wb, "the vendor's write-back verification mode (accepted, not acted on)");
 static int rle_wratio = 100;
 module_param(rle_wratio, int, 0444);
 MODULE_PARM_DESC(rle_wratio, "run-length buffer ratio (accepted)");

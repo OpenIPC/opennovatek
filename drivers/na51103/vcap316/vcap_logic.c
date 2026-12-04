@@ -148,13 +148,30 @@ u32 vcap_sd_coef_word(short a, short b)
 /* ---- DMA geometry ---- */
 
 /*
+ * HDAL's compressed (SCE) layout for a YUV420 SCE output: both chips'
+ * vendor tasklets compute it (below). NA51103's live view and main
+ * streams take such outputs (the AHB80N04R-MH-V3 App's disp0_cap_out and
+ * enc_cap_out pools, sized at 3/4 of the plain picture).
+ */
+#define VCAP_SCE_LAYOUT 1
+
+/*
  * Where a picture of w pixels a line, placed at (x, y) of a bg_w x bg_h
  * buffer at base, is written: YUV422 packed 2 bytes a pixel, or YUV420
  * semi-planar with the CbCr plane after the Y plane. interleave: two
  * fields into one frame, field 1 one line further.
+ *
+ * sce (YUV420): HDAL's compressed layout, as the vendor's tasklet
+ * computes it (NA51068's vcap316_common.ko 0x12570..0x12588,
+ * 0x105cc..0x105e8; NA51103's, the AHB80N04R-MH-V3's, 0x11784..0x117b0
+ * for the line and x, 0xff98..0xffe8 for DMA_CW and DMA_W):
+ * the buffer's line is ((3 * ((bg_w + 31) & ~31)) / 4 + 15) & ~15 bytes,
+ * x is 3 * (x & ~31) / 4 bytes in, DMA_W is (w / 32) * 24 bytes, the skip
+ * and the CbCr plane follow from that line (FORMAT_SIZE_YUV420_SCE: 3/4 of
+ * the plain picture).
  */
-int vcap_dma_geometry(u32 base, int yuv420, u32 bg_w, u32 bg_h, u32 x, u32 y, u32 w,
-		      int interleave, struct vcap_dma_geo *g)
+int vcap_dma_geometry(u32 base, int yuv420, int sce, u32 bg_w, u32 bg_h, u32 x, u32 y,
+		      u32 w, int interleave, struct vcap_dma_geo *g)
 {
 	memset(g, 0, sizeof(*g));
 	if (!w || w > bg_w)
@@ -165,13 +182,20 @@ int vcap_dma_geometry(u32 base, int yuv420, u32 bg_w, u32 bg_h, u32 x, u32 y, u3
 		 * two lines; with the one UVOFS each field's CbCr lands a chroma
 		 * line apart too, so the planes come out as a frame's.
 		 */
+		u32 line = bg_w;
+
 		g->line_px = VCAP_ALIGN_UP(w, 8);
 		if (g->line_px > bg_w)
 			g->line_px = bg_w & ~7u;
-		g->addr0 = (base + bg_w * (y & ~1u) + x) & ~7u;
-		g->addr1 = interleave ? g->addr0 + bg_w : g->addr0;
-		g->skip = (bg_w - g->line_px + (interleave ? bg_w : 0)) & ~7u;
-		g->uvofs = (bg_w * bg_h - bg_w * y / 2) & ~7u;
+		if (sce) {
+			line = ((3 * VCAP_ALIGN_UP(bg_w, 32)) / 4 + 15) & ~15u;
+			x = 3 * (x & ~31u) / 4;
+			g->line_px = 24 * (g->line_px >> 5);
+		}
+		g->addr0 = (base + line * (y & ~1u) + x) & ~7u;
+		g->addr1 = interleave ? g->addr0 + line : g->addr0;
+		g->skip = (line - g->line_px + (interleave ? line : 0)) & ~7u;
+		g->uvofs = (line * bg_h - line * y / 2) & ~7u;
 	} else {
 		g->line_px = VCAP_ALIGN_UP(w, 4);
 		if (g->line_px > bg_w)
@@ -402,8 +426,9 @@ int vcap_path_compute(const struct vcap_in *in, const struct vcap_job_prm *jp, u
 		return VCAP_PATH_ERR_TC;
 
 	/* the border goes around it: the DMA writes l + w + r pixels from dst_xy */
-	if (vcap_dma_geometry(pa + jp->buf_offset, yuv420, jp->bg_w, jp->bg_h, jp->dst_x,
-			      jp->dst_y, el + tc_w + er, interleave, &g))
+	if (vcap_dma_geometry(pa + jp->buf_offset, yuv420, VCAP_SCE_LAYOUT && sce && yuv420,
+			      jp->bg_w, jp->bg_h, jp->dst_x, jp->dst_y, el + tc_w + er,
+			      interleave, &g))
 		return VCAP_PATH_ERR_DIM;
 
 	hstep = vcap_sd_step(sc_w, out_w);
@@ -514,6 +539,15 @@ u32 vcap_vi_mode_ch_mask(int vi_mode)
 	static const u8 m[VCAP_IOC_VI_MODE_MAX] = { 0x0, 0x1, 0x5, 0xf, 0x5, 0xf, 0xd, 0x7, 0x5 };
 
 	return vi_mode > 0 && vi_mode < VCAP_IOC_VI_MODE_MAX ? m[vi_mode] : 0;
+}
+
+bool vcap_ioc_version_ok(u32 version)
+{
+#ifdef VCAP_IOC_VERSION_OLD
+	if (version == VCAP_IOC_VERSION_OLD)
+		return true;
+#endif
+	return version == VCAP_IOC_VERSION;
 }
 
 /* channels a VI's TDM mode carries (VCAP_IOC_VI_TDM_*) */

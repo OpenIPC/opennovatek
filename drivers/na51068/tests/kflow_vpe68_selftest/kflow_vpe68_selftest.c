@@ -15,6 +15,10 @@
  * feat=1 sets each job's fd up first through /dev/kflow_vpe (masks,
  * TMNR, a pattern image; a hole with a second destination): see
  * gen_feat().
+ * mdtrace=1 (with vendor=1 under the vendor's flow) turns an fd's motion
+ * detection on (16x16 windows, buffers, a level vplane window) and runs
+ * eight em jobs (a PARAM_RST before the seventh), each after a marker:
+ * the open and the vendor flow's MD registers are compared in the traces.
  * Prints "C <i> st=<status of each job>" per chain and a summary; the
  * module stays loaded (rmmod it).
  */
@@ -99,6 +103,9 @@ MODULE_PARM_DESC(pixels, "1: pixel checks of masks, pattern images and TMNR (qem
 #define PX_SRC2		0x07100000
 #define PX_PAT		0x07200000
 #define PX_MTN		0x07300000
+#define PX_MD_EVT	0x07400000	/* MD: the event map, 4 rows x 256 */
+#define PX_MD_STA	0x07410000	/* the statistics, 4 x 8 x 32 */
+#define PX_BMP		0x07420000	/* the bitmap mask */
 
 static int px_checks, px_failed;
 static u8 __iomem *px_s, *px_s2, *px_d, *px_p;
@@ -139,10 +146,15 @@ static void px_get(const u8 __iomem *p, int w, int x, int y, u8 *v)
  * one em job: the whole w x h source (fmt 0x20 4:2:2, 0x10 NV12) 1:1 into
  * the frame, with nx more properties
  */
+static int mdtrace;
+module_param(mdtrace, int, 0444);
+MODULE_PARM_DESC(mdtrace, "1: MD jobs for the traces (vendor=1: the vendor's flow)");
+
 static int px_job_p(struct video_entity_t *e, void *container, u32 src, u32 fmt,
 		    const struct video_property_t *x, int nx)
 {
 	static struct st_job s;
+	static u8 sdk[SDK_JOB_SIZE];
 	int k = 0, ok;
 
 	memset(&s, 0, sizeof(s));
@@ -177,6 +189,12 @@ static int px_job_p(struct video_entity_t *e, void *container, u32 src, u32 fmt,
 	s.job.out_buf.buf[0].size = PX_W * PX_H * 2;
 	memset_io(px_d, 0xee, PX_W * PX_H * 2);
 	reinit_completion(&root_done);
+	if (vendor) {		/* the vendor's em: the SDK's layout; status not compared */
+		to_sdk(sdk, &s.job);
+		if (e->ops->putjob(sdk))
+			return -1;
+		return wait_for_completion_timeout(&root_done, 2 * HZ) ? 0 : -1;
+	}
 	if (e->ops->putjob(&s.job))
 		return -1;
 	ok = wait_for_completion_timeout(&root_done, 2 * HZ) && s.job.status == JOB_STATUS_FINISH;
@@ -265,6 +283,135 @@ static void w_pat(int x, int y, u8 *v)
 		v[1] = 0x43;
 		v[2] = 0x44;
 	}
+}
+
+/* the bitmap: entries (8..11, 4..5) hit (1), each 2x2 pixels: palette 1 */
+static bool b_in(int x, int y) { return x >= 16 && x < 24 && y >= 8 && y < 12; }
+
+static void w_bmp(int x, int y, u8 *v)
+{
+	px_get(px_s, PX_W, x, y, v);
+	if (b_in(x, y))
+		memcpy(v, m_pal, 3);
+}
+
+/*
+ * MD: NV12 128x64 in 16x16 windows, 8 x 4, the luma 100 + a little
+ * texture, window (2, 1) at val; one MD job; the event map's first byte
+ * (windows 0..3) of row slots 1..3 (row r in slot r + 1)
+ */
+static int md_job(struct video_entity_t *e, void *container, int val, u8 *ev)
+{
+	u8 __iomem *m = ioremap(PX_MD_EVT, 0x400);
+	int x, y, r, ok;
+
+	for (y = 0; y < PX_H; y++)
+		for (x = 0; x < PX_W; x++)
+			writeb(x >= 32 && x < 48 && y >= 16 && y < 32 ? val : 100 + ((x ^ y) & 7),
+			       px_s + y * PX_W + x);
+	memset_io(px_s + PX_W * PX_H, 0x80, PX_W * PX_H / 2);
+	ok = !px_job(e, container, SRC_PA, 0x10);
+	for (r = 0; r < 3; r++)
+		ev[r] = m ? readb(m + 32 * (r + 1)) : 0;
+	if (m)
+		iounmap(m);
+	return ok;
+}
+
+static u32 md_sts(int fd, int id)
+{
+	md_sts_info_t s = { .fd = fd, .id = id };
+
+	st_ioc(VPE_IOC_GET_MD_STS_INFO, &s);
+	return s.value;
+}
+
+static void px_md(struct video_entity_t *e, void *container, int fd)
+{
+	md_win_size_t ws = { .fd = fd, .width = 16, .height = 16 };
+	md_buf_info_t b = { .fd = fd, .evt_buf = { .p_addr = PX_MD_EVT, .size = 0x400 },
+			    .sta_buf = { .p_addr = PX_MD_STA, .size = 0x400 } };
+	md_param_info_t rst = { .fd = fd, .id = VPE_IOC_MD_PARAM_RST, .value = 1 };
+	md_evt_info_t ei = { .fd = fd };
+	fd_en_info_t on = { .fd = fd, .enable = 1 }, off = { .fd = fd, .enable = 0 };
+	u8 ev[3];
+	int ok;
+
+	st_ioc(VPE_IOC_SET_MD_WIN_SIZE, &ws);
+	st_ioc(VPE_IOC_SET_MD_BUF_INFO, &b);
+	st_ioc(VPE_IOC_SET_MD_ENABLE, &on);
+	ok = md_job(e, container, 103, ev);
+	px_check(ok && ev[0] == 0xff && ev[1] == 0xff && ev[2] == 0xff,
+		 "MD: the first job learns, no event", ev[1], ev[2]);
+	st_ioc(VPE_IOC_GET_MD_EVT_INFO, &ei);
+	px_check(ei.region.img_width == PX_W && ei.region.img_height == PX_H &&
+		 ei.region.win_size.width == 16 && ei.region.win_width_num == 8 &&
+		 ei.region.win_y_num == 4 && ei.region.col_num == 0 &&
+		 ei.region.win_x_num[0] == 8 && ei.evt_buf.p_addr == PX_MD_EVT,
+		 "MD_EVT_INFO: the job's windows, the event buffer", ei.region.win_width_num,
+		 ei.region.win_y_num);
+	ok = md_job(e, container, 220, ev);
+	px_check(ok && ev[0] == 0xff && ev[1] == 0xcf && ev[2] == 0xff,
+		 "MD: window (2, 1) changed: both its event bits 0, in row slot 2", ev[0], ev[1]);
+	px_check(!md_sts(fd, VPE_IOC_MD_STS_SCENE_CHG) && !md_sts(fd, VPE_IOC_MD_STS_TAMPER),
+		 "MD: one window: no scene change, no tamper", 0, 0);
+	/*
+	 * PARAM_RST: kflow puts md_clr in the next job, but vpe321_drv (the
+	 * vendor's too: traced) does not write it to 0x008 [23], so the
+	 * engine keeps its background: the event stays
+	 */
+	st_ioc(VPE_IOC_SET_MD_PARAM, &rst);
+	ok = md_job(e, container, 220, ev);
+	px_check(ok && ev[1] == 0xcf, "MD: PARAM_RST does not reach the engine", ev[1], 0);
+	{
+		int x, y;
+
+		for (y = 0; y < PX_H; y++)
+			for (x = 0; x < PX_W; x++)
+				writeb(20, px_s + y * PX_W + x);
+		ok = !px_job(e, container, SRC_PA, 0x10);
+		px_check(ok && md_sts(fd, VPE_IOC_MD_STS_SCENE_CHG) == 1,
+			 "MD: every window darker: scene change", 0, 0);
+	}
+	st_ioc(VPE_IOC_SET_MD_ENABLE, &off);
+}
+
+/* mdtrace=1: MD jobs for the traces, each after a marker (0x100 + i) */
+static void px_mdtrace(struct video_entity_t *e, void *container, void __iomem *mk)
+{
+	int fd = EM_FD(TYPE_VPE, 0, 0, 0), i;
+	md_win_size_t ws = { .fd = fd, .width = 16, .height = 16 };
+	md_buf_info_t b = { .fd = fd, .evt_buf = { .p_addr = PX_MD_EVT, .size = 0x400 },
+			    .sta_buf = { .p_addr = PX_MD_STA, .size = 0x400 } };
+	md_lv_vplane_info_t lv = { .fd = fd, .width = 128, .height = 64,
+				   .win = { { .valid = 1, .x = 32, .y = 16, .w = 32, .h = 16,
+					      .lv = 2 } } };
+	md_param_info_t rst = { .fd = fd, .id = VPE_IOC_MD_PARAM_RST, .value = 1 };
+	fd_en_info_t on = { .fd = fd, .enable = 1 };
+	u8 ev[3];
+
+	px_s = ioremap(SRC_PA, 0x10000);
+	px_d = ioremap(DST_PA, 0x10000);
+	if (!px_s || !px_d)
+		goto out;
+	st_ioc(VPE_IOC_SET_MD_WIN_SIZE, &ws);
+	st_ioc(VPE_IOC_SET_MD_BUF_INFO, &b);
+	st_ioc(VPE_IOC_SET_MD_LV_VPLANE_INFO, &lv);
+	st_ioc(VPE_IOC_SET_MD_ENABLE, &on);
+	for (i = 0; i < 8; i++) {
+		if (i == 6)
+			st_ioc(VPE_IOC_SET_MD_PARAM, &rst);
+		if (mk)
+			writel(0x100 + i, mk);
+		md_job(e, container, i & 1 ? 220 : 103, ev);
+		pr_info("kflow_vpe68_selftest: md job %d: events %02x %02x %02x\n", i, ev[0],
+			ev[1], ev[2]);
+	}
+out:
+	if (px_s)
+		iounmap(px_s);
+	if (px_d)
+		iounmap(px_d);
 }
 
 /* the source, its top left quarter again in the top right one */
@@ -393,6 +540,36 @@ static void px_all(struct video_entity_t *e, void *container)
 		ok = !px_job(e, container, PX_SRC2, 0x10);
 		px_check(ok && readb(px_d) == 110, "TMNR off", readb(px_d), 0);
 	}
+
+	/*
+	 * the default bitmap mask (SET_MASK_BITMAP_INFO): a 64 x 32 map of a
+	 * 128 x 64 job, kflow's bitmap_step 0 (an entry 2x2 pixels), 2 bits an
+	 * entry (16 a word, rows of 64 / 4 bytes): the hit entries' pixels in
+	 * palette 1
+	 */
+	{
+		mask_bitmap_t bm = { .fd = fd, .bitmap_en = 1, .bitmap_did = 0, .bitmap_width = 64,
+				     .bitmap_height = 32, .bitmap_addr = PX_BMP };
+		u8 __iomem *m = ioremap(PX_BMP, 0x1000);
+
+		px_fill422(px_s, PX_W, PX_H, px_y, px_cb, px_cr);
+		if (m) {
+			memset_io(m, 0, 16 * 32);
+			for (y = 4; y < 6; y++)
+				for (x = 8; x < 12; x++)
+					writeb(readb(m + y * 16 + x / 4) | 1 << (x % 4 * 2),
+					       m + y * 16 + x / 4);
+			iounmap(m);
+		}
+		st_ioc(VPE_IOC_SET_MASK_BITMAP_INFO, &bm);
+		ok = !px_job(e, container, SRC_PA, 0x20);
+		px_check(ok && !px_diff(w_bmp), "the default bitmap mask", ok, 0);
+		bm.bitmap_en = 0;
+		st_ioc(VPE_IOC_SET_MASK_BITMAP_INFO, &bm);
+	}
+
+	/* motion detection in em jobs */
+	px_md(e, container, fd);
 out:
 	pr_info("kflow_vpe68_selftest: pixels: %d checks, %d failed\n", px_checks, px_failed);
 	if (px_s)
@@ -425,7 +602,7 @@ static int __init kflow_vpe68_selftest_init(void)
 		pr_err("kflow_vpe68_selftest: no kflow_vpe entity\n");
 		goto out;
 	}
-	if (feat || pixels) {
+	if (feat || pixels || mdtrace) {
 		kf = filp_open("/dev/kflow_vpe", O_RDWR, 0);
 		if (IS_ERR(kf)) {
 			pr_err("kflow_vpe68_selftest: /dev/kflow_vpe: %ld\n", PTR_ERR(kf));
@@ -437,6 +614,10 @@ static int __init kflow_vpe68_selftest_init(void)
 		sdk[j] = kzalloc(SDK_JOB_SIZE, GFP_KERNEL);
 		if (!sdk[j])
 			goto out;
+	}
+	if (mdtrace) {
+		px_mdtrace(e, container, mk);
+		goto out;
 	}
 	if (pixels) {
 		px_all(e, container);

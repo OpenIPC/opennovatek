@@ -9,6 +9,8 @@
  * reverse of the usual order); while the first is up it prints
  * "=== shot cvbs" and waits hold_ms, for a screendump of the CVBS output
  * (qemu-bench's lcd210 console, tests/qemu-shots.py checks it).
+ * Then the IQ calls (lcd200_drv_set_iq / get_iq): values kept, out of
+ * range refused, the vendor's defaults back.
  * Prints "flcd200_selftest: N failures"; load after the LCD210 modules,
  * with the display set up as NTSC (flcd200 init 0).
  */
@@ -19,6 +21,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <kflow_common/em.h>
+#include <videoout/lcd200.h>
 
 static int hold_ms = 2000;
 module_param(hold_ms, int, 0444);
@@ -151,6 +154,26 @@ static int __init st_init(void)
 	for (i = 0; i < 3; i++)
 		ST_CHECK(s[i]->job.status == JOB_STATUS_FINISH);
 	em_free_fd(fd);
+	{
+		lcd200_drv_iq_t def, iq, back;
+
+		ST_CHECK(lcd200_drv_get_iq(0, &def) == 0);
+		ST_CHECK(def.contrast.contrast == 4 && def.hue.cos_val == 32);
+		iq = def;
+		iq.brightness = -50;
+		iq.contrast.contrast = 8;
+		iq.hue.cos_val = -16;
+		iq.hue.sin_val = 20;
+		iq.sharpness.k1 = 7;
+		ST_CHECK(lcd200_drv_set_iq(0, &iq) == 0);
+		ST_CHECK(lcd200_drv_get_iq(0, &back) == 0 && !memcmp(&iq, &back, sizeof(iq)));
+		iq.contrast.contrast = 0;		/* 1..31 */
+		ST_CHECK(lcd200_drv_set_iq(0, &iq) != 0);
+		iq.contrast.contrast = 4;
+		iq.hue.sin_val = 33;			/* -32..32 */
+		ST_CHECK(lcd200_drv_set_iq(0, &iq) != 0);
+		ST_CHECK(lcd200_drv_set_iq(0, &def) == 0);
+	}
 out:
 	for (i = 0; i < 4; i++)
 		kfree(s[i]);

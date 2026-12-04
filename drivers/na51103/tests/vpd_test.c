@@ -2,7 +2,8 @@
 /*
  * Host tests for open_vpd: graph descriptions, em fd slots, entity data to
  * em parameters (capture checked against open_em's video_data_cap_t),
- * features to gs modes, pools, notifications, time and user triggers.
+ * features to gs modes, pools, notifications, time, user triggers and the
+ * VPD_PUT_COPY_MULTI_DIN entries of both vendor builds.
  */
 #include "host.h"
 #include "../vpd/vpd_lib.c"
@@ -767,8 +768,9 @@ static void test_dout(void)
 	CHECK_EQ(vpd_dout_changes(&in, &last), VPD_FLAG_NEW_BITRATE);
 
 	/* the bitstream fits in buf[0] */
-	m.va = 0x1000000; m.pa = 0x8000000; m.size = 0x4000; m.va2 = 0; m.pa2 = 0; m.ddr_id = 1;
-	vpd_dout_fill(&in, &m, 1234, 0x10, &o);
+	m.va = 0x1000000; m.pa = 0x8000000; m.size = 0x4000; m.va2 = 0; m.pa2 = 0; m.size2 = 0;
+	m.ddr_id = 1;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 1234, 0x10, &o), 0);
 	CHECK_EQ(o.bs_va, 0x1000100);
 	CHECK_EQ(o.bs_pa, 0x8000100);
 	CHECK_EQ(o.bs_len, 0x3000);
@@ -787,14 +789,38 @@ static void test_dout(void)
 	CHECK_EQ(o.merge_cu_num, 18);
 	CHECK_EQ(o.qp_value, 30);
 	CHECK_EQ(o.motion_ratio, 7);
-	/* wrapped: the rest from buf[1] */
+	/* wrapped: what does not fit after the offset comes from buf[1] */
 	m.size = 0x2000;
 	m.va2 = 0x2000000;
 	m.pa2 = 0x9000000;
-	vpd_dout_fill(&in, &m, 0, 0, &o);
-	CHECK_EQ(o.bs_len, 0x2000);
+	m.size2 = 0x2000;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), 0);
+	CHECK_EQ(o.bs_va, 0x1000100);
+	CHECK_EQ(o.bs_len, 0x1f00);
 	CHECK_EQ(o.bs2_va, 0x2000000);
-	CHECK_EQ(o.bs2_len, 0x1000);
+	CHECK_EQ(o.bs2_len, 0x1100);
+	/* buf[1] too short for the rest: refused */
+	m.size2 = 0x1000;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
+
+	/*
+	 * cb2: a 0x16895-byte picture in a buffer of 0x14000 (the half-size
+	 * retry) with no second fragment, and gs saying 0x40000: copied past
+	 * the pool's mapping. With the real size it is refused, not copied.
+	 */
+	in.bs_offset = 0;
+	in.bs_len = 0x16895;
+	m.size = 0x14000; m.va2 = m.pa2 = m.size2 = 0;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
+	/* the same picture wrapped into a ring pool's buffer: two parts */
+	m.va2 = 0x2000000; m.pa2 = 0x9000000; m.size2 = 0x14000;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), 0);
+	CHECK_EQ(o.bs_len, 0x14000);
+	CHECK_EQ(o.bs2_len, 0x2895);
+	/* an offset past the buffer */
+	in.bs_offset = 0x15000;
+	in.bs_len = 0x10;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
 
 	/* audio: the identifier's channel */
 	vpd_dout_parse(audio, sizeof(audio) / sizeof(audio[0]), &in);
@@ -804,12 +830,15 @@ static void test_dout(void)
 	CHECK_EQ(in.au_bs_len, 0x20);
 	CHECK_EQ(in.has_timestamp, 0);
 	m.va = 0x1000000; m.pa = 0x8000000; m.size = 0x4000;
-	vpd_dout_fill(&in, &m, 0, 0, &o);
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), 0);
 	CHECK_EQ(o.bitstream_type, 5);
 	CHECK_EQ(o.extra_va, 0x1000200);
 	CHECK_EQ(o.extra_len, 0x60);
 	CHECK_EQ(o.bs_va, 0x1000700);
 	CHECK_EQ(o.bs_len, 0x20);
+	/* an audio channel past the buffer: refused */
+	m.size = 0x700;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
 }
 
 static void test_usr_codec(void)
@@ -965,6 +994,124 @@ static void test_au_info(void)
 	CHECK((le32(r + 152) & 0x3ff) == 0x3ff);
 }
 
+/*
+ * VPD_PUT_COPY_MULTI_DIN entries of both vendor builds: v2.132 (NBD,
+ * 176 bytes, no second fragment) converted to vpd_multi_din_t field by
+ * field, the user's timestamp/flag taken from the tail as the vendor does,
+ * and only fail_job_count (+104) and time_ofs (+112) written back, inside
+ * each 176-byte entry: with the v2.133 stride (192) entry 1 was read from
+ * entry 0's tail and the write-backs of a full array ran past its end.
+ */
+#define DIN_N	3
+
+/* what do_putcp writes back into the user's array */
+static void din_write_back(unsigned char *arr, const vpd_multi_din_t *m, unsigned int n)
+{
+	unsigned int i, esize = vpd_din_entry_size(), of, ot;
+
+	vpd_din_out_offsets(&of, &ot);
+	for (i = 0; i < n; i++) {
+		memcpy(arr + i * esize + of, &m[i].din.din_buf.fail_job_count, 4);
+		memcpy(arr + i * esize + ot, &m[i].din.din_buf.time_ofs, 4);
+	}
+}
+
+static void test_din_builds(void)
+{
+	unsigned char arr[DIN_N * 176 + 64], ref[sizeof(arr)], arr2[DIN_N * 192];
+	vpd_multi_din_v2132_t *u = (vpd_multi_din_v2132_t *)arr;
+	vpd_multi_din_t m[DIN_N], *a = (vpd_multi_din_t *)arr2;
+	unsigned int i, k, of, ot;
+
+	CHECK_EQ(vpd_build, VPD_BUILD_V2133);
+	CHECK_EQ(vpd_set_vendor_build("v2.134"), -1);
+	CHECK_EQ(vpd_build, VPD_BUILD_V2133);
+	CHECK_EQ(vpd_set_vendor_build("v2.132"), 0);
+	CHECK(!strcmp(vpd_vendor_build_name(), "v2.132"));
+	CHECK_EQ(vpd_din_entry_size(), 176);
+	vpd_din_out_offsets(&of, &ot);
+	CHECK_EQ(of, 104);
+	CHECK_EQ(ot, 112);
+
+	for (k = 0; k < sizeof(arr); k++)
+		arr[k] = (unsigned char)(k * 7 + 1);
+	for (i = 0; i < DIN_N; i++) {
+		u[i].din.channel_fd.line_idx = i;
+		u[i].din.channel_fd.id = 0x1000 + i;
+		u[i].din.bs_len = 0x2000 + i;
+		u[i].din.bs_buf = 0x40000000 + i * 0x10000;
+		u[i].din.time_align_by_user = 2;
+		u[i].din.timeout_ms = 100 + i;
+		u[i].din.din_buf.size = 0x6c000;
+		u[i].din.din_buf.priv = 0x77 + i;
+		u[i].din.reserved[0] = 0x89abcdef;
+		u[i].din.reserved[1] = 0x10 + i;
+		u[i].din.reserved[2] = 0x55 + i;
+		u[i].din.reserved[4] = 0x99 + i;
+	}
+	memcpy(ref, arr, sizeof(arr));
+	for (i = 0; i < DIN_N; i++)
+		vpd_din_from_user(&m[i], arr + i * vpd_din_entry_size());
+	for (i = 0; i < DIN_N; i++) {
+		const vpd_put_copy_din_t *d = &m[i].din;
+
+		CHECK_EQ(d->channel_fd.line_idx, (int)i);
+		CHECK_EQ(d->channel_fd.id, (int)(0x1000 + i));
+		CHECK_EQ(d->bs_len, 0x2000 + i);
+		CHECK_EQ(d->bs_buf, 0x40000000 + i * 0x10000);
+		CHECK_EQ(d->time_align_by_user, 2);
+		CHECK_EQ(d->timeout_ms, (int)(100 + i));
+		CHECK_EQ(d->din_buf.size, 0x6c000);
+		CHECK_EQ(d->din_buf.total, 0x6c000);
+		CHECK_EQ(d->din_buf.va2, 0);
+		CHECK_EQ(d->din_buf.pa2, 0);
+		CHECK_EQ(d->din_buf.size2, 0);
+		CHECK_EQ(d->din_buf.priv, 0x77 + i);
+		CHECK(d->din_buf.ap_timestamp == ((unsigned long long)(0x10 + i) << 32 | 0x89abcdef));
+		CHECK_EQ(d->din_buf.user_flag, 0x55 + i);
+		CHECK_EQ(d->din_buf.reserved, 0x99 + i);
+		CHECK(!memcmp(m[i].user_private, u[i].user_private, sizeof(m[i].user_private)));
+	}
+	/* back: the two words of each entry, nothing else, nothing past the array */
+	for (i = 0; i < DIN_N; i++) {
+		m[i].din.din_buf.fail_job_count = 0xf0 + i;
+		m[i].din.din_buf.time_ofs = 0xe0 + i;
+	}
+	din_write_back(arr, m, DIN_N);
+	for (i = 0; i < DIN_N; i++) {
+		CHECK_EQ(u[i].din.din_buf.fail_job_count, 0xf0 + i);
+		CHECK_EQ(u[i].din.din_buf.time_ofs, 0xe0 + i);
+		u[i].din.din_buf.fail_job_count = ((vpd_multi_din_v2132_t *)ref)[i].din.din_buf.fail_job_count;
+		u[i].din.din_buf.time_ofs = ((vpd_multi_din_v2132_t *)ref)[i].din.din_buf.time_ofs;
+	}
+	CHECK(!memcmp(arr, ref, sizeof(arr)));
+
+	/* v2.133: the entry as it is, the same tail copies, +120 and +128 */
+	CHECK_EQ(vpd_set_vendor_build(NULL), 0);
+	CHECK_EQ(vpd_din_entry_size(), 192);
+	vpd_din_out_offsets(&of, &ot);
+	CHECK_EQ(of, 120);
+	CHECK_EQ(ot, 128);
+	memset(arr2, 0, sizeof(arr2));
+	for (i = 0; i < DIN_N; i++) {
+		a[i].din.channel_fd.id = 0x2000 + i;
+		a[i].din.din_buf.va2 = 0x5000;
+		a[i].din.din_buf.size2 = 0x100;
+		a[i].din.reserved[0] = 1;
+		a[i].din.reserved[2] = 3;
+	}
+	for (i = 0; i < DIN_N; i++)
+		vpd_din_from_user(&m[i], arr2 + i * 192);
+	CHECK_EQ(m[2].din.channel_fd.id, 0x2002);
+	CHECK_EQ(m[2].din.din_buf.va2, 0x5000);
+	CHECK_EQ(m[2].din.din_buf.size2, 0x100);
+	CHECK(m[2].din.din_buf.ap_timestamp == 1);
+	CHECK_EQ(m[2].din.din_buf.user_flag, 3);
+	m[1].din.din_buf.fail_job_count = 7;
+	din_write_back(arr2, m, DIN_N);
+	CHECK_EQ(a[1].din.din_buf.fail_job_count, 7);
+}
+
 int main(void)
 {
 	test_em_sizes();
@@ -982,5 +1129,6 @@ int main(void)
 	test_time();
 	test_usr();
 	test_au_info();
+	test_din_builds();
 	TEST_DONE();
 }

@@ -39,6 +39,7 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	const struct video_buf_t *out = &job->out_buf.buf[0];
 	unsigned int w = 0, h = 0;
 	unsigned long long area;	/* ALIGN64(65520)^2 is 4 GiB */
+	unsigned long long mb_off, mb_size;
 	int i, n = prop_limit(props, MAX_HUGE_PROPERTIES), err = 0, sub = 0;
 
 	*seen = 0;
@@ -100,17 +101,29 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 					    (unsigned long long)ALIGN64(w) * ALIGN64(h);
 	{
 		/*
-		 * The frame and then, 16-aligned, the MB info the decoder writes
-		 * for it: both in out buf 0, below 4 GiB (64-bit sums), as on
-		 * NA51103.
+		 * The frame and then, 16-aligned, the MB info: both in out buf 0,
+		 * below 4 GiB (64-bit sums). The MB info that has to fit is the
+		 * one the SDK sizes the App's buffers with (kdrv_videodec_lmt.h):
+		 * none for H.264 (H264D_MBINFO_SIZE is 0, "sdk mode is not
+		 * support B frame"), a sixteenth of the area for H.265 here (what
+		 * goes down to the decoder). The NBD80N32RA-KL's Sofia decodes
+		 * H.264 into 720x576 backgrounds with the H.265 size, 691200
+		 * bytes: the frame and less than the w*h*5/16 passed down.
+		 * H.264 writes no MB info with h26xdec's disable_mv_wo (the
+		 * vendor's default), and with it off only into the room said
+		 * here: the vendor's w*h*5/16 or what the buffer has after the
+		 * frame, the smaller.
 		 */
-		unsigned long long mb_off, mb_size;
+		unsigned long long mb_need;
 
 		mb_off = ALIGN16((unsigned long long)out->addr_pa + area * 3 / 2) - out->addr_pa;
-		mb_size = (area * (codec == VDODEC_CODEC_H264 ? 5 : 1)) >> 4;
-		if (mb_off + mb_size > out->size ||
-		    (unsigned long long)out->addr_pa + mb_off + mb_size > 0x100000000ull)
+		mb_need = codec == VDODEC_CODEC_H264 ? 0 : area >> 4;
+		if (mb_off + mb_need > out->size ||
+		    (unsigned long long)out->addr_pa + mb_off + mb_need > 0x100000000ull)
 			return VDODEC_ERR_OUT_SIZE;
+		mb_size = (codec == VDODEC_CODEC_H264 ? area * 5 : area) >> 4;
+		if (mb_size > out->size - mb_off)
+			mb_size = out->size - mb_off;
 	}
 	prm->in_bs_buffer.ddr_id = (int)in->ddr_id;
 	prm->in_bs_buffer.addr_pa = (int)in->addr_pa;
@@ -126,7 +139,7 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	prm->mbinfo_buffer.ddr_id = (int)out->ddr_id;
 	prm->mbinfo_buffer.addr_pa = (int)ALIGN16(out->addr_pa + (unsigned int)(area * 3 / 2));
 	prm->mbinfo_buffer.addr_va = 0;
-	prm->mbinfo_buffer.size = (int)((codec == VDODEC_CODEC_H264 ? area * 5 : area) >> 4);
+	prm->mbinfo_buffer.size = (int)mb_size;
 
 	if (sub) {
 		const struct video_buf_t *s = &job->out_buf.buf[1];

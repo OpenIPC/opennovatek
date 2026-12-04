@@ -84,8 +84,8 @@ struct vcap_dma_geo {
 	u32 line_px;		/* DMA_W */
 };
 
-int vcap_dma_geometry(u32 base, int yuv420, u32 bg_w, u32 bg_h, u32 x, u32 y, u32 w,
-		      int interleave, struct vcap_dma_geo *g);
+int vcap_dma_geometry(u32 base, int yuv420, int sce, u32 bg_w, u32 bg_h, u32 x, u32 y,
+		      u32 w, int interleave, struct vcap_dma_geo *g);
 
 /* ---- job properties ---- */
 
@@ -204,6 +204,12 @@ int vcap_fps_take(struct vcap_fps *f);
 
 u32 vcap_vi_mode_ch_mask(int vi_mode);
 u32 vcap_tdm_ch_mask(int tdm);
+/*
+ * Whether an ioctl structure's version is one this /dev/vcap0 serves:
+ * VCAP_IOC_VERSION, and on a chip header that names one,
+ * VCAP_IOC_VERSION_OLD (an older vendor build's structures, same layout).
+ */
+bool vcap_ioc_version_ok(u32 version);
 u32 vcap_tdm_hw(int tdm);
 u32 vcap_vi_ch_cfg(const struct vcap_input_ch_t *c);
 u32 vcap_vi_ch_size(const struct vcap_input_ch_t *c, int tdm);
@@ -215,6 +221,7 @@ int vcap_norm_format(u32 ioc_format, u32 latch_dual, int tdm, int ch);
 #define VCAP_MD_ROW_BYTES	64	/* EVT / LVL: 2 bits a MB, 256 MBs a row */
 #define VCAP_MD_PARAM_MAX	18	/* MD_SET_PARAM pids 0..17 */
 #define VCAP_TD_PARAM_MAX	5	/* TD_SET_PARAM pids 0..4 */
+/* EVT bits, active low: a 0 bit is the event (the vendor's vendor_md_get_result) */
 #define VCAP_MD_EVT_LEARN	1	/* learning-based (GMM) event */
 #define VCAP_MD_EVT_DIFF	2	/* difference-based event */
 

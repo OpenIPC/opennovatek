@@ -15,9 +15,11 @@
  * the channel's callback with a KDRV_VDOJPGE_RESULT -- never with the
  * driver's lock or the caller's held.
  *
- * Decoder: kdrv_videodec_jpeg_*; pictures are decoded by the software
- * decoder that kdrv_jpgdec.ko registers with jpeg_register_func(). The
- * engine's decode mode is documented (docs/jpeg.md) but not driven yet.
+ * Decoder: kdrv_videodec_jpeg_*; baseline 4:2:0 pictures are decoded by
+ * the engine (programmed as the vendor's jpeg_dec_trigger does, docs/
+ * jpeg.md), everything else -- and any picture the engine fails on -- by
+ * the software decoder that kdrv_jpgdec.ko registers with
+ * jpeg_register_func().
  *
  * Header tables and the bit-rate control are ported from the NS02501
  * (NT98533) HDAL SDK's GPL nvt_jpg sources, see jpg_logic.h; the rest is
@@ -87,6 +89,10 @@ MODULE_PARM_DESC(gating_en, "1 for enable sw auto gating, 0 for always release."
 static int jpg_hal_debug_level = 2;
 module_param(jpg_hal_debug_level, int, 0644);
 MODULE_PARM_DESC(jpg_hal_debug_level, "jpg debug level");
+/* not a vendor parameter */
+static int jpeg_hw_decode = 1;
+module_param(jpeg_hw_decode, int, 0644);
+MODULE_PARM_DESC(jpeg_hw_decode, "1: the engine decodes baseline 4:2:0 JPEG, 0: software only");
 
 #define jpg_err(fmt, ...) do { \
 	if (jpeg_debug_level >= 1) \
@@ -135,6 +141,7 @@ struct jpg_job {
 	KDRV_VDOJPGE_RESULT eres;
 	KDRV_VDOJPGD_RESULT dres;
 	uintptr_t seg1_va;			/* decode: the wrapped part, 0 none */
+	struct jpg_hdr_info hi;			/* decode on the engine: the parsed header */
 };
 
 struct jpg_dev {
@@ -161,6 +168,7 @@ struct jpg_dev {
 	struct list_head sw_queue;
 
 	u32 cnt_put, cnt_done, cnt_fail, cnt_timeout, cnt_reset;
+	u32 cnt_hw_dec, cnt_sw_dec, cnt_hw_fallback;
 	struct proc_dir_entry *proc;
 };
 
@@ -399,6 +407,73 @@ static void jpg_finish_enc(struct jpg_dev *d, struct jpg_job *j, int status)
 		c->done++;
 }
 
+/* ---- decode on the engine ---- */
+
+/* program the tables and the picture, start the engine; lock held */
+static int jpg_start_dec(struct jpg_dev *d, struct jpg_job *j)
+{
+	KDRV_VDOJPGD_PARAM *p = &j->dp;
+	struct jpg_dec_job dj;
+	struct jpg_write *w;
+	int i, n;
+
+	memset(&dj, 0, sizeof(dj));
+	dj.h = &j->hi;
+	dj.bs_pa = p->bs_addr[0];
+	dj.bs_size = p->bs_size[0];
+	dj.y_pa = p->y_addr;
+	dj.c_pa = p->c_addr;
+	dj.uv_swap = jpeg_dec_uv_swap != 0;
+	if (jpg_dec_check(&dj))
+		return -EINVAL;
+	w = kmalloc_array(JPG_DEC_MAX_WRITES, sizeof(*w), GFP_ATOMIC);
+	if (!w)
+		return -ENOMEM;
+	jpg_sync_bs(p->bs_addr_va, p->bs_size[0]);
+	vos_cpu_dcache_sync(p->y_addr_va & ~63u,
+			    ((p->y_addr_va + (u32)jpg_dec_out_size(&j->hi) + 63) & ~63u) -
+			    (p->y_addr_va & ~63u), VOS_DMA_BIDIRECTIONAL);
+	if (gating_en)
+		jpg_clk(d, true);
+	n = jpg_dec_program(&dj, w);
+	for (i = 0; i < n; i++)
+		jwr(d, w[i].off, w[i].val);
+	kfree(w);
+	if (jpg_swreset(d))
+		return -EIO;
+	jwr(d, JPG_CTRL, JPG_CTRL_ACT);
+	jpg_dbg("dec job %u: %ux%u on the engine\n", p->job_id, j->hi.width, j->hi.height);
+	return 0;
+}
+
+/* the engine decoded the picture; lock held */
+static void jpg_finish_dec(struct jpg_dev *d, struct jpg_job *j)
+{
+	KDRV_VDOJPGD_PARAM *p = &j->dp;
+
+	vos_cpu_dcache_sync(p->y_addr_va & ~63u,
+			    ((p->y_addr_va + (u32)jpg_dec_out_size(&j->hi) + 63) & ~63u) -
+			    (p->y_addr_va & ~63u), VOS_DMA_FROM_DEVICE);
+	j->status = 0;
+	j->dres.status = 0;
+	j->dres.job_id = p->job_id;
+	j->dres.width = j->hi.width;
+	j->dres.height = j->hi.height;
+	j->dres.bg_width = (j->hi.width + 63) & ~63u;
+	j->dres.bg_height = (j->hi.height + 15) & ~15u;
+	j->dres.dst_fmt = 4;
+	d->cnt_done++;
+	d->cnt_hw_dec++;
+}
+
+/* a picture the engine did not take: the software decoder's; lock held */
+static void jpg_dec_to_sw(struct jpg_dev *d, struct jpg_job *j)
+{
+	d->cnt_hw_fallback++;
+	list_add_tail(&j->node, &d->sw_queue);
+	queue_work(d->wq, &d->sw_work);
+}
+
 /* ---- the queue ---- */
 
 static void jpg_util_busy(struct jpg_dev *d, bool busy)
@@ -427,7 +502,16 @@ static void jpg_kick(struct jpg_dev *d, struct list_head *done)
 	while (!d->cur && !list_empty(&d->queue)) {
 		j = list_first_entry(&d->queue, struct jpg_job, node);
 		list_del(&j->node);
-		r = jpg_start_enc(d, j);
+		if (j->type == JOB_DEC) {
+			r = jpg_start_dec(d, j);
+			if (r) {
+				jpg_dbg("dec job %u: engine refused (%d), software\n", j->dp.job_id, r);
+				jpg_dec_to_sw(d, j);
+				continue;
+			}
+		} else {
+			r = jpg_start_enc(d, j);
+		}
 		if (r) {
 			d->cnt_fail++;
 			jpg_finish_enc(d, j, r);
@@ -488,6 +572,20 @@ static void jpg_engine_done(struct jpg_dev *d, u32 sts, struct list_head *done)
 		status = -ETIMEDOUT;
 	d->cur = NULL;
 	jpg_util_busy(d, false);
+	if (j->type == JOB_DEC) {
+		if (status) {
+			/* the engine's error (or its timeout): the software decoder retries */
+			jpg_hw_reset(d);
+			jpg_dbg("dec job %u: engine %s (int 0x%x), software\n", j->dp.job_id,
+				status == -ETIMEDOUT ? "timeout" : "error", sts);
+			jpg_dec_to_sw(d, j);
+		} else {
+			jpg_finish_dec(d, j);
+			list_add_tail(&j->node, done);
+		}
+		jpg_kick(d, done);
+		return;
+	}
 	if (status) {
 		jpg_hw_reset(d);
 		if (j->retries < retrigger_cnt && status != -ENOSPC) {
@@ -806,7 +904,7 @@ INT32 kdrv_videoenc_jpeg_trigger(UINT32 id, VOID *p_user_data)
 }
 EXPORT_SYMBOL(kdrv_videoenc_jpeg_trigger);
 
-/* ---- decoder API (software decoding through kdrv_jpgdec) ---- */
+/* ---- decoder API (the engine, or software through kdrv_jpgdec) ---- */
 
 int jpeg_register_func(JPEG_SW_DEC_FUNC *func)
 {
@@ -975,10 +1073,12 @@ static void jpg_sw_work(struct work_struct *w)
 		j->dres.bg_height = sd.bg_height;
 		j->dres.dst_fmt = 4;
 		spin_lock_irqsave(&d->lock, flags);
-		if (r)
+		if (r) {
 			d->cnt_fail++;
-		else
+		} else {
 			d->cnt_done++;
+			d->cnt_sw_dec++;
+		}
 		spin_unlock_irqrestore(&d->lock, flags);
 		jpg_complete(j);
 	}
@@ -986,7 +1086,10 @@ static void jpg_sw_work(struct work_struct *w)
 
 /*
  * Decode one JPEG (KDRV_VDOJPGD_PARAM) into y_addr: YUV420 semi-planar,
- * line offset ALIGN64(width), CbCr at c_addr. With a callback set it
+ * line offset ALIGN64(width), CbCr at c_addr (CrCb with jpeg_dec_uv_swap).
+ * Baseline 4:2:0 with Cb and Cr on the same tables, in one segment whose
+ * scan starts word aligned, goes to the engine; the rest, and what the
+ * engine fails on, to the software decoder. With a callback set it
  * returns once queued; otherwise it waits (process context).
  */
 INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data)
@@ -998,8 +1101,9 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 	unsigned long flags;
 	struct jpg_job *j;
 	int status = 0;
-	bool sync = false;
+	bool sync = false, hw;
 	uintptr_t seg1_va;
+	u64 need;
 	u32 chn, r;
 
 	if (!dec_id_ok(handle, &chn) || !p || !d) {
@@ -1044,12 +1148,21 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 	p->width = h.width;
 	p->height = h.height;
 	p->yuv_fmt = h.fmt == JPG_FMT_420 ? 4 : 1;
+	/* the whole output in the buffer, and in the 32-bit address space */
+	need = jpg_dec_out_size(&h);
+	if (!p->y_addr_va || need > p->raw_size || p->y_addr + need > 0x100000000ull) {
+		jpg_err("job %u: output pa 0x%x va 0x%x, %u bytes for %ux%u (needs %llu)\n",
+			p->job_id, p->y_addr, p->y_addr_va, p->raw_size, h.width, h.height, need);
+		return -1;
+	}
 	p->c_addr = p->y_addr + ((h.width + 63) & ~63u) * ((h.height + 15) & ~15u);
+	hw = jpeg_hw_decode && !seg1_va && !jpg_dec_hw_refuses(&h) &&
+	     !((p->bs_addr[0] + h.header_len) & 3);
 	spin_lock_irqsave(&chn_lock, flags);
-	if (!sw_dec || !p->y_addr_va) {
+	if (!hw && !sw_dec) {
 		spin_unlock_irqrestore(&chn_lock, flags);
-		jpg_err("job %u: no software decoder registered (kdrv_jpgdec) or no output va; "
-			"hardware decoding is not implemented\n", p->job_id);
+		jpg_err("job %u: %ux%u fmt %u: not one for the engine, and no software decoder "
+			"registered (kdrv_jpgdec)\n", p->job_id, h.width, h.height, h.fmt);
 		return -1;
 	}
 	spin_unlock_irqrestore(&chn_lock, flags);
@@ -1061,6 +1174,7 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 	j->chn = chn;
 	j->dp = *p;
 	j->seg1_va = seg1_va;
+	j->hi = h;
 	j->user_data = p_user_data;
 	spin_lock_irqsave(&chn_lock, flags);
 	j->cb = dec_cb;
@@ -1075,11 +1189,20 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 		j->sync_status = &status;
 		sync = true;
 	}
-	spin_lock_irqsave(&d->lock, flags);
-	d->cnt_put++;
-	list_add_tail(&j->node, &d->sw_queue);
-	spin_unlock_irqrestore(&d->lock, flags);
-	queue_work(d->wq, &d->sw_work);
+	if (hw) {
+		r = jpg_queue(j);
+		if (r) {
+			jpg_err("job %u: cannot queue (%d)\n", p->job_id, r);
+			kfree(j);
+			return -1;
+		}
+	} else {
+		spin_lock_irqsave(&d->lock, flags);
+		d->cnt_put++;
+		list_add_tail(&j->node, &d->sw_queue);
+		spin_unlock_irqrestore(&d->lock, flags);
+		queue_work(d->wq, &d->sw_work);
+	}
 	if (!sync)
 		return 0;
 	wait_for_completion(&done);	/* the decoder itself bounds this */
@@ -1281,13 +1404,22 @@ static int proc_job_show(struct seq_file *m, void *v)
 	spin_lock_irqsave(&d->lock, flags);
 	seq_printf(m, "chip %u: put %u done %u fail %u timeout %u reset %u\n", proc_job_chip,
 		   d->cnt_put, d->cnt_done, d->cnt_fail, d->cnt_timeout, d->cnt_reset);
+	seq_printf(m, "decode: engine %u software %u engine->software %u\n", d->cnt_hw_dec,
+		   d->cnt_sw_dec, d->cnt_hw_fallback);
 	seq_puts(m, "state  type chn job_id   size\n");
-	if (d->cur)
+	if (d->cur && d->cur->type == JOB_DEC)
+		seq_printf(m, "run    dec  %3u %8u %ux%u\n", d->cur->chn, d->cur->dp.job_id,
+			   d->cur->hi.width, d->cur->hi.height);
+	else if (d->cur)
 		seq_printf(m, "run    enc  %3u %8u %ux%u q%u\n", d->cur->chn, d->cur->ep.job_id,
 			   d->cur->ep.encode_width, d->cur->ep.encode_height, d->cur->quality);
 	list_for_each_entry(j, &d->queue, node)
-		seq_printf(m, "queued enc  %3u %8u %ux%u\n", j->chn, j->ep.job_id,
-			   j->ep.encode_width, j->ep.encode_height);
+		if (j->type == JOB_DEC)
+			seq_printf(m, "queued dec  %3u %8u %ux%u\n", j->chn, j->dp.job_id,
+				   j->hi.width, j->hi.height);
+		else
+			seq_printf(m, "queued enc  %3u %8u %ux%u\n", j->chn, j->ep.job_id,
+				   j->ep.encode_width, j->ep.encode_height);
 	list_for_each_entry(j, &d->sw_queue, node)
 		seq_printf(m, "queued dec  %3u %8u\n", j->chn, j->dp.job_id);
 	spin_unlock_irqrestore(&d->lock, flags);

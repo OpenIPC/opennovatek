@@ -14,15 +14,23 @@
 
 #define KDRV_AUDIO_MAX_DAI	5	/* 0..3 the I2S ports, 4 the HDMI audio port */
 
-/* engine ids, kdrv_audioio_open(chip, engine) */
+/*
+ * engine ids, kdrv_audioio_open(chip, engine). RX, TXLB and TX are the
+ * vendor's; TX2 (the second playback channel, which the vendor never
+ * uses) is this driver's own id.
+ */
 #define KDRV_AUDIO_ENG_RX(dai)		(0x6000 + (dai))	/* record */
-#define KDRV_AUDIO_ENG_TXLB(dai)	(0x6010 + (dai))	/* record of the TX loopback */
-#define KDRV_AUDIO_ENG_TX(dai)		(0x7000 + (dai))	/* playback */
+#define KDRV_AUDIO_ENG_TXLB(dai)	(0x6010 + (dai))	/* record of the TX loopback, DAI 0..3 */
+#define KDRV_AUDIO_ENG_TX(dai)		(0x7000 + (dai))	/* playback (TX1) */
+#define KDRV_AUDIO_ENG_TX2(dai)		(0x7010 + (dai))	/* playback on TX2, through the TX mixer */
+#define KDRV_AUDIO_TXLB_DAIS	4	/* no loopback on the HDMI port */
 
 /* a handle: dai << 2 | path */
 #define KDRV_AUDIO_PATH_RX	0
 #define KDRV_AUDIO_PATH_TX	1
 #define KDRV_AUDIO_PATH_TXLB	2
+#define KDRV_AUDIO_PATH_TX2	3
+#define KDRV_AUDIO_PATHS	4
 #define KDRV_AUDIO_HANDLE(dai, path)	(((dai) << 2) | (path))
 #define KDRV_AUDIO_HANDLE_DAI(h)	((h) >> 2)
 #define KDRV_AUDIO_HANDLE_PATH(h)	((h) & 3)
@@ -43,7 +51,7 @@
 #define KDRV_AUDIO_GLOBAL_DATA_ORDER	0x01000006	/* TDM slot order type 0..2 */
 #define KDRV_AUDIO_GLOBAL_READY		0x01000009	/* get: 1 when the engine can run */
 
-#define KDRV_AUDIO_CAP_CHANNEL_NUMBER	0x02000003	/* TDM channels: 1, 2, 4, 6, 8, 10, 16, 20 */
+#define KDRV_AUDIO_CAP_CHANNEL_NUMBER	0x02000003	/* TDM channels: 1, 2, 4, 6, 8, 10, 16, 20 (TXLB: 1) */
 #define KDRV_AUDIO_CAP_STEREO		0x02000004	/* 1 stereo (two samples per channel slot pair), 0 mono */
 #define KDRV_AUDIO_CAP_OVERRUN		0x02000012	/* get: blocks the hardware had nowhere to put */
 #define KDRV_AUDIO_CAP_QUEUE_DEPTH	0x02000013	/* get: buffers the engine takes at once */
@@ -58,6 +66,12 @@
 #define KDRV_AUDIO_OUT_QUEUE_DEPTH	0x04000010	/* get */
 #define KDRV_AUDIO_OUT_STOP		0x04000011	/* set */
 #define KDRV_AUDIO_OUT_STOP_CLOSE	0x04000012	/* set */
+
+/*
+ * A path's ids: CAP for RX and TXLB, OUT for TX and TX2. A TXLB handle
+ * reports 1 channel and the DAI's audio_is_stereo; its buffers are plain
+ * (no plane per TDM slot) and it starts recording once two are queued.
+ */
 
 /* one buffer (physical; the caller keeps the CPU cache coherent) */
 struct kdrv_audio_buf {

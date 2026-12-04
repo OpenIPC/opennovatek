@@ -237,7 +237,7 @@ static long vcap_misc_ioctl(struct file *file, unsigned int cmd, unsigned long a
 		r = -EFAULT;
 		goto out;
 	}
-	if (((struct vcap_ioc_hdr_t *)buf)->version != VCAP_IOC_VERSION) {
+	if (!vcap_ioc_version_ok(((struct vcap_ioc_hdr_t *)buf)->version)) {
 		vcap_err("ioctl command[%x] version(%08x) not compatible(%08x)\n", cmd,
 			 ((struct vcap_ioc_hdr_t *)buf)->version, VCAP_IOC_VERSION);
 		r = -EFAULT;

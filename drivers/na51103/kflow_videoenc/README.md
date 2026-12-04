@@ -42,9 +42,17 @@ One engine-1 entity a type; an fd's chip and minor pick the channel
      everything. Feature / VUI / deblock (or the first job) →
      `VDOENC_SET_INIT`; rate control → `VDOENC_SET_CBR/VBR/FIXQP/EVBR`; row
      RC, user QP map, AQ, ROI, slice split, GDR → their kdrv settings. Line
-     offsets and the chroma offset come from `enc_buf_param`, by default the
-     width and width × height.
-   - **JPEG**: `src_fmt` (4:2:0 only), `src_dim`, `src_bg_dim` (0x004: the
+     offsets and the chroma offset come from `enc_buf_param`, as the vendor
+     takes them; left 0 they are the width and width × height, for an SCE
+     source the compressed line (`FORMAT_SIZE_YUV420_SCE`'s: 3 bytes for
+     every 4 pixels of the width rounded up to 32, then up to 16; 720 for
+     960) and that × height. An SCE source goes to kdrv as `src_cmps_en`
+     (the vendor's kflow: `src_fmt == 0x11`), with its line offsets as
+     they are: the encoder decompresses it as it reads (FUNC_CFG0 bits 2
+     and 3, [../docs/h26x-enc.md](../docs/h26x-enc.md)).
+   - **JPEG**: `src_fmt` (4:2:0 only: NA51103 0x10 / 0x11, as its
+     kflow_videoenc.ko; NA51068, built with `VENC_JPEG_MB`, only 0x12,
+     YUV420 MB, `in_fmt` 420MB, as NA51068's: its engine reads MB scan), `src_dim`, `src_bg_dim` (0x004: the
      buffer, for line offset and chroma), `image_quality` (0x802; else
      `qp_value` 0x853; default 50), `restart_interval` (0x801),
      `flip_rotate` (0x403), and the rate control ones (`bitrate` 0x907,
@@ -54,7 +62,11 @@ One engine-1 entity a type; an fd's chip and minor pick the channel
    an IDR) and `kdrv_videoenc_trigger(id, frame)` /
    `kdrv_videoenc_jpeg_trigger(id, item)`.
 3. **kdrv's completion** (any context): the job's output properties are
-   written, `video_postprocess()`, the bitstream's cache lines are
+   written, `video_postprocess()` (H.26x: with the bitstream length, 1024
+   for a failed picture, as the vendor's `h26xenc_vg_callback`: em's H.26x
+   postprocess completes the variable-size output buffer with it; given
+   nothing, every picture's buffer completed empty and em logged
+   "em_complete_buffer fail!"), the bitstream's cache lines are
    invalidated, the job's status (1 / -1) set and `job->callback(job)`
    called; the channel takes its next job.
    - H.26x output properties, in the vendor's order: `slice_type` 0x809

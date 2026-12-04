@@ -11,7 +11,12 @@ sets a mode it hands the timing over; the transmitter starts for it as soon as
 a monitor is plugged in (a work item checks the hotplug bit every 100 ms and on
 the hotplug interrupt): EDID over DDC (I2C bus `hdmi_i2c_bus`), PHY for the
 TMDS clock with the eFuse trims, AVI InfoFrame, HDMI or DVI (from the EDID),
-unmute. On unplug it stops; unloading leaves a running picture on.
+unmute. On unplug it stops; unloading leaves a running picture on. A
+hotplug interrupt with the monitor in at both looks (out and in again
+faster than the work item ran) reads the EDID again and restarts the
+transmitter if it is another monitor's. A re-read that fails (DDC not
+answering, a bad header) keeps the EDID and the running set-up and is
+tried again at the next looks, up to five.
 
 ## /dev/hdmi20 (misc)
 
@@ -57,4 +62,12 @@ Monitor and transmitter state, the mode, the trim source, the monitor's modes.
   status); a thread-free work item instead of a polling kthread.
 - Not run on hardware: tested on the host (`tests/nvt_hdmi20_test.c`: EDID
   parsing, the register sequence per clock band) and in qemu-bench (`nvt-hdmi`
-  with `hotplug=on`: start, AVI, mute status, DDC without a monitor answering).
+  with `hotplug=on`: start, AVI, mute status) and `tests/hdmi_selftest`: the
+  host plugs monitors in, swaps and pulls them out (`nvt-hdmi`'s run-time
+  `hotplug` / `edid`, through the smoke harness's `=== qom` lines) and the
+  test checks the EDID table after each (HDMI 1080p, DVI 1024x768, none,
+  HDMI 720p, back to QEMU's).
+
+`/proc/flcd_codec/hdmi20` also counts unplugs, monitor changes and failed
+EDID re-reads and shows
+the EDID's size and HDMI / DVI.

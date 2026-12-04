@@ -12,6 +12,9 @@
 #include <linux/uaccess.h>
 #include <audioio/audio68.h>
 
+/* /dev/gm_audev's GETMAXLIVE_CH: a constant in the vendor's dsp_miscdev_ioctl */
+#define AU68_GM_MAXLIVE		17
+
 struct au68_dev_state {
 	int inited;		/* INIT_DSP done (the engine is open) */
 	int rec_ch;		/* read(): this record channel */
@@ -69,7 +72,8 @@ static inline void au68_set_arr(int id, int *v)
  * One command. The vendor's quirks kept: before INIT_DSP every command but
  * INIT_DSP, UNINIT_DSP and GET_DRV_CONFIG fails with -ENOIOCTLCMD (-515);
  * a channel out of range is -EFAULT; unknown numbers of the right magic
- * return 0.
+ * return 0. SET_RUNMODE (0 live sound, 1 playback) and SET_LVSND_OUT_CH
+ * (the live sound source) apply to the device SET_PLAYBACK_CH selected.
  */
 static inline long au68_dev_ioctl(struct au68_dev_state *st, int magic, unsigned int cmd,
 				  void __user *up)
@@ -126,7 +130,9 @@ static inline long au68_dev_ioctl(struct au68_dev_state *st, int magic, unsigned
 			cmd == AU68_GETMAXPLAYBACK_CH(magic) ? AU68_PARM_MAXPB_CH :
 			cmd == AU68_GETUNDERRUN_CNT ? AU68_PARM_PB_UNDERCNT : AU68_PARM_MAXREC_CH;
 
-		v = au68_get(p);
+		/* GETMAXLIVE_CH: nvt_audev's is MAXREC_CH, gm_audev's the constant 17 */
+		v = magic == AU68_GM_MAGIC && cmd == AU68_GETMAXLIVE_CH(magic) ? AU68_GM_MAXLIVE :
+		    au68_get(p);
 		return copy_to_user(up, &v, sizeof(v)) ? -EFAULT : 0;
 	}
 	if (magic == AU68_FLOW_MAGIC && cmd == AU68_GET_HW_SPEC_INFO) {

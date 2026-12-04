@@ -67,9 +67,14 @@ module of the stock firmware imports it.
 ## Differences from the vendor module
 
 - An H.26x job whose output buffer (out buf 0) is smaller than the frame
-  of `DST_BG_DIM` plus the MB info the decoder writes after it fails
-  (the vendor passed a size computed from the dimensions, not the
-  buffer's).
+  of `DST_BG_DIM` fails (the vendor passed a size computed from the
+  dimensions, not the buffer's). For H.265 the buffer must also hold
+  the MB info after the frame, w*h/16, which every picture writes (the
+  NBD80N32RA-KL-V3 App's 4096x2176 buffers are exactly that). H.264
+  writes no MB info with h26xdec's `disable_mv_wo` (the vendor's
+  default), so the frame alone has to fit; the MB info size passed down
+  is the vendor's w*h*5/16 or the room the buffer has after the frame,
+  the smaller, the bound h26xdec keeps to with `disable_mv_wo=0`.
 
 - Where the vendor panics (`damnit`) on a channel index past its table, on
   an H.26x result with a sub-copy ratio it has no fraction for (8, 16) or

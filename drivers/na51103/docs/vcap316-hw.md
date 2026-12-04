@@ -933,7 +933,7 @@ allocation for all channels: all GAU, then all EVT, then all LVL) [read:
 | Buffer | Size | Layout |
 |---|---|---|
 | GAU | X*Y*32 + 16 bytes | 32 bytes of model state per MB, then a 16-byte trailer |
-| EVT | Y*64 bytes | 64 bytes per MB row; 2 bits per MB, 16 MBs per LE 32-bit word; bit 0 = learning-based event, bit 1 = difference event |
+| EVT | Y*64 bytes | 64 bytes per MB row; 2 bits per MB, 16 MBs per LE 32-bit word; bit 0 = learning-based event, bit 1 = difference event, **active low**: 0 is the event, 1 none [read: `vendor_md_get_result` in the SDK's `libvendor_cv` (`vendor_md.o`), and the same code linked into NA51103's App and NA51068's Sofia, returns `~(evt[row*64 + x/4] >> (md_type + 2*(x%4))) & 1`, md_type 0 learning, 1 difference; the SDK sample counts a 1 there as motion] |
 | LVL | Y*64 bytes | same 2-bit layout; the value selects level set 0..3 for the MB (written by software) |
 
 **Enable** (`vcap_md_enable`): only when the channel was initialised and all
@@ -943,6 +943,24 @@ three buffers are set. Set 0x6438 bit ch and 0x643C bit ch.
 
 **Status**: while the channel is busy MD status arrives in STATUS1; while it
 is idle, in 0x6620..0x6634.
+
+**What the parameters mean** [SDK `vcap_md.h` comments and defaults; the
+algorithm is in hardware, the vendor module only moves the fields, so this
+is the reading qemu-bench models, approximate]: the learning-based event
+(EVT bit 0) is an adaptive mixture of Gaussians (Zivkovic): alpha / one
+minus alpha the update rate, TB and TG the squared Mahalanobis thresholds
+for "background" and for "this component takes the sample", TBG (29490 =
+0.9 in Q15) the background ratio, sigma the deviation and the initial
+weight the weight of a new component, prune (`alpha x CT x 32`, CT 0.05)
+what a component loses each frame; the luma / texture thresholds and the
+texture ratio gate it. The difference-based event (bit 1) is over GM_MD2
+("md threshold for difference base"), updated every Time_Period MD frames
+(default 10: tests that want it every frame set 1). Tamper: edge-based,
+the windows whose edge strength is under the edge texture threshold;
+intensity-based, those whose mean Y is under the average threshold;
+tamper when they are at least the window threshold in 128ths (over 128:
+off). Scene change: more than Scene_Change_Thres / 256 of the MBs
+foreground; the models start again.
 
 ### 8.2 Mask windows and palette
 
@@ -1257,7 +1275,11 @@ What a model must provide for the vendor or open driver to run:
    idle, set 0x6664 bit ch and 0x6680+ch*4 = V<<16 | H.
 9. **MD** (optional): leave 0x6438 effects out. STATUS1 bits 13 and 16
    matter only if MD is enabled; set them when 0x6438 bit ch is set, or the
-   driver counts "MD no frame done" (a counter, not a failure).
+   driver counts "MD no frame done" (a counter, not a failure). Bits 17
+   (scene change) and 18 (tamper) drive the driver's tamper alarm
+   (`VG_TAMPER_ALARM` / `_RELEASE` on a change). qemu-bench computes all
+   of it from its camera's picture (a covered or fogged camera through
+   its `cover` / `fog` properties).
 10. **PatGen** (optional): 0x6404 bit 25 may toggle 0x665C bits 28/29.
 
 ---

@@ -89,7 +89,13 @@ module_param(h26xd_fail_damnit, uint, 0644);
 static uint h26xd_err_count_thd = 10;
 module_param(h26xd_err_count_thd, uint, 0644);
 MODULE_PARM_DESC(h26xd_err_count_thd, "threshold of message to print hw_timeout or dec_isr_err");
-static uint address_check, disable_mv_wo, lose_pic_handle_flags, save_bs_cnt;
+static uint address_check, lose_pic_handle_flags, save_bs_cnt;
+/*
+ * As the vendor's: H.264 pictures write no co-located MB info (stock apps'
+ * output buffers hold the frame alone); 0 writes it after the frame when
+ * the flow's mbinfo buffer has the room (B-frame temporal direct).
+ */
+static uint disable_mv_wo = 1;
 static uint h264_gap_drop_counter, h265_gap_drop_counter, h265_fifo_mode;
 static int h264d_print_addr, h264d_auto_sw_reset, callback_wq = 1, h264d_clk, h265d_clk;
 static uint dump_bs_msg[4];
@@ -97,6 +103,7 @@ static int dump_bs_msg_n;
 static char *dump_file_path = "/mnt/sd";
 module_param(address_check, uint, 0644);
 module_param(disable_mv_wo, uint, 0644);
+MODULE_PARM_DESC(disable_mv_wo, "1 (default): H.264 writes no co-located MB info; 0: it does, where the output buffer has room");
 module_param(lose_pic_handle_flags, uint, 0644);
 module_param(save_bs_cnt, uint, 0644);
 module_param(h264_gap_drop_counter, uint, 0444);
@@ -737,7 +744,8 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	memset(&c->dpb.pic[cur], 0, sizeof(c->dpb.pic[cur]));
 	c->dpb.pic[cur].y = p->out_frame_buffer.addr_pa;
 	c->dpb.pic[cur].uv = p->out_frame_buffer.addr_pa + bg_w * bg_h;
-	c->dpb.pic[cur].col = p->mbinfo_buffer.addr_pa;
+	c->dpb.pic[cur].col = h264d_col_addr(sps, !disable_mv_wo, p->mbinfo_buffer.addr_pa,
+					     (u32)p->mbinfo_buffer.size);
 	c->dpb.pic[cur].top_poc = top;
 	c->dpb.pic[cur].bottom_poc = bottom;
 	c->dpb.pic[cur].poc = min(top, bottom);

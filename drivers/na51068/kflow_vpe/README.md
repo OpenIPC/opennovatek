@@ -96,13 +96,37 @@ random masks, TMNR, a pattern image, and a hole with a second picture;
   output. A hole without a second destination is refused (vendor), and
   so is one not inside the window.
 
+## Motion detection and bitmap masks
+
+As the vendor's (see [docs/vpe321.md](../docs/vpe321.md#motion-detection)):
+with `SET_MD_ENABLE` an fd's jobs carry MD (the crop in windows of
+`SET_MD_WIN_SIZE`, the columns' windows from vpe321_drv), events to the
+fd's `evt_buf`, statistics in place in its `sta_buf`, a level map of the
+job's own (8 x 32 bytes a window row, allocated with the chain and freed
+when it is done, filled from `SET_MD_LV_VPLANE_INFO`; the vendor keeps
+one per fd, written when the settings change, which a chain with two MD
+jobs of an fd or a chain built while another runs would overwrite before
+the engine read it; the columns' windows follow each other, where the
+vendor's map is wrong from the third column on),
+`md_clr` once after `PARAM_RST` (vpe321_drv does not write it to the
+engine, as the vendor's), `md2_upd_on` every `TIME_PERIOD`-th job; the
+parameters' defaults are the vendor's. Traced against the stock modules
+(`tests/kflow_vpe68_selftest mdtrace=1`): the same lists, the level
+map's address aside. A job's tamper / scene-change
+status and its windows are kept for `MD_STS_INFO` / `MD_EVT_INFO`. A
+buffer missing or too small leaves MD out of the job. Bitmap masks: the
+map, its sizes and `bitmap_step` go to the job as the vendor computes
+them, or every bitmap mode is turned off.
+
 ## Not implemented
 
 - Scaling beyond 8x (the vendor's two passes through `SCA_WK_BUF`):
   refused, as the vendor does without a working buffer.
 - Merging the jobs of a chain that share a source into one multi-output
   job, software balancing: one VPE321 job per em job.
-- Motion detection in jobs: its settings are stored and read back,
-  `MD_EVT_INFO` reports no event, `MD_STS_INFO` zero.
+- The second MD event copy (`md_evt_duplicate` 2, the vendor's type-53
+  buffer with its 144-byte header) and `evt_buf_ep` (PCIe endpoint
+  chips); `MD_EVT_INFO` answers at once (the vendor polls up to 200 ms
+  for a first finished job).
 - TMNR's own reference buffers (the vendor's second mode, writing the
   filtered picture) and the em reservation of the reference.

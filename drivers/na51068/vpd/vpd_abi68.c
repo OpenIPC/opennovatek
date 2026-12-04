@@ -329,10 +329,15 @@ static long platform_info(struct file *f, unsigned int cmd, unsigned long arg)
 		if (r)
 			goto out;
 		memcpy(k, sys_info68, VPD68_SYS_INFO_SHARED);
+		memcpy(k->rest + sizeof(k->rest) - VPD68_SYS_INFO_TAIL,
+		       sys_info68 + VPD68_SYS_INFO_TAIL_OFF, VPD68_SYS_INFO_TAIL);
 		r = kcall(f, VPD_UPDATE_PLATFORM_INFO, k);
 	} else {
 		r = kcall(f, VPD_GET_PLATFORM_INFO, k);
 		memcpy(sys_info68, k, VPD68_SYS_INFO_SHARED);
+		/* the common tail: chip_num and the rest NA51103's vpd keeps */
+		memcpy(sys_info68 + VPD68_SYS_INFO_TAIL_OFF,
+		       k->rest + sizeof(k->rest) - VPD68_SYS_INFO_TAIL, VPD68_SYS_INFO_TAIL);
 		if (copy_to_user(UARG(arg), sys_info68, VPD68_SYS_INFO_SIZE))
 			r = -EFAULT;
 	}

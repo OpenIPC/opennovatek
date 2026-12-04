@@ -151,6 +151,13 @@ void gs_show_sch(struct gs_out *o)
 	gs_printf(o, "jobs %u buffers %u alloc_fail %u putjob_fail %u notified %u forced %u apply %u\n",
 		  gs.jobs_live, gs.rbs_live, gs.alloc_fail, gs.putjob_fail, gs.notified, gs.forced,
 		  gs.apply_id);
+	gs_printf(o, "group frames put %u (after the timeout %u)\n", gs.grp_put, gs.grp_timeout);
+	gs_for_each(l, &gs.groups) {
+		struct gs_grp *g = gs_entry(l, struct gs_grp, link);
+
+		gs_printf(o, "group %#x %s frame %u: jobs %#llx turned %#llx since %llu\n", g->id,
+			  g->bn->name, g->out->id, g->have, g->turned, g->first_ms);
+	}
 	for (i = 0; i < GS_MAX_CLOCKS; i++) {
 		struct gs_clk *c = &gs.clk[i];
 

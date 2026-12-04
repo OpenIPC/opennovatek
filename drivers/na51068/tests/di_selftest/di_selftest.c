@@ -14,9 +14,13 @@
  *    TMNR and GMM on through di_module_set() (references through em's
  *    buffer operations), bad properties and a source wider than
  *    max_h_size (fail, still call back), a minor out of range.
- *  - pixels (pixels=1, qemu-bench's DEI321 model weaves the fields): the
- *    destination of a kdrv job and of an em job holds the two fields'
- *    lines alternately.
+ *  - pixels (pixels=1, qemu-bench's DEI321 model deinterlaces): a kdrv
+ *    job without motion detectors weaves the two fields' lines; a
+ *    progressive picture whose bottom field has a block the top one has
+ *    not comes back whole through motion-adaptive deinterlacing (kdrv,
+ *    4:2:2 and 4:2:0, and an em job with kflow's defaults), keeps the
+ *    block with all static (a weave) and loses the last odd row to its
+ *    neighbour with all motion (bob).
  *
  * Buffers at 0x07000000.. (the boards' HDAL media area, past Linux's
  * mem=). Every check is logged; insmod fails (-EINVAL) if one does not
@@ -95,6 +99,49 @@ static int check_woven(u32 pa, unsigned int w, unsigned int h)
 				bad++;
 	if (bad)
 		pr_err("di_selftest: %u of %u bytes differ\n", bad, w * h * 2);
+	return bad;
+}
+
+/*
+ * A progressive w x 2h picture (a ramp without wraps, Cb by the line) split
+ * into fields at top / bot with line stride stride; the bottom field has a
+ * 16x6 block (Y 0xeb) at x 16, rows 4..9 that the top field has not.
+ */
+static u8 prog_px(unsigned int x, unsigned int y, unsigned int c)
+{
+	switch (c) {
+	case 0: return 0x50 + y;		/* Cb */
+	case 2: return 0x90;			/* Cr */
+	default: return x + (c == 3) + 2 * y;	/* Y0, Y1 */
+	}
+}
+
+static void fill_prog(u32 top, u32 bot, unsigned int w, unsigned int h, unsigned int stride)
+{
+	unsigned int x, y, f;
+
+	for (f = 0; f < 2; f++)
+		for (y = 0; y < h; y++)
+			for (x = 0; x < w * 2; x++) {
+				u8 v = prog_px(x / 4 * 2, 2 * y + f, x % 4);
+
+				if (f && y >= 4 && y < 10 && x / 2 >= 16 && x / 2 < 32 && (x & 1))
+					v = 0xeb;
+				VA(f ? bot : top)[y * stride + x] = v;
+			}
+}
+
+/* the 4:2:2 destination against the picture: rows that differ */
+static unsigned int check_prog(u32 pa, unsigned int w, unsigned int h2)
+{
+	unsigned int x, y, bad = 0;
+
+	for (y = 0; y < h2; y++)
+		for (x = 0; x < w * 2; x++)
+			if (VA(pa)[y * w * 2 + x] != prog_px(x / 4 * 2, y, x % 4)) {
+				bad++;
+				break;
+			}
 	return bad;
 }
 
@@ -220,6 +267,48 @@ static void test_kdrv(void)
 		ST_EQ(kdrv_dei321_trigger(0, &s[0].list), 0);
 		ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
 		ST_EQ(check_woven(DST_PA, 720, 576), 0);
+
+		/* motion-adaptive: the block only one field has goes, the ramp stays */
+		fill_prog(SRC_PA, BOT_PA, 64, 32, 64 * 2);
+		for (i = 0; i < 3; i++) {
+			struct dei321_config_s *c = &s[0].cfg[0];
+
+			memset(VA(DST_PA), 0, 64 * 64 * 2);
+			st_list_init(&s[0], 1);
+			st_cfg_plain(c, 64, 32);
+			c->di_param.top_motion_en = c->di_param.bot_motion_en = 1;
+			c->di_param.md_th = 10;
+			c->di_param.ela_l_th = 20;
+			c->di_param.all_static = i == 1;
+			c->di_param.all_motion = i == 2;
+			ST_EQ(kdrv_dei321_trigger(0, &s[0].list), 0);
+			ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
+			if (i == 0) {
+				ST_EQ(check_prog(DST_PA, 64, 64), 0);
+			} else if (i == 1) {	/* a weave: the block in its 6 rows */
+				ST_EQ(check_prog(DST_PA, 64, 64), 6);
+				ST_EQ(VA(DST_PA)[9 * 128 + 16 * 2 + 1], 0xeb);
+			} else {		/* bob: the last row is the one above */
+				ST_EQ(check_prog(DST_PA, 64, 63), 0);
+				ST_EQ(VA(DST_PA)[63 * 128 + 1], prog_px(0, 62, 1));
+			}
+		}
+		/* the same into 4:2:0: Y the picture's, CbCr its even rows' */
+		memset(VA(DST_PA), 0, 64 * 64 * 2);
+		st_list_init(&s[0], 1);
+		st_cfg_plain(&s[0].cfg[0], 64, 32);
+		s[0].cfg[0].des_type = DES_TYPE_YUV420_PRO;
+		s[0].cfg[0].di_param.top_motion_en = 1;
+		s[0].cfg[0].di_param.md_th = 10;
+		s[0].cfg[0].di_param.ela_l_th = 20;
+		ST_EQ(kdrv_dei321_trigger(0, &s[0].list), 0);
+		ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
+		for (i = 0, j = 0; i < 64 * 64; i++)
+			j += VA(DST_PA)[i] != prog_px((i % 64) & ~1u, i / 64, 1 + 2 * (i & 1));
+		for (i = 0; i < 64 * 32; i++)
+			j += VA(DST_PA)[64 * 64 + i] != prog_px(0, i / 64 * 2, (i & 1) * 2);
+		ST_EQ(j, 0);
+		pr_info("di_selftest: kdrv pixels: woven; motion-adaptive, all static, all motion; 4:2:0\n");
 	}
 	kfree(s);
 }
@@ -409,14 +498,17 @@ static void test_kflow(void)
 	ST_EQ(di_module_set(DI_IOC_SET_GMM_ENABLE, (unsigned long)&en), 0);
 	pr_info("di_selftest: references reserved %d, freed %d\n", reserves, frees);
 
-	/* pixels: interleaved 720x576 frame to 720x576, woven back */
+	/*
+	 * pixels: an interleaved 64x64 frame, kflow's DIE defaults (every
+	 * detector on, motion threshold 10): the picture comes back whole
+	 */
 	if (pixels && area) {
-		fill_field(SRC_PA, 720, 288, 2, 0);
-		fill_field(SRC_PA + 720 * 2, 720, 288, 2, 1);
-		memset(VA(DST_PA), 0, 720 * 576 * 2);
-		st_job_init(&s[0], e, 720, 288, 1, 0x20, 0x20);
+		fill_prog(SRC_PA, SRC_PA + 64 * 2, 64, 32, 64 * 4);
+		memset(VA(DST_PA), 0, 64 * 64 * 2);
+		st_job_init(&s[0], e, 64, 32, 1, 0x20, 0x20);
 		run(e, &s[0], JOB_STATUS_FINISH);
-		ST_EQ(check_woven(DST_PA, 720, 576), 0);
+		ST_EQ(check_prog(DST_PA, 64, 64), 0);
+		pr_info("di_selftest: kflow pixels: the interleaved frame deinterlaced back\n");
 	}
 
 	/*

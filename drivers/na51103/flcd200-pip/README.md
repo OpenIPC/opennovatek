@@ -20,8 +20,14 @@ plane 1); `fb0_fb1_share` shares plane 0's memory.
 Ioctls on them (magic `'h'`, the vendor's 21): GET/SET_EDID, GET_FBPADDR,
 GET/SET_INDIM_OTYPE, SET_COLOR_KEY, GET/SET_INFMT, GET/SET_PLANE_STATE,
 GET/SET_LAYER_MAPPING, GET/SET_BLENDING, SET_PALETTE, GET_INFO,
-SET_DISPDEV, SET_CHIPSTATE, GET/SET_IQ, SET_WBADDR_EX (write-back: refused
-when enabled).
+SET_DISPDEV, SET_CHIPSTATE, GET/SET_IQ, SET_WBADDR_EX: plane 0 shows
+LCD310's write-back ring (the vendor's `d1wb` mirror, HD on CVBS): at each
+frame, once both halves of the shared memory carry the magic, buffer
+(LCD310's write index - `wb_guard_buf`), 4:2:2, over any video frame; the
+ring takes 2..5 buffers (open_flcd300-pip's side 3..5, as the vendor's).
+`flcd200_set_wbaddr_ex()` does the same for kernel users
+(`videoout/lcd200_hw.h`). See
+[docs/videoout-lcd310-hdmi.md](../docs/videoout-lcd310-hdmi.md#write-back).
 
 ## /dev/hdal_lcd200_0
 
@@ -60,11 +66,17 @@ All of the vendor's: `suspend_state` (0: start at load from `desk_res`
 and `output_type`, here lcd200_drv_indim_t / otype values; 1: wait for
 SET_MP_INIT), `gui_ddr`, `fb0_num`..`fb2_num`, `fb_max_wh`,
 `fb0_fb1_share`, `fb1_pan_display`, `d1wb` (no em entity), `vs_width`,
-`vs_height`, `wb_guard_buf` (accepted).
+`vs_height` (accepted), `wb_guard_buf` (the write-back ring's distance).
 
 ## Differences and gaps
 
 - Frames are not checked against the desk size (no scaler); YUV420 input
   is not supported by the controller.
-- Not implemented: write-back (d1wb mirroring of the LCD310), the virtual
-  screen, per-plane windows /proc, the vendor's panic/printout notifiers.
+- `LCD200_IOC_SET_IOCURSOR` (the vendor's dev_cursor(); the argument is a
+  pointer to a 32-bit `struct fb_cursor`, `struct lcd200_fb_cursor32`, as
+  the SDK's `test_lcd_cur` sends it): wider or taller than 32 `-ENXIO`; a
+  new image / shape / colour map hides it first; colours from the map's
+  entries 1..3 (the vendor also wrote entry 0, over the place register:
+  not kept); a 32-line 2-bit image; `FB_CUR_SETPOS` places it; `enable`.
+- Not implemented: the virtual screen, per-plane windows /proc, the
+  vendor's panic/printout notifiers.

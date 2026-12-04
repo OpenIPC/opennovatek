@@ -125,6 +125,10 @@ struct pip {
 	bool gui_dirty[LCD200_PLANES];
 	unsigned long frames, jobs_in, jobs_done, jobs_dropped;
 	struct proc_dir_entry *proc[5];
+	/* LCD310's write-back on plane 0 (SET_WBADDR_EX) */
+	struct lcd200_wbaddr_ex wb;
+	u32 *wb_shm;			/* the ring's shared memory, while on */
+	unsigned long wb_frames;
 };
 
 static struct pip pip;
@@ -149,6 +153,85 @@ static void pip_plane0(u32 addr)
 	if (addr || pip.plane[0].fb)
 		lcd200_hw_set_plane_addr(0, addr ? addr : ffb200_scanout(pip.plane[0].fb));
 }
+
+/*
+ * LCD310's write-back as plane 0 (the vendor's lcd_vg_get_new_wbidx(), the
+ * d1wb mirror): with SET_WBADDR_EX the shared memory's first half is
+ * LCD310's { magic, the buffer it writes next }, the second ours { magic,
+ * the buffer we read }. Each frame, once both carry the magic, plane 0
+ * shows buffer (write index - wb_guard_buf), 4:2:2, over any video frame.
+ * Called with jlock held.
+ */
+#define WB_MAGIC	0x35738968u
+#define WB_PIECES	5
+
+static void pip_wb_vsync(void)
+{
+	u32 *shm = pip.wb_shm, *ours, r;
+
+	if (!shm)
+		return;
+	ours = shm + pip.wb.share_mem_sz / 8;
+	if (READ_ONCE(shm[0]) != WB_MAGIC || READ_ONCE(ours[0]) != WB_MAGIC)
+		return;
+	r = READ_ONCE(shm[1]) - wb_guard_buf;
+	WRITE_ONCE(ours[1], r);
+	pip.video_addr = pip.wb.wb_ba[r % pip.wb.num_of_piece];
+	lcd200_hw_set_plane_addr(0, pip.video_addr);
+	pip.wb_frames++;
+}
+
+static int pip_set_wbaddr_ex(const struct lcd200_wbaddr_ex *x)
+{
+	unsigned long flags;
+	unsigned int i;
+	u32 *shm = NULL, *old;
+
+	if (x->enable) {
+		/* the vendor needs a ring (2 and more); the shared memory as LCD310's */
+		if (x->num_of_piece < 2 || x->num_of_piece > WB_PIECES || !x->share_mem_ba ||
+		    (x->share_mem_ba & 0x3F) || !x->share_mem_sz || (x->share_mem_sz & 0x7F))
+			return -EINVAL;
+		for (i = 0; i < x->num_of_piece; i++)
+			if (!x->wb_ba[i])
+				return -EINVAL;
+		shm = memremap(x->share_mem_ba, x->share_mem_sz, MEMREMAP_WB);
+		if (!shm)
+			return -ENOMEM;
+		/* our half: the magic, nothing read yet */
+		memset(shm + x->share_mem_sz / 8, 0, x->share_mem_sz / 2);
+		shm[x->share_mem_sz / 8 + 1] = 0xFFFFFFFFu;
+		shm[x->share_mem_sz / 8] = WB_MAGIC;
+	}
+	mutex_lock(&pip.lock);
+	if (x->enable)
+		lcd200_hw_set_plane_fmt(0, LCD200_VIM_YUV422);
+	spin_lock_irqsave(&pip.jlock, flags);
+	old = pip.wb_shm;
+	pip.wb_shm = shm;
+	if (x->enable) {
+		pip.wb = *x;
+		pip.wb_frames = 0;
+	} else {
+		memset(&pip.wb, 0, sizeof(pip.wb));
+		if (old)
+			pip_plane0(pip.playing ? pip.playing->in_buf.buf[0].addr_pa : 0);
+	}
+	spin_unlock_irqrestore(&pip.jlock, flags);
+	if (!x->enable && old)
+		lcd200_hw_set_plane_fmt(0, pip.plane[0].vim);
+	mutex_unlock(&pip.lock);
+	if (old)
+		memunmap(old);
+	return 0;
+}
+
+/* for kernel users (the selftests): SET_WBADDR_EX */
+int flcd200_set_wbaddr_ex(const struct lcd200_wbaddr_ex *wb)
+{
+	return wb ? pip_set_wbaddr_ex(wb) : -EINVAL;
+}
+EXPORT_SYMBOL(flcd200_set_wbaddr_ex);
 
 /* every frame: the newest waiting frame goes up, what it replaces finishes */
 static void pip_vsync(void *data)
@@ -184,6 +267,7 @@ static void pip_vsync(void *data)
 			done[n++] = pip.playing;
 		pip.playing = next;
 	}
+	pip_wb_vsync();
 	pip.jobs_done += n;
 	spin_unlock_irqrestore(&pip.jlock, flags);
 
@@ -760,6 +844,59 @@ static int fb_plane(struct ffb200 *fb)
 #define COPY_IN(x)	do { if (copy_from_user(&(x), argp, sizeof(x))) return -EFAULT; } while (0)
 #define COPY_OUT(x)	(copy_to_user(argp, &(x), sizeof(x)) ? -EFAULT : 0)
 
+/*
+ * LCD200_IOC_SET_IOCURSOR, as the vendor's dev_cursor(): wider or taller
+ * than 32 -ENXIO; a new image, shape or colour map hides the cursor first;
+ * FB_CUR_SETPOS places it (the image's top left); the colour map's
+ * entries start..len (up to 3; the vendor also wrote entry 0, over the
+ * place register) become colours 1..3 in YCbCr (BT.601, the vendor's
+ * integer arithmetic on the components' low bytes); a 32-line 2-bit image
+ * is loaded; enable shows it.
+ */
+static int pip_cursor(void __user *argp)
+{
+	struct lcd200_fb_cursor32 c;
+	int i;
+
+	if (copy_from_user(&c, argp, sizeof(c)))
+		return -EFAULT;
+	if (c.width > LCD200_CURSOR_SIZE || c.height > LCD200_CURSOR_SIZE)
+		return -ENXIO;
+	if (c.set & (0x01 | 0x10 | 0x08))	/* SETIMAGE, SETSHAPE, SETCMAP */
+		lcd200_hw_cursor_enable(0);
+	if (c.set & 0x08) {
+		for (i = max(c.cmap_start, 1u); i <= min(c.cmap_len, 3u); i++) {
+			u16 r, g, b;
+			int y, cb, cr;
+
+			if (get_user(r, (u16 __user *)(uintptr_t)c.red + i) ||
+			    get_user(g, (u16 __user *)(uintptr_t)c.green + i) ||
+			    get_user(b, (u16 __user *)(uintptr_t)c.blue + i))
+				return -EFAULT;
+			r &= 0xff;
+			g &= 0xff;
+			b &= 0xff;
+			y = (257 * r + 504 * g + 98 * b) / 1000 + 16;
+			cb = (-148 * r - 291 * g + 439 * b) / 1000 + 128;
+			cr = (439 * r - 368 * g - 71 * b) / 1000 + 128;
+			lcd200_hw_cursor_color(i, y << 16 | cb << 8 | cr);
+		}
+	}
+	if ((c.set & 0x01) && c.depth == 2 && c.height == LCD200_CURSOR_SIZE) {
+		unsigned char img[LCD200_CURSOR_SIZE * 8];
+		unsigned int w[64];
+
+		if (copy_from_user(img, (void __user *)(uintptr_t)c.data, sizeof(img)))
+			return -EFAULT;
+		lcd200_cursor_words(img, w);
+		lcd200_hw_cursor_image(w);
+	}
+	if (c.set & 0x02)
+		lcd200_hw_cursor_pos(c.dx, c.dy);
+	lcd200_hw_cursor_enable(c.enable);
+	return 0;
+}
+
 static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 {
 	void __user *argp = (void __user *)arg;
@@ -872,6 +1009,8 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 		lcd200_hw_cvbs_dac(on == 1);	/* the vendor's clock gate */
 		return 0;
 	}
+	case LCD200_IOC_SET_IOCURSOR:
+		return pip_cursor(argp);
 	case LCD200_IOC_GET_IQ:
 		return COPY_OUT(pip.iq);
 	case LCD200_IOC_SET_IQ: {
@@ -884,8 +1023,8 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 		struct lcd200_wbaddr_ex wb;
 
 		COPY_IN(wb);
-		/* LCD210 write-back (a copy of what it shows) is not supported */
-		ret = wb.enable ? -EOPNOTSUPP : 0;
+		/* plane 0 shows LCD310's write-back ring */
+		ret = pip_set_wbaddr_ex(&wb);
 		return ret;
 	}
 	}
@@ -983,6 +1122,9 @@ static int pip_proc_show(struct seq_file *m, void *v)
 		seq_printf(m, "jobs in %lu done %lu dropped %lu waiting %u playing %d\n",
 			   pip.jobs_in, pip.jobs_done, pip.jobs_dropped, pip.qcount,
 			   pip.playing != NULL);
+		if (pip.wb_shm)
+			seq_printf(m, "write-back ring of %u (shared 0x%08x): %lu frames\n",
+				   pip.wb.num_of_piece, pip.wb.share_mem_ba, pip.wb_frames);
 		break;
 	}
 	return 0;
@@ -1162,8 +1304,13 @@ static int __init pip_init(void)
 	/* the vendor's 0x300 at load: sub picture 1 (low) opaque, 2 (high) not */
 	pip.blend_h = 0;
 	pip.blend_l = 255;
-	pip.iq.contrast.contrast = 16;
-	pip.iq.hue.cos_val = 32;
+	/* the vendor's dev_reset() words, as its pip_get_iq() reads them back */
+	pip.iq.contrast.contrast = 4;	/* 0x40c's 0x40000: slope 1 */
+	pip.iq.hue.cos_val = 32;	/* 0x404's 0x2000 */
+	pip.iq.sharpness.k0 = 2;	/* 0x408's 0x422008 */
+	pip.iq.sharpness.k1 = 4;
+	pip.iq.sharpness.threshold0 = 8;
+	pip.iq.sharpness.threshold1 = 32;
 	for (i = 0; i < LCD200_PLANES; i++)
 		pip.plane[i].vim = def_vim[i];
 
@@ -1213,6 +1360,9 @@ err_fb:
 
 static void __exit pip_exit(void)
 {
+	struct lcd200_wbaddr_ex off = { 0 };
+
+	pip_set_wbaddr_ex(&off);
 	flcd200_register_lcdinfo(0, NULL);
 	pip_proc_remove();
 	pip_entity_deregister();

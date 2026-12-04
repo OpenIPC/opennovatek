@@ -87,32 +87,55 @@ static void test_dma(void)
 	struct vcap_dma_geo g;
 
 	/* YUV420 1920x1080 at the buffer origin (step 46) */
-	CHECK_EQ(vcap_dma_geometry(0x1000000, 1, 1920, 1080, 0, 0, 1920, 0, &g), 0);
+	CHECK_EQ(vcap_dma_geometry(0x1000000, 1, 0, 1920, 1080, 0, 0, 1920, 0, &g), 0);
 	CHECK_EQ(g.addr0, 0x1000000);
 	CHECK_EQ(g.addr1, 0x1000000);
 	CHECK_EQ(g.skip, 0);
 	CHECK_EQ(g.uvofs, 1920 * 1080);
 	CHECK_EQ(g.line_px, 1920);
 	/* YUV420 placed at (64, 100) in a 1920x1080 background */
-	vcap_dma_geometry(0x1000000, 1, 1920, 1080, 64, 100, 640, 0, &g);
+	vcap_dma_geometry(0x1000000, 1, 0, 1920, 1080, 64, 100, 640, 0, &g);
 	CHECK_EQ(g.addr0, 0x1000000 + 1920 * 100 + 64);
 	CHECK_EQ(g.skip, 1920 - 640);
 	CHECK_EQ(g.uvofs, 1920 * 1080 - 1920 * 50);
 	/* YUV422 at (8, 2): 2 bytes a pixel */
-	vcap_dma_geometry(0x2000000, 0, 720, 576, 8, 2, 704, 0, &g);
+	vcap_dma_geometry(0x2000000, 0, 0, 720, 576, 8, 2, 704, 0, &g);
 	CHECK_EQ(g.addr0, 0x2000000 + (720 * 2 + 8) * 2);
 	CHECK_EQ(g.skip, (720 - 704) * 2);
 	CHECK_EQ(g.uvofs, 0);
 	/* YUV422, two fields into one frame */
-	vcap_dma_geometry(0x2000000, 0, 720, 576, 0, 0, 720, 1, &g);
+	vcap_dma_geometry(0x2000000, 0, 0, 720, 576, 0, 0, 720, 1, &g);
 	CHECK_EQ(g.addr1, 0x2000000 + 720 * 2);
 	CHECK_EQ(g.skip, 720 * 2);
 	/* YUV420, two fields into one frame: Y and CbCr both a line apart */
-	CHECK_EQ(vcap_dma_geometry(0x2000000, 1, 720, 576, 0, 0, 720, 1, &g), 0);
+	CHECK_EQ(vcap_dma_geometry(0x2000000, 1, 0, 720, 576, 0, 0, 720, 1, &g), 0);
 	CHECK_EQ(g.addr1, 0x2000000 + 720);
 	CHECK_EQ(g.skip, 720);
 	CHECK_EQ(g.uvofs, 720 * 576);
-	CHECK(vcap_dma_geometry(0, 0, 720, 576, 0, 0, 721 + 3, 0, &g) < 0);
+	CHECK(vcap_dma_geometry(0, 0, 0, 720, 576, 0, 0, 721 + 3, 0, &g) < 0);
+	/*
+	 * YUV420 SCE: HDAL's 3/4 layout (FORMAT_SIZE_YUV420_SCE), as the
+	 * vendor's tasklet computes it: the AHB80N16T-LM-V2 live view's
+	 * 320x256 tile in a 92160-byte buffer: lines of 240 bytes, DMA_W 240,
+	 * the CbCr at 240 * 256 -- the picture ends at the buffer's end
+	 */
+	CHECK_EQ(vcap_dma_geometry(0x3000000, 1, 1, 320, 256, 0, 0, 320, 0, &g), 0);
+	CHECK_EQ(g.addr0, 0x3000000);
+	CHECK_EQ(g.line_px, 240);
+	CHECK_EQ(g.skip, 0);
+	CHECK_EQ(g.uvofs, 240 * 256);
+	CHECK_EQ(g.uvofs + 240 * 128, 92160);
+	/* 960 wide (Sofia's main stream's 720 line), placed at (64, 2) of 1920x1080 */
+	CHECK_EQ(vcap_dma_geometry(0x3000000, 1, 1, 1920, 1080, 64, 2, 960, 0, &g), 0);
+	CHECK_EQ(g.addr0, 0x3000000 + 1440 * 2 + 48);
+	CHECK_EQ(g.line_px, 720);
+	CHECK_EQ(g.skip, 1440 - 720);
+	CHECK_EQ(g.uvofs, 1440 * 1080 - 1440);
+	/* 352 wide: a 272-byte line (HDAL's), DMA_W (352 / 32) * 24 */
+	CHECK_EQ(vcap_dma_geometry(0x3000000, 1, 1, 352, 288, 0, 0, 352, 0, &g), 0);
+	CHECK_EQ(g.line_px, 264);
+	CHECK_EQ(g.skip, 272 - 264);
+	CHECK_EQ(g.uvofs, 272 * 288);
 }
 
 static struct video_property_t props[16];
@@ -185,6 +208,7 @@ static void test_job(void)
 /* bring-up steps 44 and 46: 1080p BT.1120, YUV420, no scaling, path 0 */
 static void test_path_1080p(void)
 {
+	static u32 sce_ch[VCAP_CH_STRIDE / 4];
 	struct vcap_ioc_scaler_rule_t r[VCAP_SD_RULES];
 	struct vcap_in in = { 1920, 1080, 1, 25 };
 	struct vcap_frame_regs fr;
@@ -215,6 +239,31 @@ static void test_path_1080p(void)
 	CHECK_EQ(fr.skip, 0);
 	CHECK_EQ(fr.uvofs, 1920 * 1080);
 	CHECK_EQ(fr.subch, SUBCH_RUN | SUBCH_YUV420 | SUBCH_BYPASS);	/* 0x0803 */
+
+	/*
+	 * The AHB80N04R-MH-V3 App's live view (path 2, disp0_cap_out): 1080p
+	 * scaled to a 1280x1024 YUV420 SCE picture in HDAL's 1474560-byte
+	 * buffer (3/4 of the plain 1966080). Written plain, the frame ran
+	 * 491520 bytes into the next buffer of the pool, the frame the VPE
+	 * was reading or about to read: the torn live view. In the SCE layout
+	 * it ends at its buffer's end.
+	 */
+	set_props(VCAP_FMT_YUV420_SCE, 1280, 1024, 1280, 1024);
+	vcap_job_parse(props, 16, &jp);
+	CHECK_EQ(vcap_path_compute(&in, &jp, 0x5000000, r, NULL, 2, sce_ch, &fr), VCAP_PATH_OK);
+	CHECK_EQ(sce_ch[CH_DMA_W(2) / 4] & 0xffff, 960);
+	CHECK_EQ(sce_ch[CH_DMA_CW(2) / 4] & 0xffff, 960);
+	CHECK_EQ(fr.subch & (SUBCH_SCE | SUBCH_YUV420), SUBCH_SCE | SUBCH_YUV420);
+	CHECK_EQ(fr.addr0, 0x5000000);
+	CHECK_EQ(fr.skip, 0);
+	CHECK_EQ(fr.uvofs, 960 * 1024);
+	CHECK_EQ(fr.uvofs + 960 * 1024 / 2, 1474560);
+	/* the main stream (path 0, enc_cap_out): 1920x1080 SCE in 2332800 bytes */
+	set_props(VCAP_FMT_YUV420_SCE, 1920, 1080, 1920, 1080);
+	vcap_job_parse(props, 16, &jp);
+	CHECK_EQ(vcap_path_compute(&in, &jp, 0x3000000, r, NULL, 0, sce_ch, &fr), VCAP_PATH_OK);
+	CHECK_EQ(sce_ch[CH_DMA_W(0) / 4] & 0xffff, 1440);
+	CHECK_EQ(fr.uvofs + 1440 * 1080 / 2, 2332800);
 
 	/* path 1, YUV422 640x360 sub stream: odd path in the high halfwords */
 	set_props(VCAP_FMT_YUV422, 640, 360, 640, 360);
@@ -544,6 +593,10 @@ static void test_md(void)
 
 static void test_abi(void)
 {
+	/* NA51103 serves its one structure version */
+	CHECK(vcap_ioc_version_ok(VCAP_IOC_VERSION));
+	CHECK(!vcap_ioc_version_ok(0x202));
+	CHECK(!vcap_ioc_version_ok(0x203));
 	/* the ioctl numbers carry the sizes the static asserts pin */
 	CHECK_EQ(VCAP_IOC_SIZE(VCAP_IOC_HOST_INIT), 0x130);
 	CHECK_EQ(sizeof(struct vcap_ioc_host_t), 0x130);

@@ -221,10 +221,43 @@ SCE too. Rotation: graphics on MB targets only.
 stores the registers and runs a list written to 0x030 (bits 35:32 at
 0x340) job by job: `0x8…` writes, `0x2…` runs the job programmed so far
 and goes on, `0x3…` (the rotation pass) and the end command; GLB FIRE runs
-one job from the registers. Done (0x070 bit 0) comes after 1 ms. It draws
-masks on raster targets (4:2:0 semi-planar, 4:2:2 packed) with the alpha
-steps and hollow borders above; graphics and mosaics only complete, and
-MB/SCE targets are not drawn. Errors, terminate and warning bits are
+one job from the registers. Done (0x070 bit 0) comes after 1 ms. On
+raster targets (4:2:0 semi-planar, 4:2:2 packed) it draws masks with the
+alpha steps and hollow borders above, graphics (qemu-bench branch
+`novatek-wb-osg` and later) and mosaics:
+
+- graphics: ARGB1555 takes the foreground alpha step where its A bit is
+  set and the background step where it is clear; ARGB8888 and the 1/2/4-bit
+  palette pictures (PAL0..15, the lowest bits of a byte first, each line
+  rounded up to a byte) their own 8-bit alpha; the colour key (GLB bit 23,
+  bit 2 with alpha) takes its pixels out, compared at the picture's
+  precision; RGB to YCbCr through CST0..2 as the driver programs them
+  (signed weights / 128, Cb and Cr + 128); a 4:2:0 / 4:2:2 target's chroma
+  from each pair's even pixel, on the even line;
+- mosaics: blocks of 8/16/32/64 from the window's top left corner, each
+  its samples' rounded average inside the window (Y over its pixels, Cb
+  and Cr over its chroma samples), at the foreground alpha step.
+
+The masks follow kdrv_osg's programming exactly; the graphic's alpha and
+chroma sampling, the palette bit order and the mosaic's averaging are the
+model's reading of the registers, not checked against a board.
+An SCE target is the plain picture (as the capture, VPE and encoder
+models keep SCE pictures) and is drawn as raster. MB targets (qemu-bench
+branch `novatek-engine-gaps` and later) are drawn in macroblock scan:
+YUV420 MB as NA51068's JPEG encoder reads it (Y in 16x16 tiles of 256
+bytes, CbCr in 16 x 8 tiles of 128, raster order), YUV422 MB as the
+packed pairs of 16x16 pixels in tiles of 32 bytes x 16 rows (the model's
+reading). A graphic with ROT_MODE 3 / 2 is drawn turned 90 degrees
+clockwise / 270, GRA1's height wide at DSP0, through the rotation pass:
+`0x3…` (or GLB [4] with FIRE) writes the graphic turned into the work
+buffer at ROT (16x16 blocks of 256 pixels, raster order; a pixel 2 or 4
+bytes, or its palette index in a byte, within what
+`osg_drv_uti_cal_rot_buf_size` allocates) and the blend draws from it
+(NA51068's driver runs the pass for every graphic on an MB target). The
+tiling of 4:2:0 MB is exact to the JPEG encoder's; the 4:2:2 MB layout,
+the two directions and the work buffer's layout are the model's.
+`tests/osg_selftest` checks a mask and turned graphics on an MB target.
+Errors, terminate and warning bits are
 never raised, so the driver's reset path (and its 1 s timeout) cannot be
 exercised there. Earlier builds applied only a list's first job and did
 not run single fires.

@@ -79,6 +79,14 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   registers and headers are checked on the host, and with x264 / x265 in
   the qemu build the rotated pictures decode to the turned source
   (target, `venc_psnr.py`).
+- Compressed (SCE) sources (`param.src_cmps_en`, kflow_videoenc's YUV420
+  SCE, HDAL's line offsets of 3/4 of the width): FUNC_CFG0 bits 2 and 3,
+  the line offsets as given, as the vendor
+  ([docs/h26x-enc.md](../docs/h26x-enc.md), "Compressed (SCE) source");
+  the trigger holds the luma line offset against a compressed line
+  instead of the width. Checked on the host and, in qemu-bench (which
+  reads an SCE source as the plain picture, like its capture writes
+  one), by venc_selftest / venc_e2e pictures that decode to the source.
 - TMNR, the engine's noise reduction of the source (`VDOENC_SET/GET_TMNR_EN`,
   `SET/GET_TMNR_PARAM`, `GET_TMNR_MEM_SIZE`): the vendor's parameter
   block and defaults, reference compression tables and dithering,
@@ -92,15 +100,44 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   the vendor's per-chip reference pool, which libhdal's
   `hd_common_mem_init()` fills through `/dev/videoenc` before any channel
   exists, one buffer per channel the App will open, sized for it.
-  Recorded by `chip_id` (up to 4) and `buf_id` (up to 64). As the vendor's
+  Recorded by `chip_id` (up to 4) and `buf_id` (0..255, as the vendor's
+  `h26xenc_insert_buffer_to_mem_pool`; the AHB80N16T-LM-V2's libhdal of
+  Nov 2021 numbers its 16th buffer 64). As the vendor's
   channels take their frame buffers from this pool
   (`allocate_buffer_from_mem_pool`), a channel's SET_INIT without its own
-  `buf_addr` takes the smallest free buffer of chip 0 that holds its whole
-  working memory and gives it back at close; only when none is large
-  enough does it allocate (coherent DMA memory, which the NVR's kernels
-  have little of: without the pool, half of an 8-stream App's channels
-  failed with "out of DMA memory"). `info` lists the buffers and which
-  are in use. A buffer in use stays as it is until its channel closes:
+  `buf_addr` takes, for each frame buffer, the smallest free buffer of
+  chip 0 of at least the vendor's size for a reference
+  (`h264/h265Enc_queryPaMemSize`, docs/h26x-enc.md "Memory") and gives
+  them back at close; its other buffers (H.265 aux, row RC: tens of KB)
+  are driver memory. Only when the pool has too few such buffers does it
+  allocate all of it (coherent DMA memory, which the NVR's kernels have
+  little of: without the pool, half of an 8-stream App's channels failed
+  with "out of DMA memory"; sized for the whole channel, 15 of Sofia's 16
+  main streams failed so, until the blocks went by the vendor's sizes). A channel's TMNR buffer comes from
+  the pool the same way (cleared through a mapping), its own DMA memory
+  only when no free buffer fits; it is sized as the vendor's
+  `h26xEnc_queryTmnrPaBufSize` for the configured reference compression
+  (on by default), which is what libhdal's pool holds (1080p: 2366464
+  bytes in a 2949120 slot; uncompressed, 3149824, it took a main stream's
+  4055040 frame-buffer slot and three of the AHB80N04R-MH-V3 App's four
+  main streams found none). The vendor takes the first free buffer (list
+  order) when a channel's first job starts; ours are taken at SET_INIT /
+  TMNR set-up, in another order, where a first fit put Sofia's sub
+  streams into its main streams' slots: the smallest that fits lands each
+  where libhdal meant it. When none is free, as the vendor's allocator
+  (its second pass, `h26xenc_force_release_buffer`), an idle channel
+  holding one that fits, which it took for less, gives its buffers
+  back and takes others before its next picture (an IDR); the one
+  wasting most goes first, one needing as much is left alone (two mains
+  would take turns). The AHB80N04R-MH-V3 App first sets all eight
+  channels up as 704x480 H.264, which spreads them over the main
+  streams' slots; when the mains are set up again as 1080p H.265 the
+  subs still hold those, and without this two mains never coded past
+  their third picture (their set-up failed with every job).
+  `VDOENC_SET_STOP` gives a channel's pool buffers back too
+  (`h26xenc_stop` → `h26xenc_release_all_reference_buffer`). `info`
+  lists the buffers, which channel uses each and what for. A buffer in
+  use stays as it is until its channel gives it back:
   releasing or replacing it is refused (-1, so EIO), and the release of
   the whole pool keeps such buffers (and fails), so no second channel
   can be given the same memory.
@@ -112,8 +149,7 @@ SET_INIT follows the vendor's checks: 208x144 at least, GOP <= 4096 (else
 30), H.264 `disable_db` 0/1 (2 and more become 0), offsets -12..12.
 
 Not implemented (set returns -1, logged): smart ROI, MD, 3DNR (SET_3DNR / 3DNRCB),
-H.265 tiles, compressed
-(SCE), direct (D2D) or output sources, reference (FBC) compression
+H.265 tiles, direct (D2D) or output sources, reference (FBC) compression
 (coded without, with a warning), several jobs a link list
 (`h26xenc_max_ll_num` is accepted, one job a list is used). The vendor's
 other tuning blocks that default off (LPM, RND, JND, BGR, motion AQ
@@ -198,14 +234,16 @@ encodes 320x240 H.264 and H.265 pictures through the kdrv API (one channel
 with driver memory, one with a caller buffer) and checks every result,
 then a channel a codec with SVC and a long-term interval (slice types,
 key P, `svc_layer`), one with TMNR (defaults and parameters read back,
-pictures coded with it on) and rotated ones (H.265 in a caller buffer of
-`VDOENC_GET_MEM_SIZE` bytes);
+pictures coded with it on), rotated ones (H.265 in a caller buffer of
+`VDOENC_GET_MEM_SIZE` bytes) and ones with an SCE source (line offsets
+of 3/4 of the width; the same offsets without SCE refused);
 it passes in qemu-bench's `nt98331` machine in link-list and direct mode,
 with and without open_nvt_vencrc. With x264 / x265 in the qemu build the
 model codes real slices under the driver's headers; `venc_selftest` and
 `venc_e2e` log their pictures (`dump_bs=1`, `../tests/venc_bs_dump.h`),
 and `tests/venc_psnr.py LOG` decodes them with ffmpeg and checks them
-against their source (luma 41..52 dB). Without x264 / x265 the slice is
-a filler NAL (the check reports it and skips), as are SVC / long-term
-pictures either way; the report statistics are the model's; nothing has
-run on hardware.
+against their source (luma 41..52 dB), SVC / long-term pictures (a
+moving source: the reference each names is the one the model codes
+against) and H.265 slice split (a CTB row a slice) included. Without x264 / x265
+the slice is a filler NAL (the check reports it and skips); the report
+statistics are the model's; nothing has run on hardware.

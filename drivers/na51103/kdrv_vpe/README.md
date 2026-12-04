@@ -64,9 +64,13 @@ vendor's kflow_vpe cannot use this module (nor could it load on 5.10).
 
 - The column split is this driver's own (equal window parts, a margin
   growing with the ratio); jobs of more than one column need a single
-  output without scaler crop, and rotated jobs one column (512 lines).
-  Column pixels were checked against qemu-bench's column model only,
-  which ignores the phase and steps.
+  output without scaler crop; turned, a column is at most 512 wide in
+  the turned picture. Flips and rotation are given to the engine as the
+  vendor's `vpe_eng_column_sca_config` does: the crop, the scaler crops
+  and the columns in the turned / flipped picture (an H flip's crop x is
+  W − (x + w)), the masks' lines moved with them. Column pixels were
+  checked against qemu-bench's column model only, which ignores the
+  phase and steps.
 - TMNR reference write (the engine writing its filtered picture as the
   next reference) is supported by the job structure but kflow does not
   use it; the motion map output is programmed but not read by anyone.

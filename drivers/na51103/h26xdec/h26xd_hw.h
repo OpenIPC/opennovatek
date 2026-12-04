@@ -131,12 +131,25 @@ struct h264d_pic_cfg {
 	u32 line_offset;
 	u32 qmat_pa, rpic_dpb_pa, rpic_list_pa, bsdma_pa;
 	u32 dec_max_len;
-	u32 y, uv, col;
+	u32 y, uv, col;		/* col 0: no co-located write-out */
 	u32 bin_list;		/* 0x180c */
 	u32 hw_timeout;		/* 0: none */
 	/* reduced copy ("extra write") */
 	u32 sub_ctrl, sub_y, sub_uv, sub_stride;
 };
+
+/*
+ * Co-located (MB info) write-out: 80 bytes a macroblock at REC_COL, for
+ * every picture. The vendor's default (disable_mv_wo 1) has none: REC_COL
+ * and the reference table's col 0, EOS_ERR_MODE bit 3 set.
+ */
+#define H264D_COL_MB_BYTES	80
+#define H264D_EOS_NO_COL_WO	0x8
+/*
+ * The REC_COL address of a picture of sps's size: pa when write-out is on
+ * and the size there holds the picture's MB info, else 0 (none written).
+ */
+u32 h264d_col_addr(const struct h264_sps *sps, int write_out, u32 pa, u32 size);
 
 u32 h264d_seq_cfg(const struct h264_sps *sps);
 u32 h264d_pic_cfg_i(const struct h264_pps *pps);

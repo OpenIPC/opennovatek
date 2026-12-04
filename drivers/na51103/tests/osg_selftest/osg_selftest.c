@@ -15,14 +15,22 @@
  *    engine cannot take fails alone; bad heads are refused without a
  *    callback;
  *  - the kdrv_osg_* handle interface: nodes, trigger, done callback;
+ *  - graphics and mosaics drawn (qemu-bench's nvt-osg, see its work=osg):
+ *    ARGB1555 with its alpha steps and the colour key, a 4-bit palette
+ *    picture, ARGB8888's own alpha, RGB to YCbCr through the driver's
+ *    BT.601 weights (CST0..2), a mosaic's 8x8 block averages;
+ *  - macroblock-scan targets (qemu-bench's nvt-osg: YUV420 MB, luma in
+ *    16x16 tiles, CbCr in 16x8): a mask across tiles, a graphic turned 90
+ *    and 270 degrees through the rotation pass and its work buffer;
  *  - kflow_osg through em: windows set with osg_module_set(), jobs from
- *    usr_trigger_osg() (synchronous and with a callback) draw them; a
+ *    usr_trigger_osg() (synchronous and with a callback) draw them (the
+ *    graphic window's pixels, the mask under the mosaic's average); a
  *    channel without windows finishes at once; a too small picture fails.
  *
  * With single=1 (load open_kdrv_osg with fire_mode=0 first) it runs only
  * the mask pixel checks, by single fire.
  *
- * Uses the HDAL test memory from 0x09600000 (physical, not kernel RAM):
+ * Uses the HDAL test memory from pa (0x09600000 by default; physical, not kernel RAM):
  * targets and graphic addresses; the mask checks read the pictures back.
  * insmod fails (-EINVAL) if a check does not hold.
  */
@@ -40,10 +48,22 @@
 #ifndef OSG_REGS		/* NA51068 includes this file with its own */
 #define OSG_REGS	0xf0300000
 #endif
-#define TGT_PA		0x09600000
-#define GRAPH_PA	0x09700000
+static ulong pa = 0x09600000;
+module_param(pa, ulong, 0444);
+MODULE_PARM_DESC(pa, "physical base of the 7 MiB of test memory (HDAL, not kernel RAM)");
+#define TGT_PA		((u32)pa)
+#define GRAPH_PA	((u32)pa + 0x100000)
 #define TGT_W		1920
 #define TGT_H		1080
+
+/* the graphics' colours through the driver's BT.601 weights (CST0..2, / 128) */
+#define RED_Y	76
+#define RED_CB	84
+#define RED_CR	255
+#define GRN_Y	149
+#define GRN_CB	42
+#define GRN_CR	18
+#define WHT_Y	255
 
 static int failures, checks;
 
@@ -376,6 +396,28 @@ static void test_flow(void)
 	gw[0].st_disp.fg_alpha = 7;
 	gi = (struct multi_osg_window_info_t){ fd, 1, gw };
 	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), 0);
+	/* its picture: column 0 alpha 0, the rest opaque red; the target grey */
+	{
+		void __iomem *g = ioremap(GRAPH_PA, 48 * 32 * 2);
+		void __iomem *t = ioremap(TGT_PA, 64 * TGT_W);
+		void __iomem *c = ioremap(TGT_PA + TGT_W * TGT_H, 32 * TGT_W);
+		int i;
+
+		if (g && t && c) {
+			for (i = 0; i < 48 * 32; i++)
+				writew(i % 48 ? 0xFC00 : 0x7C00, g + i * 2);
+			memset_io(t, 0x10, 64 * TGT_W);
+			memset_io(c, 0x80, 32 * TGT_W);
+		} else {
+			ST_CHECK(0);
+		}
+		if (g)
+			iounmap(g);
+		if (t)
+			iounmap(t);
+		if (c)
+			iounmap(c);
+	}
 	gw[0].osg_idx = 9999;		/* refused whole (NA51068: stored, never drawn) */
 #ifdef OSG_WIN_CHECK_CONTENT
 	ST_EQ(osg_module_set(IOCTL_OSG_SET_MULTI_WINDOW, (unsigned long)&gi), 0);
@@ -399,9 +441,26 @@ static void test_flow(void)
 	ST_EQ(reg(0x018), GRAPH_PA);
 	ST_EQ(reg(0x000) >> 7 & 3, OSG_DRV_GRAPH);
 	ST_EQ(reg(0x028), 0x21912090u);	/* the mask's cb y0 cr y1 */
-	/* the mask, bottom-right aligned, from mask palette entry 2 */
+	/*
+	 * the mask, bottom-right aligned, from mask palette entry 2 (Y0 0x20,
+	 * Y1 0x21), and the mosaic window on the same place: NA51103 draws
+	 * from the lowest index up, the mosaic (3) over the mask (1), each
+	 * block the average; NA51068 from the highest down, the mask on top
+	 */
+#ifdef CHIP_NA51068
 	ST_EQ(pix(TGT_PA + (TGT_H - 64) * TGT_W + TGT_W - 128), 0x20);
+#else
+	ST_EQ(pix(TGT_PA + (TGT_H - 64) * TGT_W + TGT_W - 128), 0x21);
+#endif
 	ST_EQ(pix(TGT_PA + (TGT_H - 33) * TGT_W + TGT_W - 65), 0x21);
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + (TGT_H - 64) / 2 * TGT_W + TGT_W - 128), 0x90);
+	/* the graphic window at (32, 16): its first column A 0, the rest opaque red */
+	ST_EQ(pix(TGT_PA + 16 * TGT_W + 32), 0x10);
+	ST_EQ(pix(TGT_PA + 16 * TGT_W + 33), RED_Y);
+	ST_EQ(pix(TGT_PA + 47 * TGT_W + 79), RED_Y);
+	ST_EQ(pix(TGT_PA + 48 * TGT_W + 40), 0x10);
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 8 * TGT_W + 34), RED_CB);
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 8 * TGT_W + 35), RED_CR);
 
 	/* nothing set on fd2: done at once */
 	ST_EQ(usr_trigger_osg(fd2, &buf, &info, &prm, NULL, NULL), 0);
@@ -420,11 +479,172 @@ static void test_flow(void)
 }
 
 /*
+ * Graphics and a mosaic on a small 4:2:0 picture (64 x 32 at GR_PA, Y =
+ * 0x10, CbCr 0x80, a ramp where the mosaic goes), in one list.
+ */
+#define GR_PA	((u32)pa + 0x500000)
+#define GR_IMG	((u32)pa + 0x510000)
+#define GR_W	64
+#define GR_H	32
+
+static int gr_y(u32 x, u32 y)
+{
+	return pix(GR_PA + y * GR_W + x);
+}
+
+static int gr_uv(u32 x, u32 y)
+{
+	return pix(GR_PA + GR_W * GR_H + (y / 2) * GR_W + x);
+}
+
+static void gr_job(struct osg_drv_job_cfg *c, u32 op)
+{
+	c->dst_img.addr = GR_PA;
+	c->dst_img.w = GR_W;
+	c->dst_img.h = GR_H;
+	c->dst_img.fmt = OSG_DST_YUV420_SEM_P;
+	c->op = op;
+}
+
+static void test_graph_pixels(void)
+{
+	static const u16 g1555[8] = { 0x7C00, 0x7C00, 0xFC00, 0xFC00,	/* red, A 0 / 1 */
+				      0x83E0, 0x83E0, 0x801F, 0x801F };	/* green, blue */
+	static const u32 g8888[4] = { 0x80FF0000, 0xFFFF0000, 0x00FF0000, 0xFF00FF00 };
+	static const u8 g4[4] = { 0x10, 0x02, 0x21, 0x00 };	/* low nibble first */
+	struct st_head *s = kzalloc(sizeof(*s), GFP_KERNEL);
+	void __iomem *m = ioremap(GR_PA, PAGE_SIZE);
+	void __iomem *g = ioremap(GR_IMG, PAGE_SIZE);
+	struct osg_drv_job_cfg *c;
+	u32 x, y, sum, n, ay[2], acb, acr;
+	int i;
+
+	if (!s || !m || !g) {
+		ST_CHECK(0);
+		goto out;
+	}
+	memset_io(m, 0x10, GR_W * GR_H);
+	memset_io(m + GR_W * GR_H, 0x80, GR_W * GR_H / 2);
+	/* the mosaic's area (32..47, 16..23): Y ramps, Cb / Cr per column */
+	for (y = 16; y < 24; y++)
+		for (x = 32; x < 48; x++)
+			writeb(x * 3 + y * 5, m + y * GR_W + x);
+	for (y = 8; y < 12; y++)
+		for (x = 32; x < 48; x++)
+			writeb(x & 1 ? 255 - x * 4 : x * 2 + y, m + GR_W * GR_H + y * GR_W + x);
+	/* expected: each 8x8 block's rounded Y average, the CbCr over its pairs */
+	for (i = 0; i < 2; i++) {
+		for (sum = 0, n = 0, y = 16; y < 24; y++)
+			for (x = 32 + 8 * i; x < 40 + 8 * i; x++, n++)
+				sum += (x * 3 + y * 5) & 0xFF;
+		ay[i] = (sum + n / 2) / n;
+	}
+	for (acb = 0, acr = 0, n = 0, y = 8; y < 12; y++)
+		for (x = 32; x < 40; x += 2, n++) {
+			acb += x * 2 + y;
+			acr += 255 - (x + 1) * 4;
+		}
+	acb = (acb + n / 2) / n;
+	acr = (acr + n / 2) / n;
+	for (i = 0; i < 16; i++)
+		writew(g1555[i % 8], g + i * 2);
+	for (i = 0; i < 8; i++)
+		writel(g8888[i % 4], g + 0x100 + i * 4);
+	for (i = 0; i < 8; i++)
+		writeb(g4[i % 4], g + 0x200 + i);
+
+	st_head_init(s, 4);
+	c = &s->cfg[0];			/* ARGB1555 8x2 at (8, 4), blue keyed out */
+	gr_job(c, OSG_DRV_GRAPH);
+	c->graph.img_addr = GR_IMG;
+	c->graph.img_w = 8;
+	c->graph.img_h = 2;
+	c->graph.disp_x = 8;
+	c->graph.disp_y = 4;
+	c->graph.src_fmt = OSG_SRC_ARGB1555;
+	c->graph.fg_alpha = 7;
+	c->graph.bg_alpha = 0;
+	c->graph.color_key_en = 1;
+	c->graph.color_key = (struct osg_palette_info){ .b = 0xff };
+	c = &s->cfg[1];			/* ARGB8888 4x2 at (16, 12): its own alpha */
+	gr_job(c, OSG_DRV_GRAPH);
+	c->graph.img_addr = GR_IMG + 0x100;
+	c->graph.img_w = 4;
+	c->graph.img_h = 2;
+	c->graph.disp_x = 16;
+	c->graph.disp_y = 12;
+	c->graph.src_fmt = OSG_SRC_ARGB8888;
+	c->graph.fg_alpha = 7;
+	c = &s->cfg[2];			/* 4-bit palette 8x2 at (8, 20) */
+	gr_job(c, OSG_DRV_GRAPH);
+	c->graph.img_addr = GR_IMG + 0x200;
+	c->graph.img_w = 8;
+	c->graph.img_h = 2;
+	c->graph.disp_x = 8;
+	c->graph.disp_y = 20;
+	c->graph.src_fmt = OSG_SRC_4BIT_PALETTE;
+	c->graph.fg_alpha = 7;
+	c->graph.pal_tab[1] = (struct osg_palette_info){ 0xff, 0xff, 0xff, 0xff };
+	c->graph.pal_tab[2] = (struct osg_palette_info){ 0, 0, 0xff, 0xff };
+	c = &s->cfg[3];			/* mosaic 16x8, 8x8 blocks, at (32, 16) */
+	gr_job(c, OSG_DRV_MOSAIC);
+	c->mosaic.disp_x = 32;
+	c->mosaic.disp_y = 16;
+	c->mosaic.img_w = 16;
+	c->mosaic.img_h = 8;
+	c->mosaic.block_size = OSG_MOSAIC_BLK_8X8;
+	c->mosaic.fg_alpha = 7;
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s->done, 3 * HZ));
+	for (i = 0; i < 4; i++)
+		ST_EQ(s->cfg[i].sts, OSG_DRV_STS_DONE);
+	/* ARGB1555: A 0 at background step 0, red / green opaque, blue keyed */
+	ST_EQ(gr_y(8, 4), 0x10);
+	ST_EQ(gr_y(10, 4), RED_Y);
+	ST_EQ(gr_y(13, 5), GRN_Y);
+	ST_EQ(gr_y(14, 4), 0x10);
+	ST_EQ(gr_uv(10, 4), RED_CB);
+	ST_EQ(gr_uv(11, 4), RED_CR);
+	ST_EQ(gr_uv(12, 4), GRN_CB);
+	ST_EQ(gr_uv(13, 4), GRN_CR);
+	ST_EQ(gr_uv(8, 4), 0x80);
+	ST_EQ(gr_uv(14, 4), 0x80);
+	/* ARGB8888: alpha 0x80 (129/256 over 0x10), 0xff, 0 */
+	ST_EQ(gr_y(16, 12), (RED_Y * 129 + 0x10 * 127) >> 8);
+	ST_EQ(gr_y(17, 13), RED_Y);
+	ST_EQ(gr_y(18, 12), 0x10);
+	ST_EQ(gr_y(19, 12), GRN_Y);
+	/* the palette picture: 0 transparent, 1 white, 2 red */
+	ST_EQ(gr_y(8, 20), 0x10);
+	ST_EQ(gr_y(9, 20), WHT_Y);
+	ST_EQ(gr_y(10, 21), RED_Y);
+	ST_EQ(gr_y(11, 20), 0x10);
+	ST_EQ(gr_y(12, 20), WHT_Y);
+	ST_EQ(gr_y(15, 21), 0x10);
+	/* the mosaic: each block its average; nothing past the window */
+	ST_EQ(gr_y(32, 16), ay[0]);
+	ST_EQ(gr_y(39, 23), ay[0]);
+	ST_EQ(gr_y(40, 16), ay[1]);
+	ST_EQ(gr_y(47, 20), ay[1]);
+	ST_EQ(gr_y(48, 16), 0x10);
+	ST_EQ(gr_y(32, 24), 0x10);
+	ST_EQ(gr_uv(32, 16), acb);
+	ST_EQ(gr_uv(37, 22), acr);
+	pr_info("osg_selftest: graphics and mosaics drawn as programmed\n");
+out:
+	if (m)
+		iounmap(m);
+	if (g)
+		iounmap(g);
+	kfree(s);
+}
+
+/*
  * Masks on a small 4:2:0 picture (64 x 32 at SM_PA, Y = 0x10, UV = 0x80):
  * opaque, half transparent and hollow (2-pixel border), in one list (or
  * as three single fires).
  */
-#define SM_PA	0x09a00000
+#define SM_PA	((u32)pa + 0x400000)
 #define SM_W	64
 #define SM_H	32
 
@@ -512,6 +732,104 @@ out:
 	kfree(s);
 }
 
+/*
+ * A 64 x 32 YUV420 MB target at MB_PA (Y 0x10, UV 0x80): a mask from (8,
+ * 4) 16 x 8 (across a tile edge), an ARGB8888 graphic 4 x 2 (R G W R /
+ * G W R G) turned 90 degrees at (40, 8) and 270 at (48, 8): 2 wide, 4
+ * high. Turned 90 (clockwise) pixel (u, v) is the graphic's (v, 1 - u),
+ * 270 (3 - v, u).
+ */
+#define MB_PA	((u32)pa + 0x600000)
+#define MB_IMG	((u32)pa + 0x610000)
+#define MB_ROT	((u32)pa + 0x620000)
+#define MB_W	64
+#define MB_H	32
+
+static int mb_y(u32 x, u32 y)
+{
+	return pix(MB_PA + (y / 16) * MB_W * 16 + (x / 16) * 256 + (y % 16) * 16 + x % 16);
+}
+
+static int mb_uv(u32 x, u32 y)
+{
+	return pix(MB_PA + MB_W * MB_H + (y / 16) * MB_W * 8 + (x / 16) * 128 +
+		   (y / 2 % 8) * 16 + x % 16);
+}
+
+static void mb_graph(struct osg_drv_job_cfg *c, u32 rot, u32 x)
+{
+	c->dst_img.addr = MB_PA;
+	c->dst_img.w = MB_W;
+	c->dst_img.h = MB_H;
+	c->dst_img.fmt = OSG_DST_YUV420_MB;
+	c->op = OSG_DRV_GRAPH;
+	c->graph.img_addr = MB_IMG;
+	c->graph.img_w = 4;
+	c->graph.img_h = 2;
+	c->graph.disp_x = x;
+	c->graph.disp_y = 8;
+	c->graph.src_fmt = OSG_SRC_ARGB8888;
+	c->graph.rot_mode = rot;
+	c->graph.rot_addr = MB_ROT + (x << 6);
+	c->graph.rot_size = osg_drv_uti_cal_rot_buf_size(OSG_SRC_ARGB8888, 4, 2);
+	c->graph.fg_alpha = 7;
+}
+
+static void test_mb_pixels(void)
+{
+	static const u32 g[8] = { 0xffff0000, 0xff00ff00, 0xffffffff, 0xffff0000,
+				  0xff00ff00, 0xffffffff, 0xffff0000, 0xff00ff00 };
+	static const u8 gy[8] = { RED_Y, GRN_Y, WHT_Y, RED_Y, GRN_Y, WHT_Y, RED_Y, GRN_Y };
+	struct st_head *s = kzalloc(sizeof(*s), GFP_KERNEL);
+	void __iomem *m = ioremap(MB_PA, PAGE_SIZE);
+	void __iomem *gm = ioremap(MB_IMG, PAGE_SIZE);
+	int i, u, v;
+
+	if (!s || !m || !gm) {
+		ST_CHECK(0);
+		goto out;
+	}
+	memset_io(m, 0x10, MB_W * MB_H);
+	memset_io(m + MB_W * MB_H, 0x80, MB_W * MB_H / 2);
+	for (i = 0; i < 8; i++)
+		writel(g[i], gm + i * 4);
+	st_head_init(s, 3);
+	sm_mask(&s->cfg[0], 8, 4, 16, 8, 7, 0);
+	s->cfg[0].dst_img.addr = MB_PA;
+	s->cfg[0].dst_img.fmt = OSG_DST_YUV420_MB;
+	mb_graph(&s->cfg[1], OSG_DRV_ROT_90, 40);
+	mb_graph(&s->cfg[2], OSG_DRV_ROT_270, 48);
+	ST_EQ(osg_drv_ctl_put_job(&s->head), OSG_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&s->done, 3 * HZ));
+	for (i = 0; i < 3; i++)
+		ST_EQ(s->cfg[i].sts, OSG_DRV_STS_DONE);
+	/* the mask, in tiles: (8..23, 4..11) */
+	ST_EQ(mb_y(8, 4), 0xf0);
+	ST_EQ(mb_y(15, 4), 0xf0);
+	ST_EQ(mb_y(16, 4), 0xf0);	/* the next tile */
+	ST_EQ(mb_y(23, 11), 0xf0);
+	ST_EQ(mb_y(24, 4), 0x10);
+	ST_EQ(mb_y(8, 12), 0x10);
+	ST_EQ(mb_uv(16, 4), 0x20);
+	ST_EQ(mb_uv(17, 4), 0xe0);
+	ST_EQ(mb_uv(24, 4), 0x80);
+	/* the turned graphics */
+	for (v = 0; v < 4; v++)
+		for (u = 0; u < 2; u++) {
+			ST_EQ(mb_y(40 + u, 8 + v), gy[(1 - u) * 4 + v]);
+			ST_EQ(mb_y(48 + u, 8 + v), gy[u * 4 + 3 - v]);
+		}
+	ST_EQ(mb_y(42, 8), 0x10);
+	ST_EQ(mb_y(40, 12), 0x10);
+	pr_info("osg_selftest: MB targets and turned graphics drawn as programmed\n");
+out:
+	if (m)
+		iounmap(m);
+	if (gm)
+		iounmap(gm);
+	kfree(s);
+}
+
 static int __init st_init(void)
 {
 	regs = ioremap(OSG_REGS, 0x1000);
@@ -525,6 +843,8 @@ static int __init st_init(void)
 	}
 	test_put_job();
 	test_mask_pixels();
+	test_graph_pixels();
+	test_mb_pixels();
 	test_handles();
 	test_flow();
 	iounmap(regs);

@@ -25,6 +25,16 @@ if [ -z "${BOARD:-}" ]; then
 	esac
 fi
 echo "board $BOARD"
+# the board tree's HDAL media area (hdal-memory/media: base, size); the
+# test buffers sit in its top 32 MiB
+case "$BOARD" in
+AHB88N04R-LM)	HB=$((0x05000000)); HS=$((0x03000000));;	# 128 MiB of DDR
+AHB80N04R-MH)	HB=$((0x065c9000)); HS=$((0x09a37000));;	# 256 MiB
+*)		HB=$((0x065c9000)); HS=$((0x19a37000));;	# 512 MiB (NT98323)
+esac
+TA=$((HB + HS - 0x2000000))
+hx() { printf "0x%08x" "$1"; }
+echo "hdal $(hx $HB) + $(hx $HS), test area $(hx $TA)"
 # nd: a driver for a chip the board does not fit -- it must refuse to load
 # with -ENODEV, as on the real boards.
 nd() { echo "+ $*"; out=$("$@" 2>&1); rc=$?; [ -n "$out" ] && echo "$out"; echo "  rc=$rc (want ENODEV)"
@@ -190,9 +200,9 @@ done
 have log && x cat /proc/hdal/version
 have log && x bin/log_vg printm hello-from-user
 have nvt_dmasys && x test -c /dev/dma_util
-# FTDMAC030 memset and memcpy in the media area (inside 256 MiB for NT98321), checked through /dev/mem
-have nvt_dmasys && x bin/dma_util test 0x0a000000 0x10000
-have nvt_dmasys && x bin/dma_util set 0x0a100000 0x1000 0x5a5a5a5a
+# FTDMAC030 memset and memcpy in the media area, checked through /dev/mem
+have nvt_dmasys && x bin/dma_util test $(hx $((TA + 0x1e00000))) 0x10000
+have nvt_dmasys && x bin/dma_util set $(hx $((TA + 0x1f00000))) 0x1000 0x5a5a5a5a
 if have ddr_arb; then	# vg_boot.sh's commands, then the read-out must show them
 	for c in "w pri 5 0" "w dynamic_pri 1 2" "w dynamic_pri 7 2" "w grant 0 2" "w grant 1 2" \
 		"w grant 2 4" "w grant 3 2" "w grant 4 2" "w grant 5 2" "w grant 6 8" "w grant 7 2"; do
@@ -215,7 +225,7 @@ if have nvtmem; then	# the board tree's HDAL area and DDR map; a CMA buffer if t
 	x cat /proc/nvtmem/dram_map
 	x cat /proc/nvtmem/version
 	x bin/nvtmem info
-	x sh -c 'bin/nvtmem info | grep -q "hdal base 0x065c9000"'
+	x sh -c "bin/nvtmem info | grep -q 'hdal base $(hx $HB)'"
 	t bin/nvtmem cma
 fi
 if have kdrv_irdet; then	# the App's sequence; qemu-bench's IR model gets frames over QMP only
@@ -244,6 +254,10 @@ have nvt_busmon && w "r apbparse" /proc/busmon/cmd
 have nvt_tse && x test -c /dev/nvt_drv_tse0
 have nvt_tse && x cat /proc/nvt_tse/cmd
 have nvt_tse && w "w dbglevel 1" /proc/nvt_tse/cmd
+# the TS demuxer's data path (qemu-bench's nvt-tse): register read-back,
+# then demux runs (block lists, adaptation fields, errors) checked byte for byte
+have nvt_tse && w "w reg" /proc/nvt_tse/cmd
+have nvt_tse && w "w demux" /proc/nvt_tse/cmd && dmesg | grep "tse: demux"
 have em && x cat /proc/videograph/em/entity
 have ms && x cat /proc/videograph/ms/ver
 if have vpd; then	# the NA51068 user ABI (vpd68.h) through open_vpd/open_gs/open_ms
@@ -328,7 +342,7 @@ if have flcd300-pip; then	# LCD310 + HDMI: qemu-bench's nvt-lcd300 (vtc), nvt-hd
 	x cat /proc/flcd_codec/codec_reg_info
 	x bin/flcd300 hdal
 	x bin/flcd300 edid
-	x bin/lcd300mp init 8 14 0x08000000 0x09000000	# the App's SET_MP_INIT: 1080p, HDMI
+	x bin/lcd300mp init 8 14 $(hx $TA) $(hx $((TA + 0x1000000)))	# the App's SET_MP_INIT: 1080p, HDMI
 	x test -c /dev/fb1
 	x cat /proc/flcd300_cmn/vg_info
 	x bin/flcd300 selftest /dev/fb1
@@ -337,6 +351,17 @@ if have flcd300-pip; then	# LCD310 + HDMI: qemu-bench's nvt-lcd300 (vtc), nvt-hd
 		dmesg | grep "flcd300_selftest:" && x rmmod flcd300_selftest
 	x cat /proc/flcd300/lcdc_state
 	x cat /proc/flcd_codec/hdmi20
+	# the hardware cursor at (100, 100) on the 1080p screen ("hdcursor")
+	x bin/flcd300 cursor 100 100 1500 /dev/fb1
+	# HDMI hotplug: monitors plugged in, swapped, pulled out by the host
+	# (hdmi_selftest's "=== qom" lines, qemu-shots.py on qemu-bench's nvt-hdmi)
+	if [ -f hdmi_selftest.ko ]; then
+		x insmod hdmi_selftest.ko && dmesg | grep "hdmi_selftest:" && x rmmod hdmi_selftest
+		dmesg | grep -q "hdmi_selftest: 0 failures" ||
+			{ echo "hdmi_selftest failed"; fails=$((fails + 1)); }
+		x cat /proc/flcd_codec/hdmi20
+		x sh -c 'grep -q "^unplugs [2-9]" /proc/flcd_codec/hdmi20'
+	fi
 	x bin/lcd300mp uninit
 	x test ! -e /dev/fb1
 fi
@@ -357,6 +382,16 @@ if have flcd200-pip; then	# LCD210 + TVE100 (CVBS): qemu-bench's nvt-lcd210, the
 		dmesg | grep -q "flcd200_selftest: 0 failures" ||
 			{ echo "flcd200_selftest failed"; fails=$((fails + 1)); }
 	fi
+	# colour management (brightness +60, "cvbsiq") and the hardware cursor
+	# ("cvbscursor"), checked by qemu-shots.py
+	w 60 /proc/flcd200/brightness
+	echo "=== shot cvbsiq"
+	sleep 2
+	w 0 /proc/flcd200/brightness
+	x bin/flcd200 cursor 100 100 1500
+	# LCD310's write-back on LCD210 (the HD -> CVBS mirror); "=== shot cvbswb"
+	have flcd300-pip && [ -f wb_selftest.ko ] && x insmod wb_selftest.ko &&
+		dmesg | grep "wb_selftest:" && x rmmod wb_selftest
 fi
 if have kflow_audio; then	# qemu-bench nvt-ftssp010: TDM channel k hears 250 (k + 1) Hz
 	x test -c /dev/nvt_audev
@@ -373,7 +408,18 @@ if have kflow_audio; then	# qemu-bench nvt-ftssp010: TDM channel k hears 250 (k 
 		dmesg | grep "au68_selftest:" && x rmmod au68_selftest
 	x cat /proc/dsp/dsp_dump_ssp_status
 	x cat /proc/videograph/audio/info
-	sleep 1				# let the queued playback out
+	sleep 1				# let the queued playback out: the devices back to the driver
+	# live sound: TDM channel 5 (1500 Hz) on device 0 (SSP1, 8 kHz) and 1
+	# (SSP6, x6 = 48 kHz) in the engine; a writer's 1 kHz tone replaces it,
+	# it resumes once the writer ran dry (an underrun), SET_RUNMODE 1 stops
+	# it. The engine's delay: 7 periods +-1. What the model played is
+	# checked on the host by qemu-boot.sh (au68_live_check.py).
+	for d in 0 1; do
+		x sh -c "bin/audio68 live $d 5 600 1000 300 > /var/lv.txt; r=\$?; cat /var/lv.txt; exit \$r"
+		x sh -c 'grep -q "live from 5, delay [678] periods" /var/lv.txt'
+	done
+	x sh -c 'grep -q "current play mode = 1" /proc/dsp/dsp_playmode'
+	x cat /proc/dsp/dsp_dump_ssp_status
 	x bin/audio68 uninit
 fi
 
@@ -382,7 +428,7 @@ fi
 if have vpe321_drv; then	# VPE321: list engine and the scaler model's pixels
 	x cat /proc/kdrv_vpe321/gating_en
 	if [ -f vpe321_selftest.ko ]; then
-		x insmod vpe321_selftest.ko pixels=3 && x rmmod vpe321_selftest
+		x insmod vpe321_selftest.ko pixels=3 pa=$(hx $TA) && x rmmod vpe321_selftest
 		dmesg | grep -q "vpe321_selftest: [0-9]* checks, 0 failed" || { echo "vpe321_selftest failed"; fails=$((fails + 1)); }
 	fi
 fi
@@ -423,7 +469,7 @@ if have kflow_osg; then	# /dev/kflow_osg: tables, windows, masks, HW spec, the N
 	x bin/osg68
 fi
 if [ -f osg_selftest.ko ] && have kflow_osg && have usr_proc; then
-	x insmod osg_selftest.ko && x rmmod osg_selftest
+	x insmod osg_selftest.ko pa=$(hx $((TA + 0x1800000))) && x rmmod osg_selftest
 	dmesg | grep -q "osg_selftest: [0-9]* checks, 0 failed" || { echo "osg_selftest failed"; fails=$((fails + 1)); }
 fi
 if have gm2d && [ -n "$DI_P" ]; then	# /dev/gm2d: fills, lines, blits, rotation, the SSCA behind the GM2D's lists
@@ -434,6 +480,33 @@ fi
 
 echo "--- unload"
 for m in $loaded; do x rmmod $m; done
+# CVBS plug detection (vg_boot.sh loads nvt_tve100 with it off): the LCD210
+# stack again with hotplug_enable=1 and a short tick; the TV the model has
+# on the cable is found, the host pulls it out and puts it back ("=== qom"
+# lines, qemu-shots.py)
+w8() { n=0; while [ $n -lt 20 ]; do [ "$(dmesg | grep -c "$1")" -ge "$2" ] && return 0; sleep 1; n=$((n + 1)); done; return 1; }
+if have flcd200-pip; then
+	echo "--- CVBS plug detection"
+	loaded=
+	ld kwrap
+	ld nvt_dmasys
+	ld nvtmem
+	ld log
+	ld ms max_channels=8
+	ld em max_channels=8
+	ld lcd_codec
+	ld nvt_tve100 hotplug_enable=1 cvbs_time_intvl=20
+	ld flcd200-common
+	ld flcd200-pip suspend_state=1
+	x bin/flcd200 init 0
+	x w8 "CVBS DETECT PLUG IN" 1
+	echo "=== qom /machine/tve100 cvbs-plugged off"
+	x w8 "CVBS DETECT PLUG OUT" 1
+	echo "=== qom /machine/tve100 cvbs-plugged on"
+	x w8 "CVBS DETECT PLUG IN" 2
+	x bin/flcd200 uninit
+	for m in $loaded; do x rmmod $m; done
+fi
 cat /proc/modules
 if dmesg | grep -E "WARNING:|BUG:|Oops|Unable to handle|Call trace|Backtrace:"; then
 	echo "kernel log shows a problem"; fails=$((fails + 1))

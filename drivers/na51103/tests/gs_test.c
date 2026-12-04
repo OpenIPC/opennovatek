@@ -111,6 +111,9 @@ void gsp_log(int level, const char *fmt, ...)
 #define ENC2_FD		EM_FD(TYPE_H26X_ENC, 0, 0, 2)
 #define VPE_FD		EM_FD(TYPE_VPE, 0, 0, 1)
 #define VPE2_FD		EM_FD(TYPE_VPE, 0, 0, 2)
+#define VPE3_FD		EM_FD(TYPE_VPE, 0, 0, 3)
+#define CAP2_FD		EM_FD(TYPE_CAPTURE, 0, 0, 2)
+#define CAP3_FD		EM_FD(TYPE_CAPTURE, 0, 0, 3)
 #define DISP_FD		EM_FD(TYPE_DISPLAY0, 0, 0, 0)
 #define OSG_FD		EM_FD(TYPE_OSG, 0, 0, 1)
 #define BAD_FD		EM_FD(TYPE_DI, 0, 0, 9)
@@ -251,7 +254,14 @@ struct fbuf {
 	int refs;			/* reservations */
 	unsigned int pa;
 	int pool;
+	unsigned int size, pa2, size2;	/* varlen: what ms handed out (fragments) */
+	unsigned int slot;		/* varlen: the slot (producer fd) */
+	int incomplete;			/* varlen: not completed yet */
 };
+/* the next variable-size buffer: this much (0: as asked), split after split0 bytes */
+static unsigned int var_give, var_split0;
+/* varlen probes answered, real allocations refused (the slot had an incomplete buffer) */
+static int var_probes, var_refused;
 static struct fpool {
 	int used;
 	int type;
@@ -315,6 +325,8 @@ static void *buf_alloc(struct fpool *f, int idx)
 		if (!f->buf[i].used) {
 			f->buf[i].used = 1;
 			f->buf[i].tags = MS_GS;
+			f->buf[i].slot = 0;
+			f->buf[i].incomplete = 0;
 			f->buf[i].pa = 0x10000000u + (unsigned int)idx * 0x1000000u + (unsigned int)i * 0x10000u;
 			f->buf[i].pool = idx;
 			return &f->buf[i];
@@ -336,10 +348,55 @@ void *ms_varlen_buf_alloc(ms_pool_t *pool, unsigned int slot, unsigned int size,
 			  enum MS_TAG tag)
 {
 	struct fpool *f = fpool_of(pool);
+	struct fbuf *b;
+	int i;
 
-	(void)slot; (void)size; (void)user; (void)can_from_free; (void)tag;
-	*need_realloc = 0;
-	return f ? buf_alloc(f, (int)(f - fp)) : NULL;
+	(void)user; (void)can_from_free; (void)tag;
+	if (!f || !size)
+		return NULL;
+	if (!*need_realloc) {		/* a probe: nothing allocated */
+		var_probes++;
+		*need_realloc = 1;
+		return NULL;
+	}
+	/* as ms: one incomplete buffer per slot */
+	for (i = 0; i < f->nbuf; i++)
+		if (f->buf[i].used && f->buf[i].slot == slot && f->buf[i].incomplete) {
+			var_refused++;
+			return NULL;
+		}
+	b = buf_alloc(f, (int)(f - fp));
+	if (b) {
+		b->slot = slot;
+		b->incomplete = 1;
+		unsigned int give = var_give ? var_give : size;
+
+		b->size = var_split0 && var_split0 < give ? var_split0 : give;
+		b->size2 = give - b->size;
+		b->pa2 = b->size2 ? b->pa - 0x8000u : 0;	/* the slot's start */
+	}
+	return b;
+}
+
+int ms_get_varbuf_size(void *h, unsigned int index)
+{
+	struct fbuf *b = h;
+
+	return index ? (int)b->size2 : (int)b->size;
+}
+
+unsigned int ms_get_buf_pa_idx(void *h, unsigned int index)
+{
+	struct fbuf *b = h;
+
+	return index == 1 ? b->pa2 : b->pa;
+}
+
+unsigned int ms_get_buf_va_idx(void *h, unsigned int index)
+{
+	unsigned int pa = ms_get_buf_pa_idx(h, index);
+
+	return pa ? pa | 0x80000000u : 0;
 }
 
 int ms_buf_free(void *buf, enum MS_TAG tag)
@@ -354,8 +411,10 @@ int ms_buf_free(void *buf, enum MS_TAG tag)
 		b->refs--;
 	if (tag == MS_GS || !b->refs)
 		b->tags &= ~tag;
-	if (!b->tags)
+	if (!b->tags) {
 		b->used = 0;
+		b->incomplete = 0;	/* ms completes a freed incomplete buffer */
+	}
 	return 0;
 }
 
@@ -453,11 +512,26 @@ int ms_varlen_buf_complete(ms_pool_t *pool, unsigned int slot, void *buf, unsign
 {
 	struct fpool *f = fpool_of(pool);
 
-	(void)slot; (void)buf; (void)used;
-	if (!f)
+	struct fbuf *b = buf;
+
+	(void)used;
+	if (!f || !b || !b->used || b->slot != slot)
 		return -1;
+	b->incomplete = 0;
 	f->completes++;
 	return 0;
+}
+
+int ms_varlen_get_usedbuf_counter(ms_pool_t *pool, unsigned int slot)
+{
+	struct fpool *f = fpool_of(pool);
+	int i, n = 0;
+
+	if (!f)
+		return -1;
+	for (i = 0; i < f->nbuf; i++)
+		n += f->buf[i].used && f->buf[i].slot == slot;
+	return n;
 }
 
 /* the AHB form gs uses; sz is a target address, not dereferenced on the host */
@@ -536,6 +610,8 @@ static void reset_world(void)
 	notes = 0;
 	clock_ret = -1;
 	ms_free_errors = 0;
+	var_give = var_split0 = 0;
+	var_probes = var_refused = 0;
 }
 
 /* apply version id alone */
@@ -862,12 +938,17 @@ static void test_reserve(void)
 	complete_all();
 }
 
-/* encoder -> [bs] (variable-size pool) -> display: realloc and complete */
+/*
+ * encoder -> [bs] (variable-size pool) -> display, the AHB DVR's encoder
+ * path: the encoder's queued job holds no buffer (gs only probed ms), its
+ * preprocess (buffer_realloc_func) gets the real one, a second realloc
+ * keeps it, completion hands it on.
+ */
 static void test_varlen(void)
 {
 	BUFFER_POOL_HDL pf[4] = { 0 }, pv[4] = { 0 };
 	struct video_entity_job_t *e;
-	unsigned int old_pa, new_pa, cnt = 0;
+	unsigned int pa, cnt = 9;
 	GRAPH_HDL g;
 	int msf, msv, id;
 
@@ -878,26 +959,225 @@ static void test_varlen(void)
 	id = gs_new_graph_version(g, 1);
 	init_tmpl();
 	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pf, &tmpl, "c", NULL), GS_OK);
-	tmpl.buf[0].mtype = 0x2001;
+	tmpl.buf[0].mtype = TYPE_VARI_MEM;
 	tmpl.buf[0].vari_win_size = 0x4000;
 	CHECK_EQ(gs_add_link(id, ENC_FD, DISP_FD, pv, &tmpl, "bs", NULL), GS_OK);
 	CHECK_EQ(apply_one(id), GS_OK);
 	complete_fd(CAP_FD, JOB_STATUS_FINISH);
 	e = find_job(ENC_FD);
 	CHECK(e != NULL);
+	/* queued: probed, nothing held */
+	CHECK_EQ(var_probes, 1);
+	CHECK_EQ(bufs_used(msv), 0);
+	CHECK_EQ(e->out_buf.buf[0].addr_pa, 0);
+	CHECK_EQ(e->out_buf.buf[0].addr_va, 0);
+	CHECK_EQ(e->out_buf.buf[0].need_realloc_val, 1);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x4000);	/* the window */
+	CHECK_EQ(sch_get_var_allocate_count_by_entity(ENC_FD, &cnt), 0);
+	CHECK_EQ(cnt, 0);
+	/* em's h26x preprocess */
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	pa = e->out_buf.buf[0].addr_pa;
+	CHECK(pa != 0);
+	CHECK_EQ(e->out_buf.buf[0].addr_va, pa | 0x80000000u);
+	CHECK_EQ(e->out_buf.buf[0].buf_header_addr != 0, 1);
+	CHECK_EQ(bufs_used(msv), 1);
 	CHECK_EQ(sch_get_var_allocate_count_by_entity(ENC_FD, &cnt), 0);
 	CHECK_EQ(cnt, 1);
-	old_pa = e->out_buf.buf[0].addr_pa;
+	/* the run buffer has its buffer: kept, not a second one in the slot */
 	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
-	new_pa = e->out_buf.buf[0].addr_pa;
-	CHECK(new_pa != old_pa);
+	CHECK_EQ(e->out_buf.buf[0].addr_pa, pa);
 	CHECK_EQ(bufs_used(msv), 1);
+	CHECK_EQ(var_refused, 0);
 	CHECK_EQ(gs_buf_complete(&e->out_buf, 0x100), 0);
 	CHECK_EQ(fp[msv].completes, 1);
 	CHECK_EQ(gs_buf_realloc(&e->in_buf, 1), -1);	/* a fixed-size buffer */
 	complete(e, JOB_STATUS_FINISH);
 	CHECK_EQ(count_jobs(DISP_FD), 1);
-	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, new_pa);	/* the reallocated one */
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, pa);
+	/* the next frame, the display still holding the first */
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(e->out_buf.buf[0].addr_pa, 0);
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	CHECK(e->out_buf.buf[0].addr_pa != 0 && e->out_buf.buf[0].addr_pa != pa);
+	CHECK_EQ(bufs_used(msv), 2);
+	CHECK_EQ(gs_buf_complete(&e->out_buf, 0x100), 0);
+	complete(e, JOB_STATUS_FINISH);
+	complete_all();
+	CHECK_EQ(ms_free_errors, 0);
+	CHECK_EQ(var_refused, 0);
+}
+
+/*
+ * ms handed out less than asked (the encoder output pool's half-size retry)
+ * or a buffer in two fragments (a ring pool's wrap): the job's buf[0] has
+ * the first fragment's real size and buf[1] the rest, so the encoder stops
+ * at the end of the buffer and vpd copies only what is mapped (cb2: a
+ * 92 KiB picture in an 80 KiB buffer, copied past the pool's mapping).
+ */
+static void test_varlen_fragments(void)
+{
+	BUFFER_POOL_HDL pf[4] = { 0 }, pv[4] = { 0 };
+	struct video_entity_job_t *e;
+	GRAPH_HDL g;
+	int msf, msv, id;
+
+	reset_world();
+	pf[0] = make_pool("yuv", POOL_FIXED_SIZE, &msf);
+	pv[0] = make_pool("bs", POOL_VAR_SIZE, &msv);
+	g = gs_create_graph(on_notify, NULL, "var");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pf, &tmpl, "c", NULL), GS_OK);
+	tmpl.buf[0].mtype = TYPE_VARI_MEM;
+	tmpl.buf[0].size = 0x40000;
+	tmpl.buf[0].vari_win_size = 0x28000;
+	CHECK_EQ(gs_add_link(id, ENC_FD, DISP_FD, pv, &tmpl, "bs", NULL), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+
+	/* half of the window */
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x28000);	/* asked: the window */
+	var_give = 0x14000;
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x14000);
+	CHECK_EQ(e->out_buf.buf[1].size, 0);
+	CHECK_EQ(e->out_buf.buf[1].addr_pa, 0);
+	CHECK_EQ(gs_buf_complete(&e->out_buf, 0x100), 0);
+	complete(e, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* the window again, wrapped at the end of the slot */
+	var_give = 0;
+	var_split0 = 0x6000;
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x6000);
+	CHECK_EQ(e->out_buf.buf[1].size, 0x28000 - 0x6000);
+	CHECK_EQ(e->out_buf.buf[1].addr_pa, e->out_buf.buf[0].addr_pa - 0x8000u);
+	CHECK_EQ(e->out_buf.buf[1].addr_va, e->out_buf.buf[1].addr_pa | 0x80000000u);
+	CHECK_EQ(gs_buf_complete(&e->out_buf, 0x100), 0);
+	complete(e, JOB_STATUS_FINISH);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[1].size, 0x28000 - 0x6000);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* and one in one piece has no second fragment */
+	var_split0 = 0;
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x28000);
+	CHECK_EQ(e->out_buf.buf[1].size, 0);
+	CHECK_EQ(e->out_buf.buf[1].addr_pa, 0);
+	CHECK_EQ(gs_buf_complete(&e->out_buf, 0x100), 0);
+	complete(e, JOB_STATUS_FINISH);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].size, 0x28000);
+	complete_all();
+	CHECK_EQ(ms_free_errors, 0);
+}
+
+/*
+ * datain -> [disp_dec_in] (variable-size pool) -> decoder, the NBD NVR's
+ * playback path: the datain head gets its count of jobs at once (7 here),
+ * all waiting for VPD_PUT_COPY_MULTI_DIN with no memory; one slot (the
+ * datain fd) has room for two windows, ms one incomplete buffer in it.
+ * Each job gets its buffer when vpd starts it (datain preprocess), the
+ * decoder keeps the finished ones. With a real buffer per queued job,
+ * one job had the slot's buffer and the job vpd started got none
+ * ("buffer_realloc_func (job N) failed", the playback stopped).
+ */
+#define DIN_FD		EM_FD(TYPE_DATAIN, 0, 0, 8)
+#define DEC_FD		EM_FD(TYPE_DECODER, 0, 0, 8)
+
+/* what vpd does with a datain job: preprocess, copy, postprocess, callback */
+static unsigned int din_push(struct video_entity_job_t *j, int status)
+{
+	unsigned int pa;
+
+	CHECK_EQ(j->out_buf.buf[0].need_realloc_val, 1);
+	CHECK_EQ(gs_buf_realloc(&j->out_buf, (int)j->id), 0);
+	pa = j->out_buf.buf[0].addr_pa;
+	CHECK(pa != 0);
+	if (status == JOB_STATUS_FINISH)
+		CHECK_EQ(gs_buf_complete(&j->out_buf, 0x200), 0);
+	complete(j, status);
+	return pa;
+}
+
+static void test_datain(void)
+{
+	BUFFER_POOL_HDL pv[4] = { 0 };
+	struct video_entity_job_t *j, *d;
+	unsigned int pa1, pa2, cnt = 9;
+	GRAPH_HDL g;
+	int msv, id, i;
+
+	reset_world();
+	pv[0] = make_pool("disp_dec_in_ddr0", POOL_VAR_SIZE, &msv);
+	g = gs_create_graph(on_notify, NULL, "din");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	tmpl.buf[0].mtype = TYPE_VARI_MEM;
+	tmpl.buf[0].size = 1059496;
+	tmpl.buf[0].vari_win_size = 442368;
+	CHECK_EQ(gs_add_link(id, DIN_FD, DEC_FD, pv, &tmpl, "din0", NULL), GS_OK);
+	CHECK_EQ(gs_set_buffer_count(id, "din0", 7, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	/* all seven queued, none holding memory */
+	CHECK_EQ(count_jobs(DIN_FD), 7);
+	CHECK_EQ(var_probes, 7);
+	CHECK_EQ(bufs_used(msv), 0);
+	CHECK_EQ(gs.alloc_fail, 0);
+	for (i = 0; i < nputq; i++) {
+		CHECK_EQ(putq[i]->out_buf.buf[0].addr_pa, 0);
+		CHECK_EQ(putq[i]->out_buf.buf[0].size, 442368);
+	}
+	CHECK_EQ(sch_get_var_allocate_count_by_entity(DIN_FD, &cnt), 0);
+	CHECK_EQ(cnt, 0);
+
+	/* vpd puts a bitstream: the job started gets the slot's buffer */
+	pa1 = din_push(find_job(DIN_FD), JOB_STATUS_FINISH);
+	CHECK_EQ(bufs_used(msv), 1);
+	d = find_job(DEC_FD);
+	CHECK(d != NULL);
+	CHECK_EQ(d->in_buf.buf[0].addr_pa, pa1);
+	/* the next one while the decoder holds the first */
+	pa2 = din_push(find_job(DIN_FD), JOB_STATUS_FINISH);
+	CHECK(pa2 != pa1);
+	CHECK_EQ(bufs_used(msv), 2);
+	CHECK_EQ(sch_get_var_allocate_count_by_entity(DIN_FD, &cnt), 0);
+	CHECK_EQ(cnt, 2);
+	/* the frames the decoder holds count against the node's 7 */
+	CHECK_EQ(count_jobs(DIN_FD), 5);
+	CHECK_EQ(count_jobs(DEC_FD), 2);
+
+	/* a started job that fails gives its incomplete buffer back */
+	din_push(find_job(DIN_FD), JOB_STATUS_FAIL);
+	CHECK_EQ(bufs_used(msv), 2);
+	/* one incomplete buffer per slot: a second started job waits for it */
+	j = find_job(DIN_FD);
+	CHECK_EQ(gs_buf_realloc(&j->out_buf, (int)j->id), 0);
+	for (i = 0; i < nputq; i++)
+		if (putq[i] != j && (ENTITY_FD)putq[i]->fd == DIN_FD)
+			break;
+	CHECK(i < nputq);
+	CHECK_EQ(gs_buf_realloc(&putq[i]->out_buf, (int)putq[i]->id), -1);
+	CHECK_EQ(putq[i]->out_buf.buf[0].addr_pa, 0);
+	CHECK_EQ(gs_buf_complete(&j->out_buf, 0x200), 0);
+	complete(j, JOB_STATUS_FINISH);
+	CHECK_EQ(bufs_used(msv), 3);
+
+	/* the decoder done: its buffers go back */
+	while (complete_fd(DEC_FD, JOB_STATUS_FINISH) == 0)
+		;
+	CHECK_EQ(bufs_used(msv), 0);
 	complete_all();
 	CHECK_EQ(ms_free_errors, 0);
 }
@@ -1153,6 +1433,165 @@ static void test_group_modes(void)
 	complete_all();
 }
 
+/* the clock (gs.clk index) of fd */
+static struct gs_clk *clk_of(ENTITY_FD fd)
+{
+	int i;
+
+	for (i = 0; i < GS_MAX_CLOCKS; i++)
+		if (gs.clk[i].used && gs.clk[i].fd == fd)
+			return &gs.clk[i];
+	return NULL;
+}
+
+static int chain_len(struct video_entity_job_t *r)
+{
+	int n = 0;
+
+	for (; r; r = r->next_job)
+		n++;
+	return n;
+}
+
+/*
+ * A display's video windows (the vendor's liveview: one vpe per camera,
+ * all writing the display's input frame "d", one group): the vpes write
+ * the same frame, their jobs go to em as one chain once every member had
+ * its turn, a member without a new frame (MODE_NEED_INBUF) does not hold
+ * the others back, one whose turn has not come is waited for up to
+ * GS_GROUP_TIMEOUT_MS, and the frame is the display's when all are done.
+ */
+static void test_group_frame(void)
+{
+	BUFFER_POOL_HDL pc[4] = { 0 }, pd[4] = { 0 };
+	static const ENTITY_FD vpe[3] = { VPE_FD, VPE2_FD, VPE3_FD };
+	static const ENTITY_FD cap[3] = { CAP_FD, CAP2_FD, CAP3_FD };
+	struct video_entity_job_t *r, *x;
+	struct gs_clk *cd, *c3;
+	unsigned int pa;
+	GRAPH_HDL g;
+	int msc, msd, id, i;
+
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv16");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_TICK_ONE_JOB, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2010000, i == 1 ? 2 : 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_buffer_count(id, "d", 3, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	clock_ret = 0;					/* entity clocks: ticked by the test */
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	CHECK(cd != NULL);
+
+	/* every camera has a frame; one tick: one chain, one frame for all three */
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE2_FD), 1);		/* the higher group priority first */
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE3_FD), 0);
+	r = find_job(VPE2_FD);
+	CHECK_EQ(chain_len(r), 3);
+	for (x = r->next_job; x; x = x->next_job)
+		CHECK_EQ(x->out_buf.buf[0].addr_pa, r->out_buf.buf[0].addr_pa);
+	CHECK_EQ(bufs_used(msd), 1);
+	CHECK_EQ(gs.grp_put, 1);
+	pa = r->out_buf.buf[0].addr_pa;
+	complete(r, JOB_STATUS_FINISH);
+	/* the frame is the display's at its next tick */
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(DISP_FD), 1);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, pa);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* only camera 1 has a new frame: the others have their turn without a job */
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	r = find_job(VPE2_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	CHECK_EQ(gs.grp_put, 2);
+	CHECK_EQ(gs.grp_timeout, 0);
+	complete(r, JOB_STATUS_FINISH);
+	complete_all();
+
+	/* a member on a clock of its own: the others wait for its turn */
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv16");
+	id = gs_new_graph_version(g, 1);
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2010000, 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, VPE3_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	c3 = clk_of(VPE3_FD);
+	CHECK(cd != NULL && c3 != NULL && cd != c3);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD), 0);	/* held for vpe 3 */
+	CHECK_EQ(gs_clock_tick(c3, 0, NULL), 0);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(bufs_used(msd), 1);
+	complete(r, JOB_STATUS_FINISH);
+	/* vpe 3's turn does not come: the others go after the timeout */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	now_ms += GS_GROUP_TIMEOUT_MS - 1;
+	gs_service();
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	now_ms += 1;
+	gs_service();
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	CHECK_EQ(gs.grp_timeout, 1);
+	complete(r, JOB_STATUS_FINISH);
+	/* a version switch fails the jobs still held and frees their frame */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	CHECK(gs_list_empty(&gs.groups));
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(msd), 0);
+	CHECK_EQ(bufs_used(msc), 0);
+}
+
 static void test_onsite(void)
 {
 	BUFFER_POOL_HDL pools[4] = { 0 };
@@ -1267,10 +1706,13 @@ int main(int argc, char **argv)
 	test_exhaust();
 	test_reserve();
 	test_varlen();
+	test_varlen_fragments();
+	test_datain();
 	test_switch();
 	test_timeout();
 	test_tick();
 	test_group_modes();
+	test_group_frame();
 	test_onsite();
 	test_putjob_fail_and_reset();
 	test_show();

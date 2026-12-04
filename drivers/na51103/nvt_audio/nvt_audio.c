@@ -6,15 +6,19 @@
  * Interface: include/audioio/kdrv_audioio.h; registers: docs/audio.md.
  *
  * Each DAI has a record path (multi-channel DMA, one buffer plane per TDM
- * slot) and a playback path (TX1 DMA). A path keeps a queue of buffers;
+ * slot), a playback path (TX1 DMA), the TX loopback record (TXLB DMA, the
+ * vendor's engines 0x6010 + DAI 0..3) and, ours only, a second playback
+ * path on TX2 (engine 0x7010 + DAI) heard through the TX mixer. A path
+ * keeps a queue of buffers;
  * the address registers hold the next one while the DMA fills or plays the
  * current. Enabling the DMA makes it take the programmed buffer; at each
  * "done" interrupt the current one is finished (its owner's callback runs)
  * and the DMA has taken the next, so the driver programs the one after.
  * With nothing programmed when a buffer finishes, the path stops and counts
  * an over/underrun; the next trigger starts it again. Done events come from
- * INTSTATUS (TX1 bit 0, RX bit 2) and from INTSTATUS3, whose bit 0 is TX1
- * and bits 1..20 the record channels (the vendor ISR's mapping).
+ * INTSTATUS (TX1 bit 0, TX2 bit 1, RX bit 2), from INTSTATUS2 (TXLB bit 0)
+ * and from INTSTATUS3, whose bit 0 is TX1 and bits 1..20 the record
+ * channels (the vendor ISR's mapping).
  *
  * Configuration comes from the module parameters, overridden by the
  * device tree's audio_i2s_part (as the vendor module does).
@@ -82,8 +86,8 @@ MODULE_PARM_DESC(audio_i2s_num, "SSP index for each dsp interface");
 		pr_info("nvt_audio: " fmt, ##__VA_ARGS__); \
 } while (0)
 
-/* how long a stop waits for the DMA to let go */
-#define DAI_STOP_POLL_US	50
+/* how long the TXLB start waits for its load and its stop for each bit, in us */
+#define DAI_TXLB_POLL_US	10000
 
 struct dai_path {
 	bool open;
@@ -103,7 +107,7 @@ struct dai {
 	bool active;			/* a path is open: registers usable */
 	struct dai_cfg cfg;
 	spinlock_t lock;		/* registers, paths */
-	struct dai_path path[3];	/* RX, TX, TXLB */
+	struct dai_path path[KDRV_AUDIO_PATHS];	/* RX, TX, TXLB, TX2 */
 	unsigned int rx_planes;		/* planes of the running record */
 };
 
@@ -135,11 +139,34 @@ static struct dai *handle_dai(unsigned int h, struct dai_path **pp)
 {
 	unsigned int n = KDRV_AUDIO_HANDLE_DAI(h), p = KDRV_AUDIO_HANDLE_PATH(h);
 
-	if (n >= NDAI || p > KDRV_AUDIO_PATH_TXLB || !dais[n].present)
+	if (n >= NDAI || p >= KDRV_AUDIO_PATHS || !dais[n].present)
 		return NULL;
 	if (pp)
 		*pp = &dais[n].path[p];
 	return &dais[n];
+}
+
+static bool dai_any_open(struct dai *d)
+{
+	unsigned int p;
+
+	for (p = 0; p < KDRV_AUDIO_PATHS; p++)
+		if (d->path[p].open)
+			return true;
+	return false;
+}
+
+/* poll until (reg & mask) == want, up to DAI_TXLB_POLL_US; 0 or -1 */
+static int dai_poll(struct dai *d, u32 off, u32 mask, u32 want)
+{
+	unsigned int us;
+
+	for (us = 0; us < DAI_TXLB_POLL_US; us++) {
+		if ((rd(d, off) & mask) == want)
+			return 0;
+		udelay(1);
+	}
+	return (rd(d, off) & mask) == want ? 0 : -1;
 }
 
 /* ---- configuration ---- */
@@ -220,7 +247,6 @@ static void dai_apply_cfg(struct dai *d)
 	wr(d, DAI_I2SCONFIG, dai_i2s_reg(rd(d, DAI_I2SCONFIG), c));
 	rmw(d, DAI_TXFMT, 0xffff, fmt);
 	wr(d, DAI_RXFMT, fmt);
-	wr(d, DAI_TXLBFMT, fmt);
 }
 
 /* ---- the queue in the hardware ---- */
@@ -236,10 +262,12 @@ static void dai_program(struct dai *d, unsigned int p, const struct kdrv_audio_t
 			wr(d, DAI_RXM_ADDR(k) + DMA_ADDR_HI, 0);
 			wr(d, DAI_RXM_ADDR(k) + DMA_SIZE, (plane / 4) & DAI_DMA_SIZE_MAX);
 		}
-	} else if (p == KDRV_AUDIO_PATH_TX) {
-		wr(d, DAI_TX_ADDR(0), t->buf.addr_pa);
-		wr(d, DAI_TX_ADDR(0) + DMA_ADDR_HI, 0);
-		wr(d, DAI_TX_ADDR(0) + DMA_SIZE, (t->buf.size / 4) & DAI_DMA_SIZE_MAX);
+	} else {
+		u32 dma = dai_path_dma(p);
+
+		wr(d, dma, t->buf.addr_pa);
+		wr(d, dma + DMA_ADDR_HI, 0);
+		wr(d, dma + DMA_SIZE, (t->buf.size / 4) & DAI_DMA_SIZE_MAX);
 	}
 	d->path[p].dq.nxt_valid = 1;
 }
@@ -252,39 +280,109 @@ static void dai_program_next(struct dai *d, unsigned int p)
 		dai_program(d, p, t);
 }
 
-static u32 path_ctrl_bits(unsigned int p)
+static void dai_halt(struct dai *d, unsigned int p);
+
+/*
+ * The TX loopback record starts as the vendor's aud_record_txlb(): the
+ * first buffer programmed, INTSTATUS2 cleared, its load interrupt off,
+ * the DMA enabled; once it has taken the buffer (the raw load bit) the
+ * second goes in, the done interrupt on, then the loopback itself.
+ */
+static int dai_start_txlb(struct dai *d)
 {
-	return p == KDRV_AUDIO_PATH_RX ? CTRL_RX_DMA | CTRL_RX_EN : CTRL_TX_DMA(0) | CTRL_TX_EN(0);
+	struct dai_path *pa = &d->path[KDRV_AUDIO_PATH_TXLB];
+
+	if (rd(d, DAI_CTRL) & CTRL_TXLB_DMA) {
+		au_err("dai%d: txlb busy\n", d->id);
+		return -66;
+	}
+	if (dai_txlb_ratio_mismatch(rd(d, DAI_CONFIG), rd(d, DAI_I2SCONFIG)))
+		au_err("dai%d: I2S CKRatio Not Match\n", d->id);
+	pa->dq.cur_valid = 0;
+	pa->dq.nxt_valid = 0;
+	dai_program_next(d, KDRV_AUDIO_PATH_TXLB);
+	wr(d, DAI_INT_STS1, STS1_LB_ALL);
+	rmw(d, DAI_INT_EN1, STS1_LB_LOAD, 0);
+	pa->running = true;
+	rmw(d, DAI_CTRL, 0, CTRL_DAI_EN | CTRL_TXLB_DMA);
+	if (dai_poll(d, DAI_INT_STS1, STS1_LB_LOAD, STS1_LB_LOAD)) {
+		/* the DMA never took the buffer: off again, the path stopped */
+		au_err("dai%d: txlb polling dma load done timeout\n", d->id);
+		dai_halt(d, KDRV_AUDIO_PATH_TXLB);
+		return -ETIMEDOUT;
+	}
+	wr(d, DAI_INT_STS1, STS1_LB_LOAD);
+	pa->dq.nxt_valid = 0;
+	pa->dq.cur_valid = 1;
+	dai_program_next(d, KDRV_AUDIO_PATH_TXLB);
+	rmw(d, DAI_INT_EN1, 0, STS1_LB_DONE);
+	rmw(d, DAI_CTRL, 0, CTRL_TXLB_EN);
+	return 0;
 }
 
-static void dai_start(struct dai *d, unsigned int p)
+static int dai_start(struct dai *d, unsigned int p)
 {
 	struct dai_path *pa = &d->path[p];
 
-	if (p == KDRV_AUDIO_PATH_RX) {
+	switch (p) {
+	case KDRV_AUDIO_PATH_TXLB:
+		return dai_start_txlb(d);
+	case KDRV_AUDIO_PATH_RX:
 		d->rx_planes = dai_rx_planes(&d->cfg);
 		rmw(d, DAI_CH_EN_DONE, CH_RX_BITS, CH_RX_MASK(d->rx_planes));
 		rmw(d, DAI_INT_EN0, 0, STS0_RX_DONE);
-	} else {
+		break;
+	case KDRV_AUDIO_PATH_TX:
 		rmw(d, DAI_CH_EN_DONE, 0, CH_TX1);
 		rmw(d, DAI_INT_EN0, 0, STS0_TX_DONE(0));
+		break;
+	case KDRV_AUDIO_PATH_TX2:
+		/* TX2's format in FMTCFG0 [31:16]; the mixer makes it heard (INFERRED) */
+		rmw(d, DAI_TXFMT, 0xffff0000u, dai_fmt_field(&d->cfg) << 16);
+		rmw(d, DAI_CONFIG, 0, CONFIG_TX_MIXER);
+		rmw(d, DAI_INT_EN0, 0, STS0_TX_DONE(1));
+		break;
 	}
 	pa->dq.cur_valid = 0;
 	pa->dq.nxt_valid = 0;
 	dai_program_next(d, p);
 	pa->running = true;
 	/* enabling the DMA makes it take the programmed buffer */
-	rmw(d, DAI_CTRL, 0, CTRL_DAI_EN | path_ctrl_bits(p));
+	rmw(d, DAI_CTRL, 0, CTRL_DAI_EN | dai_path_ctrl(p));
 	pa->dq.nxt_valid = 0;
 	pa->dq.cur_valid = 1;
 	dai_program_next(d, p);
+	return 0;
+}
+
+/*
+ * The vendor's aud_stop_txlb() as it was meant (it clears the RX enable,
+ * bit 14, where it means the loopback's, bit 15): the loopback off, then
+ * its DMA, each waited for; its interrupts off and cleared.
+ */
+static void dai_halt_txlb(struct dai *d)
+{
+	rmw(d, DAI_CTRL, CTRL_TXLB_EN, 0);
+	if (dai_poll(d, DAI_CTRL, CTRL_TXLB_EN, 0))
+		au_err("dai%d: txlb stop timeout\n", d->id);
+	rmw(d, DAI_CTRL, CTRL_TXLB_DMA, 0);
+	if (dai_poll(d, DAI_CTRL, CTRL_TXLB_DMA, 0))
+		au_err("dai%d: txlb dma stop timeout\n", d->id);
+	rmw(d, DAI_INT_EN1, STS1_LB_ALL, 0);
+	wr(d, DAI_INT_STS1, STS1_LB_ALL);
 }
 
 static void dai_halt(struct dai *d, unsigned int p)
 {
 	u32 others;
 
-	rmw(d, DAI_CTRL, path_ctrl_bits(p), 0);
+	if (p == KDRV_AUDIO_PATH_TXLB) {
+		dai_halt_txlb(d);
+	} else {
+		rmw(d, DAI_CTRL, dai_path_ctrl(p), 0);
+		if (p == KDRV_AUDIO_PATH_TX2)
+			rmw(d, DAI_CONFIG, CONFIG_TX_MIXER, 0);
+	}
 	others = rd(d, DAI_CTRL) & (CTRL_RX_EN | CTRL_TX_EN(0) | CTRL_TX_EN(1) | CTRL_TXLB_EN);
 	if (!others)
 		rmw(d, DAI_CTRL, CTRL_DAI_EN, 0);
@@ -320,7 +418,7 @@ static void dai_complete(struct dai *d, unsigned int p, int status, unsigned lon
 static bool dai_still_in_cur(struct dai *d, unsigned int p)
 {
 	const struct kdrv_audio_trigger *cur = dq_at(&d->path[p].dq, 0);
-	u32 pos = rd(d, (p == KDRV_AUDIO_PATH_RX ? DAI_RXM_ADDR(0) : DAI_TX_ADDR(0)) + DMA_CUR);
+	u32 pos = rd(d, dai_path_dma(p) + DMA_CUR);
 	u32 len = p == KDRV_AUDIO_PATH_RX ? cur->buf.size / d->rx_planes : cur->buf.size;
 
 	return pos >= cur->buf.addr_pa && pos < cur->buf.addr_pa + len;
@@ -374,14 +472,15 @@ static irqreturn_t dai_thread(int irq, void *data)
 {
 	struct dai *d = data;
 	unsigned long flags;
-	u32 s0, chd;
+	u32 s0, s1, chd;
 
 	spin_lock_irqsave(&d->lock, flags);
 	s0 = rd(d, DAI_INT_STS0) & rd(d, DAI_INT_EN0);
+	s1 = rd(d, DAI_INT_STS1) & rd(d, DAI_INT_EN1);
 	chd = rd(d, DAI_CH_STS_DONE) & rd(d, DAI_CH_EN_DONE);
 	/* status registers are write-1-to-clear; take what was seen */
 	wr(d, DAI_INT_STS0, s0);
-	wr(d, DAI_INT_STS1, rd(d, DAI_INT_STS1) & rd(d, DAI_INT_EN1));
+	wr(d, DAI_INT_STS1, s1);
 	wr(d, DAI_CH_STS_DONE, chd);
 	wr(d, DAI_CH_STS_LOAD, rd(d, DAI_CH_STS_LOAD));	/* loads are not used */
 	wr(d, DAI_CH_STS_C8, rd(d, DAI_CH_STS_C8) & rd(d, DAI_CH_EN_C8));
@@ -390,6 +489,10 @@ static irqreturn_t dai_thread(int irq, void *data)
 		dai_path_done(d, KDRV_AUDIO_PATH_RX, &flags);
 	if ((s0 & STS0_TX_DONE(0)) || (chd & CH_TX1))
 		dai_path_done(d, KDRV_AUDIO_PATH_TX, &flags);
+	if (s0 & STS0_TX_DONE(1))
+		dai_path_done(d, KDRV_AUDIO_PATH_TX2, &flags);
+	if (s1 & STS1_LB_DONE)
+		dai_path_done(d, KDRV_AUDIO_PATH_TXLB, &flags);
 	spin_unlock_irqrestore(&d->lock, flags);
 	return IRQ_HANDLED;
 }
@@ -408,9 +511,11 @@ int kdrv_audioio_open(unsigned int chip, unsigned int engine)
 	if (!d || !d->cfg.enable)
 		return -1;
 	mutex_lock(&open_lock);
-	if (!d->path[0].open && !d->path[1].open && !d->path[2].open) {
+	if (!dai_any_open(d)) {
 		dai_clk_on(d);
 		dai_apply_cfg(d);
+		/* the vendor writes the loopback's format here, once */
+		wr(d, DAI_TXLBFMT, dai_txlb_fmt(&d->cfg));
 	}
 	pa->open = true;
 	WRITE_ONCE(d->active, true);
@@ -432,6 +537,32 @@ static void dai_stop_path(struct dai *d, unsigned int p)
 	spin_unlock_irqrestore(&d->lock, flags);
 }
 
+/*
+ * The last path is closed: every interrupt off and its status cleared
+ * before the registers stop being clocked. A done that a path raised just
+ * before its halt and that the CPU has not taken yet would otherwise keep
+ * the line asserted while dai_hardirq() no longer reads the registers:
+ * an interrupt storm the kernel ends by disabling the line ("nobody
+ * cared"), which then stops every later job of the DAI.
+ */
+static void dai_quiesce(struct dai *d)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&d->lock, flags);
+	wr(d, DAI_INT_EN0, 0);
+	wr(d, DAI_INT_EN1, 0);
+	wr(d, DAI_CH_EN_DONE, 0);
+	wr(d, DAI_CH_EN_LOAD, 0);
+	wr(d, DAI_CH_EN_C8, 0);
+	wr(d, DAI_INT_STS0, ~0u);
+	wr(d, DAI_INT_STS1, ~0u);
+	wr(d, DAI_CH_STS_DONE, ~0u);
+	wr(d, DAI_CH_STS_LOAD, ~0u);
+	wr(d, DAI_CH_STS_C8, ~0u);
+	spin_unlock_irqrestore(&d->lock, flags);
+}
+
 int kdrv_audioio_close(unsigned int handle)
 {
 	struct dai_path *pa;
@@ -442,7 +573,8 @@ int kdrv_audioio_close(unsigned int handle)
 	dai_stop_path(d, KDRV_AUDIO_HANDLE_PATH(handle));
 	mutex_lock(&open_lock);
 	pa->open = false;
-	if (!d->path[0].open && !d->path[1].open && !d->path[2].open) {
+	if (!dai_any_open(d)) {
+		dai_quiesce(d);
 		WRITE_ONCE(d->active, false);
 		dai_clk_off(d);
 	}
@@ -453,7 +585,12 @@ EXPORT_SYMBOL(kdrv_audioio_close);
 
 static bool dai_busy(struct dai *d)
 {
-	return d->path[0].running || d->path[1].running || d->path[2].running;
+	unsigned int p;
+
+	for (p = 0; p < KDRV_AUDIO_PATHS; p++)
+		if (d->path[p].running)
+			return true;
+	return false;
 }
 
 int kdrv_audioio_set(unsigned int handle, unsigned int id, void *param)
@@ -472,12 +609,19 @@ int kdrv_audioio_set(unsigned int handle, unsigned int id, void *param)
 	case KDRV_AUDIO_CAP_STOP_CLOSE:
 	case KDRV_AUDIO_OUT_STOP:
 	case KDRV_AUDIO_OUT_STOP_CLOSE:
-		if ((id >> 24 == 2) != (p != KDRV_AUDIO_PATH_TX))
+		if ((id >> 24 == 2) != !dai_path_is_tx(p))
 			return KDRV_AUDIO_E_NOT_OPEN;
 		dai_stop_path(d, p);
 		return 0;
 	}
 	if (!param)
+		return KDRV_AUDIO_E_NOT_OPEN;
+	/*
+	 * The loopback's format is FMTCFG2, fixed at the first open: only the
+	 * whole-DAI parameters on its handle. (The vendor's set() checks the
+	 * TX path's open flag for a TXLB handle instead of its own.)
+	 */
+	if (p == KDRV_AUDIO_PATH_TXLB && id >> 24 != 1)
 		return KDRV_AUDIO_E_NOT_OPEN;
 
 	mutex_lock(&open_lock);
@@ -542,7 +686,9 @@ int kdrv_audioio_get(unsigned int handle, unsigned int id, void *param)
 	case KDRV_AUDIO_GLOBAL_DATA_ORDER:	*v = d->cfg.data_order; break;
 	case KDRV_AUDIO_GLOBAL_READY:		*v = !dai_cfg_check(d->id, &d->cfg); break;
 	case KDRV_AUDIO_CAP_CHANNEL_NUMBER:
-	case KDRV_AUDIO_OUT_CHANNEL_NUMBER:	*v = d->cfg.tdm_chan; break;
+	case KDRV_AUDIO_OUT_CHANNEL_NUMBER:
+		*v = p == KDRV_AUDIO_PATH_TXLB ? 1 : d->cfg.tdm_chan;
+		break;
 	case KDRV_AUDIO_CAP_STEREO:
 	case KDRV_AUDIO_OUT_STEREO:		*v = d->cfg.stereo; break;
 	case KDRV_AUDIO_CAP_QUEUE_DEPTH:
@@ -573,9 +719,9 @@ int kdrv_audioio_trigger(unsigned int handle, struct kdrv_audio_trigger *t)
 	unsigned long flags;
 	unsigned int unit;
 
-	if (!d || !pa->open || !t || p == KDRV_AUDIO_PATH_TXLB)
+	if (!d || !pa->open || !t)
 		return KDRV_AUDIO_E_NOT_OPEN;
-	unit = p == KDRV_AUDIO_PATH_RX ? 4 * dai_rx_planes(&d->cfg) : 4;
+	unit = dai_path_unit(p, &d->cfg);
 	if (!t->buf.addr_pa || !t->buf.size || t->buf.size % unit ||
 	    t->buf.size / unit > DAI_DMA_SIZE_MAX || (t->buf.addr_pa & 3))
 		return KDRV_AUDIO_E_NOT_OPEN;
@@ -585,9 +731,21 @@ int kdrv_audioio_trigger(unsigned int handle, struct kdrv_audio_trigger *t)
 		spin_unlock_irqrestore(&d->lock, flags);
 		return KDRV_AUDIO_E_FULL;
 	}
-	if (!pa->running)
-		dai_start(d, p);
-	else if (!pa->dq.nxt_valid)
+	if (!pa->running) {
+		if (pa->dq.count >= dai_path_start_depth(p) && dai_start(d, p)) {
+			/*
+			 * The path did not start (the loopback's DMA busy, or it
+			 * never took the buffer) and stays stopped: this buffer
+			 * goes back to the caller with the error, the ones
+			 * queued before it complete with an error, as at a stop.
+			 */
+			dq_unpush(&pa->dq);
+			while (pa->dq.count)
+				dai_complete(d, p, -1, &flags);
+			spin_unlock_irqrestore(&d->lock, flags);
+			return KDRV_AUDIO_E_NOT_OPEN;
+		}
+	} else if (!pa->dq.nxt_valid)
 		dai_program_next(d, p);
 	spin_unlock_irqrestore(&d->lock, flags);
 	return 0;
@@ -615,7 +773,7 @@ static int dump_dts_show(struct seq_file *m, void *v)
 
 static int dump_ch_cfg_show(struct seq_file *m, void *v)
 {
-	static const char *const pname[] = { "rx", "tx", "txlb" };
+	static const char *const pname[] = { "rx", "tx", "txlb", "tx2" };
 	int n, p;
 
 	for (n = 0; n < NDAI; n++) {
@@ -623,12 +781,14 @@ static int dump_ch_cfg_show(struct seq_file *m, void *v)
 
 		if (!d->present)
 			continue;
-		seq_printf(m, "dai%d: %s, %s, ratio %u, ctrl %#x i2s %#x rxfmt %#x txfmt %#x\n", n,
-			   d->cfg.enable ? "enabled" : "disabled",
+		seq_printf(m, "dai%d: %s, %s, ratio %u, ctrl %#x config %#x i2s %#x rxfmt %#x txfmt %#x txlbfmt %#x\n",
+			   n, d->cfg.enable ? "enabled" : "disabled",
 			   d->cfg.master ? "master" : "slave", dai_cfg_ratio(&d->cfg),
-			   d->active ? rd(d, DAI_CTRL) : 0, d->active ? rd(d, DAI_I2SCONFIG) : 0,
-			   d->active ? rd(d, DAI_RXFMT) : 0, d->active ? rd(d, DAI_TXFMT) : 0);
-		for (p = 0; p < 3; p++)
+			   d->active ? rd(d, DAI_CTRL) : 0, d->active ? rd(d, DAI_CONFIG) : 0,
+			   d->active ? rd(d, DAI_I2SCONFIG) : 0,
+			   d->active ? rd(d, DAI_RXFMT) : 0, d->active ? rd(d, DAI_TXFMT) : 0,
+			   d->active ? rd(d, DAI_TXLBFMT) : 0);
+		for (p = 0; p < KDRV_AUDIO_PATHS; p++)
 			if (d->path[p].open)
 				seq_printf(m, "  %-4s open%s, queued %u, done %u, xrun %u\n",
 					   pname[p], d->path[p].running ? " running" : "",
@@ -743,7 +903,7 @@ static int nvt_audio_remove(struct platform_device *pdev)
 
 		if (!d->present)
 			continue;
-		for (p = 0; p < 3; p++)
+		for (p = 0; p < KDRV_AUDIO_PATHS; p++)
 			if (d->path[p].open)
 				dai_stop_path(d, p);
 		dai_clk_off(d);

@@ -66,6 +66,13 @@ struct venc_job {
 	struct video_entity_job_t *job;
 	struct venc_chn *chn;
 	int preprocessed;
+	/*
+	 * video_postprocess()'s argument: for H.26x, em's h26x postprocess
+	 * takes it as the bitstream length it completes the job's output
+	 * buffer with (the vendor's h26xenc_vg_callback passes the length,
+	 * 1024 for a failed or empty picture); 0 for JPEG.
+	 */
+	unsigned long post_param;
 	int on_hw;			/* taken by the work item: its channel is busy */
 	union {
 		KDRV_VDOENC_FRAME frame;	/* H.26x: handed to kdrv_videoenc_trigger */

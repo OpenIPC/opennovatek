@@ -72,7 +72,7 @@ the open modules are built against the running kernel's headers.
 
 - `make test`: host tests of the NA51068-specific logic: the DMA DDR map,
   nvtmem's map and mmap ranges, IR presets and proc parsing, TSE
-  registers, the DDR arbiter's commands → registers, the `/dev/vpd`
+  registers and payload rules, the DDR arbiter's commands → registers, the `/dev/vpd`
   NA51068 ↔ NA51103 conversions, the board drivers' chip plans, AT24
   addressing, BM8563/RSM4337 coding, ES8310 framing. The shared code is
   covered by `make -C ../na51103 test`.
@@ -105,7 +105,8 @@ the open modules are built against the running kernel's headers.
   video-process interface checks and selftests follow. `qemu-boot.sh`'s
   `BOARD=` picks the board's `vg_boot.sh` parameters (else by the tree's
   chip); the machine option `audio-out=<prefix>` keeps the played
-  samples. Passes on all four boards: AHB80N16T-LM-V2 and NBD80N32RA-KL
+  samples, where `qemu-boot.sh` checks the audio live sound steps
+  (`tests/au68_live_check.py`). Passes on all four boards: AHB80N16T-LM-V2 and NBD80N32RA-KL
   (`nt98323`), AHB80N04R-MH and AHB88N04R-LM (`nt98321`, the
   AHB80N04R-MH tree and root file system: AHB88N04R-LM's has no `grep`).
 - Screens: for each `=== shot NAME` the guest prints, `qemu-boot.sh` has
@@ -113,11 +114,17 @@ the open modules are built against the running kernel's headers.
   monitor (next to the log, `-NAME.ppm`) and check the ones it knows:
   `cvbs` (qemu-bench's LCD210 / TV encoder console, `nvt-lcd210`) must
   show `flcd200 bars`' GUI bars over `flcd200_selftest`'s video bars at
-  NTSC. A failed or missing check fails the run.
+  NTSC; `cvbswb` (with `wb_selftest.ko`) LCD310's write-back shown by
+  LCD210, the HD -> CVBS mirror; `cvbsiq`, `cvbscursor`, `hdcursor`
+  LCD210's brightness and the two hardware cursors. A failed or missing
+  check fails the run. `=== qom` lines have the host change a model:
+  `hdmi_selftest` swaps HDMI monitors, the smoke test's CVBS plug
+  detection pulls the TV out and puts it back.
 - Not testable in QEMU: the video-input chips, the RTC and ES8310 (absent,
-  so `open_rtc_BM`/`open_es8310` refuse to load there, by design), TSE's
-  data path, and the DDR arbiter's priority register read-back (qemu-bench
-  maps a generic DDR-controller model there).
+  so `open_rtc_BM`/`open_es8310` refuse to load there, by design), and
+  the DDR arbiter's priority register read-back (qemu-bench maps a
+  generic DDR-controller model there). TSE's data path is: the smoke
+  runs `w demux` (qemu-bench's `nvt-tse`).
 
 ## Conventions
 
@@ -188,11 +195,33 @@ usr_proc, vpd, ddr_arb, kdrv_irdet; fvideo before capture, es8310 on NBD.
 
 ### AHB88N04R-LM's older builds
 
-AHB88N04R-LM (NT98321, older SDK build) ships older builds of the display
-and audio modules than the other three boards: lcd_codec, nvt_tve100
+AHB88N04R-LM (NT98321, older SDK build) ships older builds of the display,
+capture and audio modules than the other three boards: vcap316_common
+0.2.11 and vcap316_host0 0.2.3 (ioctl structures of version 0x202, which
+open_vcap316_common serves beside 0.2.12's 0x203), lcd_codec, nvt_tve100
 1.00.08, nvt_hdmi20 1.1.14, flcd300-common 1.1.17, flcd300-pip 2.1.19
 (same command numbers as 2.1.24, checked), flcd200-common 1.0.12,
 flcd200-pip 2.0.31, nvt_audio 1.00.09, kflow_audio 1.00.04. The open
 modules follow the newer builds; for AHB88N04R-LM they have run only in
-QEMU, with its vg_boot.sh parameters on the AHB80N04R-MH tree (its own
-tree could not be read from the dump).
+QEMU, with its vg_boot.sh parameters on the AHB80N04R-MH tree. Its own
+tree is in its loader partition, packed (BCL1 LZ at flash 0xE7B4): 128 MiB
+of DDR, Linux 0x5000000. The dump's HWID belongs to another device: CPU
+type 31 (production model 0x11a, 10 video channels), which the board's
+Sofia rejects ("System CPU type[16] or [18] is not maching saved CPU
+type[31]"), so it sets up no analog channel. On an emulated image with
+the HWID edited for the board (CPU type 16, model 0x10B, 4 video / 4 audio
+channels; qemu-bench docs/novatek.md) its stock Sofia runs on the open
+modules through the board's loader and U-Boot with live view.
+
+### NBD80N32RA-KL's builds
+
+The NBD80N32RA-KL (NT98323 NVR) ships the AHB80N16T-LM-V2's builds of
+every module but three: `vpd.ko` (also v2.67, a later build of Feb 2022
+with the clear-window and indirect-display threads), `at24c.ko` and
+`es8310.ko` (NBD only). Its Sofia decodes its IP cameras' H.264 into
+720x576 backgrounds with 691200-byte buffers, the H.265 size; that is
+why open_kflow_videodec checks no H.264 MB info (kflow_videodec/README).
+Its stock Sofia runs on the open modules through the board's loader and
+U-Boot (flash env: `xmuart=0` and the boot command only; `XmAuto` stays
+U-Boot's default, so `dvrHelper` starts Sofia and the watchdog is armed)
+with live view of an IP camera on channel 0 (qemu-bench docs/novatek.md).

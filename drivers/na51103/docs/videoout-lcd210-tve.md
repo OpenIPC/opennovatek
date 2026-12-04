@@ -65,11 +65,20 @@ except the first time when `vga_dac_skip_ctrl` is set (the boot logo's
 DAC stays as it is; the parameter then clears itself).
 
 CVBS plug detection runs only with `hotplug_enable=1` (the boards load
-with 0) and a CVBS package: plug-in arming as above, the interrupt counts
-events, a timer every `cvbs_time_intvl` ms turns counts past
-`plug_in_event_th` / `plug_out_event_th` into `cvbs_plug_sts` and powers
-the CVBS DAC on plug-in. This is simpler than the vendor's firmware check
-(which re-measures with the comparator around each event).
+with 0) and a CVBS package, as the vendor's: `plug_in_init()` (detection
+off, 0x54 bit 0, statuses cleared, test mode 2, the fixed DC level, the
+comparator reference); a tick every `cvbs_time_intvl` ms (500) while
+unplugged: interrupts off, CVBS DAC on, 100 us, `fw_op_en` (0x40 bit 1),
+statuses cleared, the plug-in interrupt on, 100 us, DAC off; the
+interrupt (0x50 & 0x4c): plug-in -- its enable off, its status cleared,
+and if the DAC was on, the DAC off and an event counted; plug-out -- its
+enable off, the statuses cleared, an event counted. `plug_in_event_th`
+(10) events: plugged (interrupts off, `op_en_sel` alone, test mode 0, the
+plug-out reference, DAC on, statuses cleared, 0x4c = 2, `hw_op_en`);
+plugged, each tick re-enables the plug-out interrupt and
+`plug_out_event_th` (10) of its events go back to `plug_in_init()`. The
+status register 0x50 is cleared only through 0x40 bits 4 / 5; the
+comparator outputs (0x44 bits 30 / 31) are never read.
 
 ## LCD210 (0xF0820000)
 
@@ -96,7 +105,14 @@ the CVBS DAC on plug-in. This is simpler than the vendor's firmware check
 | 0x314 | layer priority | |
 | 0x318 | image formats | plane p in [4p+3:4p]: 8 YUV422, 6 ARGB8888, 5 RGB888, 4 RGB565, 7 ARGB1555 (and 1 in [25+2p:24+2p]), 3 8bpp, 2/1/0 4/2/1bpp |
 | 0x320 | colour key | |
-| 0x400..0x40c | colour management | brightness/saturation, hue, sharpness, contrast; reset values 0x2000 (0x208d for PAL), 0x2000, 0x422008, 0x40000 |
+| 0x400 | colour management 0 | [7:0] brightness, bit 7 the sign, -127..127; [13:8] saturation 0..63 (32 unchanged) |
+| 0x404 | colour management 1 | hue: [13:8] \|cos\|, bit 14 its sign; [5:0] \|sin\|, bit 6 its sign; in 32nds (-32..32) |
+| 0x408 | colour management 2 | sharpness: [19:16] K0, [23:20] K1 (0..15), [7:0] threshold 0, [15:8] threshold 1 |
+| 0x40c | colour management 3 | contrast: [20:16] slope 1..31 in quarters (4 unchanged), [11:0] \|slope·128 − 512\|, bit 12 set when that is positive |
+| 0x600 / 0x700 / 0x800 | gamma R / G / B | 256 entries four a word (entry 4k in [7:0]); the vendor loads its table (within 2 of identity) on RGB outputs only |
+| 0x1200 | cursor place | [27:16] x, [11:0] y, bit 29 32x32, bit 28 (always set by the vendor) |
+| 0x1204..0x120c | cursor colours 1..3 | Y << 16 \| Cb << 8 \| Cr |
+| 0x1300..0x13fc | cursor image | 32x32 at 2 bits a pixel: lines 0..15 left / right 16 pixels at 0x1300 / 0x1340 + 4r, lines 16..31 at 0x1380 / 0x13c0; a line's bytes big-endian in the word |
 | 0xa00 | palette RAM | two RGB565 entries a word |
 
 Mode sequence (open_flcd200-drv `lcd200_hw_set_mode`): pixel clock
@@ -134,8 +150,25 @@ U-Boot, kernel, `flcd200-pip.ko`, `nvt_tve100.ko` and Sofia) with
   Ours: `lcd200_hw_cvbs_dac()` at the same places (NA51068's build
   defines `LCD200_CVBS_DAC_AT_INIT`).
 - Colour management after each mode (`dev_reset()`): 0x2000 (0x208d for
-  PAL), 0x2000, 0x422008, 0x40000, masks 0x3fff, 0x7fff, 0xffffff,
-  0x1f1fff.
+  PAL: brightness -13), 0x2000, 0x422008, 0x40000, masks 0x3fff, 0x7fff,
+  0xffffff, 0x1f1fff. On top of them the IQ calls (`pip_set_iq()`:
+  brightness through mask 0xff, sharpness 0xffffff, contrast 0x1fffff,
+  hue 0x7fff, in that order) and the proc files (`brightness`,
+  `saturation` 0x3f00, `hue`, `sharpness`, `contrast`): the field layouts
+  in the table above, read from those functions and from the vendor's
+  `brightness_show()` .. `contrast_show()`. (An earlier open driver
+  packed them differently; it now writes the vendor's words.)
+- The hardware cursor (`dev_cursor()`, `LCD200_IOC_SET_IOCURSOR`, a
+  `struct fb_cursor`; its frame interrupt rewrites the place register
+  while the cursor is on, followed in BT.656 by the PANEL_PARAM bit 19
+  pulse); 32x32 at 2 bits a pixel only, colour map index i to `0x1200 +
+  4i` (so index 0 lands on the place register: the SDK sample starts at
+  1). No App on these boards uses it.
+- Gamma: `lcd200_ctrl_enable()` writes `dev200_construct()`'s table on
+  the RGB path only; no ioctl or proc changes it.
+- Never used by either vendor: the scaler (`dev_lcd_scalar()` refuses a
+  desk other than the output), POP, YUV420 input, `FEATURE` bits 4, 6,
+  15, 16, 19.
 - NA51068's `nvt_tve100.ko` also powers the CVBS DAC in its TV setting
   when LCD210 is the source (`vdac_setting()`); NA51103's only with plug
   detection. open_nvt_tve100 does the same per chip

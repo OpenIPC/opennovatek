@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_kdrv_ai.o
+open_kdrv_ai-y := kdrv_ai_main.o
+ccflags-y += -I$(src)/../include -Werror

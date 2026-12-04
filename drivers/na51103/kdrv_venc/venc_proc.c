@@ -149,15 +149,16 @@ static int buf_show(struct seq_file *m, void *v)
 
 		if (!ch->used || !ch->inited)
 			continue;
-		seq_printf(m, "%2u  control 0x%08llx/0x%x  work 0x%08llx/0x%zx (%s)\n",
+		seq_printf(m, "%2u  control 0x%08llx/0x%x  work %s\n",
 			   i, (unsigned long long)ch->ctl_pa, VENC_CTL_SIZE,
-			   (unsigned long long)ch->work_pa, ch->work_size,
-			   ch->own_work ? "driver" : "caller");
+			   ch->own_work ? "driver" : ch->pool_n ? "reference pool" : "caller");
 		for (k = 0; k < l->nfb; k++)
-			seq_printf(m, "    frame %u: rec 0x%x/0x%x side 0x%x colmv 0x%x\n",
-				   k, l->rec_y[k], l->rec_c[k], l->side[k], l->colmv[k]);
-		seq_printf(m, "    aux 0x%x rrc 0x%x 0x%x, %u bytes\n",
-			   l->aux, l->rrc[0][0], l->rrc[1][0], l->total);
+			seq_printf(m, "    frame %u at 0x%08x (%u of %u bytes): rec +0x%x/+0x%x side +0x%x colmv +0x%x\n",
+				   k, venc_fb_addr(&ch->ctx, k), l->fb_size, l->fb_stride,
+				   l->rec_y[0], l->rec_c[0], l->side[0], l->colmv[0]);
+		seq_printf(m, "    rest at 0x%08x: aux +0x%x rrc +0x%x +0x%x, %u bytes\n",
+			   venc_fb_addr(&ch->ctx, l->nfb), l->aux - l->ext_off,
+			   l->rrc[0][0] - l->ext_off, l->rrc[1][0] - l->ext_off, l->ext_size);
 		seq_printf(m, "    row RC %s, AQ %s, Aslog2 %u\n",
 			   ch->ctx.rrc.enable ? "on" : "off",
 			   ch->ctx.aq.enable ? "on" : "off", ch->ctx.aq.aslog2);
@@ -179,8 +180,8 @@ static int ref_show(struct seq_file *m, void *v)
 			continue;
 		seq_printf(m, "%3u ", i);
 		for (k = 0; k < ch->ctx.lay.nfb; k++)
-			seq_printf(m, " 0x%08llx", (unsigned long long)ch->work_pa +
-				   ch->ctx.lay.rec_y[k]);
+			seq_printf(m, " 0x%08x", venc_fb_addr(&ch->ctx, k) +
+				   ch->ctx.lay.rec_y[0]);
 		seq_printf(m, "  %s  %s  %u\n", name[o->rec & 3], name[o->ref & 3],
 			   o->label);
 	}

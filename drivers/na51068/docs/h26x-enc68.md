@@ -123,6 +123,40 @@ y_coefa 0, y_coefb 27 27 20 12 7 10 10 10, cb_mean 33 33 34 32 29 28 28
 C 3D 37 19 11 7, FCS off (4, 32), reference compression on, error
 compensation on, dithering off (2, 1, 1).
 
+## Memory
+
+As NA51103's (its h26x-enc.md, "Memory"), with simpler sizes: a
+channel's reference frame buffer is `h264Enc_queryPaMemSize(w, h)` /
+`h265Enc_queryPaMemSize(w, h, tile_mode)` (`h26xenc_start_job`, the
+channel's width and height whatever the rotation), and
+VDOENC_GET_MEM_SIZE the larger of the two with no tile mode
+(`h26xenc_get_mem_size`). With c = ceil(w / 64), A(x, a) = x rounded up:
+
+    H.264: ceil(h / 16) * (A(4c, 32) + 64c) + A(w, 64) * A(h, 16) * 3/2 + 0x80
+    H.265: A(w, 64) * A(h, 64) * 3/2 + r * c * 256 + 0x80 + r * A(8c, 32),
+           r = ceil(h / 64) (tile modes add per-column buffers)
+
+960x1080: H.264 1,636,480, H.265 1,634,304 bytes; 704x576: 636,032 /
+634,592 -- under the AHB80N16T-LM-V2's Sofia's pool buffers (1,662,976,
+647,168). open_h26xenc takes its frame-buffer blocks by these sizes
+(`VENC_REF_SIZE_NA51068`, the host test checks the values and that a
+block fits).
+
+## Compressed (SCE) source
+
+As NA51103's ([../../na51103/docs/h26x-enc.md](../../na51103/docs/h26x-enc.md),
+"Compressed (SCE) source"): NA51068's kflow_videoenc.ko sets the frame's
+"source compressed" word (+0x3C of its `KDRV_VDOENC_PARAM`; NA51103: +0x44)
+for source format 0x11 and passes `enc_buf_param`'s line
+offsets and chroma offset as they are; h26xenc.ko's `h26xenc_start_job`
+copies it into `bSrcYDeCmpsEn` and `bSrcCDeCmpsEn`, and
+`h264Enc_wrapPicCfg` / `h265Enc_wrapPicCfg` write them to FUNC_CFG0 bits 2
+and 3 (H.265 clears both first), the line offsets / 4 to SRC_LOFS. No
+other register, buffer or table. The AHB80N16T-LM-V2's Sofia codes its
+streams from such buffers (960x1080 with line offsets 720, 704x576 with
+528), which open_h26xenc refused as "bad frame" until it took SCE
+sources (the shared kdrv_venc code, no chip difference).
+
 ## What open_h26xenc does about them
 
 All of the above (`h26xenc/venc68_tmnr.c`, which NA51103's venc_codec.c

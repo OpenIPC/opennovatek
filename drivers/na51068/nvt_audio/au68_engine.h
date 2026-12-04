@@ -18,7 +18,9 @@ struct au68_rx {			/* one record channel */
 	u32 *lld;
 	dma_addr_t lld_pa;
 	unsigned int cnt;		/* the descriptor counter last seen */
+	u64 period_ns, seen_ns;		/* a period's time; when cnt was read */
 	u64 wr, rd;			/* bytes recorded / read, absolute */
+	u32 wr_per;			/* the period being recorded, absolute */
 	unsigned int overrun;
 };
 
@@ -31,11 +33,10 @@ struct au68_tx {			/* one playback device */
 	u32 *lld;
 	dma_addr_t lld_pa;
 	short *rs;			/* one period of staging */
-	short prev;			/* the last input sample (up-sampling) */
+	short prev;			/* the writers' last input sample (up-sampling) */
 	unsigned int cnt;
-	u64 cons;			/* the period being played, absolute */
-	u64 filled;			/* bytes written up to, absolute (0: idle) */
-	unsigned int underrun;
+	u64 period_ns, seen_ns;
+	struct au68_pb pb;		/* the ring's state: played, written, owner, live sound */
 };
 
 struct au68_engine {
@@ -49,6 +50,8 @@ struct au68_engine {
 	struct au68_rx rx[AU68_CHAN_MAX];
 	struct au68_tx tx[AU68_SSP_PORTS];
 	int nrx, ntx;
+	/* per playback device, open_nvt_audio's: dsp_playmode (0 live sound), the live source */
+	const int *pb_mode, *lv_src;
 };
 
 extern struct au68_engine au68e;
@@ -60,6 +63,8 @@ void au68_engine_halt(void);
 void au68_engine_stop(void);
 bool au68e_rx_any(const struct au68_xfer *x);
 int au68_engine_read(struct au68_xfer *x, int timeout_ms, int nonblock);
+void au68_engine_own(int dev, int own);
+int au68_engine_owner(int dev);
 int au68_engine_write(int dev, const void *src_k, unsigned long src_u, int user, size_t len,
 		      int timeout_ms, int nonblock, int vol);
 

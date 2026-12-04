@@ -62,8 +62,13 @@ struct vpe68_fd {
 	md_win_size_t md_win;
 	md_buf_info_t md_buf;
 	md_lv_vplane_info_t md_vplane;
-	unsigned int md_param[MD_LV_MAX][VPE_IOC_MD_PARAM_MAX];
+	unsigned int md_param[MD_LV_MAX][VPE_IOC_MD_PARAM_MAX];	/* globals in [0] */
 	unsigned int md_scene, md_tamper;	/* the last job's MD status */
+
+	/* MD runtime (the vendor's md_setting_t) */
+	unsigned int md_frame;			/* MD jobs: md2_upd_on every TIME_PERIOD */
+	unsigned char md_clr;			/* PARAM_RST: the next job clears */
+	md_region_info_t md_region;		/* the last finished job's windows */
 
 	/* TMNR runtime: the previous source, the next job's reference */
 	unsigned int ref_pa;
@@ -157,6 +162,47 @@ static const unsigned char vpe68_pal_def[VPE68_PALETTE][3] = {
 	{ 210, 16, 146 }, { 81, 91, 81 }, { 81, 91, 161 }, { 105, 203, 63 },
 };
 
+/*
+ * MD parameters: the vendor's defaults (kflow_vpe's parameter store);
+ * the global ones are kept in level 0
+ */
+static inline int vpe68_md_global(unsigned int id)
+{
+	return id < VPE_IOC_MD_PARAM_LVL_ALPHA;
+}
+
+static inline void vpe68_md_defaults(struct vpe68_fd *f)
+{
+	static const unsigned int lv[VPE_IOC_MD_PARAM_MAX] = {
+		[VPE_IOC_MD_PARAM_LVL_ALPHA] = 32,
+		[VPE_IOC_MD_PARAM_LVL_ONE_MIN_ALPHA] = 0x7fe0,
+		[VPE_IOC_MD_PARAM_LVL_INIT_WEIGHT] = 32,
+		[VPE_IOC_MD_PARAM_LVL_TB] = 25,
+		[VPE_IOC_MD_PARAM_LVL_SIGMA] = 25,
+		[VPE_IOC_MD_PARAM_LVL_TG] = 9,
+		[VPE_IOC_MD_PARAM_LVL_PRUNE] = 56,
+		[VPE_IOC_MD_PARAM_LVL_LUMA_DIFF_THRES] = 150,
+		[VPE_IOC_MD_PARAM_LVL_TEXT_DIFF_THRES] = 100,
+		[VPE_IOC_MD_PARAM_LVL_TEXT_THRES] = 50,
+		[VPE_IOC_MD_PARAM_LVL_TEXT_RATIO_THRES] = 100,
+		[VPE_IOC_MD_PARAM_LVL_GM_MD2_THRES] = 50,
+	};
+	int l;
+
+	for (l = 0; l < MD_LV_MAX; l++)
+		memcpy(f->md_param[l], lv, sizeof(lv));
+	f->md_param[0][VPE_IOC_MD_PARAM_TYPE] = 1;
+	f->md_param[0][VPE_IOC_MD_PARAM_TIME_PERIOD] = 5;
+	f->md_param[0][VPE_IOC_MD_PARAM_DXDY] = 8192 / (32 * 32);
+	f->md_param[0][VPE_IOC_MD_PARAM_TBG] = 0x7332;
+	f->md_param[0][VPE_IOC_MD_PARAM_SCENE_CHANGE_THRES] = 64;
+	f->md_param[0][VPE_IOC_MD_PARAM_TAMPER_TYPE] = VPE_IOC_MD_TAMPER_TYPE_EDGE;
+	f->md_param[0][VPE_IOC_MD_PARAM_TAMPER_EDGE_TEXT_THRES] = 50;
+	f->md_param[0][VPE_IOC_MD_PARAM_TAMPER_EDGE_WIN_THRES] = 60;
+	f->md_param[0][VPE_IOC_MD_PARAM_TAMPER_AVG_TEXT_THRES] = 80;
+	f->md_param[0][VPE_IOC_MD_PARAM_TAMPER_AVG_WIN_THRES] = 70;
+}
+
 static inline void vpe68_fd_init(struct vpe68_fd *f)
 {
 	int i;
@@ -175,6 +221,7 @@ static inline void vpe68_fd_init(struct vpe68_fd *f)
 	f->pat_sel.index = VPE_PATTERN_SEL_DISABLE;
 	f->md_win.width = 32;
 	f->md_win.height = 32;
+	vpe68_md_defaults(f);
 }
 
 /* the settings an fd starts with (initialised once, then read only) */
@@ -546,6 +593,226 @@ static inline unsigned long long vpe68_src_bytes(int t, unsigned int w, unsigned
  * One em job to one VPE321 job (one output, one copy). st: the fd's
  * settings (NULL: the defaults). Returns 0, or -1 with msg.
  */
+/*
+ * The bitmap masks (the vendor's mask_data_transform_process): with the
+ * default bitmap or a window in a bitmap mode, the map's address and
+ * sizes (in entries) go to the job, and bitmap_step from the ratio of
+ * the processed width (height when turned) to the map's: 0 up to 2, 1 up
+ * to 4, 2 up to 8, 3 up to 16 -- an entry 2^(1 + step) pixels square,
+ * the map tall enough. Otherwise every bitmap mode is turned off.
+ */
+static inline void vpe68_bitmap(const struct vpe68_fd *st, const struct glb_img_info_s *gi,
+				struct vpe321_config_s *c)
+{
+	struct mask_param_s *m = &c->mask_param;
+	const mask_bitmap_t *b = &st->mask_bitmap;
+	int rot = gi->rotation == ROTATION_ROT_CLOCKWISE ||
+		  gi->rotation == ROTATION_ROT_COUNTERCLOCKWISE;
+	unsigned int w = rot ? gi->src_in_h : gi->src_in_w, h = rot ? gi->src_in_w : gi->src_in_h;
+	unsigned int ratio, step, i, used = m->mask_bitmap_en;
+
+	for (i = 0; i < VPE68_MASKS; i++)
+		used |= m->mask_num[i].mask_bitmap;
+	if (!used)
+		return;
+	ratio = b->bitmap_width ? 100 * w / b->bitmap_width : ~0u;
+	step = ratio <= 200 ? 0 : ratio <= 400 ? 1 : ratio <= 800 ? 2 : ratio <= 1600 ? 3 : 4;
+	if (!b->bitmap_addr || step > 3 || !b->bitmap_height ||
+	    h > (2u << step) * b->bitmap_height) {
+		m->mask_bitmap_en = 0;
+		for (i = 0; i < VPE68_MASKS; i++)
+			m->mask_num[i].mask_bitmap = 0;
+		return;
+	}
+	m->bitmap_step = step;
+	m->bitmap_width = b->bitmap_width;
+	m->bitmap_height = b->bitmap_height;
+	m->mask_map_addr = b->bitmap_addr;
+	m->mask_chip_id = b->bitmap_ddr_id;
+}
+
+/* the level map: 8 column blocks of 32 bytes x rows */
+#define VPE68_MD_COLS		8
+
+static inline unsigned int vpe68_md_cols(const struct vpe321_config_s *c)
+{
+	return c->col_info.col_num > 7 ? 1 : c->col_info.col_num + 1;	/* 99: one column */
+}
+
+/*
+ * The level map of a job (the vendor's md_cal_lv_map): 2 bits a window,
+ * 16 to a little-endian word, column c's block at c * 32 * rows; each
+ * valid window of the level "vplane" (x, y, w, h in a vw x vh plane)
+ * covers the windows [W x / vw, W (x + w) / vw) x [Y y / vh, Y (y + h) /
+ * vh). The columns' windows follow each other (the vendor took the
+ * column's first window from md_win_x_start_num, the previous column's
+ * count: wrong for three columns and more).
+ */
+static inline void vpe68_md_lv_map(const struct vpe68_fd *st, const struct vpe321_config_s *c,
+				   unsigned char *map)
+{
+	const md_lv_vplane_info_t *v = &st->md_vplane;
+	unsigned int W = c->md_param.md_win_width_num, Y = c->md_param.md_win_y_num;
+	unsigned int ncol = vpe68_md_cols(c), k, i, x, y, n;
+
+	memset(map, 0, VPE68_MD_COLS * 32 * Y);
+	if (!v->width || !v->height)
+		return;
+	for (i = 0; i < MD_VPLANE_WIN_MAX; i++) {
+		unsigned int x0, x1, y0, y1;
+
+		if (!v->win[i].valid || !v->win[i].w || !v->win[i].h ||
+		    v->win[i].x + v->win[i].w > v->width || v->win[i].y + v->win[i].h > v->height)
+			continue;
+		x0 = W * v->win[i].x / v->width;
+		x1 = W * (v->win[i].x + v->win[i].w) / v->width;
+		y0 = Y * v->win[i].y / v->height;
+		y1 = Y * (v->win[i].y + v->win[i].h) / v->height;
+		for (y = y0; y < y1; y++)
+			for (x = x0, n = 0, k = 0; x < x1 && k < ncol; ) {
+				unsigned int cnt = c->col_info.col_size_info[k].md_win_x_num;
+				unsigned char *w;
+
+				if (x >= n + cnt) {
+					n += cnt;
+					k++;
+					continue;
+				}
+				w = map + (k * Y + y) * 32 + (x - n) / 16 * 4;
+				w[(x - n) % 16 / 4] = (w[(x - n) % 16 / 4] & ~(3u << ((x - n) % 4 * 2))) |
+						      (v->win[i].lv & 3) << ((x - n) % 4 * 2);
+				x++;
+			}
+	}
+}
+
+/*
+ * Motion detection in a job (the vendor's md_main_job_process and
+ * md_data_transform_process): the source crop in windows of 16 or 32,
+ * width / win across and height / win down from 0; the columns' windows
+ * are vpe321_drv's (kdrv_vpe321_get); md_clr once after a PARAM_RST;
+ * md2_upd_on every TIME_PERIOD-th job; the events to the fd's event
+ * buffer, the statistics read and written in place in its statistics
+ * buffer. A buffer missing, misaligned or too small leaves MD out of the
+ * job (the vendor's md_chk_buf_info). The level map is the job's own,
+ * placed once the chain is built (vpe68_md_place()).
+ */
+static inline void vpe68_md_job(const struct vpe68_fd *st, const struct glb_img_info_s *gi,
+				struct vpe321_config_s *c)
+{
+	struct vpe68_fd *rt = (struct vpe68_fd *)st;	/* its runtime part */
+	struct md_param_s *md = &c->md_param;
+	const md_buf_info_t *b = &st->md_buf;
+	unsigned int win = st->md_win.width == 16 ? 16 : 32, W, Y, l, period;
+	const unsigned int *g = st->md_param[0];
+
+	W = gi->src_in_w / win;
+	Y = gi->src_in_h / win;
+	if (!W || !Y || W > 255 || Y > 255 ||
+	    !b->evt_buf.p_addr || (b->evt_buf.p_addr & 15) || b->evt_buf.size < (int)(Y * 256) ||
+	    !b->sta_buf.p_addr || (b->sta_buf.p_addr & 15) ||
+	    b->sta_buf.size < (int)(Y * 32 * W))
+		return;
+	c->func_mode |= FUNC_MD_EN;
+	md->md_win_size = win == 32;
+	md->md_win_width_num = W;
+	md->md_win_y = 0;
+	md->md_win_y_num = Y;
+	md->md_dxdy = g[VPE_IOC_MD_PARAM_DXDY];
+	md->md_tbg = g[VPE_IOC_MD_PARAM_TBG];
+	md->md_scene_change_th = g[VPE_IOC_MD_PARAM_SCENE_CHANGE_THRES];
+	md->md_tamper_type = g[VPE_IOC_MD_PARAM_TAMPER_TYPE];
+	md->md_tamper_edg_tex = g[VPE_IOC_MD_PARAM_TAMPER_EDGE_TEXT_THRES];
+	md->md_tamper_edg_th = g[VPE_IOC_MD_PARAM_TAMPER_EDGE_WIN_THRES];
+	md->md_tamper_avg_tex = g[VPE_IOC_MD_PARAM_TAMPER_AVG_TEXT_THRES];
+	md->md_tamper_avg_th = g[VPE_IOC_MD_PARAM_TAMPER_AVG_WIN_THRES];
+	for (l = 0; l < MD_LV_MAX; l++) {
+		const unsigned int *p = st->md_param[l];
+		struct md_lv_s *d = &md->md_lv[l];
+
+		d->alpha = p[VPE_IOC_MD_PARAM_LVL_ALPHA];
+		d->one_min_alpha = p[VPE_IOC_MD_PARAM_LVL_ONE_MIN_ALPHA];
+		d->init_weight = p[VPE_IOC_MD_PARAM_LVL_INIT_WEIGHT];
+		d->model_update = p[VPE_IOC_MD_PARAM_LVL_MODEL_UPDATE];
+		d->tb = p[VPE_IOC_MD_PARAM_LVL_TB];
+		d->sigma = p[VPE_IOC_MD_PARAM_LVL_SIGMA];
+		d->tg = p[VPE_IOC_MD_PARAM_LVL_TG];
+		d->prune = p[VPE_IOC_MD_PARAM_LVL_PRUNE];
+		d->lum_diff_th = p[VPE_IOC_MD_PARAM_LVL_LUMA_DIFF_THRES];
+		d->tex_diff_th = p[VPE_IOC_MD_PARAM_LVL_TEXT_DIFF_THRES];
+		d->tex_ratio_th = p[VPE_IOC_MD_PARAM_LVL_TEXT_RATIO_THRES];
+		d->gm_md2_th = p[VPE_IOC_MD_PARAM_LVL_GM_MD2_THRES];
+		d->tex_th = p[VPE_IOC_MD_PARAM_LVL_TEXT_THRES];
+	}
+	md->md_clr = rt->md_clr;
+	rt->md_clr = 0;
+	period = g[VPE_IOC_MD_PARAM_TIME_PERIOD] ? g[VPE_IOC_MD_PARAM_TIME_PERIOD] : 1;
+	md->md2_upd_on = ++rt->md_frame % period == 0;
+	md->md_evt_duplicate = 1;
+	md->md_dma.md_evt_dp0_addr = b->evt_buf.p_addr;
+	md->md_dma.md_evt_dp0_chip_id = b->evt_buf.ddr_id;
+	md->md_dma.md_star_addr = md->md_dma.md_staw_addr = b->sta_buf.p_addr;
+	md->md_dma.md_starw_chip_id = b->sta_buf.ddr_id;
+	md->md_dma.md_lv_addr = 0;		/* vpe68_md_place() */
+}
+
+/*
+ * The bytes of an MD job's level map, whole cache lines: a map is
+ * cleaned to memory on its own.
+ */
+static inline unsigned int vpe68_md_lv_size(const struct vpe321_config_s *c)
+{
+	return (VPE68_MD_COLS * 32 * c->md_param.md_win_y_num + 63) & ~63u;
+}
+
+/*
+ * An MD job's level map into its own buffer (va, pa: vpe68_md_lv_size()
+ * bytes), from its fd's level vplane. Each job has its own until it has
+ * finished: the vendor keeps one per fd and writes it when the settings
+ * change, so a chain with several MD jobs of an fd, or another chain
+ * built while one is on the engine, would write a map the engine has
+ * not read yet.
+ */
+static inline void vpe68_md_place(const struct vpe68_fd *st, struct vpe321_config_s *c,
+				  unsigned char *va, unsigned int pa)
+{
+	c->md_param.md_dma.md_lv_addr = pa;
+	vpe68_md_lv_map(st, c, va);
+}
+
+/* a finished job's MD: its status and windows, for MD_STS_INFO / MD_EVT_INFO */
+static inline void vpe68_md_done(struct vpe68_fd *f, const struct vpe321_config_s *c)
+{
+	const struct md_param_s *md = &c->md_param;
+	md_region_info_t *r;
+	unsigned int k, ncol = vpe68_md_cols(c);
+
+	if (!f || !(c->func_mode & FUNC_MD_EN))
+		return;
+	r = &f->md_region;
+	if (c->job_status == STATUS_DONE) {
+		f->md_scene = md->md_scene_status;
+		f->md_tamper = md->md_tamper_status;
+	}
+	memset(r, 0, sizeof(*r));
+	r->img_width = c->glb_img_info.src_in_w;
+	r->img_height = c->glb_img_info.src_in_h;
+	r->win_size.width = r->win_size.height = md->md_win_size ? 32 : 16;
+	r->win_width_num = md->md_win_width_num;
+	r->col_num = ncol - 1;
+	r->win_y = md->md_win_y;
+	r->win_y_num = md->md_win_y_num;
+	for (k = 0; k < ncol && k < MD_COL_MAX; k++) {
+		r->win_x[k] = c->col_info.col_size_info[k].md_win_x;
+		r->win_x_num[k] = c->col_info.col_size_info[k].md_win_x_num;
+		r->win_x_start_num[k] = c->col_info.col_size_info[k].md_win_x_start_num;
+	}
+}
+
+#ifndef VPE68_NOW
+#define VPE68_NOW()	0u
+#endif
+
 static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_t *in,
 			      const struct video_buf_t *out, const struct vpe68_fd *st,
 			      const struct vpe68_global *g, vpe68_get_fn get,
@@ -1092,6 +1359,10 @@ static inline int vpe68_build(const struct vpe68_job *j, const struct video_buf_
 		c->palette[i].pal_cb = g->palette[i].pal_config_cb;
 		c->palette[i].pal_cr = g->palette[i].pal_config_cr;
 	}
+	if (st->mask_set)
+		vpe68_bitmap(st, gi, c);
+	if (st->md_en)
+		vpe68_md_job(st, gi, c);
 	return 0;
 }
 
@@ -1462,6 +1733,7 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 		if (!set || p->width != p->height || (p->width != 16 && p->width != 32))
 			return -EINVAL;
 		s->md_win = *p;
+		s->md_param[0][VPE_IOC_MD_PARAM_DXDY] = 8192 / (p->width * p->height);
 		return 0;
 	}
 	case 212:
@@ -1474,8 +1746,17 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 
 		if (!get)
 			return -EINVAL;
-		/* no motion detection runs here: no event */
-		memset((char *)p + 4, 0, sizeof(*p) - 4);
+		/*
+		 * the windows of the fd's last finished MD job and its event
+		 * buffer (the map itself is read there); the vendor polls up
+		 * to 200 ms for a first job, this answers at once
+		 */
+		p->region = s->md_region;
+		p->region.win_size.fd = p->fd;
+		p->evt_buf.ddr_id = s->md_buf.evt_buf.ddr_id;
+		p->evt_buf.p_addr = s->md_buf.evt_buf.p_addr;
+		p->evt_buf.size = s->md_buf.evt_buf.size;
+		p->timestamp = VPE68_NOW();
 		return 0;
 	}
 	case 214: {
@@ -1489,12 +1770,21 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 	case 215: {
 		md_param_info_t *p = arg;
 
+		unsigned int l;
+
 		if (p->level >= MD_LV_MAX || (unsigned int)p->id >= VPE_IOC_MD_PARAM_MAX)
 			return -EINVAL;
-		if (get)
-			p->value = s->md_param[p->level][p->id];
-		else
-			s->md_param[p->level][p->id] = p->value;
+		l = vpe68_md_global(p->id) ? 0 : p->level;
+		if (get) {
+			p->value = s->md_param[l][p->id];
+		} else if (p->id == VPE_IOC_MD_PARAM_RST) {
+			s->md_clr = !!p->value;		/* the next job clears */
+		} else if (p->id == VPE_IOC_MD_PARAM_TYPE) {
+			if (p->value != 1)
+				return -EINVAL;		/* the vendor takes type 1 only */
+		} else {
+			s->md_param[l][p->id] = p->value;
+		}
 		return 0;
 	}
 	case 216:
@@ -1530,6 +1820,10 @@ static inline int vpe68_ctl(struct vpe68_ctx *x, unsigned int cmd, void *arg)
 			s->md_en = 0;
 			s->md_win = d->md_win;
 			memset(&s->md_buf, 0, sizeof(s->md_buf));
+			memcpy(s->md_param, d->md_param, sizeof(d->md_param));
+			memset(&s->md_region, 0, sizeof(s->md_region));
+			s->md_frame = 0;
+			s->md_clr = 0;
 		}
 		return 0;
 	}

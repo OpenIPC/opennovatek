@@ -22,11 +22,13 @@
 #define DAI_CONFIG		0x004
 #define  CONFIG_I2S_EN		(1u << 0)		/* the I2S pins, not an embedded codec */
 #define  CONFIG_OPEN_BITS	((1u << 7) | (1u << 27))	/* set by the vendor at every open */
+#define  CONFIG_TX_MIXER	(1u << 9)		/* TX1 + TX2 to the output (INFERRED) */
 #define DAI_I2SCONFIG		0x008
 #define  I2S_SLAVE		(1u << 0)
 #define  I2S_CLKRATIO_SHIFT	4			/* [6:4] bit clock / frame sync */
 #define  I2S_CLKRATIO_MASK	(7u << 4)
 #define  I2S_CHLEN32		(1u << 8)		/* 32 bit clocks a slot (else 16) */
+#define  I2S_RATIO_MATCH	(1u << 12)		/* the clock ratio matches CKRATIO */
 #define DAI_TXFMT		0x010			/* TX1 [15:0], TX2 [31:16] */
 #define DAI_RXFMT		0x014
 #define DAI_TXLBFMT		0x018
@@ -37,7 +39,11 @@
 #define DAI_INT_EN0		0x020
 #define DAI_INT_EN1		0x024
 #define DAI_INT_STS0		0x028			/* write 1 to clear */
-#define DAI_INT_STS1		0x02c
+#define DAI_INT_STS1		0x02c			/* INTSTATUS2: the TXLB */
+#define  STS1_LB_DONE		(1u << 0)
+#define  STS1_LB_LOAD		(1u << 4)
+#define  STS1_LB_STOP		(1u << 8)
+#define  STS1_LB_ALL		0x1111u			/* done, load, stop, bandwidth error */
 #define  STS0_TX_DONE(n)	(1u << (n))
 #define  STS0_RX_DONE		(1u << 2)
 #define  STS0_TX_LOAD(n)	(1u << (4 + (n)))
@@ -54,6 +60,7 @@
 #define DAI_SLOT_ORDER(i)	(0x0d0 + 4 * (i))	/* 5 words, one byte a TDM slot */
 #define DAI_TX_ADDR(n)		(0x100 + 0x20 * (n))	/* +4 address bits 35:32, +8 in use, +0x10 size */
 #define DAI_RX_ADDR(n)		(0x140 + 0x20 * (n))
+#define DAI_TXLB_ADDR		0x180
 #define DAI_RXM_ADDR(k)		(0x200 + 0x20 * (k))	/* RX multi-channel buffer k = 0..20 */
 #define  DMA_ADDR_HI		0x04
 #define  DMA_CUR		0x08
@@ -207,6 +214,16 @@ static inline unsigned int dai_rx_planes(const struct dai_cfg *c)
 	return c->tdm_chan > 2 ? c->tdm_chan : 2;
 }
 
+/*
+ * FMTCFG2, the TXLB's format, as the vendor writes it once per DAI at the
+ * first open of any path: 16-bit stereo (0x0101) when audio_is_stereo,
+ * else 16-bit, two channels on the wire, mono left, DRAM mono (0x0902).
+ */
+static inline unsigned int dai_txlb_fmt(const struct dai_cfg *c)
+{
+	return c->stereo ? 0x0101 : 0x0902;
+}
+
 /* engine id -> handle, or -1 */
 static inline int dai_engine_handle(unsigned int engine)
 {
@@ -216,10 +233,61 @@ static inline int dai_engine_handle(unsigned int engine)
 		return -1;
 	switch (engine & ~0xfu) {
 	case 0x6000:	return KDRV_AUDIO_HANDLE(dai, KDRV_AUDIO_PATH_RX);
-	case 0x6010:	return KDRV_AUDIO_HANDLE(dai, KDRV_AUDIO_PATH_TXLB);
+	case 0x6010:	return dai < KDRV_AUDIO_TXLB_DAIS ?
+			       (int)KDRV_AUDIO_HANDLE(dai, KDRV_AUDIO_PATH_TXLB) : -1;
 	case 0x7000:	return KDRV_AUDIO_HANDLE(dai, KDRV_AUDIO_PATH_TX);
+	case 0x7010:	return KDRV_AUDIO_HANDLE(dai, KDRV_AUDIO_PATH_TX2);
 	}
 	return -1;
+}
+
+/* the playback paths (OUT ids) */
+static inline int dai_path_is_tx(unsigned int path)
+{
+	return path == KDRV_AUDIO_PATH_TX || path == KDRV_AUDIO_PATH_TX2;
+}
+
+/* the DMA register set of a path (plane 0 for RX) */
+static inline unsigned int dai_path_dma(unsigned int path)
+{
+	switch (path) {
+	case KDRV_AUDIO_PATH_TX:	return DAI_TX_ADDR(0);
+	case KDRV_AUDIO_PATH_TX2:	return DAI_TX_ADDR(1);
+	case KDRV_AUDIO_PATH_TXLB:	return DAI_TXLB_ADDR;
+	}
+	return DAI_RXM_ADDR(0);
+}
+
+/* CTRL's DMA and enable bits of a path */
+static inline unsigned int dai_path_ctrl(unsigned int path)
+{
+	switch (path) {
+	case KDRV_AUDIO_PATH_TX:	return CTRL_TX_DMA(0) | CTRL_TX_EN(0);
+	case KDRV_AUDIO_PATH_TX2:	return CTRL_TX_DMA(1) | CTRL_TX_EN(1);
+	case KDRV_AUDIO_PATH_TXLB:	return CTRL_TXLB_DMA | CTRL_TXLB_EN;
+	}
+	return CTRL_RX_DMA | CTRL_RX_EN;
+}
+
+/* bytes a buffer of the path must be a multiple of */
+static inline unsigned int dai_path_unit(unsigned int path, const struct dai_cfg *c)
+{
+	return path == KDRV_AUDIO_PATH_RX ? 4 * dai_rx_planes(c) : 4;
+}
+
+/* buffers queued before the path starts: the TXLB waits for two (the vendor's) */
+static inline unsigned int dai_path_start_depth(unsigned int path)
+{
+	return path == KDRV_AUDIO_PATH_TXLB ? 2 : 1;
+}
+
+/*
+ * The vendor's warning before a TXLB start: the I2S pins in use, slave,
+ * and the clock ratio does not match ("I2S CKRatio Not Match").
+ */
+static inline int dai_txlb_ratio_mismatch(unsigned int config, unsigned int i2sconfig)
+{
+	return (config & CONFIG_I2S_EN) && (i2sconfig & I2S_SLAVE) && !(i2sconfig & I2S_RATIO_MATCH);
 }
 
 /* ---- the buffer queue of one path ---- */
@@ -253,6 +321,13 @@ static inline void dq_pop(struct dai_queue *dq, struct kdrv_audio_trigger *out)
 	*out = dq->q[dq->head];
 	dq->head = (dq->head + 1) % DAI_QUEUE_LEN;
 	dq->count--;
+}
+
+/* take back the newest (just pushed, never programmed) */
+static inline void dq_unpush(struct dai_queue *dq)
+{
+	if (dq->count)
+		dq->count--;
 }
 
 /*

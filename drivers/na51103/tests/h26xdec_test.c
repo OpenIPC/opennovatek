@@ -608,6 +608,53 @@ static void test_hw(void)
 		if ((buf[i] & 0x7ffff) == 0x1040 && !(buf[i] >> 28))
 			x = buf[i + 1];
 	CHECK(x == 0x12345678);
+
+	/*
+	 * Co-located write-out (the vendor's disable_mv_wo): none by default,
+	 * REC_COL 0 and EOS_ERR_MODE 0xb; with it on, 3 and the address
+	 */
+	for (int col = 0; col < 2; col++) {
+		u32 eos = ~0u, rc = ~0u;
+
+		h26xd_ll_init(&ll, buf, 0x01000000, 256, 0);
+		cfg.col = col ? 0x13000000 : 0;
+		h264d_build_ll(&ll, &cfg);
+		for (i = 0; i < ll.n; i += 2) {
+			if ((buf[i] & 0x7ffff) == 0x10d8 && !(buf[i] >> 28))
+				eos = buf[i + 1];
+			if ((buf[i] & 0x7ffff) == 0x1048 && !(buf[i] >> 28))
+				rc = buf[i + 1];
+		}
+		CHECK_EQ(eos, col ? 3u : 0xbu);
+		CHECK_EQ(rc, col ? 0x13000000u : 0u);
+	}
+}
+
+/*
+ * The REC_COL address of an H.264 picture: 80 bytes a macroblock, written
+ * only with write-out on and that much room at the flow's MB info address
+ */
+static void test_col_addr(void)
+{
+	struct h264_sps sps;
+
+	memset(&sps, 0, sizeof(sps));
+	sps.pic_width_in_mbs = 45 - 1;			/* 720 x 576: 1620 MBs */
+	sps.pic_height_in_map_units = 36 - 1;
+	sps.frame_mbs_only = 1;
+	/* the NBD80N32RA-KL's Sofia: 691200-byte buffers, 69120 after the frame */
+	CHECK_EQ(h264d_col_addr(&sps, 0, 0x20097e00, 720 * 576 * 5 / 16), 0);
+	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 69120), 0);
+	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 1620 * 80 - 1), 0);
+	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 1620 * 80), 0x20097e00);
+	CHECK_EQ(h264d_col_addr(&sps, 1, 0, 1620 * 80), 0);
+	sps.frame_mbs_only = 0;				/* map units of field pairs */
+	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 1620 * 80), 0);
+	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 2 * 1620 * 80), 0x20097e00);
+	/* the largest SPS: no 32-bit wrap */
+	sps.pic_width_in_mbs = 0xffffffffu;
+	sps.pic_height_in_map_units = 0;
+	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20000000, 0xffffffffu), 0);
 }
 
 int main(void)
@@ -619,6 +666,7 @@ int main(void)
 	test_mmco();
 	test_poc0();
 	test_hw();
+	test_col_addr();
 	test_hevc();
 	test_st_rps_inter();
 	test_hevc_hw();

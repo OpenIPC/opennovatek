@@ -44,23 +44,33 @@ enum lcd300_indim {
 	LCD300_INDIM_MAX,
 };
 
-/* output type: the interface and its timing */
+/*
+ * output type: the interface and its timing. The numbers are the vendor's
+ * flcd300-pip's (its otype -> lcd_codec output id table), as the Apps pass
+ * them in LCD300_IOC_SET_MP_INIT / FB SET_INDIM_OTYPE. NA51103's (49 types)
+ * has VGA 720x480 at 2, so its HDMI 1280x1024 is 13 (output 50) and HDMI
+ * 1080p60 15 (output 51); NA51068's (flcd300-pip 2.1.24, 34 types) has not
+ * (12 and 14) and ends at the BT.656 pair.
+ */
 enum lcd300_otype {
 	LCD300_OTYPE_CVBS_NTSC = 0,
 	LCD300_OTYPE_CVBS_PAL,
+#ifndef CHIP_NA51068
+	LCD300_OTYPE_VGA_720x480x60,		/* NA51103 2: output 31 */
+#endif
 	LCD300_OTYPE_VGA_800x600x60,
 	LCD300_OTYPE_VGA_1024x768x60,
 	LCD300_OTYPE_VGA_1280x720x60,
 	LCD300_OTYPE_VGA_1280x1024x60,
 	LCD300_OTYPE_VGA_1600x1200x60,
 	LCD300_OTYPE_VGA_1920x1080x60,
-	LCD300_OTYPE_HDMI_720x480x60,
+	LCD300_OTYPE_HDMI_720x480x60,		/* NA51103 9: output 42 */
 	LCD300_OTYPE_HDMI_720x576x50,
 	LCD300_OTYPE_HDMI_1024x768x60,
 	LCD300_OTYPE_HDMI_1280x720x60,
-	LCD300_OTYPE_HDMI_1280x1024x60,
+	LCD300_OTYPE_HDMI_1280x1024x60,		/* NA51103 13: output 50 */
 	LCD300_OTYPE_HDMI_1600x1200x60,
-	LCD300_OTYPE_HDMI_1920x1080x60,
+	LCD300_OTYPE_HDMI_1920x1080x60,		/* NA51103 15: output 51 */
 	LCD300_OTYPE_HDMI_2560x1440x30,
 	LCD300_OTYPE_HDMI_3840x2160x30,
 	LCD300_OTYPE_HDMI_2560x1440x60,
@@ -70,16 +80,33 @@ enum lcd300_otype {
 	LCD300_OTYPE_HDMI_1440x900x60,
 	LCD300_OTYPE_HDMI_1680x1050x60,
 	LCD300_OTYPE_HDMI_1920x1200x60,
-	LCD300_OTYPE_1080P,		/* BT.1120 1080p60 */
+	LCD300_OTYPE_1080P,		/* BT.1120 1080p60 (output 45) */
 	LCD300_OTYPE_HDMI_1920x1080x50,
 	LCD300_OTYPE_HDMI_3840x2160x25,
-	LCD300_OTYPE_HDMI_1280x720x50,
+	LCD300_OTYPE_HDMI_1280x720x50,		/* output 81 */
 	LCD300_OTYPE_HDMI_1920x1080x24,
 	LCD300_OTYPE_HDMI_1920x1080x25,
 	LCD300_OTYPE_HDMI_1920x1080x30,
 	LCD300_OTYPE_HDMI_800x600x60,
 	LCD300_OTYPE_BT656_1280x720x30,
 	LCD300_OTYPE_BT656_1280x720x25,
+#ifndef CHIP_NA51068
+	/* NA51103's: BT.1120 for external encoders (CP9022, TP2910), none on these boards */
+	LCD300_OTYPE_BT1120_720P60,		/* 35: output 70 */
+	LCD300_OTYPE_BT1120_720P25,
+	LCD300_OTYPE_BT1120_720P30,
+	LCD300_OTYPE_BT1120_1080P60,
+	LCD300_OTYPE_BT1120_1024x768,
+	LCD300_OTYPE_BT1120_1280x1024,
+	LCD300_OTYPE_BT1120_1600x1200,
+	LCD300_OTYPE_HDMI_3840x2160x60,		/* 42: output 98 */
+	LCD300_OTYPE_VIRTUAL_64x64,
+	LCD300_OTYPE_VGA_1024x600x60,		/* 44: output 100 */
+	LCD300_OTYPE_BT1120_720P25_V2,
+	LCD300_OTYPE_BT1120_720P30_V2,
+	LCD300_OTYPE_BT1120_1080P50,
+	LCD300_OTYPE_OUTPUT_102,		/* 48: output 102, not in the table */
+#endif
 	LCD300_OTYPE_MAX,
 };
 
@@ -196,11 +223,70 @@ struct lcd300_iq {				/* 84 bytes */
 	} hue_sat;
 };
 
+/*
+ * LCD300_IOC_SET_IOCURSOR's argument, despite the command's int size: a
+ * pointer to a struct fb_cursor as a 32-bit kernel lays it out (72
+ * bytes); Sofia sends set = FB_CUR_SETPOS with the position, and set = 0
+ * with enable 1 / 0 to show / hide it. The vendor's hardware cursor:
+ * image 64x64 at 4 bits a pixel, its mask the same, colour map up to 15
+ * entries (only the low byte of each component).
+ */
+struct lcd300_fb_cursor32 {
+	unsigned short set, enable, rop, pad;
+	unsigned int mask;			/* user pointer */
+	unsigned short hot_x, hot_y;		/* ignored, as the vendor's */
+	unsigned int dx, dy, width, height, fg_color, bg_color;
+	unsigned char depth, pad2[3];
+	unsigned int data;			/* user pointer */
+	unsigned int cmap_start, cmap_len;
+	unsigned int red, green, blue, transp;	/* user pointers to u16 */
+};
+
 struct lcd300_fhd_wb {				/* 32 bytes */
 	int enable;
 	int wb_lx, wb_ty, wb_rx, wb_by;
 	int wb_width, wb_height;
 	unsigned int wb_ba;
+};
+
+/*
+ * LCD300_IOC_SET_WRITEBACK, XM's NA51103 build (52 bytes): what its
+ * pip_set_writeback() copies into the write-back setting (the vendor
+ * flcd300-drv's write_back_t: words 1, 2 unused, 3 and 4 two control
+ * bits it passes through, 11 the format: 0 YUV 4:2:2, 1 4:2:0, 2 SCE).
+ */
+struct lcd300_write_back_xm {			/* 52 bytes */
+	int enable;
+	int reserved[2];
+	int ctrl3, ctrl4;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	int fmt;
+	unsigned int wb_paddr;
+};
+
+/*
+ * XM's write-back jobs (LCD300_IOC_WB_52 queues one, LCD300_IOC_WB_53
+ * takes a finished one): the vendor's pip ioctl and set_wb_action() map
+ * the 44 bytes so. A job with valid 0 is not queued; WB_53 returns
+ * { width, height, 0.., paddr, 0.. } of the oldest finished job.
+ */
+struct lcd300_wb_job {				/* 44 bytes */
+	int width, height;			/* the buffer */
+	int ctrl3;				/* passed through (struct lcd300_write_back_xm) */
+	int reserved;
+	int fmt;				/* 0 YUV 4:2:2, 1 4:2:0 */
+	int valid;
+	unsigned int paddr;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+};
+
+/* NA51068 (the SDK's lcd300_fb.h): the whole desktop into width x height, 4:2:2 */
+struct lcd300_write_back {			/* 16 bytes */
+	int width;
+	int height;
+	int state;				/* 0 disabled, 1 enabled */
+	unsigned int paddr;
 };
 
 struct lcd300_hue_sat {				/* 28 bytes */
@@ -278,9 +364,9 @@ struct lcd300_mp {
 #define LCD300_IOC_SET_ALPHA_ARGB1555	_IOR(LCD300_IOC_MAGIC, 17, struct lcd300_alpha_argb1555)
 #define LCD300_IOC_GET_PLANE_STATE	_IOR(LCD300_IOC_MAGIC, 20, struct lcd300_plane_state)
 #define LCD300_IOC_SET_PLANE_STATE	_IOW(LCD300_IOC_MAGIC, 21, struct lcd300_plane_state)
-#define LCD300_IOC_SET_WRITEBACK	_IOW(LCD300_IOC_MAGIC, 22, char[0x34])	/* XM: 52 bytes */
+#define LCD300_IOC_SET_WRITEBACK	_IOW(LCD300_IOC_MAGIC, 22, struct lcd300_write_back_xm)
 /* NA51068's flcd300-pip (the SDK's struct lcd300_write_back): 16 bytes */
-#define LCD300_IOC_SET_WRITEBACK16	_IOW(LCD300_IOC_MAGIC, 22, char[0x10])
+#define LCD300_IOC_SET_WRITEBACK16	_IOW(LCD300_IOC_MAGIC, 22, struct lcd300_write_back)
 #define LCD300_IOC_GET_LAYER_MAPPING	_IOR(LCD300_IOC_MAGIC, 24, struct lcd300_layer_mapping)
 #define LCD300_IOC_SET_LAYER_MAPPING	_IOW(LCD300_IOC_MAGIC, 25, struct lcd300_layer_mapping)
 #define LCD300_IOC_GET_BLENDING		_IOR(LCD300_IOC_MAGIC, 28, struct lcd300_blending)
@@ -302,9 +388,11 @@ struct lcd300_mp {
 #define LCD300_IOC_GET_DEVICE_CAPABILITY _IOR(LCD300_IOC_MAGIC, 49, struct edid_info)
 #define LCD300_IOC_SET_WBADDR_EX	_IOW(LCD300_IOC_MAGIC, 50, struct lcd300_wbaddr_ex)
 #define LCD300_IOC_GET_WBADDR_EX	_IOR(LCD300_IOC_MAGIC, 51, struct lcd300_wbaddr_ex)
-#define LCD300_IOC_WB_52		_IOW(LCD300_IOC_MAGIC, 52, char[0x2c])	/* write-back job (XM) */
-#define LCD300_IOC_WB_53		_IOW(LCD300_IOC_MAGIC, 53, char[0x2c])
-#define LCD300_IOC_WB_56		_IOW(LCD300_IOC_MAGIC, 56, char[0x10])
+/* XM's write-back jobs: queue one; take a finished one (copied out, waits up to 1 s) */
+#define LCD300_IOC_WB_52		_IOW(LCD300_IOC_MAGIC, 52, struct lcd300_wb_job)
+#define LCD300_IOC_WB_53		_IOW(LCD300_IOC_MAGIC, 53, struct lcd300_wb_job)
+/* copies out four ints, the vendor's constant { 80, 80, 80, 0 } */
+#define LCD300_IOC_WB_56		_IOW(LCD300_IOC_MAGIC, 56, int[4])
 
 /* on /dev/hdal_lcd300_0 */
 #define LCD300_IOC_SET_MP_INIT		_IOW(LCD300_IOC_MAGIC, 35, struct lcd300_mp)

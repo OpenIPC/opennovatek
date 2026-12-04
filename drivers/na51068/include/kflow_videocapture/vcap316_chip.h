@@ -20,6 +20,13 @@
  */
 #define VCAP_INPUT_VERSION		0x000301
 #define VCAP_IOC_VERSION		0x000203
+/*
+ * vcap316_common 0.2.11 (the AHB88N04R-LM's build, host0 0.2.3) checks its
+ * ioctl structures for 0x202 where 0.2.12 checks 0x203; its 33 command
+ * words (_IOC sizes) are 0.2.12's, and the LM's HDAL (Aug 2021) fills
+ * 0x202. Both are served.
+ */
+#define VCAP_IOC_VERSION_OLD		0x000202
 #define VCAP_CHIP_DESC			"NA51068"
 
 /*

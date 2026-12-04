@@ -145,12 +145,26 @@ struct venc_engine venc_jpeg = {
 	.close = jpg_chn_close,
 };
 
+/*
+ * The JPEG entity's channels: as the vendor's jpegenc_vg_init(), the
+ * module info kdrv gives for the H.26x side (VDOENC_GET_MODULE_INFO:
+ * h26xenc's h26x_enc_max_chn), JPEG_DEF_CHNS without it. libhdal numbers
+ * its JPEG paths after the H.26x ones (the AHB80N16T-LM-V2's Sofia opens
+ * minors 32 and 33 with 36 H.26x channels); a fixed 32 refused them.
+ */
 int venc_jpeg_setup(void)
 {
+	KDRV_VDOENC_MODULE_INFO info;
 	int r;
 
+	memset(&info, 0, sizeof(info));
 	venc_jpeg.max_chip = JPEG_DEF_CHIPS;
 	venc_jpeg.max_chn = JPEG_DEF_CHNS;
+	if (kdrv_videoenc_get(0, VDOENC_GET_MODULE_INFO, &info) >= 0 && info.max_chip &&
+	    info.max_chn_id) {
+		venc_jpeg.max_chip = info.max_chip;
+		venc_jpeg.max_chn = max_t(unsigned int, info.max_chn_id, JPEG_DEF_CHNS);
+	}
 	r = venc_engine_init(&venc_jpeg, TYPE_JPEG_ENC, "mje");
 	if (r)
 		return r;

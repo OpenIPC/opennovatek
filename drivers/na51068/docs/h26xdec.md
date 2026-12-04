@@ -56,8 +56,9 @@ polled); `0x1814 |= 2`; `0x0004 |= 0x20222` (NA51103: `0x220222`);
    `0x100c`, `0x1010`, `0x1014`, `0x101c`, `0x1020`, `0x1008`, `0x1018`,
    `0x1028`, `0x102c`, `0x1030`, `0x1040`, `0x1044`, `0x1048`,
    `0x1068 = 1`, `0x10c8 = 0x2000` (NA51103: `0x800`),
-   `0x10d0 = 0xffff0005`, `0x10d8 = 7` (`0xf` with `disable_mv_wo`;
-   NA51103: `3` / `0xb`)
+   `0x10d0 = 0xffff0005`, `0x10d8 = 0xf` with `disable_mv_wo` (the
+   vendor's default: no co-located write-out, `0x1048` 0), `7` without;
+   NA51103: `0xb` / `3`
 5. step 2 again, `0x1000 = 2`, end
 
 No `0x1808`, no `0x1104`. Tables (reference frame table, list block,
@@ -116,6 +117,10 @@ the hardware needs the in-list resets for a one-picture list.
 0xFCB00000 / SPI 27): the 16 KiB window, the H.264 interrupt from
 `0x103c & 0x1038`, the H.265 one through `0x28dc`, the bitstream table
 from the access unit's start bounded by `0x20ec`, both reduced-copy
-encodings and 16x2 H.265 output. As on NA51103 it decodes with
-libavcodec what the descriptor points at: it proves lists, buffers,
-strides, interrupts and copies, not the parameter words or tables.
+encodings and 16x2 H.265 output (which its VPE321 reads as source type
+6). As on NA51103 it decodes with libavcodec what the descriptor points
+at and checks the register image against the access unit (NA51068's
+H.265 words: 9-bit column boundaries, no bit-9 rows; `0x010` [31:30]
+not looked at): parameter words, POCs, reference tables and lists and
+scaling matrices are checked as well as lists, buffers, strides,
+interrupts and copies.

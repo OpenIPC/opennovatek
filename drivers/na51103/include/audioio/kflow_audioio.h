@@ -8,8 +8,13 @@
  * build (magic 'a', every command _IOWR); the NA51068 SDK's
  * kflow_audio_ioctl.h describes an older, different interface.
  *
- * Every structure starts with { is_tx, chip, dev }: is_tx 0 for record
- * (dev 0..3), 1 for playback (dev 0..4); chip 0.
+ * Every structure starts with { is_tx, chip, dev }: is_tx 0 for record,
+ * 1 for playback; chip 0. Devices: record 0..3 the DAIs' RX (dev = DAI),
+ * 4..7 their TX loopback (dev = 4 + DAI); playback 0..4 the DAIs' TX1
+ * (dev = DAI), 5..9 their TX2 (dev = 5 + DAI). The vendor numbers its
+ * record devices densely instead (each enabled DAI's RX, then its
+ * loopback) and has no TX2 devices; the dev numbers of the DAIs' own
+ * devices are the same on both.
  */
 #ifndef _AUDIOIO_KFLOW_AUDIOIO_H_
 #define _AUDIOIO_KFLOW_AUDIOIO_H_
@@ -23,8 +28,12 @@
 #define KFLOW_AUDIOIO_DEV_NAME	"kflow_audioio"
 #define KFLOW_AUDIOIO_MAGIC	'a'
 
-#define KFLOW_AUDIOIO_RX_DEVS	4
-#define KFLOW_AUDIOIO_TX_DEVS	5
+#define KFLOW_AUDIOIO_RX_DEVS	4	/* RX of DAI 0..3 */
+#define KFLOW_AUDIOIO_TX_DEVS	5	/* TX1 of DAI 0..4 (4: HDMI) */
+#define KFLOW_AUDIOIO_LB_DEV0	4	/* record dev 4 + DAI: the TX loopback of DAI 0..3 */
+#define KFLOW_AUDIOIO_LB_DEVS	4
+#define KFLOW_AUDIOIO_TX2_DEV0	5	/* playback dev 5 + DAI: TX2 of DAI 0..4 */
+#define KFLOW_AUDIOIO_TX2_DEVS	5
 
 /* KFLOW_AUDIOIO_IOC_FD_OPEN / _FD_CLOSE: an em fd (type 0x80 aout, 0x81 acap) */
 struct kflow_audioio_fd {
@@ -65,8 +74,8 @@ struct kflow_audioio_volume {		/* 16 bytes, playback only */
 
 struct kflow_audioio_livesound {	/* 24 bytes */
 	unsigned int rx_chip;
-	unsigned int rx_dev;
-	unsigned int rx_ch;		/* the recorded channel to play */
+	unsigned int rx_dev;		/* a record device: RX or TX loopback */
+	unsigned int rx_ch;		/* the recorded channel to play (loopback: 0, or 1 of stereo) */
 	unsigned int tx_chip;
 	unsigned int tx_dev;
 	unsigned int enable;		/* 1 start, 0 stop */
