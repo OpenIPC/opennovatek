@@ -204,6 +204,32 @@ static void rb_free(struct gs_rb *rb)
 }
 
 /*
+ * What a variable-size buffer really is: ms may hand out less than was
+ * asked (the encoder output pool's half-size retry) or two fragments (a
+ * ring pool's buffer that wraps from the end of its slot to the start).
+ * buf[0] is the first fragment with its own size, buf[1] the second, as
+ * the vendor's (em's used[2] split and vpd's copy follow them). Left with
+ * the size asked for, an encoder wrote past the buffer and vpd copied
+ * past the pool's mapping (an Oops with vpd_lock held).
+ */
+static void var_fragments(struct video_bufinfo_t *info, void *hdr)
+{
+	struct video_buf_t *b0 = &info->buf[0], *b1 = &info->buf[1];
+	int s0 = ms_get_varbuf_size(hdr, 0), s1 = ms_get_varbuf_size(hdr, 1);
+
+	if (s0 > 0)
+		b0->size = s0;
+	if (info->count != 1)
+		return;		/* buf[1] is a buffer of its own */
+	b1->addr_pa = s1 > 0 ? ms_get_buf_pa_idx(hdr, 1) : 0;
+	b1->addr_va = s1 > 0 ? ms_get_buf_va_idx(hdr, 1) : 0;
+	b1->size = s1 > 0 ? s1 : 0;
+	b1->ddr_id = b0->ddr_id;
+	b1->mtype = 0;
+	b1->buf_header_addr = 0;
+}
+
+/*
  * A new output buffer for e. NULL with *nobuf 0: the node has its count
  * of buffers; with *nobuf 1: ms (or memory) had none.
  */
@@ -288,6 +314,8 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 		vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
 		vb->buf_prop.max_p_num = 0;
 		vb->buf_prop.p = NULL;
+		if (p->type != POOL_FIXED_SIZE && i == 0)
+			var_fragments(&rb->info, hdr);
 	}
 	rb->info.buf[0].buf_prop.max_p_num = GS_PROPS;
 	rb->info.buf[0].buf_prop.p = rb->prop;
@@ -1494,7 +1522,7 @@ int gs_buf_realloc(void *binfo, int job_id)
 	struct video_bufinfo_t *bi = binfo;
 	struct gs_pool *p;
 	struct gs_rb *rb;
-	struct video_buf_t *vb;
+	struct video_buf_t *vb, *tmpl;
 	unsigned long flags;
 	unsigned char realloc = 1;	/* 0 only probes */
 	void *hdr;
@@ -1508,8 +1536,10 @@ int gs_buf_realloc(void *binfo, int job_id)
 		goto out;
 	p = rb->bn->pool[0];
 	vb = &rb->info.buf[0];
+	/* the size the node asks for, not what the last buffer turned out to be */
+	tmpl = &rb->bn->info.buf[0];
 	hdr = ms_varlen_buf_alloc(p->ms_pool, rb->producer,
-				  vb->vari_win_size ? vb->vari_win_size : vb->size, &realloc,
+				  tmpl->vari_win_size ? tmpl->vari_win_size : tmpl->size, &realloc,
 				  MS_USER_TOKEN(job_id, 0), 0, MS_GS);
 	if (!hdr)
 		goto out;
@@ -1520,12 +1550,23 @@ int gs_buf_realloc(void *binfo, int job_id)
 	vb->ddr_id = ms_get_ddr_id(hdr);
 	vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
 	vb->need_realloc_val = realloc;
+	vb->size = tmpl->size;
+	var_fragments(&rb->info, hdr);
 	/* the job keeps its own property pointer (the run buffer's) */
 	bi->buf[0].addr_pa = vb->addr_pa;
 	bi->buf[0].addr_va = vb->addr_va;
 	bi->buf[0].ddr_id = vb->ddr_id;
 	bi->buf[0].buf_header_addr = vb->buf_header_addr;
 	bi->buf[0].need_realloc_val = vb->need_realloc_val;
+	bi->buf[0].size = vb->size;
+	if (rb->info.count == 1) {
+		void *prop = bi->buf[1].buf_prop.p;
+		unsigned int max = bi->buf[1].buf_prop.max_p_num;
+
+		bi->buf[1] = rb->info.buf[1];
+		bi->buf[1].buf_prop.p = prop;
+		bi->buf[1].buf_prop.max_p_num = max;
+	}
 	ret = 0;
 out:
 	gsp_unlock(flags);

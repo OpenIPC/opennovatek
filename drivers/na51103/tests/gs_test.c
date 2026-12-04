@@ -254,7 +254,10 @@ struct fbuf {
 	int refs;			/* reservations */
 	unsigned int pa;
 	int pool;
+	unsigned int size, pa2, size2;	/* varlen: what ms handed out (fragments) */
 };
+/* the next variable-size buffer: this much (0: as asked), split after split0 bytes */
+static unsigned int var_give, var_split0;
 static struct fpool {
 	int used;
 	int type;
@@ -340,9 +343,40 @@ void *ms_varlen_buf_alloc(ms_pool_t *pool, unsigned int slot, unsigned int size,
 {
 	struct fpool *f = fpool_of(pool);
 
-	(void)slot; (void)size; (void)user; (void)can_from_free; (void)tag;
+	struct fbuf *b;
+
+	(void)slot; (void)user; (void)can_from_free; (void)tag;
 	*need_realloc = 0;
-	return f ? buf_alloc(f, (int)(f - fp)) : NULL;
+	b = f ? buf_alloc(f, (int)(f - fp)) : NULL;
+	if (b) {
+		unsigned int give = var_give ? var_give : size;
+
+		b->size = var_split0 && var_split0 < give ? var_split0 : give;
+		b->size2 = give - b->size;
+		b->pa2 = b->size2 ? b->pa - 0x8000u : 0;	/* the slot's start */
+	}
+	return b;
+}
+
+int ms_get_varbuf_size(void *h, unsigned int index)
+{
+	struct fbuf *b = h;
+
+	return index ? (int)b->size2 : (int)b->size;
+}
+
+unsigned int ms_get_buf_pa_idx(void *h, unsigned int index)
+{
+	struct fbuf *b = h;
+
+	return index == 1 ? b->pa2 : b->pa;
+}
+
+unsigned int ms_get_buf_va_idx(void *h, unsigned int index)
+{
+	unsigned int pa = ms_get_buf_pa_idx(h, index);
+
+	return pa ? pa | 0x80000000u : 0;
 }
 
 int ms_buf_free(void *buf, enum MS_TAG tag)
@@ -539,6 +573,7 @@ static void reset_world(void)
 	notes = 0;
 	clock_ret = -1;
 	ms_free_errors = 0;
+	var_give = var_split0 = 0;
 }
 
 /* apply version id alone */
@@ -901,6 +936,60 @@ static void test_varlen(void)
 	complete(e, JOB_STATUS_FINISH);
 	CHECK_EQ(count_jobs(DISP_FD), 1);
 	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, new_pa);	/* the reallocated one */
+	complete_all();
+	CHECK_EQ(ms_free_errors, 0);
+}
+
+/*
+ * ms handed out less than asked (the encoder output pool's half-size retry)
+ * or a buffer in two fragments (a ring pool's wrap): the job's buf[0] has
+ * the first fragment's real size and buf[1] the rest, so the encoder stops
+ * at the end of the buffer and vpd copies only what is mapped (cb2: a
+ * 92 KiB picture in an 80 KiB buffer, copied past the pool's mapping).
+ */
+static void test_varlen_fragments(void)
+{
+	BUFFER_POOL_HDL pf[4] = { 0 }, pv[4] = { 0 };
+	struct video_entity_job_t *e;
+	GRAPH_HDL g;
+	int msf, msv, id;
+
+	reset_world();
+	pf[0] = make_pool("yuv", POOL_FIXED_SIZE, &msf);
+	pv[0] = make_pool("bs", POOL_VAR_SIZE, &msv);
+	g = gs_create_graph(on_notify, NULL, "var");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, ENC_FD, pf, &tmpl, "c", NULL), GS_OK);
+	tmpl.buf[0].mtype = 0x2001;
+	tmpl.buf[0].size = 0x40000;
+	tmpl.buf[0].vari_win_size = 0x28000;
+	CHECK_EQ(gs_add_link(id, ENC_FD, DISP_FD, pv, &tmpl, "bs", NULL), GS_OK);
+	var_give = 0x14000;	/* half of the window */
+	CHECK_EQ(apply_one(id), GS_OK);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x14000);
+	CHECK_EQ(e->out_buf.buf[1].size, 0);
+	CHECK_EQ(e->out_buf.buf[1].addr_pa, 0);
+
+	/* realloc: asks for the node's window again, gets a wrapped buffer */
+	var_give = 0;
+	var_split0 = 0x6000;
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x6000);
+	CHECK_EQ(e->out_buf.buf[1].size, 0x28000 - 0x6000);
+	CHECK_EQ(e->out_buf.buf[1].addr_pa, e->out_buf.buf[0].addr_pa - 0x8000u);
+	CHECK_EQ(e->out_buf.buf[1].addr_va, e->out_buf.buf[1].addr_pa | 0x80000000u);
+	/* and one in one piece clears the second fragment */
+	var_split0 = 0;
+	CHECK_EQ(gs_buf_realloc(&e->out_buf, (int)e->id), 0);
+	CHECK_EQ(e->out_buf.buf[0].size, 0x28000);
+	CHECK_EQ(e->out_buf.buf[1].size, 0);
+	CHECK_EQ(e->out_buf.buf[1].addr_pa, 0);
+	complete(e, JOB_STATUS_FINISH);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].size, 0x28000);
 	complete_all();
 	CHECK_EQ(ms_free_errors, 0);
 }
@@ -1429,6 +1518,7 @@ int main(int argc, char **argv)
 	test_exhaust();
 	test_reserve();
 	test_varlen();
+	test_varlen_fragments();
 	test_switch();
 	test_timeout();
 	test_tick();
