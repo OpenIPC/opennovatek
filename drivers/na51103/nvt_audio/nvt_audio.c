@@ -280,6 +280,8 @@ static void dai_program_next(struct dai *d, unsigned int p)
 		dai_program(d, p, t);
 }
 
+static void dai_halt(struct dai *d, unsigned int p);
+
 /*
  * The TX loopback record starts as the vendor's aud_record_txlb(): the
  * first buffer programmed, INTSTATUS2 cleared, its load interrupt off,
@@ -303,8 +305,12 @@ static int dai_start_txlb(struct dai *d)
 	rmw(d, DAI_INT_EN1, STS1_LB_LOAD, 0);
 	pa->running = true;
 	rmw(d, DAI_CTRL, 0, CTRL_DAI_EN | CTRL_TXLB_DMA);
-	if (dai_poll(d, DAI_INT_STS1, STS1_LB_LOAD, STS1_LB_LOAD))
+	if (dai_poll(d, DAI_INT_STS1, STS1_LB_LOAD, STS1_LB_LOAD)) {
+		/* the DMA never took the buffer: off again, the path stopped */
 		au_err("dai%d: txlb polling dma load done timeout\n", d->id);
+		dai_halt(d, KDRV_AUDIO_PATH_TXLB);
+		return -ETIMEDOUT;
+	}
 	wr(d, DAI_INT_STS1, STS1_LB_LOAD);
 	pa->dq.nxt_valid = 0;
 	pa->dq.cur_valid = 1;
@@ -726,8 +732,19 @@ int kdrv_audioio_trigger(unsigned int handle, struct kdrv_audio_trigger *t)
 		return KDRV_AUDIO_E_FULL;
 	}
 	if (!pa->running) {
-		if (pa->dq.count >= dai_path_start_depth(p))
-			dai_start(d, p);	/* busy: logged, the buffers stay queued */
+		if (pa->dq.count >= dai_path_start_depth(p) && dai_start(d, p)) {
+			/*
+			 * The path did not start (the loopback's DMA busy, or it
+			 * never took the buffer) and stays stopped: this buffer
+			 * goes back to the caller with the error, the ones
+			 * queued before it complete with an error, as at a stop.
+			 */
+			dq_unpush(&pa->dq);
+			while (pa->dq.count)
+				dai_complete(d, p, -1, &flags);
+			spin_unlock_irqrestore(&d->lock, flags);
+			return KDRV_AUDIO_E_NOT_OPEN;
+		}
 	} else if (!pa->dq.nxt_valid)
 		dai_program_next(d, p);
 	spin_unlock_irqrestore(&d->lock, flags);

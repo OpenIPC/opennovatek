@@ -39,7 +39,12 @@ ratio match); the first buffer to 0x180/0x184/0x190, INTSTATUS2
 cleared, its load interrupt off, CTRL bit 7 (DMA), the raw load bit
 (INTSTATUS2 bit 4) polled, the second buffer, the done interrupt on,
 CTRL bit 15. Each done completes a buffer and queues the next; with none
-queued it stops and counts an overrun, like the other paths.
+queued it stops and counts an overrun, like the other paths. A start
+that fails (busy, or no load bit within the poll: the vendor only logs
+"txlb polling dma load done timeout" and goes on) leaves the path
+stopped, its DMA and interrupts off: the trigger that would have
+started it returns an error with its buffer, and the buffer queued
+before completes with an error, as at a stop.
 
 TX2 uses the `dai_*` layer's TX channel 1, EXACT as registers (FMTCFG0
 [31:16], CTRL bits 5 / 13, 0x120/0x124/0x130, 0x128 in use, INTSTATUS

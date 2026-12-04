@@ -323,6 +323,13 @@ static inline void dq_pop(struct dai_queue *dq, struct kdrv_audio_trigger *out)
 	dq->count--;
 }
 
+/* take back the newest (just pushed, never programmed) */
+static inline void dq_unpush(struct dai_queue *dq)
+{
+	if (dq->count)
+		dq->count--;
+}
+
 /*
  * The buffer to program into the address registers next: the one after the
  * latched one (or the first, when nothing is latched), or NULL.

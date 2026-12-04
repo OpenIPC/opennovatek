@@ -175,6 +175,25 @@ static void test_queue(void)
 	dq.cur_valid = 0;
 	dq.nxt_valid = 0;
 	CHECK_EQ(dq_next_to_program(&dq)->buf.addr_pa, 0x42);
+
+	/*
+	 * A start that fails (the loopback's two buffers, the head past the
+	 * wrap): the one pushed last goes back to the caller, the one queued
+	 * before it is completed with an error, and the queue is empty.
+	 */
+	t.buf.addr_pa = 0x43;
+	CHECK_EQ(dq_push(&dq, &t), 0);
+	CHECK_EQ(dq.count, 2);
+	dq_unpush(&dq);
+	CHECK_EQ(dq.count, 1);
+	dq_pop(&dq, &out);
+	CHECK_EQ(out.buf.addr_pa, 0x42);
+	CHECK_EQ(dq.count, 0);
+	dq_unpush(&dq);			/* nothing to take back */
+	CHECK_EQ(dq.count, 0);
+	t.buf.addr_pa = 0x44;
+	CHECK_EQ(dq_push(&dq, &t), 0);
+	CHECK_EQ(dq_next_to_program(&dq)->buf.addr_pa, 0x44);
 }
 
 int main(void)
