@@ -102,4 +102,5 @@ its two alpha steps and the colour key, ARGB8888's alpha, a 4-bit palette
 picture, the colours through the driver's CST0..2, 8x8 mosaic averages;
 through kflow_osg, a graphic window and a mosaic window over a mask. Not
 testable there: the error/reset and timeout paths (the model never fails
-or stalls), MB / SCE targets and the rotation pass's pixels.
+or stalls), MB targets and the rotation pass's pixels (an SCE target is
+drawn as the plain picture).

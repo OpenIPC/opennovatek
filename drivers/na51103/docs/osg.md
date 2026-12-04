@@ -241,8 +241,9 @@ alpha steps and hollow borders above, graphics (qemu-bench branch
 The masks follow kdrv_osg's programming exactly; the graphic's alpha and
 chroma sampling, the palette bit order and the mosaic's averaging are the
 model's reading of the registers, not checked against a board.
-MB/SCE targets are not drawn (their layouts are unknown), so the rotation
-pass (MB only) draws nothing. Errors, terminate and warning bits are
+An SCE target is the plain picture (as the capture, VPE and encoder
+models keep SCE pictures) and is drawn as raster. MB targets are not drawn
+(their layout is unknown), so the rotation pass (MB only) draws nothing. Errors, terminate and warning bits are
 never raised, so the driver's reset path (and its 1 s timeout) cannot be
 exercised there. Earlier builds applied only a list's first job and did
 not run single fires.
