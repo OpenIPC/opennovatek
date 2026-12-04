@@ -64,7 +64,7 @@ MODULE_PARM_DESC(max_md_lv_num, "accepted, unused (no motion detection)");
 
 static int vpe_flow_dbg;
 module_param_named(dbg, vpe_flow_dbg, int, 0644);
-MODULE_PARM_DESC(dbg, "1: log every job");
+MODULE_PARM_DESC(dbg, "1: log every chain, 2: and each job's buffers and geometry");
 
 #define vpe_err(fmt, ...)	pr_err("kflow_vpe: %s: " fmt, __func__, ##__VA_ARGS__)
 #define vpe_dbg(fmt, ...) do { \
@@ -289,6 +289,17 @@ static int vpe_putjob(void *data)
 			continue;
 		}
 		r->cfg[i].priv = j;
+		if (vpe_flow_dbg >= 2) {
+			const struct vpe_drv_job_cfg *c = &r->cfg[i];
+			const struct vpe_drv_out_info *o = &c->out[0];
+
+			pr_info("kflow_vpe: job fd %#x id %u: in %#x+%u fmt %d bg %ux%u crop %u,%u %ux%u -> out %#x+%u fmt %d bg %ux%u win %u,%u %ux%u rlt %u,%u %ux%u\n",
+				j->fd, j->id, c->in.y_addr, j->in_buf.buf[0].size, c->in.fmt,
+				c->in.bg.w, c->in.bg.h, c->in.crop.x, c->in.crop.y, c->in.crop.w,
+				c->in.crop.h, o->y_addr, j->out_buf.buf[0].size, o->fmt, o->bg.w,
+				o->bg.h, o->win.x, o->win.y, o->win.w, o->win.h, o->rlt.x, o->rlt.y,
+				o->rlt.w, o->rlt.h);
+		}
 		if (r->cfg[i].tmnr.en)
 			vpe_tmnr_job(j, &r->cfg[i], &r->free_h[i]);
 	}
