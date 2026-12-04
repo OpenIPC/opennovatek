@@ -409,11 +409,6 @@ static void jpg_finish_enc(struct jpg_dev *d, struct jpg_job *j, int status)
 
 /* ---- decode on the engine ---- */
 
-static u32 jpg_dec_out_size(const struct jpg_hdr_info *h)
-{
-	return ((h->width + 63) & ~63u) * ((h->height + 15) & ~15u) * 3 / 2;
-}
-
 /* program the tables and the picture, start the engine; lock held */
 static int jpg_start_dec(struct jpg_dev *d, struct jpg_job *j)
 {
@@ -436,7 +431,7 @@ static int jpg_start_dec(struct jpg_dev *d, struct jpg_job *j)
 		return -ENOMEM;
 	jpg_sync_bs(p->bs_addr_va, p->bs_size[0]);
 	vos_cpu_dcache_sync(p->y_addr_va & ~63u,
-			    ((p->y_addr_va + jpg_dec_out_size(&j->hi) + 63) & ~63u) -
+			    ((p->y_addr_va + (u32)jpg_dec_out_size(&j->hi) + 63) & ~63u) -
 			    (p->y_addr_va & ~63u), VOS_DMA_BIDIRECTIONAL);
 	if (gating_en)
 		jpg_clk(d, true);
@@ -457,7 +452,7 @@ static void jpg_finish_dec(struct jpg_dev *d, struct jpg_job *j)
 	KDRV_VDOJPGD_PARAM *p = &j->dp;
 
 	vos_cpu_dcache_sync(p->y_addr_va & ~63u,
-			    ((p->y_addr_va + jpg_dec_out_size(&j->hi) + 63) & ~63u) -
+			    ((p->y_addr_va + (u32)jpg_dec_out_size(&j->hi) + 63) & ~63u) -
 			    (p->y_addr_va & ~63u), VOS_DMA_FROM_DEVICE);
 	j->status = 0;
 	j->dres.status = 0;
@@ -1108,6 +1103,7 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 	int status = 0;
 	bool sync = false, hw;
 	uintptr_t seg1_va;
+	u64 need;
 	u32 chn, r;
 
 	if (!dec_id_ok(handle, &chn) || !p || !d) {
@@ -1152,12 +1148,14 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 	p->width = h.width;
 	p->height = h.height;
 	p->yuv_fmt = h.fmt == JPG_FMT_420 ? 4 : 1;
-	p->c_addr = p->y_addr + ((h.width + 63) & ~63u) * ((h.height + 15) & ~15u);
-	if (!p->y_addr_va || p->raw_size < jpg_dec_out_size(&h)) {
-		jpg_err("job %u: output va 0x%x, %u bytes for %ux%u (needs %u)\n", p->job_id,
-			p->y_addr_va, p->raw_size, h.width, h.height, jpg_dec_out_size(&h));
+	/* the whole output in the buffer, and in the 32-bit address space */
+	need = jpg_dec_out_size(&h);
+	if (!p->y_addr_va || need > p->raw_size || p->y_addr + need > 0x100000000ull) {
+		jpg_err("job %u: output pa 0x%x va 0x%x, %u bytes for %ux%u (needs %llu)\n",
+			p->job_id, p->y_addr, p->y_addr_va, p->raw_size, h.width, h.height, need);
 		return -1;
 	}
+	p->c_addr = p->y_addr + ((h.width + 63) & ~63u) * ((h.height + 15) & ~15u);
 	hw = jpeg_hw_decode && !seg1_va && !jpg_dec_hw_refuses(&h) &&
 	     !((p->bs_addr[0] + h.header_len) & 3);
 	spin_lock_irqsave(&chn_lock, flags);

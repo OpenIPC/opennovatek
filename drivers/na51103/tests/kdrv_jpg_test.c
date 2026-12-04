@@ -182,6 +182,43 @@ static void test_header(void)
 	CHECK_EQ(jpg_write_header(buf, 100, &c), 0);	/* no room */
 }
 
+/*
+ * The decode's output size from a parsed header, in 64 bits: the largest
+ * SOF, 65528 x 65528, aligns to 65536 x 65536, whose Y size alone is 2^32
+ * (0 in 32 bits, which let any output buffer pass).
+ */
+static void test_dec_out_size(void)
+{
+	struct jpg_hdr_cfg c;
+	struct jpg_hdr_info h;
+	u8 qy[64], qc[64], buf[JPG_HDR_MAX];
+	u32 len;
+
+	jpg_gen_qtables(75, qy, qc);
+	memset(&c, 0, sizeof(c));
+	c.fmt = JPG_FMT_420;
+	c.qy = qy;
+	c.qc = qc;
+	c.width = 1920;
+	c.height = 1080;
+	len = jpg_write_header(buf, sizeof(buf), &c);
+	CHECK_EQ(jpg_parse_header(buf, len, &h), JPG_HDR_OK);
+	CHECK_EQ(jpg_dec_out_size(&h), 1920ull * 1088 * 3 / 2);
+	c.width = 65528;
+	c.height = 65528;
+	len = jpg_write_header(buf, sizeof(buf), &c);
+	CHECK(len > 0);
+	CHECK_EQ(jpg_parse_header(buf, len, &h), JPG_HDR_OK);
+	CHECK_EQ(h.width, 65528);
+	CHECK_EQ(h.height, 65528);
+	CHECK_EQ((u32)(((h.width + 63) & ~63u) * ((h.height + 15) & ~15u)), 0);	/* the old wrap */
+	CHECK_EQ(jpg_dec_out_size(&h), 6442450944ull);
+	CHECK(jpg_dec_out_size(&h) > 0xffffffffull);	/* above any raw_size */
+	h.width = 65535;	/* the most a SOF can say */
+	h.height = 1;
+	CHECK_EQ(jpg_dec_out_size(&h), 65536ull * 16 * 3 / 2);
+}
+
 static void test_parse_bad(void)
 {
 	struct jpg_hdr_cfg c;
@@ -736,6 +773,7 @@ int main(void)
 	test_segments();
 	test_qtables();
 	test_header();
+	test_dec_out_size();
 	test_parse_bad();
 	test_predict();
 	test_rc();

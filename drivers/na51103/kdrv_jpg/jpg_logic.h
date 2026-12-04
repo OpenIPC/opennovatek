@@ -432,6 +432,16 @@ struct jpg_hdr_info {
 	u8 comp_td[3], comp_ta[3];	/* Huffman tables of each component (SOS) */
 };
 
+/*
+ * Bytes a decode writes at y_addr: Y lines of ALIGN64(w), ALIGN16(h) of
+ * them, then the chroma after it. In 64 bits: 65528 x 65528, the largest
+ * SOF, aligns to 65536 x 65536, which is 0 in 32.
+ */
+static inline u64 jpg_dec_out_size(const struct jpg_hdr_info *h)
+{
+	return (u64)((h->width + 63) & ~63u) * ((h->height + 15) & ~15u) * 3 / 2;
+}
+
 static inline u32 jpg_get16(const u8 *p)
 {
 	return ((u32)p[0] << 8) | p[1];
