@@ -2,7 +2,7 @@
 /*
  * Host tests for open_nvt_audio: engine ids, configuration checks and
  * register values, the device-tree tuple, the buffer queue's double
- * buffering.
+ * buffering, the TX loopback's and TX2's registers and rules.
  */
 #include "host.h"
 #include "../nvt_audio/dai_logic.h"
@@ -17,6 +17,54 @@ static void test_engines(void)
 	CHECK_EQ(dai_engine_handle(0x5000), -1);
 	CHECK_EQ(KDRV_AUDIO_HANDLE_DAI(0x11), 4);
 	CHECK_EQ(KDRV_AUDIO_HANDLE_PATH(0x11), 1);
+	/* the loopback: DAI 0..3, not the HDMI port */
+	CHECK_EQ(dai_engine_handle(0x6010), KDRV_AUDIO_HANDLE(0, KDRV_AUDIO_PATH_TXLB));
+	CHECK_EQ(dai_engine_handle(0x6011), 6);
+	CHECK_EQ(dai_engine_handle(0x6014), -1);
+	/* TX2, ours: 0x7010 + DAI, the handle's fourth path */
+	CHECK_EQ(dai_engine_handle(KDRV_AUDIO_ENG_TX2(1)), KDRV_AUDIO_HANDLE(1, KDRV_AUDIO_PATH_TX2));
+	CHECK_EQ(dai_engine_handle(0x7014), 0x13);
+	CHECK_EQ(KDRV_AUDIO_HANDLE_PATH(0x13), KDRV_AUDIO_PATH_TX2);
+	CHECK_EQ(KDRV_AUDIO_HANDLE_DAI(0x13), 4);
+	CHECK_EQ(dai_engine_handle(0x7015), -1);
+	CHECK_EQ(dai_engine_handle(0x7020), -1);
+}
+
+/* what each path programs and how it is told apart */
+static void test_paths(void)
+{
+	struct dai_cfg c = { .tdm_chan = 16, .width = 16, .rate = 8000 };
+
+	CHECK(dai_path_is_tx(KDRV_AUDIO_PATH_TX));
+	CHECK(dai_path_is_tx(KDRV_AUDIO_PATH_TX2));
+	CHECK(!dai_path_is_tx(KDRV_AUDIO_PATH_RX));
+	CHECK(!dai_path_is_tx(KDRV_AUDIO_PATH_TXLB));
+	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_RX), 0x200);
+	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_TX), 0x100);
+	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_TX2), 0x120);
+	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_TXLB), 0x180);
+	CHECK_EQ(dai_path_ctrl(KDRV_AUDIO_PATH_RX), 0x4040);
+	CHECK_EQ(dai_path_ctrl(KDRV_AUDIO_PATH_TX), 0x1010);
+	CHECK_EQ(dai_path_ctrl(KDRV_AUDIO_PATH_TX2), 0x2020);
+	CHECK_EQ(dai_path_ctrl(KDRV_AUDIO_PATH_TXLB), 0x8080);
+	/* record buffers split in 16 planes; the loopback's is plain */
+	CHECK_EQ(dai_path_unit(KDRV_AUDIO_PATH_RX, &c), 64);
+	CHECK_EQ(dai_path_unit(KDRV_AUDIO_PATH_TXLB, &c), 4);
+	CHECK_EQ(dai_path_unit(KDRV_AUDIO_PATH_TX2, &c), 4);
+	/* the loopback records once two buffers are queued */
+	CHECK_EQ(dai_path_start_depth(KDRV_AUDIO_PATH_TXLB), 2);
+	CHECK_EQ(dai_path_start_depth(KDRV_AUDIO_PATH_RX), 1);
+	CHECK_EQ(dai_path_start_depth(KDRV_AUDIO_PATH_TX2), 1);
+	/* FMTCFG2 as the vendor writes it */
+	CHECK_EQ(dai_txlb_fmt(&c), 0x0902);
+	c.stereo = 1;
+	CHECK_EQ(dai_txlb_fmt(&c), 0x0101);
+	/* "I2S CKRatio Not Match": I2S pins, slave, no ratio match */
+	CHECK(dai_txlb_ratio_mismatch(CONFIG_I2S_EN, I2S_SLAVE));
+	CHECK(!dai_txlb_ratio_mismatch(CONFIG_I2S_EN, I2S_SLAVE | I2S_RATIO_MATCH));
+	CHECK(!dai_txlb_ratio_mismatch(CONFIG_I2S_EN, 0));
+	CHECK(!dai_txlb_ratio_mismatch(0, I2S_SLAVE));
+	CHECK_EQ(STS1_LB_ALL, STS1_LB_DONE | STS1_LB_LOAD | STS1_LB_STOP | (1u << 12));
 }
 
 /* the AHB80N04R-MH-V3 tree: DAI1 16-slot TDM slave at 8 kHz, DAI4 HDMI 48 kHz */
@@ -132,6 +180,7 @@ static void test_queue(void)
 int main(void)
 {
 	test_engines();
+	test_paths();
 	test_cfg();
 	test_queue();
 	TEST_DONE();

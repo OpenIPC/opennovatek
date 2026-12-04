@@ -207,6 +207,76 @@ static inline void au_mono_to_out(short *dst, const short *src, unsigned int sam
 	}
 }
 
+/* every step-th sample of src, from the first: one channel of interleaved PCM */
+static inline void au_ch_extract(short *dst, const short *src, unsigned int samples,
+				 unsigned int step)
+{
+	unsigned int i;
+
+	for (i = 0; i < samples; i++)
+		dst[i] = src[i * step];
+}
+
+/*
+ * Live sound's rate conversion of 16-bit mono, integer ratios only: up by
+ * k with linear interpolation from the previous input sample to the
+ * current one (so the output runs one input sample behind), down by k
+ * averaging each k samples. A ratio of 1 copies.
+ */
+struct au_rs {
+	unsigned int up, down;	/* one of them is 1 */
+	int last;		/* up: the previous input sample */
+};
+
+/* 0, or -1 when the rates are not an integer ratio of each other */
+static inline int au_rs_init(struct au_rs *r, unsigned int in_rate, unsigned int out_rate)
+{
+	r->up = r->down = 1;
+	r->last = 0;
+	if (!in_rate || !out_rate)
+		return -1;
+	if (out_rate >= in_rate) {
+		if (out_rate % in_rate)
+			return -1;
+		r->up = out_rate / in_rate;
+	} else {
+		if (in_rate % out_rate)
+			return -1;
+		r->down = in_rate / out_rate;
+	}
+	return 0;
+}
+
+/* output samples for n input samples */
+static inline unsigned int au_rs_out_len(const struct au_rs *r, unsigned int n)
+{
+	return n / r->down * r->up;
+}
+
+/* convert n samples (down: whole groups of down only); returns the output samples */
+static inline unsigned int au_rs_run(struct au_rs *r, short *dst, const short *src,
+				     unsigned int n)
+{
+	unsigned int i, k, o = 0;
+
+	if (r->down > 1) {
+		for (i = 0; i + r->down <= n; i += r->down) {
+			int sum = 0;
+
+			for (k = 0; k < r->down; k++)
+				sum += src[i + k];
+			dst[o++] = sum / (int)r->down;
+		}
+		return o;
+	}
+	for (i = 0; i < n; i++) {
+		for (k = 1; k <= r->up; k++)
+			dst[o++] = r->last + (src[i] - r->last) * (int)k / (int)r->up;
+		r->last = src[i];
+	}
+	return o;
+}
+
 /* bytes of one sample frame (all channels of one plane) */
 static inline unsigned int au_frame_bytes(unsigned int width, unsigned int stereo)
 {

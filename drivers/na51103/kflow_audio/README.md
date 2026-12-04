@@ -1,8 +1,9 @@
 # open_kflow_audio (vendor `hdal/kflow_audioio/kflow_audio.ko`)
 
 The HDAL audio flow: the em entities `acap` (record, `TYPE_AU_GRAB` 0x81,
-devices 0..3) and `aout` (playback, `TYPE_AU_RENDER` 0x80, devices 0..4)
-on the `open_nvt_audio` engines, `/dev/kflow_audioio` to configure the
+devices 0..3 the DAIs' RX, 4..7 their TX loopback) and `aout` (playback,
+`TYPE_AU_RENDER` 0x80, devices 0..4 the DAIs' TX1, 5..9 their TX2) on the
+`open_nvt_audio` engines, `/dev/kflow_audioio` to configure the
 devices, live sound, and `/proc/videograph/kflow_audioio`. Job layouts,
 ioctls and /proc: [docs/audio.md](../docs/audio.md); ioctl structures:
 [`include/audioio/kflow_audioio.h`](../include/audioio/kflow_audioio.h).
@@ -23,8 +24,24 @@ Load after `open_em.ko`, `open_log.ko` (for `/proc/videograph`) and
 - **Playback**: jobs are played from their own buffer, in order. With the
   engine idle, the first job waits until `kflow_audio_start_accum_ms` of
   PCM is queued (or that long has passed).
-- **Live sound** (`KFLOW_AUDIOIO_IOC_LIVESOUND`): one recorded channel is
-  played on up to 5 playback devices, one block behind the recording.
+- **Loopback** (record device 4 + DAI, engine 0x6010 + DAI): records what
+  the DAI plays, as the vendor's LB device. FD_OPEN fails unless the DAI's
+  RX device is open ("this is a loopback device. Open the corresponding
+  RX ... first", the vendor's); SET_BASIC is skipped on it and
+  SET_ONE_PARAM / SET_INIT_PARAM refused (the vendor's messages); its
+  ring is one plain plane a block (mono, or stereo interleaved, as
+  `audio_is_stereo`), so a job's channel 0 gets it all.
+- **TX2** (playback device 5 + DAI, engine 0x7010 + DAI, ours): jobs play
+  as on TX1, mixed into the DAI's output (open_nvt_audio sets the TX mixer
+  while TX2 runs).
+- **Live sound** (`KFLOW_AUDIOIO_IOC_LIVESOUND`): one recorded channel
+  (of an RX device, or of a loopback device: channel 0, or 1 of a stereo
+  one) is played on up to 5 playback devices, one block behind the
+  recording, converted to each one's rate: up by an integer factor with
+  linear interpolation (8 kHz -> 48 kHz for the HDMI port, as the stock
+  board's DAI 1 to DAI 4), down by one averaging. Rates that are not
+  integer multiples of each other (16 <-> 24 kHz, 32 <-> 48 kHz) are
+  refused with `-EINVAL`.
 
 ## Exported symbols
 
@@ -36,7 +53,8 @@ All the vendor's names. Acting: `kflow_au_open_timeout_ms` (wait for the
 engine at open, 2000), `kflow_audio_start_accum_ms` (playback start, 80),
 `au_ls_fps` (record blocks a second, 25), `au_ls_max_rx_ch_num` (highest
 live-sound channel, 16). Accepted without effect: `rs_lib_buf_size`,
-`rx_resample`, `ls_resample` (no resampler), `kflow_audio_flow_time`,
+`rx_resample`, `ls_resample` (live sound always converts, with its own
+integer-ratio converter; record jobs are not resampled), `kflow_audio_flow_time`,
 `audioio_tx_checker_duration`, `audioio_rx_checker_duration` (no checker
 tasks), `kflow_audio_dbg_data`, `au_rx_show_delay_en`, `rx_buffer_size`,
 `audio_tx_run_buffer_size`, `au_ls_blk_counts`, `au_ls_blk_bits`,
@@ -44,10 +62,19 @@ tasks), `kflow_audio_dbg_data`, `au_rx_show_delay_en`, `rx_buffer_size`,
 
 ## Differences from the vendor module
 
-- No resampling: a channel's target rate (`SET_BASIC` `minor` /
-  `target_rate`) is kept and shown but the data stays at the device rate;
-  live sound needs the same rate and 16-bit PCM on both sides
-  (`-EINVAL` otherwise).
+- Device numbers: the vendor numbers record devices densely (each enabled
+  DAI's RX, then its loopback: on the stock board acap dev 0 is DAI 1's
+  RX, dev 1 its loopback). Here a DAI's RX keeps dev = DAI and its
+  loopback is dev 4 + DAI (the stock board's: 1 and 5), so the numbers
+  of the existing devices do not move; `vg_info`'s LB rows carry them,
+  and open_vpd / libhdal take the devices from there. TX2 devices
+  (5 + DAI) are ours and are not in `vg_info` (libhdal's outputs stay
+  the vendor's).
+- Record jobs are not resampled: a channel's target rate (`SET_BASIC`
+  `minor` / `target_rate`) is kept and shown but the data stays at the
+  device rate. Live sound converts integer ratios only (the vendor's
+  GM resampler takes any) and needs 16-bit PCM on both sides (`-EINVAL`
+  otherwise).
 - Errors are errnos (`-EINVAL`, `-ENODEV`, `-EBUSY`, `-EFAULT`); the
   vendor returned -14 for every failure and 0 for an unknown command
   (here `-ENOTTY`). Closing an fd of the wrong type is `-EINVAL` (the
@@ -63,16 +90,29 @@ tasks), `kflow_audio_dbg_data`, `au_rx_show_delay_en`, `rx_buffer_size`,
 ## Testing
 
 - `tests/kflow_audio_test.c` (host): ioctl numbers and structure sizes of
-  the NA51103 build, record job filling in both layouts, output
-  properties, volume, live sound's channel copy.
-- `tools/kflow_audioio`: `test` opens record and playback devices, checks
-  the ring is queued, basic/one/init parameters, volume, live sound, close.
+  the NA51103 build (unchanged), the device numbering, record job filling
+  in both layouts, output properties, volume, live sound's channel copy,
+  rate conversion (8 -> 48 kHz values, 48 -> 16 kHz, refusals) and
+  stereo channel extraction.
+- `tools/kflow_audioio`: `open` / `close` / `status` / `basic` take
+  `rx|tx|lb|tx2 N` (N the DAI); `test` opens record and playback devices,
+  checks the ring is queued, basic/one/init parameters, volume, live
+  sound (and to the HDMI port at 48 kHz when there is one), the loopback
+  (refused before its RX is open, 1 channel, its parameters not
+  settable, its ring queued, live sound from it onto TX2), TX2, close.
 - `tests/au_selftest/au_selftest.ko` (build: `make -C $KERNELDIR
   M=$PWD/tests/au_selftest KBUILD_EXTRA_SYMBOLS=$PWD/Module.symvers
   modules`): an au grab job and an au render job through open_usr_proc and
-  open_em, with callbacks; insmod fails if a check fails.
+  open_em, with callbacks; with `lb_dev` (and `tx2_dev`) a 300 ms grab job
+  on the loopback while a 100 ms render job plays on TX1 (then TX2): the
+  played samples, as played, must be in the grab in one piece; insmod
+  fails if a check fails.
 - QEMU (qemu-bench `nt98331`, `nvt-dai`): the stock tree enables DAI 1
   (16-slot TDM, 8 kHz) and DAI 4 (HDMI); record blocks complete (silence),
   the grab job comes back with both channels filled and the right
-  offsets, the render job completes, live sound plays and stops, every
-  module unloads without a warning.
+  offsets, the render job completes, the loopback gets back what TX1 and
+  TX2 played, live sound plays and stops, every module unloads without a
+  warning. With `tests/qemu-boot.sh`'s `AUDIO_OUT` and `AUDIO_TONE`, live
+  sound from DAI 1 (8 kHz) to the HDMI port (48 kHz) is checked on the
+  host: `tests/au-tone.py` finds the recording's tone at 48 kHz in what
+  the HDMI port played.

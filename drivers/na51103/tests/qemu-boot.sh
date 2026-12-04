@@ -16,6 +16,12 @@
 # (-global nvt-h26xdec.hevc-16x2=on for h26xdec_selftest's H.265 part);
 # TIMEOUT (seconds, 1500) bounds the run.
 #
+# Audio: AUDIO_OUT=PREFIX adds the machine's audio-out=PREFIX (what each
+# DAI plays goes to PREFIX-dai<n>.raw) and AUDIO_TONE=F the DAIs'
+# recording tone (-global nvt-dai.tone-hz=F); with both, for each
+# "=== audio-out DAI RATE" the guest prints, tests/au-tone.py checks that
+# PREFIX-dai<DAI>.raw holds the F Hz tone at RATE (a failure fails the run).
+#
 # Screens: for each "=== shot NAME" the guest prints, tests/qemu-shots.py
 # takes a screendump through QEMU's monitor (LOG without .log, -NAME.ppm;
 # "cvbs*": the LCD210 / TV encoder console) and checks the ones it knows;
@@ -50,7 +56,10 @@ expect=
 [ -f "$W/root/mods/flcd200_selftest.ko" ] && expect="--expect cvbs"
 [ -f "$W/root/mods/wb_selftest.ko" ] && expect="$expect --expect cvbswb"
 # shellcheck disable=SC2086
-timeout "${TIMEOUT:-1500}" "$QEMU" -M nt98331,aarch32=on -m 1G -nographic -no-reboot -serial stdio \
+mach=nt98331,aarch32=on
+[ -n "${AUDIO_OUT:-}" ] && mach="$mach,audio-out=$AUDIO_OUT"
+[ -n "${AUDIO_TONE:-}" ] && QEXTRA="${QEXTRA:-} -global nvt-dai.tone-hz=$AUDIO_TONE"
+timeout "${TIMEOUT:-1500}" "$QEMU" -M "$mach" -m 1G -nographic -no-reboot -serial stdio \
 	-monitor unix:"$MON",server=on,wait=off \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd" \
 	-append "console=ttyS0,115200 rdinit=/init loglevel=6 panic=1" ${QEXTRA:-} </dev/null >"$LOG" 2>&1 &
@@ -62,5 +71,12 @@ wait $qpid
 cat "$W/shots.txt"
 rc=$(sed -n 's/.*SMOKE-RC=\([0-9]*\).*/\1/p' "$LOG" | tail -1)
 [ -n "$rc" ] || { echo "no result, see $LOG"; exit 2; }
-[ "$rc" = 0 ] && [ "$shots" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
-echo "FAIL: $rc step(s), $shots screen check(s), see $LOG"; exit 1
+aud=0
+if [ -n "${AUDIO_OUT:-}" ] && [ -n "${AUDIO_TONE:-}" ]; then
+	for spec in $(sed -n 's/.*=== audio-out \([0-9]*\) \([0-9]*\).*/\1:\2/p' "$LOG"); do
+		python3 "$HERE/au-tone.py" "$AUDIO_OUT-dai${spec%%:*}.raw" "${spec#*:}" "$AUDIO_TONE" ||
+			aud=$((aud + 1))
+	done
+fi
+[ "$rc" = 0 ] && [ "$shots" = 0 ] && [ "$aud" = 0 ] && { echo "PASS ($LOG)"; exit 0; }
+echo "FAIL: $rc step(s), $shots screen check(s), $aud audio check(s), see $LOG"; exit 1

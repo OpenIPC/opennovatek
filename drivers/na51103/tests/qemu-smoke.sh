@@ -253,10 +253,28 @@ au=$(awk '$1 == "RX" && $5 != 0 { sub(":", "", $3); print $3; exit }' /proc/vide
 au=${au:-1}
 echo "audio port $au"
 x bin/kflow_audioio test $au $au
+# au_selftest: grab and render jobs, then the TX loopback (record dev
+# 4 + port, open only while the port's RX is) getting back what a render
+# job on TX1 and on TX2 (playback dev 5 + port) played
 if [ -f au_selftest.ko ]; then
 	x bin/kflow_audioio open rx $au; x bin/kflow_audioio open tx $au
-	x insmod au_selftest.ko rec_dev=$au play_dev=$au && dmesg | grep "au_selftest:"; x rmmod au_selftest
+	x bin/kflow_audioio open lb $au; x bin/kflow_audioio open tx2 $au
+	x insmod au_selftest.ko rec_dev=$au play_dev=$au lb_dev=$((au + 4)) tx2_dev=$((au + 5)) &&
+		dmesg | grep "au_selftest:"; x rmmod au_selftest
+	x bin/kflow_audioio close tx2 $au; x bin/kflow_audioio close lb $au
 	x bin/kflow_audioio close tx $au; x bin/kflow_audioio close rx $au
+fi
+x cat /proc/nvt_audio/dump_ch_cfg
+# live sound from the 8 kHz port to the HDMI port's 48 kHz, up-sampled: with
+# qemu-boot.sh's AUDIO_OUT / AUDIO_TONE the host checks the tone in what
+# the HDMI port played (the "=== audio-out" line names the DAI and rate)
+if [ "$(awk '$1 == "TX" && $3 == "4:" { print $5 }' /proc/videograph/kflow_audioio/param)" = 48000 ] &&
+   [ "$(awk -v d="$au:" '$1 == "RX" && $3 == d { print $5 }' /proc/videograph/kflow_audioio/param)" = 8000 ]; then
+	x bin/kflow_audioio live $au 0 4 on
+	sleep 2
+	x bin/kflow_audioio status tx 4
+	x bin/kflow_audioio live $au 0 4 off
+	echo "=== audio-out 4 48000"
 fi
 # video input chips
 x test -c /dev/fvideodev

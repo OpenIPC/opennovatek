@@ -227,8 +227,8 @@ from the vendor module.
 | `hdal/kflow_videoout/lcd310/flcd300-pip.ko` | [`open_flcd300-pip.ko`](flcd300-pip/) | LCD310: `/dev/hdal_lcd300_0`, `/dev/fb0..2`, em `lcd0vg`, HDMI/VGA outputs | both |
 | `hdal/kdrv_videoout/lcd210/flcd200-common.ko`, `flcd200-drv.ko` | [`open_flcd200-common.ko`](flcd200-common/), [`open_flcd200-drv.ko`](flcd200-drv/) | LCD210 (CVBS/VGA) framebuffers, registers, frame interrupt | both |
 | `hdal/kflow_videoout/lcd210/flcd200-pip.ko` | [`open_flcd200-pip.ko`](flcd200-pip/) | LCD210: `/dev/hdal_lcd200_0`, em `lcd200vg`, CVBS/VGA outputs | both |
-| `hdal/kdrv_audioio/nvt_audio.ko` | [`open_nvt_audio.ko`](nvt_audio/) | the five DAI (I2S/TDM, HDMI audio) record/playback engines | both |
-| `hdal/kflow_audioio/kflow_audio.ko` | [`open_kflow_audio.ko`](kflow_audio/) | em audio entities `acap`/`aout`, `/dev/kflow_audioio`, live sound | both |
+| `hdal/kdrv_audioio/nvt_audio.ko` | [`open_nvt_audio.ko`](nvt_audio/) | the five DAI (I2S/TDM, HDMI audio) record/playback engines, the TX loopback record, TX2 | both |
+| `hdal/kflow_audioio/kflow_audio.ko` | [`open_kflow_audio.ko`](kflow_audio/) | em audio entities `acap`/`aout` (with loopback and TX2 devices), `/dev/kflow_audioio`, live sound with rate conversion | both |
 
 `open_usr_proc` looks up em when it needs it and ms's caches at load:
 load it after `open_ms` and `open_em`, as `Load_NT98331` does.

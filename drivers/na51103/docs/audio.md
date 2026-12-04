@@ -85,6 +85,48 @@ plain I2S, `(code + 1) * 2` as the vendor sets it up): a record buffer of
 Xiongmai DVR board (AHB80N04R-MH-V3) records 16-slot TDM at 8 kHz on port
 1 as a slave (from the AD chip); its HDMI port plays 48 kHz.
 
+### The TX loopback record (TXLB)
+
+What a port plays, recorded: engines 0x6010..0x6013 (DAI 0..3; the HDMI
+port has none). EXACT, from the vendor's `aud_record_txlb()`,
+`aud_stop_txlb()` and `dai_isr()`:
+
+- FMTCFG2 is written once per DAI, at the first open of any of its
+  paths: 0x0101 (16-bit stereo) when `audio_is_stereo`, else 0x0902
+  (16-bit, two channels on the wire, mono left, DRAM mono). A TXLB
+  handle reports 1 channel and `audio_is_stereo`.
+- A trigger queues one plain buffer (no planes); recording starts once
+  two are queued. The start: CTRL bit 7 already set is busy (-66); with
+  CONFIG bit 0, I2SCONFIG bit 0 (slave) and not I2SCONFIG bit 12 the
+  vendor warns "I2S CKRatio Not Match" and goes on; 0x180 = address,
+  0x184 = 0, 0x190 = (size >> 2) & 0x7ffff; INTSTATUS2 cleared; INTEN2
+  bit 4 (load) off; CTRL bit 7 (DMA); the raw INTSTATUS2 bit 4 polled
+  ("txlb polling dma load done timeout"); the second buffer into
+  0x180/0x184/0x190; INTEN2 bit 0 (done) on; CTRL bit 15 (loopback).
+- INTSTATUS2 bit 0 (the ISR's event 0x01000000): the done buffer is
+  handed back and the next queued one goes into 0x180/0x190. Bit 8 is
+  the stop, bit 12 a bandwidth error.
+- The stop the vendor means (its code has copy-paste slips: it clears
+  the RX enable, bit 14, instead of bit 15): CTRL bit 15 off and waited
+  for, then bit 7;
+  INTEN2 &= ~0x1111; INTSTATUS2 cleared. open_nvt_audio does that.
+
+The vendor's kflow numbers the loopbacks as record devices after each
+DAI's RX ("LB" rows in `vg_info`, `tx(0x7001)` naming the playback they
+record); FD_OPEN of one fails unless its RX device is open.
+
+### TX2 and the TX mixer
+
+The `dai_*` layer has a second playback channel, EXACT as registers:
+FMTCFG0 [31:16], CTRL bits 5 (DMA) / 13 (enable), 0x120 address, 0x124
+= 0, 0x130 words, 0x128 the address in use; done in INTSTATUS bit 1 (no
+INTSTATUS3 bit). The vendor's engines never reach it (every `dai_*` call
+passes channel 0). CONFIG bit 9 is the "TX mixer" (the GPL `dai_debug()`
+prints a "Playback Mixer output"): INFERRED, TX1 + TX2 summed into the
+one output. open_nvt_audio offers TX2 as its own engine 0x7010 + DAI and
+sets the mixer bit while TX2 runs; qemu-bench's `nvt-dai` sums the two
+(saturating) with the bit, and does not play TX2 without it.
+
 ### Configuration
 
 Module parameters (arrays of 5, one per DAI) give the configuration, and
@@ -103,8 +145,9 @@ Only the two open modules use it, so it is their own
 (`include/audioio/kdrv_audioio.h`); it keeps the vendor's engine ids,
 parameter ids and return codes:
 
-- engines: `0x6000 + dai` record, `0x6010 + dai` TX loopback record,
-  `0x7000 + dai` playback; a handle is `dai << 2 | path`;
+- engines: `0x6000 + dai` record, `0x6010 + dai` TX loopback record
+  (dai 0..3), `0x7000 + dai` playback; ours: `0x7010 + dai` playback on
+  TX2; a handle is `dai << 2 | path` (path 0 RX, 1 TX, 2 TXLB, 3 TX2);
 - `kdrv_audioio_trigger(handle, {buffer, user, callback})` queues one
   physical buffer (16 per path); the callback runs in the interrupt
   thread with status 0 (filled/played) or -1 (dropped by a stop);
@@ -115,8 +158,16 @@ parameter ids and return codes:
 
 | Entity | Type | Engines | Jobs |
 |---|---|---|---|
-| `acap` | `TYPE_AU_GRAB` (0x81) | 4 record devices (DAI 0..3) | the output buffer is filled |
-| `aout` | `TYPE_AU_RENDER` (0x80) | 5 playback devices (DAI 0..4) | the input buffer is played |
+| `acap` | `TYPE_AU_GRAB` (0x81) | 8 record devices: 0..3 the RX of DAI 0..3, 4..7 their TX loopback | the output buffer is filled |
+| `aout` | `TYPE_AU_RENDER` (0x80) | 10 playback devices: 0..4 TX1 of DAI 0..4, 5..9 their TX2 | the input buffer is played |
+
+The DAIs' own devices keep dev = DAI. The loopback and TX2 numbers are
+ours: the vendor numbers its record devices densely (each enabled DAI's
+RX, then its loopback; on the stock board dev 0 = DAI 1's RX, dev 1 its
+loopback) and has no TX2 devices. A loopback device opens only while its
+RX device is open, takes no SET_BASIC (skipped) or SET_ONE / INIT
+parameters (refused), and records one plain plane (mono, or stereo
+interleaved).
 
 A device must be opened first (`KFLOW_AUDIOIO_IOC_FD_OPEN`); jobs for a
 closed device fail at once.
@@ -148,7 +199,7 @@ Magic `'a'`, every command `_IOWR`; every structure starts with
 | 0xc0206105 | SET_DEV_PARAM | 32 | accepted and ignored (as the vendor) |
 | 0xc0186106 | DEV_STATUS | 24 | jobs in the flow, over/underruns, buffers in the engine |
 | 0xc0106114 | VOLUME | 16 | playback volume 0..100 (50 unchanged) |
-| 0xc0186115 | LIVESOUND | 24 | `rx_chip, rx_dev, rx_ch, tx_chip, tx_dev, enable` |
+| 0xc0186115 | LIVESOUND | 24 | `rx_chip, rx_dev, rx_ch, tx_chip, tx_dev, enable`: rx_dev a record device (RX or loopback), tx_dev a playback device (TX1 or TX2); converted from the record rate to the playback rate when one is an integer multiple of the other (linear interpolation up, averaging down), `-EINVAL` otherwise |
 | 0xc0206116 | GET_BASIC | 32 | `rate, size, type, minor, target_rate` |
 | 0xc0206117 | SET_BASIC | 32 | 0 leaves a field as it is |
 | 0xc0146118 | GET_ONE_PARAM | 20 | `id, value` on an open device: id 2 TDM channels, 3 master, 4 bit clock ratio |
@@ -166,7 +217,9 @@ Magic `'a'`, every command `_IOWR`; every structure starts with
 `/proc/videograph/kflow_audioio/`: `param` (per device; `echo r|t DEV
 s|w|t|r|m|n|a VALUE > param` sets rate, width, type, bit clock ratio,
 master, channels, accumulation ms), `acap_job`, `aout_job`, `acap_param`,
-`aout_param`, `vg_info` (the vendor's device table, a line per present RX and
-TX device; open_vpd builds the platform info's audio entries from it),
+`aout_param`, `vg_info` (the vendor's device table, a line per present RX,
+LB (loopback, with the `tx(0x700n)` it records) and TX1 device; open_vpd
+builds the platform info's audio entries from it; TX2 devices are not
+listed),
 `live_info`,
 `engine_spec`, `dbglevel`, `dump_data` (not implemented).
