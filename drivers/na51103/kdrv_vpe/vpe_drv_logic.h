@@ -88,7 +88,7 @@
 #define VPE_COL_PROC		0x800	/* [11:0] width, [28:16] x start */
 #define VPE_COL_TMNR_REF_X	0x804	/* [12:0] reference read x, [28:16] reference write x */
 #define VPE_COL_TMNR_REFW_CROP	0x808	/* [12:0] x, [27:16] width, [31] enable */
-#define VPE_COL_HSIZE		0x818	/* [12:0] */
+#define VPE_COL_X		0x818	/* [12:0] the column's x in the processed part ("colx") */
 
 /* TMNR */
 #define VPE_TMNR_REFR_SIZE	0x014	/* [13:0] width, [29:16] height */
@@ -214,9 +214,52 @@ static inline int vpe_roi_aligned(const struct vpe_drv_roi *r, const struct vpe_
 	       vpe_aligned(r->w, a->w) && vpe_aligned(r->h, a->h);
 }
 
+/*
+ * The engine's frame: the engine sees the whole source turned and
+ * flipped, and the processed part, the columns and the scaler crops are
+ * given in that picture -- the vendor's vpe_eng_column_sca_config: an H
+ * flip's crop x is W - (x + w), a V flip's y H - (y + h), a clockwise
+ * turn's (H - (y + h), x, h, w), a counter-clockwise one's (y, W - (x +
+ * w), h, w); an output's scaler crop the same within the crop. The
+ * columns are then planned left to right in that frame, so a flipped
+ * job of several columns is mirrored as a whole.
+ */
+static inline void vpe_eng_rect(unsigned int rot, unsigned int flip, unsigned int W,
+				unsigned int H, struct vpe_drv_roi *r)
+{
+	struct vpe_drv_roi o = *r;
+
+	if (rot == VPE_DRV_ROT_CW) {
+		r->x = H - o.y - o.h;
+		r->y = o.x;
+		r->w = o.h;
+		r->h = o.w;
+	} else if (rot == VPE_DRV_ROT_CCW) {
+		r->x = o.y;
+		r->y = W - o.x - o.w;
+		r->w = o.h;
+		r->h = o.w;
+	} else {
+		if (flip & VPE_DRV_FLIP_H)
+			r->x = W - o.x - o.w;
+		if (flip & VPE_DRV_FLIP_V)
+			r->y = H - o.y - o.h;
+	}
+}
+
+/* the source crop in the engine's frame (as given without a source) */
+static inline struct vpe_drv_roi vpe_eng_crop(const struct vpe_drv_in_info *in)
+{
+	struct vpe_drv_roi r = in->crop;
+
+	if (in->fmt != VPE_DRV_FMT_NONE)
+		vpe_eng_rect(in->rot, in->flip, in->bg.w, in->bg.h, &r);
+	return r;
+}
+
 /* the effective rectangles of an output: defaults filled in */
 struct vpe_out_geo {
-	struct vpe_drv_roi sca_crop;	/* in source-crop coordinates */
+	struct vpe_drv_roi sca_crop;	/* in the engine frame's crop */
 	struct vpe_drv_roi win;		/* in the frame */
 	struct vpe_drv_roi rlt;		/* in window coordinates */
 	struct vpe_drv_roi pip;		/* in window coordinates, w = 0: none */
@@ -231,6 +274,8 @@ static inline void vpe_out_geometry(const struct vpe_drv_in_info *in,
 		g->sca_crop.w = in->crop.w;
 		g->sca_crop.h = in->crop.h;
 	}
+	if (in->fmt != VPE_DRV_FMT_NONE)
+		vpe_eng_rect(in->rot, in->flip, in->crop.w, in->crop.h, &g->sca_crop);
 	g->win = o->win;
 	g->rlt = o->rlt;
 	if (!g->rlt.w || !g->rlt.h) {
@@ -289,7 +334,7 @@ static inline unsigned int vpe_sca_h_mask(unsigned int step)
 /* ---- columns ---- */
 
 #define VPE_COL_MAX_W		2048	/* source pixels a column processes */
-#define VPE_COL_MAX_ROT_H	512	/* rotated: source lines (one column only) */
+#define VPE_COL_MAX_ROT_H	512	/* rotated: source lines a column processes */
 #define VPE_MAX_COLS		32
 
 struct vpe_col {
@@ -328,7 +373,8 @@ static inline int vpe_col_plan(const struct vpe_drv_job_cfg *c, struct vpe_plan 
 {
 	const struct vpe_drv_in_info *in = &c->in;
 	const struct vpe_drv_out_info *o;
-	unsigned int sw, ww, step, margin, align, n, k;
+	struct vpe_drv_roi ec = vpe_eng_crop(in);
+	unsigned int sw, ww, step, margin, align, n, k, maxw = VPE_COL_MAX_W;
 	int r = vpe_first_out(c);
 
 	pl->n = 1;
@@ -338,18 +384,13 @@ static inline int vpe_col_plan(const struct vpe_drv_job_cfg *c, struct vpe_plan 
 		return -1;
 	}
 	o = &c->out[r];
-	sw = in->fmt == VPE_DRV_FMT_NONE ? o->win.w : in->crop.w;
+	sw = in->fmt == VPE_DRV_FMT_NONE ? o->win.w : ec.w;
 	pl->col[0].sw = sw;
 	pl->col[0].ow = o->win.w;
-	if (in->fmt != VPE_DRV_FMT_NONE && in->rot != VPE_DRV_ROT_NONE) {
-		if (in->crop.h > VPE_COL_MAX_ROT_H) {
-			snprintf(msg, len, "rotated source of %u lines needs more than one column",
-				 in->crop.h);
-			return -1;
-		}
-		return 0;
-	}
-	if (sw <= VPE_COL_MAX_W)
+	/* turned, a column is a band of at most 512 source lines */
+	if (in->fmt != VPE_DRV_FMT_NONE && in->rot != VPE_DRV_ROT_NONE)
+		maxw = VPE_COL_MAX_ROT_H;
+	if (sw <= maxw)
 		return 0;
 	for (k = r + 1; k < VPE_DRV_OUT_MAX; k++)
 		if (c->out[k].en) {
@@ -368,7 +409,7 @@ static inline int vpe_col_plan(const struct vpe_drv_job_cfg *c, struct vpe_plan 
 	if (margin > 48)
 		margin = 48;
 	align = (o->fmt == VPE_DRV_YUV420_SCE || o->fmt == VPE_DRV_YUV420_HEVC) ? 32 : 16;
-	for (n = (sw + VPE_COL_MAX_W - 2 * margin - 1) / (VPE_COL_MAX_W - 2 * margin);
+	for (n = (sw + maxw - 2 * margin - 1) / (maxw - 2 * margin);
 	     n <= VPE_MAX_COLS; n++) {
 		unsigned int part = (ww / n) & ~(align - 1), o0 = 0;
 		int ok = part >= 64;
@@ -388,7 +429,7 @@ static inline int vpe_col_plan(const struct vpe_drv_job_cfg *c, struct vpe_plan 
 			s1 = s0 + ((s1 - s0 + 7) & ~7u);
 			if (s1 > sw)
 				s1 = sw;
-			if (s1 - s0 > VPE_COL_MAX_W) {
+			if (s1 - s0 > maxw) {
 				ok = 0;
 				break;
 			}
@@ -406,7 +447,7 @@ static inline int vpe_col_plan(const struct vpe_drv_job_cfg *c, struct vpe_plan 
 			return 0;
 		}
 	}
-	snprintf(msg, len, "cannot split %u into columns of %u", sw, VPE_COL_MAX_W);
+	snprintf(msg, len, "cannot split %u into columns of %u", sw, maxw);
 	return -1;
 }
 
@@ -478,11 +519,12 @@ static inline int vpe_job_check_plan(const struct vpe_drv_job_cfg *c, struct vpe
 		if (g.pip.w && (g.pip.x + g.pip.w > g.win.w || g.pip.y + g.pip.h > g.win.h))
 			VPE_FAIL("out%d: win(%u %u) < pip(%u %u %u %u)", r, g.win.w, g.win.h,
 				 g.pip.x, g.pip.y, g.pip.w, g.pip.h);
-		if (sa && (g.sca_crop.x + g.sca_crop.w > in->crop.w ||
-			   g.sca_crop.y + g.sca_crop.h > in->crop.h))
+		if (sa && (o->sca_crop.w && o->sca_crop.h) &&
+		    (o->sca_crop.x + o->sca_crop.w > in->crop.w ||
+		     o->sca_crop.y + o->sca_crop.h > in->crop.h))
 			VPE_FAIL("out%d: src crop(%u %u) < sca_in_crop(%u %u %u %u)", r,
-				 in->crop.w, in->crop.h, g.sca_crop.x, g.sca_crop.y,
-				 g.sca_crop.w, g.sca_crop.h);
+				 in->crop.w, in->crop.h, o->sca_crop.x, o->sca_crop.y,
+				 o->sca_crop.w, o->sca_crop.h);
 		if (!vpe_aligned(o->bg.w, da->bg.w) || !vpe_aligned(o->bg.h, da->bg.h))
 			VPE_FAIL("out%d: frame %ux%u not aligned to %u/%u", r, o->bg.w, o->bg.h,
 				 da->bg.w, da->bg.h);
@@ -499,9 +541,9 @@ static inline int vpe_job_check_plan(const struct vpe_drv_job_cfg *c, struct vpe
 	if (c->tmnr.en && in->fmt != VPE_DRV_FMT_NONE) {
 		const struct vpe_drv_tmnr_param *t = &c->tmnr;
 
-		if (!t->mtn_addr || t->mtn_size < vpe_tmnr_mtn_size(in->crop.h, pl->n))
+		if (!t->mtn_addr || t->mtn_size < vpe_tmnr_mtn_size(vpe_eng_crop(in).h, pl->n))
 			VPE_FAIL("tmnr: motion buffer %u < %u", t->mtn_addr ? t->mtn_size : 0,
-				 vpe_tmnr_mtn_size(in->crop.h, pl->n));
+				 vpe_tmnr_mtn_size(vpe_eng_crop(in).h, pl->n));
 		if (!t->src_as_ref && !t->refr_addr)
 			VPE_FAIL("tmnr: no reference");
 		if (t->refw_en && !t->refw_addr)
@@ -622,10 +664,7 @@ static inline void vpe_sca_src(const struct vpe_drv_job_cfg *c, const struct vpe
 	if (c->in.fmt == VPE_DRV_FMT_NONE) {
 		*sw = g->win.w;
 		*sh = g->win.h;
-	} else if (c->in.rot != VPE_DRV_ROT_NONE) {
-		*sw = g->sca_crop.h;
-		*sh = g->sca_crop.w;
-	} else {
+	} else {	/* the engine frame's: turned already */
 		*sw = g->sca_crop.w;
 		*sh = g->sca_crop.h;
 	}
@@ -687,13 +726,15 @@ static inline void vpe_prog_col(struct vpe_prog *p, const struct vpe_drv_job_cfg
 {
 	const struct vpe_col *col = &pl->col[k];
 	const struct vpe_drv_in_info *in = &c->in;
-	unsigned int sx = in->fmt == VPE_DRV_FMT_NONE ? col->s0 : in->crop.x + col->s0;
+	struct vpe_drv_roi ec = vpe_eng_crop(in);
+	unsigned int sx = in->fmt == VPE_DRV_FMT_NONE ? col->s0 : ec.x + col->s0;
 	int r;
 
 	vpe_wr(p, VPE_COL_PROC, vpe_pack(col->sw, 0xfff, sx, 0x1fff));
-	vpe_wr(p, VPE_COL_HSIZE, col->sw & 0x1fff);
+	/* the column's x in the processed part (the vendor's "colx") */
+	vpe_wr(p, VPE_COL_X, col->s0 & 0x1fff);
 	if (c->tmnr.en && in->fmt != VPE_DRV_FMT_NONE) {
-		unsigned int rows = (in->crop.h + 7) >> 3;
+		unsigned int rows = (ec.h + 7) >> 3;
 
 		vpe_wr(p, VPE_COL_TMNR_REF_X, vpe_pack(sx, 0x1fff, col->s0, 0x1fff));
 		vpe_wr(p, VPE_COL_TMNR_REFW_CROP, vpe_pack(0, 0x1fff, col->sw, 0xfff) | 1u << 31);
@@ -777,13 +818,47 @@ static inline void vpe_prog_tmnr(struct vpe_prog *p, const struct vpe_drv_job_cf
 	vpe_wr(p, VPE_TMNR_YCC_QTBL, 0x75614e3a);
 	for (i = 0; i < 16; i += 4)
 		vpe_wr(p, VPE_TMNR_YCC_QTBL + 4 + i, vpe_bytes4(&vpe_tmnr_qtbl[i]));
-	vpe_wr(p, VPE_TMNR_REFR_SIZE, vpe_pack(in->crop.w, 0x3fff, in->crop.h, 0x3fff));
-	vpe_wr(p, VPE_TMNR_REFW_SIZE, vpe_pack(in->crop.w, 0x3fff, in->crop.h, 0x3fff));
+	vpe_wr(p, VPE_TMNR_REFR_SIZE, vpe_pack(vpe_eng_crop(in).w, 0x3fff, vpe_eng_crop(in).h,
+					       0x3fff));
+	vpe_wr(p, VPE_TMNR_REFW_SIZE, vpe_pack(vpe_eng_crop(in).w, 0x3fff, vpe_eng_crop(in).h,
+					       0x3fff));
 	vpe_wr(p, VPE_TMNR_REFW_YSTART, 0);
 	vpe_wr(p, VPE_DMA_TMNR_REFR, t->src_as_ref ? in->y_addr : t->refr_addr);
 	vpe_wr(p, VPE_DMA_TMNR_REFR + 4, 0);
 	vpe_wr(p, VPE_DMA_TMNR_REFW, t->refw_en ? t->refw_addr : 0);
 	vpe_wr(p, VPE_DMA_TMNR_REFW + 4, 0);
+}
+
+/*
+ * A mask line a x + b y + c of the source picture in the engine's frame,
+ * so a mask stays on what it covers when the job turns or flips: H flip x
+ * = W - x', V flip y = H - y', clockwise (x, y) = (y', H - x'),
+ * counter-clockwise (W - y', x').
+ */
+static inline void vpe_eng_line(const struct vpe_drv_in_info *in, int *a, int *b, int *c)
+{
+	int W = in->bg.w, H = in->bg.h, a0 = *a, b0 = *b;
+
+	if (in->fmt == VPE_DRV_FMT_NONE)
+		return;
+	if (in->rot == VPE_DRV_ROT_CW) {
+		*a = -b0;
+		*b = a0;
+		*c += b0 * H;
+	} else if (in->rot == VPE_DRV_ROT_CCW) {
+		*a = b0;
+		*b = -a0;
+		*c += a0 * W;
+	} else {
+		if (in->flip & VPE_DRV_FLIP_H) {
+			*a = -*a;
+			*c += a0 * W;
+		}
+		if (in->flip & VPE_DRV_FLIP_V) {
+			*b = -*b;
+			*c += b0 * H;
+		}
+	}
 }
 
 static inline void vpe_prog_mask(struct vpe_prog *p, const struct vpe_drv_job_cfg *c,
@@ -809,10 +884,12 @@ static inline void vpe_prog_mask(struct vpe_prog *p, const struct vpe_drv_job_cf
 		       (w->area & 3) << 8 | ((256u - w->alpha) & 0x1ff) << 16);
 		for (j = 0; j < 4; j++) {
 			const struct vpe_drv_mask_line *l = &w->line[j];
+			int a = l->a, b = l->b, cc = l->c;
 
-			vpe_wr(p, VPE_MASK_LINE(k, j), vpe_u16pair((unsigned short)l->a,
-								    (unsigned short)l->b));
-			vpe_wr(p, VPE_MASK_LINE(k, j) + 4, ((unsigned int)l->c & 0x3fffffff) |
+			vpe_eng_line(&c->in, &a, &b, &cc);
+			vpe_wr(p, VPE_MASK_LINE(k, j), vpe_u16pair((unsigned short)a,
+								    (unsigned short)b));
+			vpe_wr(p, VPE_MASK_LINE(k, j) + 4, ((unsigned int)cc & 0x3fffffff) |
 			       (unsigned int)(l->outside & 3) << 30);
 		}
 	}
@@ -840,8 +917,10 @@ static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct 
 		ch = c->out[r].win.h;
 		cy = 0;
 	} else {
-		ch = in->crop.h;
-		cy = in->crop.y;
+		struct vpe_drv_roi ec = vpe_eng_crop(in);
+
+		ch = ec.h;
+		cy = ec.y;
 	}
 	if (c->shp.en)
 		func |= VPE_FUNC_SHP;
@@ -859,7 +938,7 @@ static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct 
 		vpe_wr(p, VPE_SRC_SIZE, vpe_pack(in->bg.w, 0x3fff, in->bg.h, 0x3fff));
 	/* the processed part: all columns' width ("pre-scaler merge width") */
 	vpe_wr(p, VPE_PROC_SIZE, vpe_pack(ch, 0x3fff, in->fmt == VPE_DRV_FMT_NONE ?
-					  c->out[r].win.w : in->crop.w, 0x1fff));
+					  c->out[r].win.w : vpe_eng_crop(in).w, 0x1fff));
 	vpe_wr(p, VPE_PROC_YSTART, (cy & 0x1fff) | (tmnr ? (cy & 0x1fffu) << 16 : 0));
 	vpe_wr(p, VPE_DMA_SRC, in->fmt == VPE_DRV_FMT_NONE ? 0 : in->y_addr);
 	vpe_wr(p, VPE_DMA_SRC_HI, 0);

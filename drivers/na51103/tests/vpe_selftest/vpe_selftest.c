@@ -21,8 +21,12 @@
  *  6. a job of two columns (with TMNR, and a mask across their seam)
  *     through kdrv;
  *  7. with pixels=1, the model's pre-scaler work through kdrv: rotation,
- *     flips and masks (inside, outside, outline, alpha, mosaic) pixel for
- *     pixel, TMNR, sharpening, MRNR and range conversion by their effect.
+ *     flips and masks (inside, outside, outline, alpha, mosaic; on a
+ *     flipped job) pixel for pixel, a 16x2-tiled source and a "420HEVC"
+ *     output, TMNR and its motion buffer, sharpening, MRNR and range
+ *     conversion by their effect;
+ *  8. with model_columns=1, the column job H-flipped (the whole window
+ *     mirrored) and a turned job of two columns (512 lines a column).
  *
  * Pixels outside the windows must stay as they were. Every check is
  * logged; insmod fails (-EINVAL) if one does not hold.
@@ -462,6 +466,63 @@ static int model_columns;
 module_param(model_columns, int, 0444);
 MODULE_PARM_DESC(model_columns, "1: the VPE model does columns, check their pixels");
 
+/*
+ * A turned job of two columns: a 96 x 640 source turned clockwise 1:1
+ * into 640 x 96 (the turned picture 640 wide, a column 512 at most):
+ * pixel (x, y) of the window is the source's (y, 639 - x), exactly.
+ */
+#define RC_SW	96
+#define RC_SH	640
+
+static u8 rc_y(int x, int y) { return (x * 3 + y * 7) & 0xff; }
+
+static void test_rot_columns(void)
+{
+	static struct vpe_drv_job_cfg cfg;
+	static struct vpe_drv_job_head head;
+	u8 *sy = mem + MC_SRC_OFF, *dy = mem + MC_DST_OFF;
+	int x, y, bad = 0;
+
+	for (y = 0; y < RC_SH; y++)
+		for (x = 0; x < RC_SW; x++)
+			sy[y * RC_SW + x] = rc_y(x, y);
+	memset(sy + RC_SW * RC_SH, 0x80, RC_SW * RC_SH / 2);
+	memset(dy, 0, RC_SH * RC_SW * 3 / 2);
+	wmb();
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.in.fmt = VPE_DRV_YUV420_SP;
+	cfg.in.y_addr = phys_base + MC_SRC_OFF;
+	cfg.in.bg.w = cfg.in.crop.w = RC_SW;
+	cfg.in.bg.h = cfg.in.crop.h = RC_SH;
+	cfg.in.rot = VPE_DRV_ROT_CW;
+	cfg.out[0].en = 1;
+	cfg.out[0].fmt = VPE_DRV_YUV420_SP;
+	cfg.out[0].y_addr = phys_base + MC_DST_OFF;
+	cfg.out[0].bg.w = cfg.out[0].win.w = RC_SH;
+	cfg.out[0].bg.h = cfg.out[0].win.h = RC_SW;
+	ST_EQ(vpe_drv_ctl_chk_col(&cfg), 2);
+	memset(&head, 0, sizeof(head));
+	head.id = 0xc02;
+	head.num = 1;
+	head.job = &cfg;
+	head.callback = head_cb;
+	reinit_completion(&head_done);
+	ST_EQ(vpe_drv_ctl_put_job(&head), VPE_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&head_done, 3 * HZ));
+	ST_EQ(head.sts, VPE_DRV_STS_DONE);
+	rmb();
+	for (y = 0; y < RC_SW; y++)
+		for (x = 0; x < RC_SH; x++) {
+			u8 want = rc_y(y, RC_SH - 1 - x);
+
+			if (dy[y * RC_SH + x] != want && bad < 6)
+				pr_err("vpe_selftest: turned column job: Y(%d, %d) = %u, expected %u\n",
+				       x, y, dy[y * RC_SH + x], want);
+			bad += dy[y * RC_SH + x] != want;
+		}
+	ST_EQ(bad, 0);
+}
+
 #define MC_SRC_W	2560
 #define MC_SRC_H	64
 #define MC_DST_W	1280
@@ -574,6 +635,43 @@ static void test_columns(void)
 			bad += e < -1 || e > 1;
 		}
 	ST_EQ(bad, 0);
+
+	/*
+	 * the same H-flipped: kdrv gives the crop and plans the columns in
+	 * the mirrored picture, so the whole window is the mirror: luma
+	 * ((2559 - 2c) >> 2), V of the pair (2558 - 2c); the mask (on the
+	 * picture, mirrored with it) is where it was, as it is symmetric
+	 */
+	memset(dy, DST_BG, MC_DST_W * MC_DST_H);
+	memset(duv, DST_BG_UV, MC_DST_W * MC_DST_H / 2);
+	wmb();
+	cfg.in.flip = VPE_DRV_FLIP_H;
+	reinit_completion(&head_done);
+	ST_EQ(vpe_drv_ctl_put_job(&head), VPE_DRV_STS_OK);
+	ST_CHECK(wait_for_completion_timeout(&head_done, 3 * HZ));
+	ST_EQ(head.sts, VPE_DRV_STS_DONE);
+	rmb();
+	bad = 0;
+	for (r = 0; r < MC_DST_H; r++)
+		for (c = 0; c < MC_DST_W; c++) {
+			if (MC_NEAR_MASK(c, r))
+				continue;
+			e = dy[r * MC_DST_W + c] - (((2559 - 2 * c) >> 2) & 0xff);
+			if ((e < -1 || e > 1) && bad < 6)
+				pr_err("vpe_selftest: H-flipped column job: Y(%d, %d) = %u, expected ~%u\n",
+				       c, r, dy[r * MC_DST_W + c], ((2559 - 2 * c) >> 2) & 0xff);
+			bad += e < -1 || e > 1;
+		}
+	for (r = 0; r < MC_DST_H / 2; r++)
+		for (c = 0; c < MC_DST_W; c += 2) {
+			if (MC_NEAR_MASK(c, 2 * r))
+				continue;
+			e = duv[r * MC_DST_W + c + 1] - (((2558 - 2 * c) >> 3) & 0xff);
+			bad += e < -1 || e > 1;
+		}
+	ST_EQ(bad, 0);
+	cfg.in.flip = 0;
+	test_rot_columns();
 }
 
 /*
@@ -757,6 +855,45 @@ static void w_mask(int x, int y, u8 *p)
 		p[k] = (m[k] * f_alpha + p[k] * (256 - f_alpha) + 128) >> 8;
 }
 
+static void w_mask_hflip(int x, int y, u8 *p)
+{
+	w_mask(F_W - 1 - x, y, p);
+}
+
+/* the crop as it is (an identity job) */
+static void w_id(int x, int y, u8 *p)
+{
+	f_px(f_src(), F_SW, F_SH, f_cx + x, f_cy + y, p);
+}
+
+/* ... of the raster copy of a tiled source (kept at F_REFW_OFF) */
+static void w_tiled(int x, int y, u8 *p)
+{
+	f_px(mem + F_REFW_OFF, F_SW, F_SH, f_cx + x, f_cy + y, p);
+}
+
+/*
+ * NV12 to (tile) or from the H.265 decoder's 16x2 tiles: a line of 2 w
+ * bytes two rows, 32-byte tiles of 16 bytes of the upper row then 16 of
+ * the lower, the CbCr the same after w h
+ */
+static void t16x2(const u8 *from, u8 *to, int w, int h, bool tile)
+{
+	int base, rows, r, t;
+
+	for (base = 0, rows = h; base <= w * h; base += w * h, rows = h / 2)
+		for (r = 0; r < rows; r++)
+			for (t = 0; t < w / 16; t++) {
+				int o = base + (r / 2) * 2 * w + t * 32 + (r % 2) * 16;
+				int q = base + r * w + t * 16;
+
+				if (tile)
+					memcpy(to + o, from + q, 16);
+				else
+					memcpy(to + q, from + o, 16);
+			}
+}
+
 /* kflow_vpe's lines of a clockwise quadrilateral (source coordinates) */
 static void f_lines(struct vpe_drv_mask_win *w, const int pt[4][2], int area)
 {
@@ -838,6 +975,32 @@ static void test_features(void)
 	f_mask_job(0, 256, 1);
 	ST_EQ(f_run(), 0);
 	ST_EQ(f_diff(w_mask), 0);
+	/* on an H-flipped job the mask stays on what it covers */
+	f_mask_job(0, 256, 0);
+	f_cfg.in.flip = VPE_DRV_FLIP_H;
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_mask_hflip), 0);
+
+	/*
+	 * tiles: the source in the H.265 decoder's 16x2 tiles (a line of
+	 * two rows as 32-byte tiles of 16 bytes each), and an output in them
+	 * ("420HEVC"): the plain picture both ways
+	 */
+	f_fill(mem + F_REFW_OFF, F_SW, F_SH, f_y);
+	t16x2(mem + F_REFW_OFF, f_src(), F_SW, F_SH, true);
+	wmb();
+	f_job(f_cx, f_cy);
+	f_cfg.in.fmt = VPE_DRV_YUV420_16X2;
+	ST_EQ(f_run(), 0);
+	ST_EQ(f_diff(w_tiled), 0);
+	f_fill(f_src(), F_SW, F_SH, f_y);
+	wmb();
+	f_job(f_cx, f_cy);
+	f_cfg.out[0].fmt = VPE_DRV_YUV420_HEVC;
+	ST_EQ(f_run(), 0);
+	t16x2(f_dst(), mem + F_REFW_OFF, F_W, F_W, false);
+	memcpy(f_dst(), mem + F_REFW_OFF, F_W * F_W * 3 / 2);
+	ST_EQ(f_diff(w_id), 0);
 
 	/*
 	 * TMNR: a flat 110 against a reference of 100 above and 200 below:
@@ -870,6 +1033,13 @@ static void test_features(void)
 	}
 	rmb();
 	ST_EQ(memcmp(refw, d, F_W * F_W), 0);
+	/*
+	 * the motion buffer the model writes (a bit per 8x8 block, 32 bytes
+	 * per band of 8 rows): the bottom 16 rows moved (90 > k1), the top not
+	 */
+	ST_EQ(mem[MTN_OFF], 0);
+	ST_EQ(mem[MTN_OFF + 6 * 32], 0xff);
+	ST_EQ(mem[MTN_OFF + 7 * 32], 0xff);
 
 	/* sharpening: across a 60 / 160 edge the step grows with the strength */
 	for (y = 0; y < F_SH; y++)

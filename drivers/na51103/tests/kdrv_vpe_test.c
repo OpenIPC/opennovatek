@@ -188,7 +188,8 @@ static void test_options(void)
 	CHECK_EQ(R(VPE_SRC_CTRL), 3u << 10 | 3u << 20 | 1u << 24 | 1u << 28);
 	CHECK_EQ(R(VPE_PROC_SIZE), 720 | 1280u << 16);
 	CHECK_EQ(R(VPE_PROC_YSTART), 8);
-	CHECK_EQ(R(VPE_COL_PROC), 1280 | 64u << 16);
+	/* H-flipped: the crop's x in the mirrored source, 1920 - 64 - 1280 */
+	CHECK_EQ(R(VPE_COL_PROC), 1280 | 576u << 16);
 	CHECK_EQ(R(VPE_RES(0, VPE_RES_CTRL)), 0xd | 2u << 8 | 2u << 11 | 5u << 16);
 	CHECK_EQ(R(VPE_RES(0, VPE_RES_LPF_H)), 0x3fd);
 	CHECK_EQ(R(VPE_RES(0, VPE_RES_LPF_H + 4)), 64u << 16);
@@ -197,7 +198,10 @@ static void test_options(void)
 	CHECK_EQ(R(VPE_SHP_NOISE_CURVE + 16), 35);
 	CHECK_EQ(R(VPE_MRNR_NR_STR), 7u << 4 | 3u << 20);
 
-	/* rotation swaps the scaled dimensions */
+	/*
+	 * rotation: the crop in the turned source (clockwise: x = H - (y +
+	 * h), y = x, w and h swapped), the source size as it is
+	 */
 	c = scale_job();
 	c.in.rot = VPE_DRV_ROT_CW;
 	c.in.crop.h = 512;
@@ -208,6 +212,9 @@ static void test_options(void)
 	CHECK_EQ(vpe_job_check(&c, msg, sizeof(msg)), 0);
 	program(&c, 3);
 	CHECK_EQ(R(VPE_SRC_CTRL), 4u << 10 | 2u << 4);
+	CHECK_EQ(R(VPE_SRC_SIZE), 1920 | 1088u << 16);
+	CHECK_EQ(R(VPE_PROC_SIZE), 1920 | 512u << 16);
+	CHECK_EQ(R(VPE_COL_PROC), 512 | 576u << 16);
 	CHECK_EQ(R(VPE_RES(0, VPE_RES_SCA_STEP)) & 0xffff, vpe_sca_step(512, 256));
 	CHECK_EQ(R(VPE_RES(0, VPE_RES_SCA_STEP)) >> 16, vpe_sca_step(1920, 960));
 }
@@ -246,8 +253,14 @@ static void test_checks(void)
 	BAD(c.in.fmt = VPE_DRV_Y_SCE);			/* output-only format */
 	BAD(c.in.rot = VPE_DRV_ROT_CW; c.in.flip = 1);
 	BAD(c.in.fmt = VPE_DRV_YUV422; c.in.uv_swap = 1; c.in.bg.w = 1920);
-	BAD(c.in.rot = VPE_DRV_ROT_CW; c.in.crop.h = 514;
-	    c.out[0].win.w = 544; c.out[0].win.x = 0);	/* rotated: one column, 512 lines */
+	/* turned, more than 512 lines are columns of the turned picture */
+	c = scale_job();
+	c.in.rot = VPE_DRV_ROT_CW;
+	c.in.crop.h = 1024;
+	c.out[0].win.w = 544;
+	c.out[0].win.x = 0;
+	CHECK_EQ(vpe_job_check_plan(&c, &plan, msg, sizeof(msg)), 0);
+	CHECK_EQ(plan.n, 3);
 	BAD(c.in.crop.w = 4096; c.in.bg.w = 4096; c.out[1] = c.out[0]);	/* columns: one output */
 	BAD(c.tmnr.en = 1);				/* no motion buffer */
 	BAD(c.tmnr.en = 1; c.tmnr.mtn_addr = 0x9000000; c.tmnr.mtn_size = 1 << 20);	/* no reference */
@@ -334,7 +347,7 @@ static void test_columns(void)
 		CHECK(col->phase < 0x1000);
 		/* the column registers of its segment */
 		CHECK_EQ(S(k, VPE_COL_PROC), col->sw | (unsigned int)col->s0 << 16);
-		CHECK_EQ(S(k, VPE_COL_HSIZE), col->sw);
+		CHECK_EQ(S(k, VPE_COL_X), col->s0);
 		CHECK_EQ(S(k, VPE_RES(0, VPE_RES_COL_SCA_W)), col->ow);
 		CHECK_EQ(S(k, VPE_RES(0, VPE_RES_COL_OUT)), col->o0 | (unsigned int)col->ow << 16);
 		CHECK_EQ(S(k, VPE_RES(0, VPE_RES_COL_RLT)), (unsigned int)col->ow << 16);
