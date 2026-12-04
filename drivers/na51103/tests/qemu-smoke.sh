@@ -340,6 +340,14 @@ x cat /proc/kdrv_jpeg/job
 x cat /proc/vencrc/info
 x cat /proc/videograph/kflow_videoenc/h26x_job
 for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
+# the AI ABI (Load_NT98331's kdrv_ai, kflow_ai): versions, a network
+# opened and run once, which comes back failed (no NPU engine)
+x insmod open_kdrv_ai.ko
+x insmod open_kflow_ai.ko
+x bin/kflow_ai
+x cat /proc/kflow_ai_net/info
+x cat /proc/kdrv_ai/info
+for m in kflow_ai kdrv_ai; do x rmmod open_$m; done
 [ -f h26xdec_selftest.ko ] && x rmmod h26xdec_selftest
 for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
 grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
