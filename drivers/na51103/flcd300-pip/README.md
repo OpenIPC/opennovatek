@@ -90,7 +90,7 @@ frames fail.
 `suspend_state` (1: wait for the HDAL, keep U-Boot's logo; 0: start at once
 with `desk_res` / `output_type` and memory of its own for the GUI plane — a
 plain framebuffer without the HDAL), `desk_res` (`enum lcd300_indim`, 5 =
-720p), `output_type` (`enum lcd300_otype`, 14 = HDMI 1080p60), `gui_bpp` (16
+720p), `output_type` (`enum lcd300_otype`, the vendor's numbers: HDMI 1080p60 is 15 on NA51103, 14 on NA51068), `gui_bpp` (16
 or 32), `fb1_pan_display`, `not_clean_screen`, `lcdc_freeze`; accepted:
 `gui_ddr`.
 

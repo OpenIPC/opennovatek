@@ -43,11 +43,47 @@ static void test_timings(void)
 		CHECK(t->pclk_khz * 1000ULL * 1000 / tot > t->fps * 990ULL);
 		CHECK(t->pclk_khz * 1000ULL * 1000 / tot < t->fps * 1010ULL);
 	}
-	CHECK_EQ(n, 30);
+	CHECK_EQ(n, 32);
 	t = l3_otype_timing(LCD300_OTYPE_VGA_1024x768x60, &out);
 	CHECK(t && out == L3_OUT_VGA && t->w == 1024 && !t->vic);
 	CHECK(!l3_otype_timing(LCD300_OTYPE_CVBS_NTSC, &out));
 	CHECK(!l3_otype_timing(LCD300_OTYPE_MAX, &out));
+}
+
+/*
+ * The App's otype numbers are the vendor's: flcd300-pip's __otype_to_outputtype()
+ * turns otype n into the lcd_codec output id vendor_out[n] (-1: none). Every
+ * otype LCD310 drives here must come out on that output (HDMI or VGA codec),
+ * except VGA 1440x900, 1680x1050 and 1920x1200 (outputs 9, 17, 10), for which
+ * open_nvt_tve100 registers no codec (l3_codec_ids() gives -1).
+ */
+static void test_otype_numbers(void)
+{
+	static const signed char vendor_out[LCD300_OTYPE_MAX] = {
+		0, 1, 31, 7, 8, 18, 13, 16, 11, 42, 43, 46, 53, 50, 57, 51, 56, 54, 52, 9,
+		17, 10, 40, 49, 41, 45, 92, 93, 81, 94, 83, 82, 97, 95, 96, 70, 85, 84, 71, 73,
+		72, 74, 98, 91, 100, 87, 86, 101, 102,
+	};
+	enum l3_out out;
+	int o, hd, vg, n = 0;
+
+	CHECK_EQ(LCD300_OTYPE_MAX, 49);
+	CHECK_EQ(LCD300_OTYPE_HDMI_1280x1024x60, 13);	/* the NBD80N32RA-KL-V3 App's */
+	CHECK_EQ(LCD300_OTYPE_HDMI_1920x1080x60, 15);
+	for (o = 0; o < LCD300_OTYPE_MAX; o++) {
+		const struct l3_timing *t = l3_otype_timing(o, &out);
+
+		if (!t || out == L3_OUT_BT1120)
+			continue;
+		l3_codec_ids(t, &hd, &vg);
+		if (o == LCD300_OTYPE_VGA_1440x900x60 || o == LCD300_OTYPE_VGA_1680x1050x60 ||
+		    o == LCD300_OTYPE_VGA_1920x1200x60)
+			CHECK_EQ(vg, -1);
+		else
+			CHECK_EQ(out == L3_OUT_VGA ? vg : hd, vendor_out[o]);
+		n++;
+	}
+	CHECK_EQ(n, 31);
 }
 
 static void test_indim_fmt_ids(void)
@@ -401,6 +437,7 @@ static void test_iq_cursor(void)
 int main(void)
 {
 	test_timings();
+	test_otype_numbers();
 	test_indim_fmt_ids();
 	test_scaler();
 	test_plane();

@@ -179,6 +179,7 @@ static const struct l3_timing l3_t_1440p30   = T(2560, 1440, 120750, 32, 80, 48,
 static const struct l3_timing l3_t_1440p60   = T(2560, 1440, 241500, 32, 80, 48, 5, 33, 3, 60, 0, 0);
 static const struct l3_timing l3_t_2160p30   = T(3840, 2160, 297000, 88, 296, 176, 10, 72, 8, 30, 95, 2);
 static const struct l3_timing l3_t_2160p25   = T(3840, 2160, 297000, 88, 296, 1056, 10, 72, 8, 25, 94, 2);
+static const struct l3_timing l3_t_2160p60   = T(3840, 2160, 594000, 88, 296, 176, 10, 72, 8, 60, 97, 2);
 static const struct l3_timing l3_t_1440x900  = T(1440, 900, 106500, 152, 232, 80, 6, 25, 3, 60, 0, 0);
 static const struct l3_timing l3_t_1680x1050 = T(1680, 1050, 146250, 176, 280, 104, 6, 30, 3, 60, 0, 0);
 static const struct l3_timing l3_t_1920x1200 = T(1920, 1200, 154000, 32, 80, 48, 6, 26, 3, 60, 0, 0);
@@ -191,6 +192,9 @@ static inline const struct l3_timing *l3_otype_timing(int otype, enum l3_out *ou
 	const struct l3_timing *t;
 
 	switch (otype) {
+#ifndef CHIP_NA51068
+	case LCD300_OTYPE_VGA_720x480x60:	o = L3_OUT_VGA; t = &l3_t_480p; break;
+#endif
 	case LCD300_OTYPE_VGA_800x600x60:	o = L3_OUT_VGA; t = &l3_t_800x600; break;
 	case LCD300_OTYPE_VGA_1024x768x60:	o = L3_OUT_VGA; t = &l3_t_1024x768; break;
 	case LCD300_OTYPE_VGA_1280x720x60:	o = L3_OUT_VGA; t = &l3_t_720p60; break;
@@ -216,13 +220,17 @@ static inline const struct l3_timing *l3_otype_timing(int otype, enum l3_out *ou
 	case LCD300_OTYPE_HDMI_2560x1440x60:	t = &l3_t_1440p60; break;
 	case LCD300_OTYPE_HDMI_3840x2160x30:	t = &l3_t_2160p30; break;
 	case LCD300_OTYPE_HDMI_3840x2160x25:	t = &l3_t_2160p25; break;
+#ifndef CHIP_NA51068
+	case LCD300_OTYPE_HDMI_3840x2160x60:	t = &l3_t_2160p60; break;
+#endif
 	case LCD300_OTYPE_HDMI_1440x900x60:	t = &l3_t_1440x900; break;
 	case LCD300_OTYPE_HDMI_1680x1050x60:	t = &l3_t_1680x1050; break;
 	case LCD300_OTYPE_HDMI_1920x1200x60:	t = &l3_t_1920x1200; break;
 	case LCD300_OTYPE_HDMI_800x600x60:	t = &l3_t_800x600; break;
 	case LCD300_OTYPE_1080P:		o = L3_OUT_BT1120; t = &l3_t_1080p60; break;
 	default:
-		/* CVBS is LCD210's; BT.656 720p is not wired on these boards */
+		/* CVBS is LCD210's; BT.656 720p, the external BT.1120 encoders and
+		 * the vendor's 1024x600 panel output are not wired on these boards */
 		return NULL;
 	}
 	if (out)
@@ -244,10 +252,11 @@ static inline void l3_codec_ids(const struct l3_timing *t, int *hdmi, int *vga)
 		{ 1280, 1024, 60, 50, 13 },	{ 1600, 1200, 60, 57, 16 },
 		{ 1920, 1080, 60, 51, 11 },	{ 1920, 1080, 50, 92, -1 },
 		{ 1920, 1080, 30, 82, -1 },	{ 1920, 1080, 25, 83, -1 },
-		{ 1920, 1080, 24, 94, -1 },	{ 720, 480, 60, 42, -1 },
+		{ 1920, 1080, 24, 94, -1 },	{ 720, 480, 60, 42, 31 },
 		{ 720, 576, 50, 43, -1 },	{ 2560, 1440, 60, 52, 19 },
 		{ 2560, 1440, 30, 56, -1 },	{ 3840, 2160, 30, 54, -1 },
-		{ 3840, 2160, 25, 93, -1 },	{ 1440, 900, 60, 40, -1 },
+		{ 3840, 2160, 25, 93, -1 },	{ 3840, 2160, 60, 98, -1 },
+		{ 1440, 900, 60, 40, -1 },
 		{ 1680, 1050, 60, 49, -1 },	{ 1920, 1200, 60, 41, -1 },
 	};
 	unsigned int i;
