@@ -25,8 +25,9 @@ Sources of the facts below, in this order of weight:
   `dei_roi_get_hw_info` (kflow_dei); their `.data` tables (alignments, IQ
   defaults, destination format codes);
 - qemu-bench's `nvt-engine` model of the engine (`hw/arm/novatek.c`,
-  `na51103_engines[]`, "nvt-dei"; `docs/novatek.md`), itself written from
-  kdrv_dei;
+  `na51103_engines[]`, "nvt-dei", `work=dei`, the DEI321's register file:
+  it deinterlaces and denoises as programmed; `docs/novatek.md`), itself
+  written from kdrv_dei;
 - the NA51068 SDK's GPL `dei321` headers (`dei321_drv.h`, `dei321_drv_ll.h`,
   `dei321_drv_ctl.h`), the previous generation of the block: same
   configuration groups and global enables, but a different list format and

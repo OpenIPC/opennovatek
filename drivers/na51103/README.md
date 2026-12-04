@@ -123,7 +123,11 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   `gfx_test` tools exercise the ioctls and the job paths end to end; the
   VPE model also scales and fills, and its output pixels are checked.
   The OSG model draws masks and the SSCA model scales, which
-  `osg_selftest.ko` and `gfx_test pixels` check. These need qemu-bench's
+  `osg_selftest.ko` and `gfx_test pixels` check; the DEI model
+  deinterlaces (weave, motion-adaptive, bob, TMNR), which
+  `dei_selftest.ko pixels=1` checks, and the capture model crops, masks,
+  scales and runs motion detection on its moving test object, which
+  `vcap_selftest.ko` checks. These need qemu-bench's
   NA51103 media-model fixes (qemu-bench branch `na51103-hdal-models`): with older
   builds the OSG list checks and AGE jobs (status read as busy) fail.
   The display, audio and video-input modules: `tools/flcd300`,

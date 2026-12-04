@@ -110,6 +110,7 @@ for s in vpe osg dei; do
 	[ -f ${s}_selftest.ko ] || continue
 	[ $s = dei ] && [ ! -d /sys/bus/platform/devices/f0610000.dei ] && continue
 	a=; [ $s = vpe ] && a="model_columns=1 pixels=1"	# qemu-bench's model: a 2-column scale, rotation, masks, filters
+	[ $s = dei ] && a="pixels=1"	# qemu-bench's model deinterlaces
 	x insmod ${s}_selftest.ko $a && dmesg | grep "${s}_selftest:"
 	x rmmod ${s}_selftest
 done
