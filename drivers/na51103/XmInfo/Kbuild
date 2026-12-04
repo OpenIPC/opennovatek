@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmInfo.o
+open_XmInfo-y := xm_info.o xm_info_text.o
+ccflags-y += -Werror
