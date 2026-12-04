@@ -95,7 +95,7 @@ has the same layout at `0x1000`.
 | `0x103c` | INT_FLG | see Interrupts |
 | `0x1040` | REC_Y | picture Y |
 | `0x1044` | REC_UV | picture UV, interleaved |
-| `0x1048` | REC_COL | co-located (macroblock info) buffer, `w * h * 5 / 16` |
+| `0x1048` | REC_COL | co-located (macroblock info) buffer, `w * h * 5 / 16`; the vendor writes 0 (its `disable_mv_wo`, 1 by default) |
 | `0x104c` | MISC_URI | internal SRAM: vendor `0x14000` |
 | `0x1050` | DB_URI | vendor `0` |
 | `0x1054` | 2ND_SRAM | vendor `3` (both URIs in SRAM) |
@@ -108,7 +108,7 @@ has the same layout at `0x1000`.
 | `0x10c4` | NUM_CONCEALED_MB | [15:0] |
 | `0x10c8` | ERR_CONCEAL_MVY_RANGE | vendor `0x800` |
 | `0x10d0` | ERR_CONCEALMENT_OPT | vendor `0xffff0005` (all checks, intra concealment) |
-| `0x10d8` | EOS_ERR_MODE | vendor `3` (`0xb` with a module flag) |
+| `0x10d8` | EOS_ERR_MODE | vendor `0xb`: bit 3, no co-located write-out (`disable_mv_wo`, 1 by default); `3` with it off |
 | `0x1100` | WD_LOAD | hardware timeout, 0 none |
 | `0x1104` | SRAM_PW_CFG | vendor: two job words in [3:0] / [7:4] and `h264d_auto_sw_reset` in bit 8 (open_h26xdec writes 0, **unverified**) |
 
@@ -174,7 +174,7 @@ open_h26xdec builds it:
 5. `0x1024`, `0x180c`, `0x1004`, `0x100c`, `0x1010`, `0x1014`, `0x101c`,
    `0x1020`, `0x1008`, `0x1018`, `0x1028`, `0x102c`, `0x1030`, `0x1040`,
    `0x1044`, `0x1048`, `0x1068 = 1`, `0x10c8 = 0x800`,
-   `0x10d0 = 0xffff0005`, `0x10d8 = 3`
+   `0x10d0 = 0xffff0005`, `0x10d8 = 0xb` (`3` with `disable_mv_wo=0`)
 6. the reduced copy, `0x1894`..`0x18a0`
 7. reset BIN and core again as in 3, then `0x1814 = 2`, `0x1000 = 2`
 8. end header

@@ -100,6 +100,16 @@ u32 h264d_pic_cfg_ii(const struct h264_pps *pps)
 	       (u32)(u8)pps->second_chroma_qp_index_offset << 16;
 }
 
+u32 h264d_col_addr(const struct h264_sps *sps, int write_out, u32 pa, u32 size)
+{
+	u64 mbs = ((u64)sps->pic_width_in_mbs + 1) * ((u64)sps->pic_height_in_map_units + 1) *
+		  (sps->frame_mbs_only ? 1 : 2);
+
+	if (!write_out || !pa || mbs * H264D_COL_MB_BYTES > size)
+		return 0;
+	return pa;
+}
+
 u32 h264d_pic_size(const struct h264_sps *sps)
 {
 	return (sps->pic_width_in_mbs & 0x7f) << 4 | (sps->pic_height_in_map_units & 0x7f) << 20;
@@ -249,7 +259,7 @@ void h264d_build_ll(struct h26xd_ll *ll, const struct h264d_pic_cfg *c)
 	h26xd_ll_write(ll, H264D_BSDMA_VALID, 1);
 	h26xd_ll_write(ll, H264D_MVY_RANGE, 0x800);
 	h26xd_ll_write(ll, H264D_CONCEAL_OPT, H264D_CONCEAL_ALL);
-	h26xd_ll_write(ll, H264D_EOS_ERR_MODE, 3);
+	h26xd_ll_write(ll, H264D_EOS_ERR_MODE, 3 | (c->col ? 0 : H264D_EOS_NO_COL_WO));
 	h26xd_ll_write(ll, H264D_SUB_CTRL, c->sub_ctrl);
 	h26xd_ll_write(ll, H264D_SUB_Y, c->sub_y);
 	h26xd_ll_write(ll, H264D_SUB_UV, c->sub_uv);

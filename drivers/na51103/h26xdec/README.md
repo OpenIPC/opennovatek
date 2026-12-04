@@ -74,10 +74,15 @@ All of the vendor's are accepted. Used: `max_total_cam_ch` (1..128),
 `h26xd_max_width`, `h26xd_max_height`, `h264_max_support_sps` (<= 32),
 `h264_max_support_pps` (<= 256), `h265_max_support_sps` (<= 16),
 `h265_max_support_pps` (<= 64), `h26xd_dbglevel`, `h26xd_fail_damnit`
-(prints every failed job; the vendor stops the flow). Accepted and not
+(prints every failed job; the vendor stops the flow), `disable_mv_wo`
+(1, the vendor's default: H.264 pictures write no co-located MB info,
+`REC_COL` 0 and `0x10d8` bit 3 set, so an output buffer needs to hold
+the frame alone; 0: each picture writes its 80 bytes a macroblock at
+the flow's MB info address after the frame, when the flow says the
+buffer has that room, for B-frame temporal direct). Accepted and not
 used: `h26xd_max_buf_num`, `h265_max_support_vps`, `h265_max_support_st`, `h26xd_dbgpos`,
 `h26xd_dbg_mode`, `h26xd_hw_gate`, `h26xd_err_count_thd`,
-`address_check`, `disable_mv_wo`, `lose_pic_handle_flags`, `save_bs_cnt`,
+`address_check`, `lose_pic_handle_flags`, `save_bs_cnt`,
 `h264_gap_drop_counter`, `h265_gap_drop_counter`, `h265_fifo_mode`,
 `h264d_print_addr`, `h264d_auto_sw_reset`, `callback_wq`, `h264d_clk`,
 `h265d_clk`, `dump_bs_msg`, `dump_file_path`.

@@ -100,8 +100,8 @@ void h264d_build_ll(struct h26xd_ll *ll, const struct h264d_pic_cfg *c)
 	h26xd_ll_write(ll, H264D_BSDMA_VALID, 1);
 	h26xd_ll_write(ll, H264D_MVY_RANGE, 0x2000);
 	h26xd_ll_write(ll, H264D_CONCEAL_OPT, H264D_CONCEAL_ALL);
-	/* 0xf with the vendor's disable_mv_wo */
-	h26xd_ll_write(ll, H264D_EOS_ERR_MODE, 7);
+	/* 0xf without co-located write-out (the vendor's disable_mv_wo) */
+	h26xd_ll_write(ll, H264D_EOS_ERR_MODE, 7 | (c->col ? 0 : H264D_EOS_NO_COL_WO));
 	h264d_reset_ll(ll);
 	h26xd_ll_write(ll, H264D_CTRL, 2);
 	h26xd_ll_end(ll);
