@@ -38,7 +38,7 @@ link lists, job flows, ioctls, [LCD310 and HDMI](docs/videoout-lcd310-hdmi.md)
 (display controller, HDMI transmitter and PHY, codec ids), [LCD210 and TVE100](docs/videoout-lcd210-tve.md)
 (CVBS/VGA path, video DACs), [audio](docs/audio.md) (DAI I2S/TDM engines, em
 audio entities), [video input chips](docs/xmvideo.md) (`/dev/fvideodev`),
-[AI engines (not replaced)](docs/ai.md).
+[AI engines (the ABI layer; engines not implemented)](docs/ai.md).
 The capture block has its own pair: [VCAP316 hardware](docs/vcap316-hw.md)
 (registers, LLI commands, interrupt, bring-up) and
 [vcap316 software interface](docs/vcap316-sw.md) (exports, em entity,
@@ -254,8 +254,11 @@ under the driver's parameter sets and slice headers (`tests/venc_psnr.py`
 decodes the selftests' logged pictures against their source), without
 them the slice data is a filler NAL.
 
-`hdal/kdrv_ai/kdrv_ai.ko` and `hdal/kflow_ai/kflow_ai.ko` (the NPU) are not
-replaced: see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB
+`open_kdrv_ai` and `open_kflow_ai` replace `hdal/kdrv_ai/kdrv_ai.ko` and
+`hdal/kflow_ai/kflow_ai.ko` (the NPU) as far as user space sees them, in
+`Load_NT98331`'s order after the media drivers: the App's AI set-up
+succeeds, but the NPU engines are not implemented, so every network it
+runs is reported failed; see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB
 Wi-Fi driver) is not replaced either: mainline's `mt7601u` driver serves the
 same chip (`CONFIG_MT7601U` and its firmware), and `open_mtprealloc` only
 exists for the vendor driver's preallocation.
