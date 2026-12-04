@@ -35,6 +35,7 @@ void gs_core_init(void)
 	gs_list_init(&gs.orphans);
 	gs_list_init(&gs.actions);
 	gs_list_init(&gs.resvs);
+	gs_list_init(&gs.groups);
 	gs.next_ver_id = 1;
 	gs.next_job_id = 1;
 	gs.next_rb_id = 1;
@@ -200,6 +201,10 @@ void gs_core_exit(void)
 	gs_for_each_safe(l, n, &gs.actions) {
 		gs_list_del(l);
 		GS_FREE(gs_entry(l, struct gs_action, link));
+	}
+	gs_for_each_safe(l, n, &gs.groups) {	/* their jobs went with gs.jobs */
+		gs_list_del(l);
+		GS_FREE(gs_entry(l, struct gs_grp, link));
 	}
 	gs_for_each_safe(l, n, &gs.orphans) {
 		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);

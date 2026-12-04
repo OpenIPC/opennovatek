@@ -123,6 +123,19 @@ Per running version:
 - nodes of one group (`gs_set_entity_group_action`, same id, same entity
   type) that take the same frame in one pass go to em as one chain
   (`next_job`), the higher group priority first;
+- the sources of one buffer node write into the same frame, as the
+  vendor's `acquire_run_buffer`: a source joins the oldest frame still
+  being produced that it has not written, and the frame is READY when all
+  its producers are back (one succeeding is enough). A display's video
+  windows (one vpe per camera, all into the display's input) thus fill one
+  frame instead of each taking a frame of their own;
+- the jobs of a group for one such frame go to em as one chain once every
+  member (same id, same output buffer node, not `ENODE_NO_PJ`) had its
+  turn -- its tick, for flow-by-tick nodes; one without a new frame has its
+  turn without a job -- or 1 s after the first job (the vendor's
+  `add_job_to_group` / `check_to_put_group_job` / `fn_group_job_checker`);
+  a version switch fails the jobs still held. `/proc/videograph/gs/sch`
+  counts them (`group frames put`) and lists the held ones;
 - an on-site node (input and output buffer node with the same name, e.g.
   osg) works on its input frame: its output carries the same buffer, and
   the other destinations of that buffer node only see frames it produced.
@@ -249,7 +262,7 @@ not in the SDK).
 
 - Time-sync by timestamps between several heads (`METHOD_BY_TIMESTAMP`
   sets the head's filler flag only), latency limits (`sch_head_latency`),
-  group timers, `MODE_JOB_SEQUENCE`, `MODE_NEED_TWO_JOB`,
+  `MODE_JOB_SEQUENCE`, `MODE_NEED_TWO_JOB`,
   `MODE_LOW_FRAMERATE`: accepted and shown, not acted on.
 - The preset frame is stored, not shown on displays.
 - Buffer dumps (`dump_buffers`), the vendor's statistic periods, AV-sync
@@ -267,6 +280,8 @@ not in the SDK).
   pa-only handles, variable-buffer realloc/complete, version switch with
   stops, no-em-stop, notifications, tagged frames, apply timeout, ticks
   (simulated and entity clocks, newest frame, repeat), groups as chains,
+  group frames (shared output frame, member turns, the timeout, a version
+  switch with jobs held),
   direct callback, non-blocking, on-site nodes, refused jobs, the `sch_*`
   queries and the `/proc` text.
 - qemu-bench `nt98331`: loads after open_kwrap, open_kdrv_hwcopy,

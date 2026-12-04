@@ -111,6 +111,9 @@ void gsp_log(int level, const char *fmt, ...)
 #define ENC2_FD		EM_FD(TYPE_H26X_ENC, 0, 0, 2)
 #define VPE_FD		EM_FD(TYPE_VPE, 0, 0, 1)
 #define VPE2_FD		EM_FD(TYPE_VPE, 0, 0, 2)
+#define VPE3_FD		EM_FD(TYPE_VPE, 0, 0, 3)
+#define CAP2_FD		EM_FD(TYPE_CAPTURE, 0, 0, 2)
+#define CAP3_FD		EM_FD(TYPE_CAPTURE, 0, 0, 3)
 #define DISP_FD		EM_FD(TYPE_DISPLAY0, 0, 0, 0)
 #define OSG_FD		EM_FD(TYPE_OSG, 0, 0, 1)
 #define BAD_FD		EM_FD(TYPE_DI, 0, 0, 9)
@@ -1153,6 +1156,165 @@ static void test_group_modes(void)
 	complete_all();
 }
 
+/* the clock (gs.clk index) of fd */
+static struct gs_clk *clk_of(ENTITY_FD fd)
+{
+	int i;
+
+	for (i = 0; i < GS_MAX_CLOCKS; i++)
+		if (gs.clk[i].used && gs.clk[i].fd == fd)
+			return &gs.clk[i];
+	return NULL;
+}
+
+static int chain_len(struct video_entity_job_t *r)
+{
+	int n = 0;
+
+	for (; r; r = r->next_job)
+		n++;
+	return n;
+}
+
+/*
+ * A display's video windows (the vendor's liveview: one vpe per camera,
+ * all writing the display's input frame "d", one group): the vpes write
+ * the same frame, their jobs go to em as one chain once every member had
+ * its turn, a member without a new frame (MODE_NEED_INBUF) does not hold
+ * the others back, one whose turn has not come is waited for up to
+ * GS_GROUP_TIMEOUT_MS, and the frame is the display's when all are done.
+ */
+static void test_group_frame(void)
+{
+	BUFFER_POOL_HDL pc[4] = { 0 }, pd[4] = { 0 };
+	static const ENTITY_FD vpe[3] = { VPE_FD, VPE2_FD, VPE3_FD };
+	static const ENTITY_FD cap[3] = { CAP_FD, CAP2_FD, CAP3_FD };
+	struct video_entity_job_t *r, *x;
+	struct gs_clk *cd, *c3;
+	unsigned int pa;
+	GRAPH_HDL g;
+	int msc, msd, id, i;
+
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv16");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_TICK_ONE_JOB, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2010000, i == 1 ? 2 : 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_buffer_count(id, "d", 3, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	clock_ret = 0;					/* entity clocks: ticked by the test */
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	CHECK(cd != NULL);
+
+	/* every camera has a frame; one tick: one chain, one frame for all three */
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE2_FD), 1);		/* the higher group priority first */
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE3_FD), 0);
+	r = find_job(VPE2_FD);
+	CHECK_EQ(chain_len(r), 3);
+	for (x = r->next_job; x; x = x->next_job)
+		CHECK_EQ(x->out_buf.buf[0].addr_pa, r->out_buf.buf[0].addr_pa);
+	CHECK_EQ(bufs_used(msd), 1);
+	CHECK_EQ(gs.grp_put, 1);
+	pa = r->out_buf.buf[0].addr_pa;
+	complete(r, JOB_STATUS_FINISH);
+	/* the frame is the display's at its next tick */
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(DISP_FD), 1);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, pa);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* only camera 1 has a new frame: the others have their turn without a job */
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	r = find_job(VPE2_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	CHECK_EQ(gs.grp_put, 2);
+	CHECK_EQ(gs.grp_timeout, 0);
+	complete(r, JOB_STATUS_FINISH);
+	complete_all();
+
+	/* a member on a clock of its own: the others wait for its turn */
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv16");
+	id = gs_new_graph_version(g, 1);
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2010000, 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, VPE3_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	c3 = clk_of(VPE3_FD);
+	CHECK(cd != NULL && c3 != NULL && cd != c3);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD), 0);	/* held for vpe 3 */
+	CHECK_EQ(gs_clock_tick(c3, 0, NULL), 0);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(bufs_used(msd), 1);
+	complete(r, JOB_STATUS_FINISH);
+	/* vpe 3's turn does not come: the others go after the timeout */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	now_ms += GS_GROUP_TIMEOUT_MS - 1;
+	gs_service();
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	now_ms += 1;
+	gs_service();
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	CHECK_EQ(gs.grp_timeout, 1);
+	complete(r, JOB_STATUS_FINISH);
+	/* a version switch fails the jobs still held and frees their frame */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	CHECK(gs_list_empty(&gs.groups));
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(msd), 0);
+	CHECK_EQ(bufs_used(msc), 0);
+}
+
 static void test_onsite(void)
 {
 	BUFFER_POOL_HDL pools[4] = { 0 };
@@ -1271,6 +1433,7 @@ int main(int argc, char **argv)
 	test_timeout();
 	test_tick();
 	test_group_modes();
+	test_group_frame();
 	test_onsite();
 	test_putjob_fail_and_reset();
 	test_show();

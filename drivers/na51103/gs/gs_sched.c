@@ -17,7 +17,15 @@
  *    when nothing new came); a buffer is freed when every destination took
  *    it and no job uses it;
  *  - nodes of one group (gs_set_entity_group_action) that take the same
- *    buffer in one pass are put to em as one chain.
+ *    buffer in one pass are put to em as one chain;
+ *  - the sources of one buffer node write into the same frame: a source
+ *    joins the oldest frame still being produced that it has not written
+ *    yet, and the frame is READY when all its producers are done (the
+ *    vendor's acquire_run_buffer); the jobs of a group for one such frame
+ *    (a display's video windows) go to em as one chain once every member
+ *    had its turn, or GS_GROUP_TIMEOUT_MS after the first (the vendor's
+ *    group job flow: add_job_to_group, check_to_put_group_job,
+ *    fn_group_job_checker).
  */
 #include "gs_core.h"
 
@@ -199,6 +207,30 @@ static void rb_free(struct gs_rb *rb)
  * A new output buffer for e. NULL with *nobuf 0: the node has its count
  * of buffers; with *nobuf 1: ms (or memory) had none.
  */
+/*
+ * A frame of e's output buffer node that other sources are producing and e
+ * has not written: the oldest one (vendor acquire_run_buffer, type 2).
+ */
+static struct gs_rb *rb_join(struct gs_enode *e)
+{
+	struct gs_bnode *b = e->out;
+	struct gs_list *l;
+
+	if (b->nsrc < 2 || e->src_idx < 0 || (e->flags & EN_ONSITE))
+		return NULL;
+	gs_for_each(l, &b->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state != RB_OUT_WAIT || rb->dup_of || rb->prod_jobs <= 0 ||
+		    (rb->prod_mask & BIT64(e->src_idx)))
+			continue;
+		rb->prod_mask |= BIT64(e->src_idx);
+		rb->prod_jobs++;
+		return rb;
+	}
+	return NULL;
+}
+
 static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 {
 	struct gs_bnode *b = e->out;
@@ -206,6 +238,9 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	int i, count;
 
 	*nobuf = 0;
+	rb = rb_join(e);
+	if (rb)
+		return rb;
 	if (b->nrb >= bn_limit(b))
 		return NULL;
 	rb = GS_ZALLOC(sizeof(*rb));
@@ -257,6 +292,9 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	rb->info.buf[0].buf_prop.max_p_num = GS_PROPS;
 	rb->info.buf[0].buf_prop.p = rb->prop;
 	rb->producer = e->fd;
+	if (e->src_idx >= 0)
+		rb->prod_mask = BIT64(e->src_idx);
+	rb->prod_jobs = 1;
 	rb_link(rb, b);
 	return rb;
 }
@@ -277,6 +315,7 @@ static struct gs_rb *rb_dup(struct gs_enode *e, struct gs_rb *in)
 	rb->var = in->var;
 	rb->producer = e->fd;
 	rb->producer_onsite = 1;
+	rb->prod_jobs = 1;
 	rb->frame_time = in->frame_time;
 	rb_link(rb, e->out);
 	return rb;
@@ -318,6 +357,33 @@ static void consume(struct gs_rb *rb, struct gs_enode *e)
 	rb_maybe_free(rb);
 }
 
+/* a producer of rb is done (its job called back, or it never got one) */
+static void rb_producer_done(struct gs_rb *rb)
+{
+	struct gs_bnode *b = rb->bn;
+
+	if (--rb->prod_jobs > 0)
+		return;
+	if (rb->prod_ok && b && rb->ver->state == VS_RUNNING) {
+		if (!rb->frame_time)
+			rb->frame_time = gsp_now_ms();
+		rb->state = RB_READY;
+		rb->seq = ++b->seq;
+		rb->pending = consumers(b, rb);
+		rb_maybe_free(rb);
+	} else {
+		rb_free(rb);
+	}
+}
+
+/* e will not write rb after all (no job for it) */
+static void rb_unclaim(struct gs_rb *rb, struct gs_enode *e)
+{
+	if (e->src_idx >= 0 && !rb->dup_of)
+		rb->prod_mask &= ~BIT64(e->src_idx);
+	rb_producer_done(rb);
+}
+
 /* ---- jobs ---- */
 
 #define MAX_CHAINS	64
@@ -333,11 +399,175 @@ static void flush_chains(void)
 	nchains = 0;
 }
 
+/* ---- groups writing one frame (the vendor's group job flow) ---- */
+
+static int grp_member(struct gs_enode *e)
+{
+	return (e->flags & EN_GROUP) && e->group_id && e->out && e->out->nsrc > 1 &&
+	       !(e->flags & EN_ONSITE);
+}
+
+/* e's index among its group (same id, same output buffer node), in node order */
+static int grp_index(struct gs_enode *e)
+{
+	struct gs_list *l;
+	int i = 0;
+
+	gs_for_each(l, &e->ver->enodes) {
+		struct gs_enode *m = gs_entry(l, struct gs_enode, link);
+
+		if (m == e)
+			return i < 64 ? i : 63;
+		if (grp_member(m) && m->group_id == e->group_id && m->out == e->out)
+			i++;
+	}
+	return 63;
+}
+
+/* the members a group's frame waits for (bmp_total): all that can put jobs */
+static unsigned long long grp_expected(struct gs_grp *g)
+{
+	unsigned long long m = 0;
+	struct gs_list *l;
+	int i = 0;
+
+	gs_for_each(l, &g->ver->enodes) {
+		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
+
+		if (!grp_member(e) || e->group_id != g->id || e->out != g->bn)
+			continue;
+		if (i < 64 && e->status != ENODE_NO_PJ)
+			m |= BIT64(i);
+		i++;
+	}
+	return m;
+}
+
+/* j (of a group member) joins the jobs for its output frame */
+static int grp_add(struct gs_job *j)
+{
+	struct gs_enode *e = j->en;
+	struct gs_grp *g = NULL;
+	struct gs_job **pp;
+	struct gs_list *l;
+
+	gs_for_each(l, &gs.groups) {
+		struct gs_grp *x = gs_entry(l, struct gs_grp, link);
+
+		if (x->ver == e->ver && x->id == e->group_id && x->out == j->out) {
+			g = x;
+			break;
+		}
+	}
+	if (!g) {
+		g = GS_ZALLOC(sizeof(*g));
+		if (!g)
+			return -1;
+		g->ver = e->ver;
+		g->id = e->group_id;
+		g->bn = e->out;
+		g->out = j->out;
+		g->first_ms = gsp_now_ms();
+		gs_list_add_tail(&g->link, &gs.groups);
+	}
+	/* higher group priority first, in arrival order among equals */
+	for (pp = &g->root; *pp && (*pp)->en->group_prio >= e->group_prio;
+	     pp = (struct gs_job **)&(*pp)->em.next_job)
+		;
+	j->em.next_job = *pp ? &(*pp)->em : NULL;
+	*pp = j;
+	g->have |= BIT64(grp_index(e));
+	return 0;
+}
+
+static void grp_free(struct gs_grp *g)
+{
+	gs_list_del(&g->link);
+	GS_FREE(g);
+}
+
+/* a group's jobs for a version that stopped: back as failed, never put */
+static void grp_fail(struct gs_grp *g)
+{
+	struct gs_job *j, *n;
+
+	for (j = g->root; j; j = n) {
+		n = (struct gs_job *)j->em.next_job;
+		j->em.status = JOB_STATUS_FAIL;
+		job_done_locked(j);
+	}
+	grp_free(g);
+}
+
+static void grp_drop_ver(struct gs_ver *v)
+{
+	struct gs_list *l, *n;
+
+	gs_for_each_safe(l, n, &gs.groups) {
+		struct gs_grp *g = gs_entry(l, struct gs_grp, link);
+
+		if (g->ver == v)
+			grp_fail(g);
+	}
+}
+
+/*
+ * After a scheduling run: members that had their turn count as there; a
+ * frame whose members are all there, or that waited GS_GROUP_TIMEOUT_MS,
+ * goes to em as one chain (check_to_put_group_job, fn_group_job_checker).
+ */
+static void grp_settle(void)
+{
+	unsigned long long now = gsp_now_ms();
+	struct gs_list *l, *n, *gl;
+
+	gs_for_each_safe(l, n, &gs.groups) {
+		struct gs_grp *g = gs_entry(l, struct gs_grp, link);
+		unsigned long long want;
+		struct gs_list *el;
+		int i = 0, late;
+
+		if (g->ver->state != VS_RUNNING) {
+			grp_fail(g);
+			continue;
+		}
+		gs_for_each(el, &g->ver->enodes) {
+			struct gs_enode *e = gs_entry(el, struct gs_enode, link);
+
+			if (!grp_member(e) || e->group_id != g->id || e->out != g->bn)
+				continue;
+			if (i < 64 && e->grp_turn)
+				g->turned |= BIT64(i);
+			i++;
+		}
+		want = grp_expected(g);
+		late = now - g->first_ms >= GS_GROUP_TIMEOUT_MS;
+		if ((want & ~(g->have | g->turned)) && !late)
+			continue;
+		if (late) {
+			gs.grp_timeout++;
+			gsp_log(1, "group %#x: put after %d ms with %#llx of %#llx\n", g->id,
+				GS_GROUP_TIMEOUT_MS, g->have, want);
+		}
+		gs.grp_put++;
+		gs_queue_action_locked(ACT_PUTJOB, g->root->em.fd, g->root, NULL);
+		grp_free(g);
+	}
+	gs_for_each(gl, &gs.vers) {
+		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
+
+		gs_for_each(l, &v->enodes)
+			gs_entry(l, struct gs_enode, link)->grp_turn = 0;
+	}
+}
+
 static void add_chain(struct gs_job *j)
 {
 	struct gs_enode *e = j->en;
 	int i;
 
+	if (j->out && grp_member(e) && !grp_add(j))
+		return;
 	if ((e->flags & EN_GROUP) && e->group_id) {
 		for (i = 0; i < nchains; i++) {
 			struct gs_job *r = chains[i], *t;
@@ -435,7 +665,6 @@ static void job_done_locked(struct gs_job *j)
 		struct gs_rb *rb = j->out;
 
 		if (ok && v->state == VS_RUNNING) {
-			struct gs_bnode *b = rb->bn;
 			unsigned int hdrs[EM_MAX_BUF_COUNT];
 			int i;
 
@@ -454,13 +683,9 @@ static void job_done_locked(struct gs_job *j)
 			rb->info.buf[0].buf_prop.p = rb->prop;
 			if (!rb->frame_time)
 				rb->frame_time = j->em.root_time ? j->em.root_time : gsp_now_ms();
-			rb->state = RB_READY;
-			rb->seq = ++b->seq;
-			rb->pending = consumers(b, rb);
-			rb_maybe_free(rb);
-		} else {
-			rb_free(rb);
+			rb->prod_ok = 1;
 		}
+		rb_producer_done(rb);
 	}
 	if (j->in) {
 		struct gs_rb *in = j->in;
@@ -556,7 +781,7 @@ static int take(struct gs_enode *e, struct gs_rb *rb)
 	j = job_new(e, rb, out);
 	if (!j) {
 		if (out)
-			rb_free(out);
+			rb_unclaim(out, e);
 		e->blocked = 1;
 		return -1;
 	}
@@ -588,12 +813,12 @@ static void sched_head(struct gs_enode *e, int ticked)
 		rb->frame_time = gsp_now_ms();
 		if (e->status == ENODE_DIRECT_CB || e->status == ENODE_DIRECT_CB_WITH_BUF) {
 			e->cnt.dircb++;
-			rb_free(rb);
+			rb_unclaim(rb, e);
 			break;
 		}
 		j = job_new(e, NULL, rb);
 		if (!j) {
-			rb_free(rb);
+			rb_unclaim(rb, e);
 			e->blocked = 1;
 			break;
 		}
@@ -641,7 +866,7 @@ static void sched_consumer(struct gs_enode *e, int ticked)
 			j = job_new(e, e->keep, out);
 			if (!j) {
 				if (out)
-					rb_free(out);
+					rb_unclaim(out, e);
 				return;
 			}
 			j->repeat = 1;
@@ -670,6 +895,9 @@ static void sched_enode(struct gs_enode *e)
 	int ticked = 0;
 
 	e->blocked = 0;
+	/* a group member's turn: its tick, or any pass without a clock (or it cannot put) */
+	if (!(e->flags & EN_FLOW_BY_TICK) || !e->clk || e->tick_due || e->pj_error)
+		e->grp_turn = 1;
 	if (e->status == ENODE_NO_PJ || e->pj_error)
 		return;
 	if ((e->flags & EN_FLOW_BY_TICK) && e->clk) {
@@ -696,6 +924,8 @@ static void update_need_service(void)
 	struct gs_list *gl, *l;
 	int i;
 
+	if (!gs_list_empty(&gs.groups))
+		need_service = 1;	/* the group timeout */
 	for (i = 0; i < GS_MAX_CLOCKS; i++)
 		if (clk_active(&gs.clk[i]) && gs.clk[i].sim)
 			need_service = 1;
@@ -753,6 +983,7 @@ void gs_sched_locked(void)
 		before = rb_frees;
 		sched_pass();
 	} while (rb_frees != before && ++pass < 4);
+	grp_settle();
 	update_need_service();
 }
 
@@ -915,6 +1146,7 @@ void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
 		if ((!in_ver(nv, e->fd) || (e->flags & EN_STOP_WHEN_APPLY)) && !gs_no_stop(e->fd))
 			gs_queue_action_locked(ACT_STOP, e->fd, NULL, NULL);
 	}
+	grp_drop_ver(old);
 	gs_ver_check_finished_locked(old);
 }
 

@@ -98,6 +98,7 @@ static inline void gs_list_del(struct gs_list *l)
 #define GS_RETRY_MS		10	/* service period while something waits */
 #define GS_MAX_CLOCKS		8	/* the vendor's MAX_REF_CLOCK_CNT */
 #define GS_MAX_NO_STOP		64
+#define GS_GROUP_TIMEOUT_MS	1000	/* fn_group_job_checker: a group put with whoever came */
 
 #define GS_GRAPH_MAGIC		0x9A8F91E5	/* the vendor's values */
 #define GS_VER_MAGIC		0xBB3BAE59
@@ -190,6 +191,15 @@ struct gs_rb {				/* a run buffer: one frame of a buffer node */
 	ENTITY_FD producer;
 	int producer_onsite;
 	struct gs_rb *dup_of;		/* on-site entity: the input it works on */
+	/*
+	 * Producers (bn->src indices) that claimed this frame while RB_OUT_WAIT,
+	 * and their jobs not called back yet: several sources of one buffer
+	 * node write into the same frame (the vendor's acquire_run_buffer type
+	 * 2), e.g. a display's video windows; it is READY when the last is done.
+	 */
+	unsigned long long prod_mask;
+	int prod_jobs;
+	int prod_ok;			/* one of them succeeded */
 	unsigned long long frame_time;	/* ms */
 	void *hdr[EM_MAX_BUF_COUNT];	/* ms buffer headers */
 	struct video_bufinfo_t info;
@@ -244,6 +254,7 @@ struct gs_enode {
 	int blocked;			/* waits for a buffer */
 	int pj_error;			/* em refused a job: wait for the service tick */
 	int tick_due;			/* a tick arrived for this node */
+	int grp_turn;			/* group member: had its turn in this scheduling run */
 	unsigned int oldest_jiffies;
 	struct gs_rb *keep;		/* flow-by-tick: last frame, repeated */
 	struct gs_counters cnt;
@@ -295,6 +306,23 @@ struct gs_graph {
 	struct gs_ver *curr, *prev;
 };
 
+/*
+ * A group's jobs for one shared output frame (the vendor's group struct:
+ * bmp_group / bmp_total, the Nth flush): put to em as one chain once every
+ * member had its turn, or GS_GROUP_TIMEOUT_MS after the first job.
+ */
+struct gs_grp {
+	struct gs_list link;		/* gs.groups */
+	struct gs_ver *ver;
+	unsigned int id;		/* group_id */
+	struct gs_bnode *bn;		/* the members' output buffer node */
+	struct gs_rb *out;		/* the frame they write */
+	struct gs_job *root;		/* the chain, higher group priority first */
+	unsigned long long have;	/* members (group indices) with a job in it */
+	unsigned long long turned;	/* members that had their turn without one */
+	unsigned long long first_ms;
+};
+
 struct gs_apl {
 	unsigned int magic;
 	struct gs_list link;		/* gs.apls */
@@ -327,7 +355,7 @@ struct gs_action {
 
 struct gs_state {
 	int inited;
-	struct gs_list graphs, vers, pools, apls, jobs, orphans, actions, resvs;
+	struct gs_list graphs, vers, pools, apls, jobs, orphans, actions, resvs, groups;
 	int next_ver_id;
 	unsigned int next_job_id, next_rb_id, apply_id;
 	int draining;
@@ -342,6 +370,7 @@ struct gs_state {
 	int apply_timeout_ms;
 	/* totals */
 	unsigned int jobs_live, rbs_live, alloc_fail, putjob_fail, notified, forced;
+	unsigned int grp_put, grp_timeout;	/* group chains put; of them, after the timeout */
 };
 
 extern struct gs_state gs;
