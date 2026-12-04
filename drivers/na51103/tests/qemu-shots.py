@@ -14,6 +14,12 @@ as a failure. With --stop-on, QEMU (PID) is sent SIGTERM once TEXT is in
 the LOG (a guest that cannot power off). Exit status: the number of
 failures.
 
+A guest line "=== qom PATH PROPERTY VALUE" is run as the HMP command
+"qom-set PATH PROPERTY VALUE", once per line, in order: the guest's way
+to have the host change a model at run time (hdmi_selftest: plugging
+monitors in and out of qemu-bench's nvt-hdmi). A qom-set QEMU refuses
+counts as a failure.
+
 Known shots:
   cvbs  flcd200_selftest on NTSC: 720x480, plane 0's YUV422 video bars
         (black .. white); when the log has "=== cvbs gui" (flcd200 bars
@@ -47,6 +53,28 @@ def screendump(mon, ppm, device):
     finally:
         c.close()
     return False
+
+
+def hmp(mon, line):
+    """One HMP command; what QEMU answered (None: no monitor)."""
+    c = socket.socket(socket.AF_UNIX)
+    out = b''
+    try:
+        c.connect(mon)
+        c.settimeout(5)
+        c.sendall((line + '\n').encode())
+        # the banner's prompt, the echo, the answer, the next prompt
+        while out.count(b'(qemu)') < 2:
+            d = c.recv(4096)
+            if not d:
+                break
+            out += d
+    except OSError as e:
+        print('qemu-shots: %s: %s' % (mon, e))
+        return None
+    finally:
+        c.close()
+    return re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', out.decode('latin-1'))
 
 
 def ppm_read(path):
@@ -155,6 +183,8 @@ def main():
         i += 1
     stopped = False
     taken = {}
+    qoms = 0
+    qom_fails = 0
     while True:
         running = alive(pid)
         try:
@@ -168,6 +198,16 @@ def main():
             ok = screendump(mon, ppm, 'lcd210' if name.startswith('cvbs') else None)
             taken[name] = ppm if ok else None
             print('qemu-shots: %s -> %s' % (name, ppm if ok else 'no screendump'))
+        cmds = re.findall(r'=== qom (\S+) (\S+) (\S+)', text)
+        while running and qoms < len(cmds):
+            path, prop, value = cmds[qoms]
+            qoms += 1
+            ans = hmp(mon, 'qom-set %s %s %s' % (path, prop, value))
+            bad = ans is None or 'Error' in ans
+            print('qemu-shots: qom-set %s %s %s%s' % (path, prop, value,
+                  ': ' + (ans or 'no monitor').strip().splitlines()[-1]
+                  if bad else ''))
+            qom_fails += bad
         if not running:
             break
         if stop and stop in text and not stopped:
@@ -175,7 +215,9 @@ def main():
             os.kill(pid, 15)
             stopped = True
         time.sleep(0.2)
-    fails = 0
+    fails = qom_fails
+    if qom_fails:
+        print('FAIL qom-set: %d refused' % qom_fails)
     for name in sorted(set(taken) | set(expect)):
         ppm = taken.get(name)
         if not ppm:

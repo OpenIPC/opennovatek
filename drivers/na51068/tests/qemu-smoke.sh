@@ -341,6 +341,15 @@ if have flcd300-pip; then	# LCD310 + HDMI: qemu-bench's nvt-lcd300 (vtc), nvt-hd
 		dmesg | grep "flcd300_selftest:" && x rmmod flcd300_selftest
 	x cat /proc/flcd300/lcdc_state
 	x cat /proc/flcd_codec/hdmi20
+	# HDMI hotplug: monitors plugged in, swapped, pulled out by the host
+	# (hdmi_selftest's "=== qom" lines, qemu-shots.py on qemu-bench's nvt-hdmi)
+	if [ -f hdmi_selftest.ko ]; then
+		x insmod hdmi_selftest.ko && dmesg | grep "hdmi_selftest:" && x rmmod hdmi_selftest
+		dmesg | grep -q "hdmi_selftest: 0 failures" ||
+			{ echo "hdmi_selftest failed"; fails=$((fails + 1)); }
+		x cat /proc/flcd_codec/hdmi20
+		x sh -c 'grep -q "^unplugs [2-9]" /proc/flcd_codec/hdmi20'
+	fi
 	x bin/lcd300mp uninit
 	x test ! -e /dev/fb1
 fi

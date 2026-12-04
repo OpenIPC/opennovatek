@@ -163,7 +163,14 @@ has no HDMI block); packets 0xC33; unmute and wait (≤ 100 ms) for bit 10.
 
 EDID: over an ordinary I2C adapter (bus 3 on these boards, as the vendor's
 `i2c_get_adapter(3)`), E-DDC segment pointer 0x30 for blocks past the
-second. The parser fills the vendor's `struct edid_info` list from the
+second.
+
+Hotplug, as the vendor's `hdmi_isr()` and polling thread use it: interrupt
+`0x020` bit 2 (a hotplug change; bit 1 receiver sense) with `0x000` bit 13
+low is an unplug; a plug-in is found by looking at bit 13 (the vendor every
+50 ms, the open driver every 100 ms and on the interrupt). The open driver
+also takes an interrupt with the monitor in before and after as a possible
+monitor swap: it reads the EDID again and restarts if it changed. The parser fills the vendor's `struct edid_info` list from the
 standard, established and detailed timings and the CEA video data block.
 
 ## lcd_codec

@@ -274,26 +274,81 @@ static inline unsigned int lcd200_img_fmt(unsigned int word, int plane, int vim)
 	return word | (unsigned int)code << (4 * plane) | (unsigned int)ext << (24 + 2 * plane);
 }
 
-/* colour management words for brightness / saturation / hue / sharpness / contrast */
+/*
+ * Colour management (0x400..0x40c), as the vendor's flcd200 writes it
+ * (flcd200-pip pip_set_iq(), flcd200-drv's brightness / saturation / hue /
+ * sharpness / contrast proc files):
+ *   0x400  [7:0] brightness, sign (bit 7) and magnitude (-127..127);
+ *          [13:8] saturation 0..63, 32 unchanged
+ *   0x404  hue: [13:8] |cos| and bit 14 its sign, [5:0] |sin| and bit 6
+ *          its sign, in 32nds (32, 0: unchanged)
+ *   0x408  sharpness: [19:16] K0, [23:20] K1, [7:0] threshold 0, [15:8]
+ *          threshold 1
+ *   0x40c  contrast: [20:16] slope 1..31 in quarters (4 unchanged), [11:0]
+ *          |slope * 128 - 512| and bit 12 set when it is positive: the
+ *          offset that keeps mid grey (128) where it is
+ * Each comes with the mask the vendor writes it through.
+ */
+#define LCD200_CM0_BRIGHT_MASK	0xffu
+#define LCD200_CM0_SAT_MASK	0x3f00u
+#define LCD200_CM1_MASK		0x7fffu
+#define LCD200_CM2_MASK		0xffffffu
+#define LCD200_CM3_MASK		0x1fffffu
+
+static inline unsigned int lcd200_sign_mag(int v, unsigned int bits)
+{
+	unsigned int m = v < 0 ? -v : v;
+
+	return (m & ((1u << bits) - 1)) | (v < 0 ? 1u << bits : 0);
+}
+
 static inline unsigned int lcd200_cm0(int brightness, unsigned int saturation)
 {
-	return ((unsigned int)brightness & 0xff) << 8 | (saturation & 0x3f);
+	return (saturation & 0x3f) << 8 | lcd200_sign_mag(brightness, 7);
 }
 
 static inline unsigned int lcd200_cm1(int cos_val, int sin_val)
 {
-	return ((unsigned int)sin_val & 0x7f) << 8 | ((unsigned int)cos_val & 0x7f);
+	return lcd200_sign_mag(cos_val, 6) << 8 | lcd200_sign_mag(sin_val, 6);
 }
 
 static inline unsigned int lcd200_cm2(unsigned int k0, unsigned int k1, unsigned int th0,
 				      unsigned int th1)
 {
-	return (th1 & 0xff) << 16 | (th0 & 0xff) << 8 | (k1 & 0xf) << 4 | (k0 & 0xf);
+	return (k1 & 0xf) << 20 | (k0 & 0xf) << 16 | (th1 & 0xff) << 8 | (th0 & 0xff);
 }
 
 static inline unsigned int lcd200_cm3(unsigned int contrast)
 {
-	return (contrast & 0x1f) << 16;
+	int off = (int)(contrast & 0x1f) * 128 - 512;
+
+	return (contrast & 0x1f) << 16 | (off > 0 ? 1u << 12 : 0) |
+	       ((off < 0 ? -off : off) & 0xfff);
+}
+
+/* the fields back, as the vendor's pip_get_iq() and proc files read them */
+static inline int lcd200_cm_brightness(unsigned int cm0)
+{
+	return cm0 & 0x80 ? -(int)(cm0 & 0x7f) : (int)(cm0 & 0x7f);
+}
+
+static inline unsigned int lcd200_cm_saturation(unsigned int cm0)
+{
+	return (cm0 >> 8) & 0x3f;
+}
+
+static inline int lcd200_cm_cos(unsigned int cm1)
+{
+	int m = (cm1 >> 8) & 0x3f;
+
+	return cm1 & (1u << 14) ? -m : m;
+}
+
+static inline int lcd200_cm_sin(unsigned int cm1)
+{
+	int m = cm1 & 0x3f;
+
+	return cm1 & (1u << 6) ? -m : m;
 }
 
 /* palette RAM: entries 2n and 2n+1 share a word, the odd one in the high half */

@@ -172,6 +172,16 @@ x test -c /dev/hdal_lcd200_0
 x cat /proc/flcd_codec/codec_reg_info
 x bin/flcd300 hdal
 x bin/flcd300 edid
+# HDMI hotplug: hdmi_selftest has the host plug monitors in, swap and pull
+# them out ("=== qom /machine/hdmi ..." lines, run by qemu-shots.py on
+# qemu-bench's nvt-hdmi) and checks what open_nvt_hdmi20 makes of it
+hdmi_st() {
+	[ -f hdmi_selftest.ko ] || return 0
+	x insmod hdmi_selftest.ko && dmesg | grep "hdmi_selftest:" && x rmmod hdmi_selftest
+	dmesg | grep -q "hdmi_selftest: 0 failures" || { echo "hdmi_selftest failed"; fails=$((fails + 1)); }
+	x cat /proc/flcd_codec/hdmi20
+	x sh -c 'grep -q "^unplugs [2-9]" /proc/flcd_codec/hdmi20'
+}
 if [ -e /proc/fb ]; then	# kernels with CONFIG_FB (the nt98331 / nt98332 ones since firmware #3068)
 	# the framebuffers come with the HDAL's SET_MP_INIT (suspend_state=1), as
 	# the App does it: 1080p desktop, HDMI 1080p60, the planes' memory past
@@ -187,8 +197,11 @@ if [ -e /proc/fb ]; then	# kernels with CONFIG_FB (the nt98331 / nt98332 ones si
 			x rmmod flcd300_selftest
 		dmesg | grep -q "flcd300_selftest: 0 failures" || { echo "flcd300_selftest failed"; fails=$((fails + 1)); }
 	fi
+	hdmi_st			# with the 1080p60 mode up: the transmitter restarts
 	x bin/lcd300mp uninit
 	x test ! -e /dev/fb1
+else
+	hdmi_st
 fi
 x cat /proc/flcd300/lcdc_state
 x cat /proc/flcd300/pip

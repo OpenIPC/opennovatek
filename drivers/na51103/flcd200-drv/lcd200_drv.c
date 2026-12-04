@@ -7,7 +7,8 @@
  * shown (include/videoout/lcd200_hw.h).
  *
  * /proc/flcd200/register dumps the registers, /proc/flcd200/pattern_gen
- * turns the test pattern on and off.
+ * turns the test pattern on and off; brightness, saturation, hue,
+ * sharpness and contrast read and set colour management, as the vendor's.
  *
  * Registers and sequences: docs/videoout-lcd210-tve.md. NA51103's LCD210
  * has no scaler: the desk size is the output size.
@@ -52,7 +53,7 @@ struct lcd200_dev {
 	void *vsync_data;
 	unsigned long last_irq;		/* jiffies of the last frame interrupt */
 	struct timer_list tick;		/* stands in for the interrupt */
-	struct proc_dir_entry *proc_reg, *proc_pat;
+	struct proc_dir_entry *proc_reg, *proc_pat, *proc_cm[5];
 };
 
 static struct lcd200_dev *lcd;
@@ -311,11 +312,13 @@ void lcd200_hw_set_iq(const lcd200_drv_iq_t *iq)
 {
 	if (!lcd)
 		return;
-	wr_mask(LCD200_COLOR_MP(0), lcd200_cm0(iq->brightness, 0), 0xff00);
-	wr_mask(LCD200_COLOR_MP(1), lcd200_cm1(iq->hue.cos_val, iq->hue.sin_val), 0x7f7f);
-	wr(LCD200_COLOR_MP(2), lcd200_cm2(iq->sharpness.k0, iq->sharpness.k1,
-					  iq->sharpness.threshold0, iq->sharpness.threshold1));
-	wr_mask(LCD200_COLOR_MP(3), lcd200_cm3(iq->contrast.contrast), 0x1f0000);
+	/* the vendor's pip_set_iq(): saturation stays as it is */
+	wr_mask(LCD200_COLOR_MP(0), lcd200_cm0(iq->brightness, 0), LCD200_CM0_BRIGHT_MASK);
+	wr_mask(LCD200_COLOR_MP(2), lcd200_cm2(iq->sharpness.k0, iq->sharpness.k1,
+					       iq->sharpness.threshold0, iq->sharpness.threshold1),
+		LCD200_CM2_MASK);
+	wr_mask(LCD200_COLOR_MP(3), lcd200_cm3(iq->contrast.contrast), LCD200_CM3_MASK);
+	wr_mask(LCD200_COLOR_MP(1), lcd200_cm1(iq->hue.cos_val, iq->hue.sin_val), LCD200_CM1_MASK);
 }
 EXPORT_SYMBOL(lcd200_hw_set_iq);
 
@@ -442,6 +445,120 @@ static const struct proc_ops pat_ops = {
 	.proc_write	= pat_write,
 };
 
+/*
+ * The vendor's colour files: what they print and take (flcd200-drv.ko
+ * brightness_show() .. contrast_proc_write()); a write goes straight to
+ * the register, through the vendor's mask.
+ */
+enum { CM_BRIGHT, CM_SAT, CM_HUE, CM_SHARP, CM_CONTRAST };
+static const char *const cm_name[] = {
+	"brightness", "saturation", "hue", "sharpness", "contrast",
+};
+
+static int cm_show(struct seq_file *m, void *v)
+{
+	u32 r;
+
+	switch ((long)m->private) {
+	case CM_BRIGHT:
+		seq_puts(m, "The brightness range is -127 ~ +127. \n");
+		seq_printf(m, "Current brightness value is %d. \n",
+			   lcd200_cm_brightness(rd(LCD200_COLOR_MP(0))));
+		break;
+	case CM_SAT:
+		seq_puts(m, "The saturation range is 0 ~ 63. \n");
+		seq_printf(m, "Current saturation value is %u. \n",
+			   lcd200_cm_saturation(rd(LCD200_COLOR_MP(0))));
+		break;
+	case CM_HUE:
+		r = rd(LCD200_COLOR_MP(1));
+		seq_puts(m, "Valid range for both HueCosValue and HueSinValue is -32 ~ +32. \n");
+		seq_printf(m, "Current HueCosValue = %d, HueSinValue = %d \n", lcd200_cm_cos(r),
+			   lcd200_cm_sin(r));
+		break;
+	case CM_SHARP:
+		r = rd(LCD200_COLOR_MP(2));
+		seq_puts(m, "Range for K0 and K1 is 0 - 15, range for threshold0 and threshold1 is 0 - 255 \n");
+		seq_puts(m, "K0   K1   Threshold0   Threshold1 \n");
+		seq_printf(m, "%-2u   %-2u   %-10u   %-10u \n", (r >> 16) & 0xf, (r >> 20) & 0xf,
+			   r & 0xff, (r >> 8) & 0xff);
+		break;
+	case CM_CONTRAST:
+		seq_puts(m, "The contrast slope range is 1 ~ 31. \n");
+		seq_printf(m, "Current contrast slope is %u. \n", (rd(LCD200_COLOR_MP(3)) >> 16) & 0x1f);
+		break;
+	}
+	return 0;
+}
+
+static int cm_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, cm_show, PDE_DATA(inode));
+}
+
+static ssize_t cm_write(struct file *file, const char __user *buf, size_t n, loff_t *ppos)
+{
+	long which = (long)((struct seq_file *)file->private_data)->private;
+	unsigned long flags;
+	int a, b, c, d;
+	char s[64];
+
+	if (n >= sizeof(s) || copy_from_user(s, buf, n))
+		return -EINVAL;
+	s[n] = 0;
+	switch (which) {
+	case CM_BRIGHT:
+		if (sscanf(s, "%d", &a) != 1 || a < -127 || a > 127)
+			return -EINVAL;
+		break;
+	case CM_SAT:
+		if (sscanf(s, "%d", &a) != 1 || a < 0 || a > 63)
+			return -EINVAL;
+		break;
+	case CM_HUE:
+		if (sscanf(s, "%d %d", &a, &b) != 2 || abs(a) > 32 || abs(b) > 32)
+			return -EINVAL;
+		break;
+	case CM_SHARP:
+		if (sscanf(s, "%d %d %d %d", &a, &b, &c, &d) != 4 || a < 0 || a > 15 || b < 0 ||
+		    b > 15 || c < 0 || c > 255 || d < 0 || d > 255)
+			return -EINVAL;
+		break;
+	default:
+		if (sscanf(s, "%d", &a) != 1 || a < 1 || a > 31)
+			return -EINVAL;
+		break;
+	}
+	spin_lock_irqsave(&lcd->lock, flags);
+	switch (which) {
+	case CM_BRIGHT:
+		wr_mask(LCD200_COLOR_MP(0), lcd200_cm0(a, 0), LCD200_CM0_BRIGHT_MASK);
+		break;
+	case CM_SAT:
+		wr_mask(LCD200_COLOR_MP(0), lcd200_cm0(0, a), LCD200_CM0_SAT_MASK);
+		break;
+	case CM_HUE:
+		wr_mask(LCD200_COLOR_MP(1), lcd200_cm1(a, b), LCD200_CM1_MASK);
+		break;
+	case CM_SHARP:
+		wr_mask(LCD200_COLOR_MP(2), lcd200_cm2(a, b, c, d), LCD200_CM2_MASK);
+		break;
+	default:
+		wr_mask(LCD200_COLOR_MP(3), lcd200_cm3(a), LCD200_CM3_MASK);
+		break;
+	}
+	spin_unlock_irqrestore(&lcd->lock, flags);
+	return n;
+}
+
+static const struct proc_ops cm_ops = {
+	.proc_open	= cm_open,
+	.proc_read	= seq_read,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+	.proc_write	= cm_write,
+};
+
 /* ---- platform driver ---- */
 
 static int lcd200_probe(struct platform_device *pdev)
@@ -532,12 +649,16 @@ static int __init lcd200_init(void)
 {
 	struct proc_dir_entry *root = flcd200_proc_root();
 	int ret = platform_driver_register(&lcd200_driver);
+	long i;
 
 	if (ret)
 		return ret;
 	if (root && lcd) {
 		lcd->proc_reg = proc_create("register", 0444, root, &reg_ops);
 		lcd->proc_pat = proc_create("pattern_gen", 0644, root, &pat_ops);
+		for (i = 0; i < ARRAY_SIZE(cm_name); i++)
+			lcd->proc_cm[i] = proc_create_data(cm_name[i], 0644, root, &cm_ops,
+							   (void *)i);
 	}
 	return 0;
 }
@@ -545,8 +666,12 @@ static int __init lcd200_init(void)
 static void __exit lcd200_exit(void)
 {
 	if (lcd) {
+		int i;
+
 		proc_remove(lcd->proc_reg);
 		proc_remove(lcd->proc_pat);
+		for (i = 0; i < ARRAY_SIZE(lcd->proc_cm); i++)
+			proc_remove(lcd->proc_cm[i]);
 	}
 	platform_driver_unregister(&lcd200_driver);
 }

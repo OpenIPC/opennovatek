@@ -9,7 +9,9 @@
  * work item looks at the hotplug state every 100 ms (the vendor's thread
  * did so every 50 ms) and on the hotplug interrupt: on plug-in it reads
  * the EDID over the DDC bus (an I2C adapter, bus 3 as the vendor's) and
- * starts the transmitter, on unplug it stops it.
+ * starts the transmitter, on unplug it stops it. A hotplug interrupt with
+ * the monitor in at both looks (out and in again in between: another
+ * monitor, maybe) reads the EDID again and restarts for a new one.
  *
  * /dev/hdmi20: the monitor's modes (struct edid_info), its CEA video
  * codes, the transmitter's source. No audio (the vendor fed it from the
@@ -93,12 +95,14 @@ struct hdmi {
 	unsigned int w, h, fps;
 	int plugged, running;
 	int edid_read;
+	int hpd_event;			/* a hotplug interrupt since the last look */
+	unsigned int edid_len;		/* bytes read */
 	unsigned char raw[EDID_MAX];
 	struct edid_info info;		/* 5 KiB */
 	struct hdmi_edid_caps caps;
 	u16 trim[2];
 	int have_trim;
-	unsigned int plugs, starts, clk_timeouts;
+	unsigned int plugs, unplugs, starts, clk_timeouts, edid_changes;
 	struct proc_dir_entry *proc;
 };
 
@@ -148,6 +152,7 @@ static void hdmi_read_edid(struct hdmi *h)
 	memset(&h->info, 0, sizeof(h->info));
 	memset(&h->caps, 0, sizeof(h->caps));
 	h->edid_read = 1;
+	h->edid_len = 0;
 	if (skip_edid)
 		return;
 	a = i2c_get_adapter(hdmi_i2c_bus);
@@ -166,6 +171,7 @@ static void hdmi_read_edid(struct hdmi *h)
 			n = 1 + h->raw[126];
 	}
 	i2c_put_adapter(a);
+	h->edid_len = b * 128;
 	if (!b)
 		return;
 	modes = hdmi_edid_parse(h->raw, b * 128, &h->info, &h->caps);
@@ -214,10 +220,33 @@ static void hdmi_stop_locked(struct hdmi *h)
 	h->running = 0;
 }
 
+/*
+ * The monitor was out and in again between two looks: read its EDID again
+ * and, if it is another one, start for it.
+ */
+static void hdmi_replug_locked(struct hdmi *h)
+{
+	unsigned char *old = kmemdup(h->raw, sizeof(h->raw), GFP_KERNEL);
+	unsigned int len = h->edid_len;
+
+	hdmi_read_edid(h);
+	if (old && len == h->edid_len && !memcmp(old, h->raw, len)) {
+		kfree(old);
+		return;
+	}
+	kfree(old);
+	h->edid_changes++;
+	dev_info(h->dev, "hotplug: another monitor\n");
+	if (h->running) {
+		hdmi_stop_locked(h);
+		hdmi_start_locked(h);
+	}
+}
+
 static void hdmi_work(struct work_struct *w)
 {
 	struct hdmi *h = container_of(to_delayed_work(w), struct hdmi, work);
-	int plugged;
+	int plugged, event = xchg(&h->hpd_event, 0);
 
 	mutex_lock(&h->lock);
 	plugged = !!(readl(h->base + HT_SYS) & HT_SYS_HPD);
@@ -229,10 +258,14 @@ static void hdmi_work(struct work_struct *w)
 			dev_info(h->dev, "hotplug: monitor in\n");
 			hdmi_start_locked(h);
 		} else {
+			h->unplugs++;
 			dev_info(h->dev, "hotplug: monitor out\n");
 			hdmi_stop_locked(h);
 			memset(&h->info, 0, sizeof(h->info));
+			h->edid_len = 0;
 		}
+	} else if (plugged && event && h->edid_read) {
+		hdmi_replug_locked(h);
 	}
 	mutex_unlock(&h->lock);
 	if (!READ_ONCE(h->stopping))
@@ -247,6 +280,8 @@ static irqreturn_t hdmi_irq(int irq, void *data)
 	if (!sts)
 		return IRQ_NONE;
 	writel(sts, h->base + HT_INT_STS);
+	if (sts & HT_INT_HPD)
+		WRITE_ONCE(h->hpd_event, 1);
 	if (sts & (HT_INT_HPD | HT_INT_RSEN))
 		mod_delayed_work(system_wq, &h->work, 0);
 	return IRQ_HANDLED;
@@ -429,6 +464,9 @@ static int hdmi_proc_show(struct seq_file *m, void *v)
 	seq_printf(m, "monitor %s, transmitter %s, plugs %u starts %u clock timeouts %u\n",
 		   h->plugged ? "in" : "out", h->running ? "on" : "off", h->plugs, h->starts,
 		   h->clk_timeouts);
+	seq_printf(m, "unplugs %u, EDID %u bytes%s%s, monitor changes %u\n", h->unplugs,
+		   h->edid_len, h->edid_len ? (h->caps.hdmi ? ", HDMI" : ", DVI") : "",
+		   h->edid_len && !h->info.bEdidValid ? ", bad checksum" : "", h->edid_changes);
 	if (h->have_mode)
 		seq_printf(m, "mode %ux%u@%u %u kHz VIC %u source LCD310 #%u %s\n", h->w, h->h,
 			   h->fps, h->mode.pclk_khz, h->mode.vic, h->mode.src - 1,

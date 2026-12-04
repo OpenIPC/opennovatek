@@ -72,8 +72,20 @@ int main(void)
 
 	CHECK_EQ(lcd200_palette_word(0x11112222, 3, 0xabcd), 0xabcd2222);
 	CHECK_EQ(lcd200_palette_word(0x11112222, 2, 0xabcd), 0x1111abcd);
-	CHECK_EQ(lcd200_cm3(31), 31 << 16);
-	CHECK_EQ(lcd200_cm1(-1, 1), 0x017f);
+	/* colour management as the vendor's pip_set_iq() / proc files write it */
+	CHECK_EQ(lcd200_cm3(4), 0x40000);		/* its dev_reset() default */
+	CHECK_EQ(lcd200_cm3(31), 31 << 16 | 1 << 12 | (31 * 128 - 512));
+	CHECK_EQ(lcd200_cm3(1), 1 << 16 | 384);
+	CHECK_EQ(lcd200_cm1(32, 0), 0x2000);		/* dev_reset() */
+	CHECK_EQ(lcd200_cm1(-1, 1), 0x4101);
+	CHECK_EQ(lcd200_cm1(5, -7), 0x0547);
+	CHECK_EQ(lcd200_cm0(-13, 32), 0x208d);		/* the PAL default */
+	CHECK_EQ(lcd200_cm0(127, 0), 0x7f);
+	CHECK_EQ(lcd200_cm2(2, 4, 8, 32), 0x422008);	/* dev_reset() */
+	CHECK_EQ(lcd200_cm_brightness(0x208d), -13);
+	CHECK_EQ(lcd200_cm_saturation(0x208d), 32);
+	CHECK_EQ(lcd200_cm_cos(0x4101), -1);
+	CHECK_EQ(lcd200_cm_sin(0x0547), -7);
 
 	TEST_DONE();
 }

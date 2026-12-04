@@ -1249,7 +1249,7 @@ static int __init pip_init(void)
 	/* the vendor's 0x300 at load: sub picture 1 (low) opaque, 2 (high) not */
 	pip.blend_h = 0;
 	pip.blend_l = 255;
-	pip.iq.contrast.contrast = 16;
+	pip.iq.contrast.contrast = 4;	/* 0x40c's 0x40000: slope 1 */
 	pip.iq.hue.cos_val = 32;
 	for (i = 0; i < LCD200_PLANES; i++)
 		pip.plane[i].vim = def_vim[i];
