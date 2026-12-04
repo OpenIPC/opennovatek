@@ -30,8 +30,13 @@
  *     (learning and difference events where the square is, difference
  *     where it was, nothing outside its rows), the square in the frames,
  *     MB levels into LVL, every MB at a level whose thresholds nothing
- *     exceeds: no events, then back; parameters, tamper state, MD_CTRL
- *     off;
+ *     exceeds: no events, then back; GM_MD2 (no difference events),
+ *     TB 0 (still MBs foreground), the time period (difference events
+ *     held between updates); parameters, tamper state, MD_CTRL off;
+ *  7b. tamper from the picture: the ramp has edges and light, no alarm;
+ *     an average threshold over every MB's luma (intensity-based) or an
+ *     edge threshold over every MB's edges (edge-based): the alarm, as the
+ *     driver follows STATUS1; a window threshold over 128: off again;
  *  8. border extension in a palette colour (manual cap_extend_h/v);
  *  9. with updummy=1 (the shell set repeat_dummy): frame-rate
  *     up-conversion, a group of four jobs at 50 fps from a 25 fps input:
@@ -128,6 +133,15 @@ static int nxparam;
 #define LUMA_DIFF	VCAP_IOC_MD_PID_OUT(13)
 #define TEXT_DIFF	VCAP_IOC_MD_PID_OUT(14)
 #define ALPHA		VCAP_IOC_MD_PID_OUT(5)
+#define TIME_PERIOD	VCAP_IOC_MD_PID_OUT(0)
+#define TB		VCAP_IOC_MD_PID_OUT(9)
+#define GM_MD2		VCAP_IOC_MD_PID_OUT(17)
+/* TD_*_PARAM ids: the type (1 intensity), edge / average thresholds */
+#define TD_TYPE		0
+#define TD_EDGE_TEX	1
+#define TD_EDGE_WIN	2
+#define TD_AVG_TEX	3
+#define TD_AVG_WIN	4
 
 struct buf {
 	u8 *va;
@@ -522,6 +536,39 @@ static int md_param(u32 pid, u32 level, u32 v)
 	return vcap_kdrv_set_md_param(0, 0, 0, 0, pid, &mp);
 }
 
+static int td_param(u32 pid, u32 v)
+{
+	struct vcap_ioc_td_param_t tp;
+
+	memset(&tp, 0, sizeof(tp));
+	tp.value = v;
+	return vcap_kdrv_set_td_param(0, 0, 0, 0, pid, &tp);
+}
+
+/* MBs of an EVT map with event bit b (1 learning, 2 difference) */
+static u32 evt_bits(const u8 *evt, u32 b)
+{
+	u32 x, y, n = 0;
+
+	for (y = 0; y < MD_YN; y++)
+		for (x = 0; x < MD_XN; x++)
+			n += !!(evt_at(evt, x, y) & b);
+	return n;
+}
+
+/* the tamper alarm after two more frames */
+static int td_alarm(struct buf *b)
+{
+	struct vcap_ioc_td_info_t ti;
+
+	capture(0, 0x20, 320, 240, 320, 240, 0, 0, b, NULL);
+	capture(0, 0x20, 320, 240, 320, 240, 0, 0, b, NULL);
+	memset(&ti, 0, sizeof(ti));
+	if (vcap_kdrv_get_td_info(0, 0, 0, 0, &ti))
+		return -1;
+	return ti.alarm;
+}
+
 static void test_md(void)
 {
 	struct vcap_ioc_md_mb_level_t lvl;
@@ -559,6 +606,8 @@ static void test_md(void)
 	ST_EQ(tp.value, 70);
 	/* level 0's models learn each frame (alpha 32767 / 32768): no lasting ghosts */
 	ST_EQ(md_param(ALPHA, 0, 32767), 0);
+	/* the difference events every frame (the default period is 10) */
+	ST_EQ(md_param(TIME_PERIOD, 0, 1), 0);
 
 	if (buf_alloc(&b, 320 * 240 * 2))
 		return;
@@ -613,6 +662,7 @@ static void test_md(void)
 	/* every MB at level 3, whose thresholds nothing exceeds: no events */
 	ST_EQ(md_param(LUMA_DIFF, 3, 255), 0);
 	ST_EQ(md_param(TEXT_DIFF, 3, 0x7ff), 0);
+	ST_EQ(md_param(GM_MD2, 3, 0xfff), 0);
 	lvl.x_start = lvl.y_start = 0;
 	lvl.x_num = MD_XN;
 	lvl.y_num = MD_YN;
@@ -628,8 +678,72 @@ static void test_md(void)
 	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
 	buf_fetch(&b);
 	ST_CHECK(evt_frame(evt, b.va[2]) >= 0);
-	pr_info("vcap_selftest: MD levels: all MBs at level 3 (luma 255, texture 0x7ff): "
-		"no events; level 0: the square again\n");
+	pr_info("vcap_selftest: MD levels: all MBs at level 3 (luma 255, texture 0x7ff, GM_MD2 "
+		"0xfff): no events; level 0: the square again\n");
+
+	/* GM_MD2: the difference events' threshold */
+	ST_EQ(md_param(GM_MD2, 0, 0xfff), 0);
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	ST_EQ(evt_bits(evt, 2), 0);
+	ST_CHECK(evt_bits(evt, 1) >= 4);
+	ST_EQ(md_param(GM_MD2, 0, 50), 0);
+	/* TB 0 at level 2 on two still MBs: never background */
+	lvl.x_start = 0;
+	lvl.y_start = 5;
+	lvl.x_num = 2;
+	lvl.y_num = 1;
+	lvl.level = 2;
+	ST_EQ(vcap_kdrv_set_md_mb_level(0, 0, 0, 0, &lvl), 0);
+	ST_EQ(md_param(TB, 2, 0), 0);
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+	ST_EQ(evt_at(evt, 0, 5) & 1, 1);
+	ST_EQ(evt_at(evt, 1, 5) & 1, 1);
+	ST_EQ(evt_at(evt, 2, 5), 0);
+	ST_EQ(md_param(TB, 2, 25), 0);
+	lvl.level = 0;
+	ST_EQ(vcap_kdrv_set_md_mb_level(0, 0, 0, 0, &lvl), 0);
+	/* the time period: difference events held for 15 MD frames */
+	ST_EQ(md_param(TIME_PERIOD, 0, 15), 0);
+	{
+		static u32 snap[2][MD_YN * 16];
+		u32 changes = 0;
+		int i;
+
+		for (i = 0; i < 4; i++) {
+			ST_EQ(capture(0, 0x20, 320, 240, 320, 240, 0, 0, &b, NULL), 0);
+			for (y = 0; y < MD_YN * 16; y++)
+				snap[i & 1][y] = ((u32 *)evt)[y] & 0xaaaaaaaa;
+			if (i && memcmp(snap[0], snap[1], sizeof(snap[0])))
+				changes++;
+		}
+		ST_CHECK(changes <= 1);
+		pr_info("vcap_selftest: MD parameters: GM_MD2 0xfff no difference events, TB 0 "
+			"still MBs foreground, time period 15: the difference events changed %u "
+			"times in 4 frames\n", changes);
+	}
+	ST_EQ(md_param(TIME_PERIOD, 0, 1), 0);
+
+	/* tamper from the picture: the ramp has edges and light */
+	ST_EQ(td_alarm(&b), 0);
+	ST_EQ(td_param(TD_TYPE, 1), 0);
+	ST_EQ(td_param(TD_AVG_TEX, 255), 0);
+	ST_EQ(td_alarm(&b), 1);
+	ST_EQ(td_param(TD_AVG_WIN, 129), 0);
+	ST_EQ(td_alarm(&b), 0);
+	ST_EQ(td_param(TD_TYPE, 0), 0);
+	ST_EQ(td_param(TD_EDGE_TEX, 255), 0);
+	ST_EQ(td_alarm(&b), 1);
+	ST_EQ(td_param(TD_EDGE_WIN, 129), 0);
+	ST_EQ(td_alarm(&b), 0);
+	ST_EQ(td_param(TD_EDGE_TEX, 30), 0);
+	ST_EQ(td_param(TD_EDGE_WIN, 64), 0);
+	ST_EQ(td_param(TD_AVG_TEX, 70), 0);
+	ST_EQ(td_param(TD_AVG_WIN, 70), 0);
+	ST_EQ(td_alarm(&b), 0);
+	pr_info("vcap_selftest: tamper: none on the ramp; every MB under the average / edge "
+		"threshold: the alarm, a window threshold of 129: off\n");
 
 	memset(&ti, 0, sizeof(ti));
 	ST_EQ(vcap_kdrv_get_td_info(0, 0, 0, 0, &ti), 0);
