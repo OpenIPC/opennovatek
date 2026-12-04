@@ -124,8 +124,20 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   order) when a channel's first job starts; ours are taken at SET_INIT /
   TMNR set-up, in another order, where a first fit put Sofia's sub
   streams into its main streams' slots: the smallest that fits lands each
-  where libhdal meant it. `info` lists the buffers and which
-  are in use. A buffer in use stays as it is until its channel closes:
+  where libhdal meant it. When none is free, as the vendor's allocator
+  (its second pass, `h26xenc_force_release_buffer`), an idle channel
+  holding one that fits, which it took for less, gives its buffers
+  back and takes others before its next picture (an IDR); the one
+  wasting most goes first, one needing as much is left alone (two mains
+  would take turns). The AHB80N04R-MH-V3 App first sets all eight
+  channels up as 704x480 H.264, which spreads them over the main
+  streams' slots; when the mains are set up again as 1080p H.265 the
+  subs still hold those, and without this two mains never coded past
+  their third picture (their set-up failed with every job).
+  `VDOENC_SET_STOP` gives a channel's pool buffers back too
+  (`h26xenc_stop` → `h26xenc_release_all_reference_buffer`). `info`
+  lists the buffers, which channel uses each and what for. A buffer in
+  use stays as it is until its channel gives it back:
   releasing or replacing it is refused (-1, so EIO), and the release of
   the whole pool keeps such buffers (and fails), so no second channel
   can be given the same memory.

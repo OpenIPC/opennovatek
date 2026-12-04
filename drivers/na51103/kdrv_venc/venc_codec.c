@@ -207,6 +207,64 @@ u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr, u32 tile)
 	return m;
 }
 
+/* ---- the reference pool's choices ---- */
+
+int venc_pool_pick(const struct venc_pool_ent *e, int n, u32 need)
+{
+	int i, best = -1;
+
+	for (i = 0; i < n; i++)
+		if (e[i].size && e[i].size >= need && !e[i].owner &&
+		    (best < 0 || e[i].size < e[best].size))
+			best = i;
+	return best;
+}
+
+int venc_pool_victims(const struct venc_pool_ent *e, int n, u32 need, u8 self,
+		      u8 *users, int max)
+{
+	u32 waste[256], w;
+	int i, k, m = 0;
+	u8 u;
+
+	if (max > 256)
+		max = 256;
+	for (i = 0; i < n; i++) {
+		/* only for a larger need: equals would take turns at a buffer */
+		if (!e[i].owner || e[i].owner == self || e[i].size < need ||
+		    e[i].need >= need)
+			continue;
+		w = e[i].size - e[i].need;
+		for (k = 0; k < m && users[k] != e[i].owner; k++)
+			;
+		if (k < m) {			/* that user again: its largest waste counts */
+			if (w > waste[k])
+				waste[k] = w;
+			continue;
+		}
+		if (m == max)
+			continue;
+		users[m] = e[i].owner;
+		waste[m++] = w;
+	}
+	/*
+	 * The one wasting most first: a TMNR buffer in a main stream's frame
+	 * buffer slot goes before a main stream's frame buffer, which only
+	 * has the pool's margin over its need (two mains would take each
+	 * other's slots in turn).
+	 */
+	for (i = 1; i < m; i++)
+		for (k = i; k > 0 && waste[k] > waste[k - 1]; k--) {
+			w = waste[k];
+			u = users[k];
+			waste[k] = waste[k - 1];
+			users[k] = users[k - 1];
+			waste[k - 1] = w;
+			users[k - 1] = u;
+		}
+	return m;
+}
+
 /* ---- set-up ---- */
 
 static u32 log2_ceil(u32 v)

@@ -1616,6 +1616,163 @@ static void test_sce(void)
 	CHECK(venc_src_check(&cfg, 1088 * 3 / 4, 816, 1) < 0);
 }
 
+/*
+ * The reference pool as the AHB80N04R-MH-V3 App fills it (19 buffers), the
+ * driver's choices (venc_pool_pick, venc_pool_victims) simulated: the App
+ * first sets up all eight channels as 704x480 H.264 (frame buffer, then
+ * TMNR), then the four mains again as 1080p H.265 while the subs keep
+ * coding, then a 1280x720 H.265 channel with two frame buffers. Every
+ * buffer must find a place once channels that were made to give theirs
+ * back have taken new ones.
+ */
+#define POOL_N 19
+#define SIM_CHN 9
+
+struct sim {
+	struct venc_pool_ent e[POOL_N];
+	u32 need[SIM_CHN + 1][4];	/* per channel: what it wants (0: nothing) */
+	int lost[SIM_CHN + 1];		/* gave its buffers back: takes them again */
+	int fails;
+};
+
+static void sim_drop(struct sim *m, u8 user)
+{
+	int i;
+
+	for (i = 0; i < POOL_N; i++)
+		if (m->e[i].owner == user)
+			m->e[i].owner = 0;
+}
+
+/* one buffer for channel user; reclaim as the driver does when reclaim is set */
+static int sim_take(struct sim *m, u8 user, u32 need, int reclaim)
+{
+	u8 v[16];
+	int i, n, k;
+
+	i = venc_pool_pick(m->e, POOL_N, need);
+	if (i < 0 && reclaim) {
+		n = venc_pool_victims(m->e, POOL_N, need, user, v, 16);
+		for (k = 0; k < n && i < 0; k++) {
+			sim_drop(m, v[k]);
+			m->lost[v[k]] = 1;
+			i = venc_pool_pick(m->e, POOL_N, need);
+		}
+	}
+	if (i < 0)
+		return -1;
+	m->e[i].owner = user;
+	m->e[i].need = need;
+	return 0;
+}
+
+/* channel user sets up again: its buffers back, then all of need[user] */
+static void sim_setup(struct sim *m, u8 user, int reclaim)
+{
+	int k;
+
+	sim_drop(m, user);
+	m->lost[user] = 0;
+	for (k = 0; k < 4 && m->need[user][k]; k++)
+		if (sim_take(m, user, m->need[user][k], reclaim)) {
+			m->fails++;
+			sim_drop(m, user);
+			m->lost[user] = 1;
+			return;
+		}
+}
+
+static int sim_app(int reclaim)
+{
+	static const u32 sizes[POOL_N] = {
+		4055040, 4055040, 4055040, 4055040, 2949120, 2949120, 2949120, 2949120,
+		671744, 671744, 671744, 671744, 565248, 565248, 565248, 565248,
+		1622016, 1622016, 1179648,
+	};
+	struct venc_layout l;
+	struct sim m;
+	u32 d1, d1_t, main_f, main_t, hd_f, hd_t;
+	int i, round, again;
+
+	memset(&m, 0, sizeof(m));
+	for (i = 0; i < POOL_N; i++)
+		m.e[i].size = sizes[i];
+	venc_layout(&l, VENC_CODEC_H264, 704, 480, 1);
+	d1 = venc_ref_size(VENC_CODEC_H264, 704, 480);
+	d1 = d1 > l.fb_size ? d1 : l.fb_size;
+	d1_t = venc_tmnr_size(VENC_CODEC_H264, 704, 480, 1, 0);
+	venc_layout(&l, VENC_CODEC_H265, 1920, 1080, 1);
+	main_f = venc_ref_size(VENC_CODEC_H265, 1920, 1080);
+	main_f = main_f > l.fb_size ? main_f : l.fb_size;
+	main_t = venc_tmnr_size(VENC_CODEC_H265, 1920, 1080, 1, 0);
+	venc_layout(&l, VENC_CODEC_H265, 1280, 720, 2);
+	hd_f = venc_ref_size(VENC_CODEC_H265, 1280, 720);
+	hd_f = hd_f > l.fb_size ? hd_f : l.fb_size;
+	hd_t = venc_tmnr_size(VENC_CODEC_H265, 1280, 720, 1, 0);
+
+	for (i = 1; i <= 8; i++) {
+		m.need[i][0] = d1;
+		m.need[i][1] = d1_t;
+		sim_setup(&m, i, reclaim);
+	}
+	CHECK_EQ(m.fails, 0);
+	for (i = 1; i <= 7; i += 2) {
+		m.need[i][0] = main_f;
+		m.need[i][1] = main_t;
+		sim_setup(&m, i, reclaim);
+	}
+	m.need[9][0] = hd_f;
+	m.need[9][1] = hd_f;
+	m.need[9][2] = hd_t;
+	sim_setup(&m, 9, reclaim);
+	/* channels that gave theirs back take them again at their next picture */
+	for (round = 0; round < 8; round++) {
+		again = 0;
+		for (i = 1; i <= SIM_CHN; i++)
+			if (m.lost[i]) {
+				again = 1;
+				sim_setup(&m, i, reclaim);
+			}
+		if (!again)
+			break;
+	}
+	for (i = 1; i <= SIM_CHN; i++)
+		if (m.lost[i])
+			return -1;
+	return 0;
+}
+
+static void test_pool(void)
+{
+	struct venc_pool_ent e[4] = {
+		{ 4000, 0, 0 }, { 2000, 0, 0 }, { 3000, 0, 0 }, { 0, 0, 0 },
+	};
+	u8 v[4];
+
+	/* the smallest free one that fits */
+	CHECK_EQ(venc_pool_pick(e, 4, 2500), 2);
+	CHECK_EQ(venc_pool_pick(e, 4, 1000), 1);
+	CHECK_EQ(venc_pool_pick(e, 4, 4001), -1);
+	CHECK_EQ(venc_pool_pick(e, 4, 0), 1);		/* a size 0 entry is no buffer */
+	/* victims: took it for less than the need, not self, most wasted first */
+	e[0].owner = 3; e[0].need = 1000;
+	e[1].owner = 2; e[1].need = 2000;		/* too small anyway */
+	e[2].owner = 1; e[2].need = 2500;		/* needs as much: kept */
+	CHECK_EQ(venc_pool_victims(e, 4, 2500, 9, v, 4), 1);
+	CHECK_EQ(v[0], 3);
+	e[2].need = 1500;
+	CHECK_EQ(venc_pool_victims(e, 4, 2500, 9, v, 4), 2);
+	CHECK_EQ(v[0], 3);				/* wastes 3000, 1 wastes 1500 */
+	CHECK_EQ(v[1], 1);
+	e[2].need = 2500;
+	CHECK_EQ(venc_pool_victims(e, 4, 2500, 1, v, 4), 1);
+	CHECK_EQ(v[0], 3);
+	CHECK_EQ(venc_pool_victims(e, 4, 3500, 9, v, 4), 1);
+	/* the App's start-up: two mains are left without a frame buffer unless reclaimed */
+	CHECK_EQ(sim_app(0), -1);
+	CHECK_EQ(sim_app(1), 0);
+}
+
 int main(void)
 {
 	test_bits();
@@ -1633,5 +1790,6 @@ int main(void)
 	test_rotation();
 	test_sce();
 	test_split();
+	test_pool();
 	TEST_DONE();
 }

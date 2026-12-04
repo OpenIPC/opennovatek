@@ -36,6 +36,13 @@ struct venc_chn {
 	u8 pool_id[VENC_FB_MAX];
 	bool pool_tmnr;			/* the TMNR buffer is one, chip 0's tmnr_id */
 	u8 tmnr_id;
+	/*
+	 * Pool buffers given back (VDOENC_SET_STOP, or taken for another
+	 * channel): the frame buffers (pool_need bytes each) and the TMNR
+	 * buffer are taken again before the next picture, an IDR.
+	 */
+	bool pool_lost;
+	u32 pool_need;
 	struct mutex lock;		/* set/get/init against the worker */
 	KDRV_VDOENC_CALLBACK_FUNC cb;
 	KDRV_VDOENC_INIT init;

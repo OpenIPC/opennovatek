@@ -334,6 +334,8 @@ static void job_fail(struct venc_chn *ch, KDRV_VDOENC_FRAME *f)
 	f->result.pps_offset = f->result.bs_offset = -1;
 }
 
+static int chn_retake(struct venc_chn *ch);
+
 /* code one picture; fills f->result.  Caller holds ch->lock. */
 static void job_code(struct venc_chn *ch, KDRV_VDOENC_FRAME *f)
 {
@@ -351,6 +353,12 @@ static void job_code(struct venc_chn *ch, KDRV_VDOENC_FRAME *f)
 	job_fail(ch, f);
 	if (!ch->inited) {
 		venc_err("channel %u not set up\n", ch->id);
+		return;
+	}
+	if (chn_retake(ch)) {
+		if (printk_ratelimit())
+			venc_err("channel %u: no reference pool buffer of %u bytes to code in\n",
+				 ch->id, ch->pool_need);
 		return;
 	}
 	memset(&io, 0, sizeof(io));
@@ -556,6 +564,8 @@ EXPORT_SYMBOL(kdrv_videoenc_open);
 
 static int ref_pool_grab(struct venc_chn *ch, u32 need, u8 *id, u32 *pa, u32 *size);
 static void ref_pool_drop(struct venc_chn *ch, u8 id);
+static int ref_pool_take(struct venc_chn *ch, u32 need, u32 n);
+static void ref_pool_put(struct venc_chn *ch);
 
 static void tmnr_free(struct venc_chn *ch)
 {
@@ -616,7 +626,7 @@ static int tmnr_buffer(struct venc_chn *ch)
 	}
 	if (!ch->tmnr_pa) {
 		ch->tmnr_va = dma_alloc_coherent(venc_eng->dev, need, &ch->tmnr_pa,
-						 GFP_KERNEL | __GFP_NOWARN);
+						 GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
 		if (!ch->tmnr_va) {
 			ch->tmnr_pa = 0;
 			venc_err("channel %u: no memory for TMNR (%zu bytes), TMNR off\n",
@@ -737,9 +747,6 @@ static void tmnr_to_kdrv(const struct venc_tmnr *t, KDRV_VODENC_TMNR_PARAM *k)
 	k->dithering_bit_cr = t->dith_cr;
 }
 
-static int ref_pool_take(struct venc_chn *ch, u32 need, u32 n);
-static void ref_pool_put(struct venc_chn *ch);
-
 static void chn_free_mem(struct venc_chn *ch)
 {
 	tmnr_free(ch);
@@ -757,6 +764,43 @@ static void chn_free_mem(struct venc_chn *ch)
 		dma_free_coherent(venc_eng->dev, VENC_CTL_SIZE, ch->ctl_va,
 				  ch->ctl_pa);
 	ch->ctl_va = NULL;
+	ch->pool_lost = false;
+}
+
+/*
+ * Give the channel's reference pool buffers back (h26xenc_release_all_
+ * reference_buffer: at VDOENC_SET_STOP, and when allocate_buffer_from_mem_pool
+ * forces an idle channel to): they are taken again before its next
+ * picture (chn_retake), which is an IDR. Caller holds ch->lock.
+ */
+static bool chn_drop_pool(struct venc_chn *ch)
+{
+	bool had = ch->pool_n || ch->pool_tmnr;
+
+	if (ch->pool_n) {
+		ref_pool_put(ch);
+		ch->pool_lost = true;
+	}
+	if (ch->pool_tmnr)
+		tmnr_free(ch);		/* tmnr_buffer() takes it again */
+	if (had)
+		ch->ctx.force_idr = 1;
+	return had;
+}
+
+/* the frame buffers and TMNR buffer chn_drop_pool gave back. Caller holds ch->lock. */
+static int chn_retake(struct venc_chn *ch)
+{
+	if (ch->pool_lost) {
+		if (ref_pool_take(ch, ch->pool_need, ch->ctx.lay.nfb))
+			return -1;
+		ch->pool_lost = false;
+		ch->ctx.force_idr = 1;
+		venc_dbg("channel %u: frame buffers taken again\n", ch->id);
+	}
+	if (ch->tmnr.enable && !ch->tmnr_pa)
+		tmnr_buffer(ch);
+	return 0;
 }
 
 INT32 kdrv_videoenc_close(UINT32 id)
@@ -768,6 +812,7 @@ INT32 kdrv_videoenc_close(UINT32 id)
 
 	if (!ch)
 		return -1;
+	venc_dbg("channel %u: close\n", id);
 	/*
 	 * closing is set (and inited cleared) under the queue lock too:
 	 * kdrv_videoenc_trigger() checks them and queues under it, so every
@@ -1176,6 +1221,8 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 	 * vendor's size for one, else one allocation of ours with the rest.
 	 */
 	need = c->lay.nfb * c->lay.fb_stride;
+	ch->pool_need = max_t(u32, c->lay.fb_size,
+			      venc_ref_size(cfg.codec, cfg.width, cfg.height));
 	c->split = false;
 	if (in->buf_addr) {
 		VOS_ADDR pa;
@@ -1200,16 +1247,21 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 		c->split = true;
 		for (i = 0; i < c->lay.nfb; i++)
 			c->fb_pa[i] = pa + i * c->lay.fb_stride;
-	} else if (!ref_pool_take(ch, max_t(u32, c->lay.fb_size,
-					    venc_ref_size(cfg.codec, cfg.width, cfg.height)),
-				  c->lay.nfb)) {
+	} else if (!ref_pool_take(ch, ch->pool_need, c->lay.nfb)) {
 		ch->work_va = NULL;
 		ch->own_work = false;
 		c->split = true;
 	} else {
 		ch->work_size = c->lay.total;
+		/*
+		 * Megabytes of contiguous memory: on the NVRs' small Linux
+		 * memory this fails, and libhdal retries the set-up with every
+		 * picture, so do not make the page allocator compact and
+		 * reclaim for it each time.
+		 */
 		ch->work_va = dma_alloc_coherent(venc_eng->dev, c->lay.total,
-						 &ch->work_pa, GFP_KERNEL);
+						 &ch->work_pa, GFP_KERNEL |
+						 __GFP_NORETRY | __GFP_NOWARN);
 		if (!ch->work_va)
 			goto nomem;
 		ch->own_work = true;
@@ -1352,6 +1404,10 @@ KDRV_VDOENC_INFO_BUF_INFO venc_info_buf;
 static KDRV_VDOENC_REF_BUF_INFO venc_ref_buf[VENC_REF_CHIPS][VENC_REF_BUF_MAX];
 /* the channel using a buffer as its working memory (ref_pool_take), id + 1 */
 static u8 venc_ref_owner[VENC_REF_CHIPS][VENC_REF_BUF_MAX];
+/* what its user took it for (the vendor's entry +28) */
+static u32 venc_ref_need[VENC_REF_CHIPS][VENC_REF_BUF_MAX];
+/* venc_pool_pick/victims' view of chip 0's pool, under venc_ref_lock */
+static struct venc_pool_ent venc_pool_view[VENC_REF_BUF_MAX];
 unsigned int venc_ref_buf_num;
 static DEFINE_SPINLOCK(venc_ref_lock);
 
@@ -1416,6 +1472,18 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 	return 0;
 }
 
+/* chip 0's pool as venc_pool_pick/victims see it. Caller holds venc_ref_lock. */
+static void ref_pool_view(void)
+{
+	int i;
+
+	for (i = 0; i < VENC_REF_BUF_MAX; i++) {
+		venc_pool_view[i].size = venc_ref_buf[0][i].size;
+		venc_pool_view[i].need = venc_ref_need[0][i];
+		venc_pool_view[i].owner = venc_ref_owner[0][i];
+	}
+}
+
 /*
  * The vendor's channels take their frame buffers from this pool
  * (allocate_buffer_from_mem_pool, kdrv_venc.ko) and give them back at
@@ -1431,33 +1499,70 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
  * venc_ref_size; TMNR: compressed as configured, tmnr_buffer). Else the
  * channel allocates its own. Its TMNR buffer the same way.
  */
-static int ref_pool_grab(struct venc_chn *ch, u32 need, u8 *id, u32 *pa, u32 *size)
+static int ref_pool_grab_free(struct venc_chn *ch, u32 need, u8 *id, u32 *pa, u32 *size)
 {
 	unsigned long flags;
-	int i, best = -1;
+	int best;
 
 	spin_lock_irqsave(&venc_ref_lock, flags);
-	for (i = 0; i < VENC_REF_BUF_MAX; i++) {
-		KDRV_VDOENC_REF_BUF_INFO *e = &venc_ref_buf[0][i];
-
-		if (e->size >= need && !venc_ref_owner[0][i] &&
-		    (best < 0 || e->size < venc_ref_buf[0][best].size))
-			best = i;
-	}
+	ref_pool_view();
+	best = venc_pool_pick(venc_pool_view, VENC_REF_BUF_MAX, need);
 	if (best >= 0) {
 		venc_ref_owner[0][best] = ch->id + 1;
+		venc_ref_need[0][best] = need;
 		*id = best;
 		*pa = venc_ref_buf[0][best].addr_pa;
 		*size = venc_ref_buf[0][best].size;
 	}
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
-	if (best < 0)
-		venc_dbg("channel %u: no free reference pool buffer of %u bytes, allocating\n",
-			 ch->id, need);
-	else
+	if (best >= 0)
 		venc_dbg("channel %u: reference pool buffer %d (0x%x+%u) for %u bytes\n",
 			 ch->id, best, *pa, *size, need);
 	return best < 0 ? -1 : 0;
+}
+
+/*
+ * As allocate_buffer_from_mem_pool: when no free buffer fits, a channel
+ * holding one that does, larger than it took it for, gives its buffers
+ * back if it is idle (h26xenc_force_release_buffer; it takes smaller ones
+ * before its next picture). libhdal sizes the pool for the App's final
+ * set-up, but the App first opens its channels in another (all eight
+ * 704x480 H.264), and those that keep running hold buffers of the
+ * 1080p main streams' sizes when the mains are set up again: without
+ * this, two mains never got a frame buffer. Caller holds ch->lock.
+ */
+static int ref_pool_grab(struct venc_chn *ch, u32 need, u8 *id, u32 *pa, u32 *size)
+{
+	u8 users[16];
+	unsigned long flags;
+	int n, k;
+
+	if (!ref_pool_grab_free(ch, need, id, pa, size))
+		return 0;
+	spin_lock_irqsave(&venc_ref_lock, flags);
+	ref_pool_view();
+	n = venc_pool_victims(venc_pool_view, VENC_REF_BUF_MAX, need, ch->id + 1,
+			      users, ARRAY_SIZE(users));
+	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	for (k = 0; k < n; k++) {
+		struct venc_chn *v = &venc_chns[users[k] - 1];
+		bool gave;
+
+		/* a channel coding a picture keeps its buffers (the vendor's too) */
+		if (!mutex_trylock(&v->lock))
+			continue;
+		gave = chn_drop_pool(v);
+		mutex_unlock(&v->lock);
+		if (!gave)
+			continue;
+		venc_dbg("channel %u: its reference pool buffers taken back for channel %u (%u bytes)\n",
+			 v->id, ch->id, need);
+		if (!ref_pool_grab_free(ch, need, id, pa, size))
+			return 0;
+	}
+	venc_dbg("channel %u: no free reference pool buffer of %u bytes, allocating\n",
+		 ch->id, need);
+	return -1;
 }
 
 static void ref_pool_drop(struct venc_chn *ch, u8 id)
@@ -1468,6 +1573,7 @@ static void ref_pool_drop(struct venc_chn *ch, u8 id)
 	if (venc_ref_owner[0][id] == ch->id + 1)
 		venc_ref_owner[0][id] = 0;
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
+	venc_dbg("channel %u: reference pool buffer %u back\n", ch->id, id);
 }
 
 /* n frame-buffer blocks, a reference pool buffer of need bytes each, or none */
@@ -1493,10 +1599,13 @@ void venc_ref_pool_show(struct seq_file *m)
 
 	spin_lock_irqsave(&venc_ref_lock, flags);
 	for (i = 0; i < VENC_REF_BUF_MAX; i++)
-		if (venc_ref_buf[0][i].size)
-			seq_printf(m, "  buffer %d: 0x%08x %u bytes, %s\n", i,
-				   venc_ref_buf[0][i].addr_pa, venc_ref_buf[0][i].size,
-				   venc_ref_owner[0][i] ? "in use" : "free");
+		if (venc_ref_buf[0][i].size && venc_ref_owner[0][i])
+			seq_printf(m, "  buffer %d: 0x%08x %u bytes, in use by channel %u for %u\n",
+				   i, venc_ref_buf[0][i].addr_pa, venc_ref_buf[0][i].size,
+				   venc_ref_owner[0][i] - 1, venc_ref_need[0][i]);
+		else if (venc_ref_buf[0][i].size)
+			seq_printf(m, "  buffer %d: 0x%08x %u bytes, free\n", i,
+				   venc_ref_buf[0][i].addr_pa, venc_ref_buf[0][i].size);
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
 }
 
@@ -1590,6 +1699,10 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 	case VDOENC_SET_STOP:
 		/* nothing is kept between pictures but the reference */
 		ch->ctx.force_idr = 1;
+		/* h26xenc_stop: its reference buffers back to the pool */
+		if (pid == VDOENC_SET_STOP)
+			chn_drop_pool(ch);
+		venc_dbg("channel %u: %s\n", id, pid == VDOENC_SET_STOP ? "stop" : "reset");
 		break;
 	case VDOENC_SET_DUMPINFO:
 		break;
@@ -1701,6 +1814,7 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 		ch->tmnr.enable = !!*(UINT32 *)param;
 		ch->tmnr.given = 1;
 		ch->tmnr.cnt = 0;
+		venc_dbg("channel %u: TMNR %s\n", id, ch->tmnr.enable ? "on" : "off");
 		ret = tmnr_buffer(ch);
 		break;
 	case VDOENC_SET_TMNR_PARAM:
@@ -1712,6 +1826,8 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 		tmnr_from_kdrv(&ch->tmnr, param);
 		ch->tmnr.given = 1;
 		ch->tmnr.cnt = 0;
+		venc_dbg("channel %u: TMNR parameters, reference compression %u\n",
+			 id, ch->tmnr.ref_cmpr);
 		ret = tmnr_buffer(ch);
 		break;
 	case VDOENC_SET_3DNR:

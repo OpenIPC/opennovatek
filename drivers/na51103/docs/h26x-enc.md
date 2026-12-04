@@ -534,7 +534,18 @@ TMNR), 4 x 671744 + 4 x 565248, 2 x 1622016 + 1179648; the
 AHB80N16T-LM-V2 Sofia 16 x 1662976 + 16 x 1269760 (960x1080 main),
 35 x 647168. open_kdrv_venc takes them at SET_INIT / TMNR set-up rather
 than at the first job, so it takes the smallest free buffer that fits,
-which lands each in the class libhdal meant whatever the order. Its channel buffers (headers,
+which lands each in the class libhdal meant whatever the order. When
+no free buffer fits, the vendor's allocator makes a second pass: every
+buffer in use that fits and is larger than the size its user took it
+for (pool entry +28) has its user, if idle (`h26xenc_force_release_buffer`
+refuses a channel with a job on the engine), give all its references
+back (`h26xenc_set_release_ref_flag`: its next `h26xenc_start_job` takes
+new ones, an IDR), then it looks again. open_kdrv_venc does the same one
+channel at a time, the one wasting most first, and only for a channel
+that took its buffer for less than the request (two 1080p mains, each
+2366464 bytes of TMNR in 2949120-byte slots, would otherwise take one
+slot from each other with every picture). `h26xenc_stop` gives a
+channel's references back as well (VDOENC_SET_STOP). Its channel buffers (headers,
 lists, H.265 aux, row RC, ...) come from memory it maps at load
 (`h26xenc_init_buffer`) or its info pool. The sizes, with c = ceil(w /
 64), mbr = ceil(h / 16), r = ceil(h / 64), A(x, a) = x rounded up to a:

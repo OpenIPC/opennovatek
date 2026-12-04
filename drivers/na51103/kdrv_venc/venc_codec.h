@@ -362,6 +362,29 @@ u32 venc_vendor_mem_size(u32 width, u32 height, u32 tile);
  * (either codec, either orientation).
  */
 u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr, u32 tile);
+
+/*
+ * The reference pool's choices (the driver keeps the pool and its locks):
+ * an entry's size, its user (channel id + 1, 0 free) and the size that
+ * user took it for.
+ */
+struct venc_pool_ent {
+	u32 size, need;
+	u8 owner;
+};
+/* the smallest free entry of at least need bytes, or -1 */
+int venc_pool_pick(const struct venc_pool_ent *e, int n, u32 need);
+/*
+ * When none is free: the users holding an entry of at least need bytes
+ * that they took for less than need (allocate_buffer_from_mem_pool's
+ * second pass forces those whose entry is larger than what they took it
+ * for to give theirs back; a user that needs as much keeps it here, or
+ * two would take turns), not self (id + 1), each once, the one wasting
+ * most (entry size over its need) first. Returns how many were put in
+ * users[] (ids + 1, at most max).
+ */
+int venc_pool_victims(const struct venc_pool_ent *e, int n, u32 need, u8 self,
+		      u8 *users, int max);
 /*
  * A picture's source against the set-up, as kdrv_videoenc_trigger takes
  * it: line offsets a multiple of 4, the luma one at least a source line
