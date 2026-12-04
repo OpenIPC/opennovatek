@@ -96,6 +96,10 @@ interrupt with the last job's registers as programmed, every job of a
 list runs; masks are read back from the picture (opaque, half
 transparent, hollow, Y and CbCr of a 4:2:0 target); rotation buffer and
 mode; partial failure; refused heads; the handle interface. With
-`fire_mode=0` the same mask checks by single fire. Not testable there:
-the error/reset and timeout paths (the model never fails or stalls) and
-the pixels of graphics and mosaics.
+`fire_mode=0` the same mask checks by single fire. Graphics and mosaics
+read back from the picture (qemu-bench `novatek-wb-osg`): ARGB1555 with
+its two alpha steps and the colour key, ARGB8888's alpha, a 4-bit palette
+picture, the colours through the driver's CST0..2, 8x8 mosaic averages;
+through kflow_osg, a graphic window and a mosaic window over a mask. Not
+testable there: the error/reset and timeout paths (the model never fails
+or stalls), MB / SCE targets and the rotation pass's pixels.

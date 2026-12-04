@@ -91,5 +91,7 @@ manager and proc-driven test entries are not implemented.
 `tests/kflow_osg_test.c` (host). In qemu-bench: `tools/osg_test` (all
 ioctls through `/dev/kflow_osg`, 25 checks) and `tests/osg_selftest`
 (windows set with `osg_module_set`, jobs through usr_proc and em,
-synchronous and with a callback, drawn by the engine model; channel
-without windows; too small picture fails).
+synchronous and with a callback, drawn by the engine model: the mask,
+the mosaic window over it (NA51068: under it, its drawing order) and the
+graphic window read back from the picture; channel without windows; too
+small picture fails).

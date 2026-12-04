@@ -221,10 +221,28 @@ SCE too. Rotation: graphics on MB targets only.
 stores the registers and runs a list written to 0x030 (bits 35:32 at
 0x340) job by job: `0x8…` writes, `0x2…` runs the job programmed so far
 and goes on, `0x3…` (the rotation pass) and the end command; GLB FIRE runs
-one job from the registers. Done (0x070 bit 0) comes after 1 ms. It draws
-masks on raster targets (4:2:0 semi-planar, 4:2:2 packed) with the alpha
-steps and hollow borders above; graphics and mosaics only complete, and
-MB/SCE targets are not drawn. Errors, terminate and warning bits are
+one job from the registers. Done (0x070 bit 0) comes after 1 ms. On
+raster targets (4:2:0 semi-planar, 4:2:2 packed) it draws masks with the
+alpha steps and hollow borders above, graphics (qemu-bench branch
+`novatek-wb-osg` and later) and mosaics:
+
+- graphics: ARGB1555 takes the foreground alpha step where its A bit is
+  set and the background step where it is clear; ARGB8888 and the 1/2/4-bit
+  palette pictures (PAL0..15, the lowest bits of a byte first, each line
+  rounded up to a byte) their own 8-bit alpha; the colour key (GLB bit 23,
+  bit 2 with alpha) takes its pixels out, compared at the picture's
+  precision; RGB to YCbCr through CST0..2 as the driver programs them
+  (signed weights / 128, Cb and Cr + 128); a 4:2:0 / 4:2:2 target's chroma
+  from each pair's even pixel, on the even line;
+- mosaics: blocks of 8/16/32/64 from the window's top left corner, each
+  its samples' rounded average inside the window (Y over its pixels, Cb
+  and Cr over its chroma samples), at the foreground alpha step.
+
+The masks follow kdrv_osg's programming exactly; the graphic's alpha and
+chroma sampling, the palette bit order and the mosaic's averaging are the
+model's reading of the registers, not checked against a board.
+MB/SCE targets are not drawn (their layouts are unknown), so the rotation
+pass (MB only) draws nothing. Errors, terminate and warning bits are
 never raised, so the driver's reset path (and its 1 s timeout) cannot be
 exercised there. Earlier builds applied only a list's first job and did
 not run single fires.
