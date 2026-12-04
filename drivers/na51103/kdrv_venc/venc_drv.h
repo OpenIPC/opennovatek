@@ -32,8 +32,8 @@ extern unsigned int h26x_enc_max_width, h26x_enc_max_height;
 struct venc_chn {
 	u32 id;
 	bool used, inited, closing;
-	bool pool_work;			/* work memory is a reference pool buffer */
-	u8 pool_chip, pool_id;
+	u8 pool_n;			/* frame-buffer blocks in reference pool buffers */
+	u8 pool_id[VENC_FB_MAX];
 	bool pool_tmnr;			/* the TMNR buffer is one, chip 0's tmnr_id */
 	u8 tmnr_id;
 	struct mutex lock;		/* set/get/init against the worker */
@@ -63,11 +63,18 @@ struct venc_chn {
 	/* control block: headers, BSDMA, image, link list, report */
 	void *ctl_va;
 	dma_addr_t ctl_pa;
-	/* working memory: ours (own) or the caller's */
+	/*
+	 * Working memory: one allocation of ours (own_work), the caller's
+	 * buffer (the frame-buffer blocks) or reference pool buffers (one a
+	 * block, as the vendor's references); then the rest of it in ext.
+	 */
 	void *work_va;
 	dma_addr_t work_pa;
 	size_t work_size;
 	bool own_work;
+	void *ext_va;
+	dma_addr_t ext_pa;
+	size_t ext_size;
 	/* rate control, under venc_rc_lock */
 	H26XEncRC rc;
 	H26XEncRCParam rcp;

@@ -33,16 +33,16 @@ static u32 take(u32 *pos, u32 size)
 }
 
 /*
- * nfb frame buffers, each with its side info (and for H.265 its co-located
- * MVs), as h264/h265Enc_initEncoder lay them out per reference; H.264 has
- * one co-located MV buffer.
+ * nfb frame buffers, each with its side info and co-located MVs, as
+ * h264/h265Enc_initEncoder lay them out per reference (H.264 codes with
+ * one co-located MV buffer, the first's); then the channel's buffers.
  */
 void venc_layout(struct venc_layout *l, u32 codec, u32 width, u32 height, u32 nfb)
 {
 	u32 w = ALIGN_UP(width, 16), h16 = ALIGN_UP(height, 16) / 16;
 	u32 h64 = ALIGN_UP(height, 64) / 64, w64 = ALIGN_UP(w, 64) / 64;
 	u32 rows = codec == VENC_CODEC_H265 ? h64 * 64 : h16 * 16;
-	u32 side, colmv, rrc, pos = 0, i;
+	u32 side, colmv, rrc, pos = 0, i, y, c, sd, mv;
 
 	memset(l, 0, sizeof(*l));
 	if (nfb < 1)
@@ -60,37 +60,151 @@ void venc_layout(struct venc_layout *l, u32 codec, u32 width, u32 height, u32 nf
 		colmv = w64 * h64 * 256;
 		rrc = 64 * ALIGN_UP(h64, 4);
 	}
+	/* one block */
+	y = take(&pos, l->rec_lofs * rows);
+	c = take(&pos, l->rec_lofs * rows / 2);
+	sd = take(&pos, side);
+	mv = take(&pos, colmv);
+	l->fb_size = pos;
+	l->fb_stride = ALIGN_UP(pos, 256);
 	for (i = 0; i < nfb; i++) {
-		l->rec_y[i] = take(&pos, l->rec_lofs * rows);
-		l->rec_c[i] = take(&pos, l->rec_lofs * rows / 2);
-		l->side[i] = take(&pos, side);
-		if (codec == VENC_CODEC_H265 || !i)
-			l->colmv[i] = take(&pos, colmv);
-		else
-			l->colmv[i] = l->colmv[0];
+		l->rec_y[i] = i * l->fb_stride + y;
+		l->rec_c[i] = i * l->fb_stride + c;
+		l->side[i] = i * l->fb_stride + sd;
+		l->colmv[i] = i * l->fb_stride + mv;
 	}
+	l->ext_off = pos = nfb * l->fb_stride;
 	l->aux = codec == VENC_CODEC_H265 ? take(&pos, w64 * h64 * 256) : 0;
 	for (i = 0; i < VENC_RRC_LEVELS; i++) {
 		l->rrc[i][0] = take(&pos, rrc);
 		l->rrc[i][1] = take(&pos, rrc);
 	}
+	l->ext_size = pos - l->ext_off;
 	l->total = pos;
 }
 
-u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr)
+#ifdef VENC_REF_SIZE_NA51068
+/*
+ * NA51068's h26xenc.ko: h264Enc_queryPaMemSize(w, h) and
+ * h265Enc_queryPaMemSize(w, h, tile_mode) (tiles only with a tile mode,
+ * which neither the query nor this driver use).
+ */
+static u32 vendor_h264(u32 w, u32 h)
 {
-	struct venc_layout a, b;
-	u32 n = venc_fb_count(svc > 2 ? 0 : svc, ltr), m;
+	u32 c64 = (w + 63) >> 6;
 
-	venc_layout(&a, VENC_CODEC_H264, width, height, n);
-	venc_layout(&b, VENC_CODEC_H265, width, height, n);
-	m = a.total > b.total ? a.total : b.total;
-	/* the query has no rotation: cover the transposed size too */
-	venc_layout(&a, VENC_CODEC_H264, height, width, n);
-	venc_layout(&b, VENC_CODEC_H265, height, width, n);
-	if (a.total > m)
-		m = a.total;
-	return b.total > m ? b.total : m;
+	return ((h + 15) >> 4) * (ALIGN_UP(c64 * 4, 32) + c64 * 64) +
+	       ALIGN_UP(w, 64) * ALIGN_UP(h, 16) * 3 / 2 + 0x80;
+}
+
+static u32 vendor_h265(u32 w, u32 h)
+{
+	u32 rows = (h + 63) >> 6, cols = (w + 63) >> 6;
+
+	return ALIGN_UP(w, 64) * ALIGN_UP(h, 64) * 3 / 2 + rows * cols * 256 +
+	       0x80 + rows * ALIGN_UP(cols * 8, 32);
+}
+
+u32 venc_ref_size(u32 codec, u32 width, u32 height)
+{
+	/* h26xenc_start_job: the channel's width and height */
+	return codec == VENC_CODEC_H264 ? vendor_h264(width, height) :
+	       vendor_h265(width, height);
+}
+
+u32 venc_vendor_mem_size(u32 width, u32 height, u32 tile)
+{
+	u32 a = vendor_h264(width, height), b = vendor_h265(width, height);
+
+	(void)tile;			/* h26xenc_get_mem_size passes 0 */
+	return a > b ? a : b;
+}
+#else
+/*
+ * NA51103's kdrv_venc.ko: h264Enc_getPaMemSize(full, lofs, w, h) and
+ * h265Enc_getPaMemSize, behind h264/h265Enc_queryPaMemSize (which align
+ * the line offset to 16 / 64 and add 64).  "full" (start_job: always;
+ * VDOENC_GET_MEM_SIZE: H.265 only) adds the side info and takes the line
+ * offset against the height, else against the width; H.265 pictures over
+ * 2176 wide without a tile mode are two tile columns (set_tile_config,
+ * tile_extra_method 0), which add a column buffer each.
+ */
+static u32 vendor_h264(u32 full, u32 lofs, u32 w, u32 h)
+{
+	u32 mbr = (h + 15) >> 4, c64 = (w + 63) >> 6;
+	u32 l = ALIGN_UP(ALIGN_UP(lofs, 16), 4), frame, side = 0;
+
+	if (full) {
+		if (l < h)
+			l = h;
+		frame = l * ALIGN_UP(w, 64);
+		side = mbr * ALIGN_UP(c64 * 4, 8);
+	} else {
+		if (l < w)
+			l = w;
+		frame = l * ALIGN_UP(h, 16);
+	}
+	return ((mbr * c64 * 64 + 0x11f + side + frame * 3 / 2) & ~31u) + 64;
+}
+
+static u32 vendor_h265(u32 full, u32 lofs, u32 w, u32 h, u32 tile)
+{
+	u32 rows = (h + 63) >> 6, cols = (w + 63) >> 6;
+	u32 l = ALIGN_UP(ALIGN_UP(lofs, 64), 4), frame, side = 0, extra = 0;
+	u32 tiles = !tile && w > 0x880, tw[2], k;
+
+	if (tiles) {
+		tw[0] = ((w >> 1) + 0x7f) & 0xff80;
+		tw[1] = (w - tw[0]) & 0xffff;
+		extra = ALIGN_UP((h >> 6), 64) * 0xa0 +
+			((h + 63) * 0x80 & ~0x1fffu) * 3 / 2;
+	}
+	if (full) {
+		if (l < h)
+			l = h;
+		frame = l * ALIGN_UP(w, 64);
+		if (!tiles)
+			side = rows * ALIGN_UP(cols * 8, 32);
+		else
+			for (k = 0; k < 2; k++)
+				side += rows * ALIGN_UP(((tw[k] + 63) >> 6) * 8, 32) * 2;
+	} else {
+		if (l < w)
+			l = w;
+		frame = l * ALIGN_UP(h, 64);
+	}
+	return ((rows * cols * 256 + 0x11f + extra + side + frame * 3 / 2) & ~31u) + 64;
+}
+
+u32 venc_ref_size(u32 codec, u32 width, u32 height)
+{
+	/* h26xenc_start_job: (1, height, width, height) */
+	return codec == VENC_CODEC_H264 ? vendor_h264(1, height, width, height) :
+	       vendor_h265(1, height, width, height, 0);
+}
+
+u32 venc_vendor_mem_size(u32 width, u32 height, u32 tile)
+{
+	u32 a = vendor_h264(0, width, width, height);
+	u32 b = vendor_h265(1, width, width, height, tile);
+
+	return a > b ? a : b;
+}
+#endif
+
+u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr, u32 tile)
+{
+	u32 n = venc_fb_count(svc > 2 ? 0 : svc, ltr), m, k;
+	struct venc_layout l;
+
+	m = n * venc_vendor_mem_size(width, height, tile);
+	for (k = 0; k < 4; k++) {
+		venc_layout(&l, k & 1 ? VENC_CODEC_H265 : VENC_CODEC_H264,
+			    k & 2 ? height : width, k & 2 ? width : height, n);
+		if (n * l.fb_stride > m)
+			m = n * l.fb_stride;
+	}
+	return m;
 }
 
 /* ---- set-up ---- */
@@ -1238,6 +1352,25 @@ static void img_tmnr(const struct venc_ctx *c, u32 *img)
 }
 #endif	/* VENC_TMNR_IMPL */
 
+u32 venc_fb_addr(const struct venc_ctx *c, u32 k)
+{
+	if (!c->split)
+		return c->work_pa + k * c->lay.fb_stride;
+	return k < c->lay.nfb ? c->fb_pa[k] : c->ext_pa;
+}
+
+/* a layout offset's address: one allocation, or the blocks apart */
+static u32 lay_addr(const struct venc_ctx *c, u32 off)
+{
+	const struct venc_layout *l = &c->lay;
+
+	if (!c->split)
+		return c->work_pa + off;
+	if (off >= l->ext_off)
+		return c->ext_pa + off - l->ext_off;
+	return c->fb_pa[off / l->fb_stride] + off % l->fb_stride;
+}
+
 int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 		 u32 qp, struct venc_picinfo *pi)
 {
@@ -1250,7 +1383,7 @@ int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 	u32 hdr_pa = io->ctl_pa + VENC_CTL_HDR;
 	u32 pos = 0, n, bits, intra = type != VENC_P_SLICE;
 	u32 unit, cols, rows, srows, nsl, k;
-	u32 w = c->work_pa, lvl = venc_level(c, type), cnt = c->pic_cnt;
+	u32 lvl = venc_level(c, type), cnt = c->pic_cnt;
 	u32 qmin = intra ? cfg->min_i_qp : cfg->min_p_qp;
 	u32 qmax = intra ? cfg->max_i_qp : cfg->max_p_qp;
 	u32 recout, first;
@@ -1322,18 +1455,21 @@ int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 	*venc_img_reg(img, VENC_SRC_Y) = io->src_y;
 	*venc_img_reg(img, VENC_SRC_C) = io->src_c;
 	/* the reconstruction and the reference: the same buffer is updated in place */
-	*venc_img_reg(img, VENC_REC_Y) = w + c->lay.rec_y[c->ord.fb[c->ord.rec]];
-	*venc_img_reg(img, VENC_REC_C) = w + c->lay.rec_c[c->ord.fb[c->ord.rec]];
-	*venc_img_reg(img, VENC_REF_Y) = w + c->lay.rec_y[c->ord.fb[c->ord.ref]];
-	*venc_img_reg(img, VENC_REF_C) = w + c->lay.rec_c[c->ord.fb[c->ord.ref]];
-	*venc_img_reg(img, VENC_COLMV_WR) = w + c->lay.colmv[c->ord.fb[c->ord.rec]];
-	*venc_img_reg(img, VENC_COLMV_RD) = w + c->lay.colmv[c->ord.fb[c->ord.ref]];
-	*venc_img_reg(img, VENC_SIDE_WR) = w + c->lay.side[c->ord.fb[c->ord.rec]];
-	*venc_img_reg(img, VENC_SIDE_RD) = w + c->lay.side[c->ord.fb[c->ord.ref]];
+	*venc_img_reg(img, VENC_REC_Y) = lay_addr(c, c->lay.rec_y[c->ord.fb[c->ord.rec]]);
+	*venc_img_reg(img, VENC_REC_C) = lay_addr(c, c->lay.rec_c[c->ord.fb[c->ord.rec]]);
+	*venc_img_reg(img, VENC_REF_Y) = lay_addr(c, c->lay.rec_y[c->ord.fb[c->ord.ref]]);
+	*venc_img_reg(img, VENC_REF_C) = lay_addr(c, c->lay.rec_c[c->ord.fb[c->ord.ref]]);
+	/* H.264: one co-located MV buffer, the first frame buffer's */
+	*venc_img_reg(img, VENC_COLMV_WR) = lay_addr(c, c->lay.colmv[s->codec ==
+		VENC_CODEC_H264 ? 0 : c->ord.fb[c->ord.rec]]);
+	*venc_img_reg(img, VENC_COLMV_RD) = lay_addr(c, c->lay.colmv[s->codec ==
+		VENC_CODEC_H264 ? 0 : c->ord.fb[c->ord.ref]]);
+	*venc_img_reg(img, VENC_SIDE_WR) = lay_addr(c, c->lay.side[c->ord.fb[c->ord.rec]]);
+	*venc_img_reg(img, VENC_SIDE_RD) = lay_addr(c, c->lay.side[c->ord.fb[c->ord.ref]]);
 	if (s->codec == VENC_CODEC_H265)
-		*venc_img_reg(img, VENC_H265_AUX) = w + c->lay.aux;
-	*venc_img_reg(img, VENC_RRC_WR) = w + c->lay.rrc[lvl][c->rrc_flip[lvl]];
-	*venc_img_reg(img, VENC_RRC_RD) = w + c->lay.rrc[lvl][!c->rrc_flip[lvl]];
+		*venc_img_reg(img, VENC_H265_AUX) = lay_addr(c, c->lay.aux);
+	*venc_img_reg(img, VENC_RRC_WR) = lay_addr(c, c->lay.rrc[lvl][c->rrc_flip[lvl]]);
+	*venc_img_reg(img, VENC_RRC_RD) = lay_addr(c, c->lay.rrc[lvl][!c->rrc_flip[lvl]]);
 	c->rrc_flip[lvl] ^= 1;
 	*venc_img_reg(img, VENC_NAL_LEN) = io->ctl_pa + VENC_CTL_NAL_LEN;
 	*venc_img_reg(img, VENC_BSDMA) = io->ctl_pa + VENC_CTL_BSDMA;

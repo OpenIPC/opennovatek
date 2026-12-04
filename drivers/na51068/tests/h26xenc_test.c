@@ -204,8 +204,47 @@ static void test_tmnr(void)
 	CHECK_EQ(*venc_img_reg(img, 0x10FC), 0);
 }
 
+/*
+ * NA51068's h26xenc.ko sizes (h264/h265Enc_queryPaMemSize(w, h), as
+ * h26xenc_start_job takes a reference from the pool and
+ * h26xenc_get_mem_size answers), worked out by hand from the binary.
+ */
+static void test_mem(void)
+{
+	static const struct { u32 w, h, ref264, ref265; } v[] = {
+		{  960, 1080, 1636480, 1634304 },
+		{  704,  576,  636032,  634592 },
+		{ 1920, 1080, 3272832, 3268480 },
+		{ 1280,  720, 1444448, 1538048 },
+		{ 2560, 1440, 5774528, 5895488 },
+		{  720,  576,  693632,  692192 },
+		{  352,  288,  173504,  192448 },
+		{  320,  240,  120608,  128384 },
+	};
+	struct venc_layout l;
+	unsigned int i, codec;
+
+	for (i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		CHECK_EQ(venc_ref_size(VENC_CODEC_H264, v[i].w, v[i].h), v[i].ref264);
+		CHECK_EQ(venc_ref_size(VENC_CODEC_H265, v[i].w, v[i].h), v[i].ref265);
+		CHECK_EQ(venc_vendor_mem_size(v[i].w, v[i].h, 1),
+			 v[i].ref264 > v[i].ref265 ? v[i].ref264 : v[i].ref265);
+		for (codec = 0; codec < 2; codec++) {
+			venc_layout(&l, codec, v[i].w, v[i].h, 1);
+			CHECK(l.fb_size <= venc_ref_size(codec, v[i].w, v[i].h));
+		}
+	}
+	/* the AHB80N16T-LM-V2's Sofia: main / sub stream pool buffers */
+	for (codec = 0; codec < 2; codec++) {
+		CHECK(venc_ref_size(codec, 960, 1080) <= 1662976);
+		CHECK(venc_ref_size(codec, 704, 576) <= 647168);
+	}
+	CHECK_EQ(venc_mem_size(704, 576, 0, 0, 0), 636032);
+}
+
 int main(void)
 {
+	test_mem();
 	test_ll();
 	test_image();
 	test_tmnr();

@@ -105,11 +105,15 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   Nov 2021 numbers its 16th buffer 64). As the vendor's
   channels take their frame buffers from this pool
   (`allocate_buffer_from_mem_pool`), a channel's SET_INIT without its own
-  `buf_addr` takes the smallest free buffer of chip 0 that holds its whole
-  working memory and gives it back at close; only when none is large
-  enough does it allocate (coherent DMA memory, which the NVR's kernels
-  have little of: without the pool, half of an 8-stream App's channels
-  failed with "out of DMA memory"). A channel's TMNR buffer comes from
+  `buf_addr` takes, for each frame buffer, the smallest free buffer of
+  chip 0 of at least the vendor's size for a reference
+  (`h264/h265Enc_queryPaMemSize`, docs/h26x-enc.md "Memory") and gives
+  them back at close; its other buffers (H.265 aux, row RC: tens of KB)
+  are driver memory. Only when the pool has too few such buffers does it
+  allocate all of it (coherent DMA memory, which the NVR's kernels have
+  little of: without the pool, half of an 8-stream App's channels failed
+  with "out of DMA memory"; sized for the whole channel, 15 of Sofia's 16
+  main streams failed so, until the blocks went by the vendor's sizes). A channel's TMNR buffer comes from
   the pool the same way (cleared through a mapping), its own DMA memory
   only when no free buffer fits. `info` lists the buffers and which
   are in use. A buffer in use stays as it is until its channel closes:

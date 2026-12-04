@@ -103,12 +103,21 @@ static inline u32 venc_fb_count(u32 svc, u32 ltr)
 #define VENC_RRC_LEVELS		6
 
 /* the channel's working memory (frame buffers and the engine's side buffers) */
+/*
+ * A channel's working memory: nfb frame-buffer blocks of fb_stride bytes
+ * (each its reconstruction, side info and co-located MVs, fb_size bytes
+ * used: what the vendor takes a reference-pool buffer for), then the
+ * channel's own buffers (H.265 aux, row RC) from ext_off.  Offsets as
+ * one allocation of total bytes; the blocks may live apart (venc_ctx).
+ */
 struct venc_layout {
 	u32 nfb;		/* frame buffers */
 	u32 rec_y[VENC_FB_MAX], rec_c[VENC_FB_MAX];	/* reconstruction / reference */
 	u32 side[VENC_FB_MAX];	/* side info of each */
-	u32 colmv[VENC_FB_MAX];	/* H.265: co-located MVs of each; H.264: [0] only */
+	u32 colmv[VENC_FB_MAX];	/* co-located MVs of each (H.264 uses [0]'s) */
 	u32 rec_lofs;		/* bytes */
+	u32 fb_size, fb_stride;
+	u32 ext_off, ext_size;
 	u32 aux;
 	u32 rrc[VENC_RRC_LEVELS][2];	/* [frame level][write/read] */
 	u32 total;
@@ -292,7 +301,10 @@ struct venc_ctx {
 	u32 cbcr_iv;		/* the vendor's SourceCbCrIv (1) */
 	struct venc_seq seq;
 	struct venc_layout lay;
-	u32 work_pa;		/* base of the layout */
+	u32 work_pa;		/* base of the layout, as one allocation */
+	/* or, with split, where each frame-buffer block and the rest are */
+	bool split;
+	u32 fb_pa[VENC_FB_MAX], ext_pa;
 	u8 seq_hdr[VENC_SEQ_HDR_MAX];
 	u32 seq_len, vps_len, sps_len, pps_len;
 	/* picture order */
@@ -333,7 +345,23 @@ struct venc_result {
 int venc_ctx_init(struct venc_ctx *c, const struct venc_cfg *cfg);
 /* the layout for a size, and the memory it takes (both codecs' maximum) */
 void venc_layout(struct venc_layout *l, u32 codec, u32 width, u32 height, u32 nfb);
-u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr);
+/*
+ * The vendor's sizes (h264/h265Enc_queryPaMemSize of the chip's driver):
+ * a reference frame buffer of a channel coding width x height, as
+ * h26xenc_start_job takes it from the reference pool, and
+ * VDOENC_GET_MEM_SIZE's answer (h26xenc_get_mem_size; tile: its
+ * tile_mode_en, NA51103 only).
+ */
+u32 venc_ref_size(u32 codec, u32 width, u32 height);
+/* frame-buffer block k's address (k == nfb: the rest's) */
+u32 venc_fb_addr(const struct venc_ctx *c, u32 k);
+u32 venc_vendor_mem_size(u32 width, u32 height, u32 tile);
+/*
+ * VDOENC_GET_MEM_SIZE: the vendor's for one frame buffer, times the
+ * frame buffers of svc / ltr, at least what this driver's blocks take
+ * (either codec, either orientation).
+ */
+u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr, u32 tile);
 /*
  * A picture's source against the set-up, as kdrv_videoenc_trigger takes
  * it: line offsets a multiple of 4, the luma one at least a source line

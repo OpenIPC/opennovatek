@@ -123,6 +123,25 @@ y_coefa 0, y_coefb 27 27 20 12 7 10 10 10, cb_mean 33 33 34 32 29 28 28
 C 3D 37 19 11 7, FCS off (4, 32), reference compression on, error
 compensation on, dithering off (2, 1, 1).
 
+## Memory
+
+As NA51103's (its h26x-enc.md, "Memory"), with simpler sizes: a
+channel's reference frame buffer is `h264Enc_queryPaMemSize(w, h)` /
+`h265Enc_queryPaMemSize(w, h, tile_mode)` (`h26xenc_start_job`, the
+channel's width and height whatever the rotation), and
+VDOENC_GET_MEM_SIZE the larger of the two with no tile mode
+(`h26xenc_get_mem_size`). With c = ceil(w / 64), A(x, a) = x rounded up:
+
+    H.264: ceil(h / 16) * (A(4c, 32) + 64c) + A(w, 64) * A(h, 16) * 3/2 + 0x80
+    H.265: A(w, 64) * A(h, 64) * 3/2 + r * c * 256 + 0x80 + r * A(8c, 32),
+           r = ceil(h / 64) (tile modes add per-column buffers)
+
+960x1080: H.264 1,636,480, H.265 1,634,304 bytes; 704x576: 636,032 /
+634,592 -- under the AHB80N16T-LM-V2's Sofia's pool buffers (1,662,976,
+647,168). open_h26xenc takes its frame-buffer blocks by these sizes
+(`VENC_REF_SIZE_NA51068`, the host test checks the values and that a
+block fits).
+
 ## Compressed (SCE) source
 
 As NA51103's ([../../na51103/docs/h26x-enc.md](../../na51103/docs/h26x-enc.md),

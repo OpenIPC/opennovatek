@@ -132,8 +132,9 @@ last rec); rec = ST0, or none for the top layer (H.264 nal_ref_idc 0;
 H.265 the 1x layer with SVC); three layers: POC % 4 == 2 records into ST1,
 POC % 4 == 3 refers to ST1; a key picture (POC % interval == 0) refers to
 LT and records into LT with `ltr_pre_ref` (or at the IDR), else into ST0.
-VDOENC_GET_MEM_SIZE takes `svc_layer` and `ltr_interval` (frame buffers
-1 + (svc == 2) + (ltr != 0)).
+The vendor's VDOENC_GET_MEM_SIZE ignores `svc_layer` and `ltr_interval`
+(one frame buffer, see "Memory"); open_kdrv_venc multiplies by the frame
+buffers they need, 1 + (svc == 2) + (ltr != 0).
 
 H.264 (`h264Enc_encSliceHeader`): sPoc counts pictures (mod
 2^log2_max_poc), frame_num counts reference pictures, max_num_ref_frames =
@@ -379,7 +380,7 @@ H264ENC_INIT word 0x18, which h264enc_set_feature fills from
 of compressed (FBC) references, not of rotation. Without FBC (this
 driver) the line offsets are align64(coded width) / 4 for both planes,
 rotated or not. VDOENC_GET_MEM_SIZE has no rotation field: open_kdrv_venc
-gives the larger of the two orientations.
+covers its blocks in either orientation.
 
 ### Compressed (SCE) source
 
@@ -517,15 +518,54 @@ open_kdrv_venc keeps it for /proc and uses its own per-channel memory.
 (Against NA51089's `H26XREPORT` the words from about 13 on are shifted:
 QP sum 20 instead of 19, the statistics 59 instead of 42.)
 
-### Memory a channel uses (open_kdrv_venc's layout)
+### Memory
 
-Each frame buffer (one; two or three with SVC / long-term): Y
-align64(width) x rows (H.264 rows rounded to 16, H.265 to 64), C half of
-it; its side info (H.264 rows/16 * align8(4 * width/64); H.265
-align32(8 * width/64) * rows/64); H.265 its co-located MVs (H.264 one
-co-located MV buffer); for H.265 the 0x054 buffer; RRC ping-pong pairs.
-The vendor's query (`h264Enc_getPaMemSize`) is the frame buffer per
-reference; the rest comes from its info pool.
+The vendor takes each of a channel's reference frame buffers (one; two
+or three with SVC / long-term, `h26xenc_start_job`) from the reference
+pool libhdal fills (`VDOENC_SET_REF_BUF`): the first free buffer of at
+least `h264/h265Enc_queryPaMemSize(1, height, width, height)` bytes
+(rotated: (1, width, height, width)). Its channel buffers (headers,
+lists, H.265 aux, row RC, ...) come from memory it maps at load
+(`h26xenc_init_buffer`) or its info pool. The sizes, with c = ceil(w /
+64), mbr = ceil(h / 16), r = ceil(h / 64), A(x, a) = x rounded up to a:
+
+    H.264 (getPaMemSize(full, lofs, w, h), +64 by the query):
+      full: l = max(A(lofs, 16), h), frame = l * A(w, 64),
+            side = mbr * A(4c, 8)
+      else: l = max(A(lofs, 16), w), frame = l * A(h, 16), side = 0
+      size = ((mbr * c * 64 + 0x11F + side + frame * 3/2) & ~31) + 64
+    H.265 (lofs rounded to 64 by the query):
+      full: l = max(A(lofs, 64), h), frame = l * A(w, 64),
+            side = r * A(8c, 32)
+      else: l = max(A(lofs, 64), w), frame = l * A(h, 64), side = 0
+      size = ((r * c * 256 + 0x11F + tiles + side + frame * 3/2) & ~31) + 64
+
+Over 2176 pixels wide without a tile mode H.265 is two tile columns
+(`set_tile_config`: the first (w/2 + 127) & ~127 wide): `tiles` =
+A(h >> 6, 64) * 0xA0 + ((h + 63) * 0x80 & ~0x1FFF) * 3/2, and `side` the
+two columns' each twice. VDOENC_GET_MEM_SIZE (`h26xenc_get_mem_size`)
+answers max(H.264(0, w, w, h), H.265(1, w, w, h, tile_mode_en)) -- one
+frame buffer, which at 960x1080 (1,632,320) is less than a reference
+needs (H.264 1,636,672, H.265 1,634,496). NA51068's: see
+[../../na51068/docs/h26x-enc68.md](../../na51068/docs/h26x-enc68.md).
+
+The AHB80N16T-LM-V2's Sofia sizes its pool buffers itself: 1,662,976
+bytes for a 960x1080 main stream, 647,168 for a 704x576 sub stream (and
+TMNR buffers of 1,269,760 / 503,808), each just over the vendor's
+reference.
+
+open_kdrv_venc's layout: a block a frame buffer -- Y A(w, 64) x rows
+(H.264 rows rounded to 16, H.265 to 64), C half of it, its side info
+(H.264 mbr * A(4c, 8); H.265 A(8c, 32) * r) and co-located MVs (H.264 codes
+with the first block's) -- then the channel's own: the H.265 0x054
+buffer and the RRC ping-pong pairs. A block is never larger than the
+vendor's reference (host test, both chips, the resolutions the apps use),
+so a channel takes, as the vendor, a pool buffer of at least the vendor's
+size for each block, and its own buffers (tens of KB) as driver memory;
+without pool buffers everything is one allocation; with a caller buffer
+(`buf_addr`) the blocks go there. VDOENC_GET_MEM_SIZE gives the vendor's
+answer times the frame buffers, or the blocks' size where that is larger
+(the vendor's quirk above).
 
 ## Module parameters (vendor names and defaults)
 

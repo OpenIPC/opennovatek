@@ -582,9 +582,27 @@ static void test_ll_report(void)
 	CHECK_EQ(res.avg_qp, 33);
 }
 
+/*
+ * NA51103's kdrv_venc.ko sizes (h264/h265Enc_queryPaMemSize as
+ * h26xenc_start_job and h26xenc_get_mem_size call them), worked out by
+ * hand from the binary: a reference frame buffer of each codec and
+ * VDOENC_GET_MEM_SIZE's answer.  Sofia's / the App's sizes.
+ */
+static const struct { u32 w, h, ref264, ref265, get; } vendor103[] = {
+	{  960, 1080, 1636672, 1634496, 1632320 },
+	{  704,  576,  635648,  634784,  769952 },
+	{ 1920, 1080, 3272480, 3268672, 5664832 },
+	{ 1280,  720, 1443936, 1538240, 2521280 },
+	{ 2560, 1440, 5774720, 6195904, 10373824 },	/* H.265: two tile columns */
+	{  720,  576,  693248,  692384,  913568 },
+	{  352,  288,  173568,  192640,  229504 },
+	{  320,  240,  120704,  128576,  159296 },
+};
+
 static void test_layout(void)
 {
 	struct venc_layout l;
+	unsigned int i, codec;
 
 	venc_layout(&l, VENC_CODEC_H264, 1920, 1080, 1);
 	CHECK_EQ(l.nfb, 1);
@@ -593,20 +611,73 @@ static void test_layout(void)
 	CHECK(l.total >= 1920 * 1088 * 3 / 2);
 	venc_layout(&l, VENC_CODEC_H265, 1920, 1080, 1);
 	CHECK_EQ(l.rec_c[0] - l.rec_y[0], 1920 * 1088);
-	CHECK(venc_mem_size(1920, 1080, 0, 0) >= l.total);
+	CHECK(venc_mem_size(1920, 1080, 0, 0, 0) >= l.fb_stride);
 	/* three frame buffers (three layers and a long-term picture) */
 	venc_layout(&l, VENC_CODEC_H265, 1920, 1080, 3);
 	CHECK_EQ(l.nfb, 3);
-	CHECK(l.rec_y[1] >= l.colmv[0] + 30 * 17 * 256);
-	CHECK(l.rec_y[2] > l.colmv[1] && l.colmv[2] > l.side[2]);
-	CHECK(l.total >= 3 * 1920 * 1088 * 3 / 2);
-	CHECK(venc_mem_size(1920, 1080, 2, 10) >= l.total);
-	CHECK(venc_mem_size(1920, 1080, 1, 0) < venc_mem_size(1920, 1080, 0, 10) + 1);
-	venc_layout(&l, VENC_CODEC_H264, 1920, 1080, 2);
-	CHECK_EQ(l.colmv[1], l.colmv[0]);	/* H.264: one co-located MV buffer */
-	CHECK(l.rec_y[1] > l.side[0]);
+	CHECK_EQ(l.rec_y[1], l.fb_stride);
+	CHECK_EQ(l.colmv[2] - l.rec_y[2], l.colmv[0] - l.rec_y[0]);
+	CHECK(l.colmv[0] + 30 * 17 * 256 <= l.fb_size);
+	CHECK_EQ(l.ext_off, 3 * l.fb_stride);
+	CHECK(l.aux >= l.ext_off && l.rrc[5][1] < l.total);
+	CHECK(venc_mem_size(1920, 1080, 2, 10, 0) >= 3 * l.fb_stride);
+	CHECK_EQ(venc_mem_size(1920, 1080, 2, 10, 0), 3 * venc_mem_size(1920, 1080, 0, 0, 0));
 	CHECK_EQ(venc_default_level(VENC_CODEC_H264, 1920, 1080, 30000), 40);
 	CHECK_EQ(venc_default_level(VENC_CODEC_H265, 2560, 1440, 30000), 150);
+
+	/* the vendor's sizes; a frame-buffer block fits the vendor's reference */
+	for (i = 0; i < sizeof(vendor103) / sizeof(vendor103[0]); i++) {
+		u32 w = vendor103[i].w, h = vendor103[i].h;
+
+		CHECK_EQ(venc_ref_size(VENC_CODEC_H264, w, h), vendor103[i].ref264);
+		CHECK_EQ(venc_ref_size(VENC_CODEC_H265, w, h), vendor103[i].ref265);
+		CHECK_EQ(venc_vendor_mem_size(w, h, 0), vendor103[i].get);
+		for (codec = 0; codec < 2; codec++) {
+			venc_layout(&l, codec, w, h, 1);
+			CHECK(l.fb_size <= venc_ref_size(codec, w, h));
+		}
+	}
+	/* Sofia's main / sub stream pool buffers (AHB80N16T-LM-V2's libhdal) */
+	for (codec = 0; codec < 2; codec++) {
+		CHECK(venc_ref_size(codec, 960, 1080) <= 1662976);
+		CHECK(venc_ref_size(codec, 704, 576) <= 647168);
+	}
+	/* VDOENC_GET_MEM_SIZE: the vendor's, but at least a block of ours */
+	CHECK_EQ(venc_mem_size(704, 576, 0, 0, 0), 769952);
+	venc_layout(&l, VENC_CODEC_H264, 960, 1080, 1);
+	CHECK(l.fb_stride > 1632320);			/* the vendor's quirk: */
+	CHECK_EQ(venc_mem_size(960, 1080, 0, 0, 0), l.fb_stride);	/* H.264's block */
+	/* a tile mode: no tiles in the query */
+	CHECK(venc_vendor_mem_size(2560, 1440, 1) < 10373824);
+}
+
+/* the blocks apart: each frame buffer's addresses in its own block */
+static void test_split(void)
+{
+	struct venc_cfg cfg;
+	struct venc_ctx c;
+	struct venc_io io;
+	struct venc_picinfo pi;
+	u32 *img = (u32 *)(ctl + VENC_CTL_IMG);
+
+	base_cfg(&cfg, VENC_CODEC_H265);
+	CHECK_EQ(venc_ctx_init(&c, &cfg), 0);
+	c.split = true;
+	c.fb_pa[0] = 0x20000000;
+	c.ext_pa = 0x30000000;
+	memset(&io, 0, sizeof(io));
+	io.src_y_lofs = io.src_c_lofs = 320;
+	io.ctl_va = ctl;
+	CHECK_EQ(venc_prepare(&c, &io, VENC_IDR_SLICE, 30, &pi), 0);
+	CHECK_EQ(*venc_img_reg(img, VENC_REC_Y), 0x20000000 + c.lay.rec_y[0]);
+	CHECK_EQ(*venc_img_reg(img, VENC_REC_C), 0x20000000 + c.lay.rec_c[0]);
+	CHECK_EQ(*venc_img_reg(img, VENC_SIDE_WR), 0x20000000 + c.lay.side[0]);
+	CHECK_EQ(*venc_img_reg(img, VENC_COLMV_WR), 0x20000000 + c.lay.colmv[0]);
+	CHECK_EQ(*venc_img_reg(img, VENC_H265_AUX), 0x30000000 + c.lay.aux - c.lay.ext_off);
+	CHECK(*venc_img_reg(img, VENC_RRC_WR) >= 0x30000000 &&
+	      *venc_img_reg(img, VENC_RRC_WR) < 0x30000000 + c.lay.ext_size);
+	CHECK_EQ(venc_fb_addr(&c, 0), 0x20000000);
+	CHECK_EQ(venc_fb_addr(&c, 1), 0x30000000);
 }
 
 static void test_overlay(void)
@@ -1414,7 +1485,7 @@ static void test_rotation(void)
 		CHECK_EQ(*venc_img_reg(img, VENC_SRC_LOFS), (80 << 16) | 80);
 		CHECK_EQ(*venc_img_reg(img, VENC_REC_LOFS), (64 << 16) | 64);	/* align64(240) */
 		venc_layout(&l, cfg.codec, 240, 320, 1);
-		CHECK(venc_mem_size(320, 240, 0, 0) >= l.total);
+		CHECK(venc_mem_size(320, 240, 0, 0, 0) >= l.fb_stride);
 		/* the SPS: 240x320 */
 		pos = 0;
 		seen = 0;
@@ -1544,5 +1615,6 @@ int main(void)
 	test_tmnr();
 	test_rotation();
 	test_sce();
+	test_split();
 	TEST_DONE();
 }

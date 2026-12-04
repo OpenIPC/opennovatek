@@ -732,7 +732,7 @@ static void tmnr_to_kdrv(const struct venc_tmnr *t, KDRV_VODENC_TMNR_PARAM *k)
 	k->dithering_bit_cr = t->dith_cr;
 }
 
-static int ref_pool_take(struct venc_chn *ch, u32 need);
+static int ref_pool_take(struct venc_chn *ch, u32 need, u32 n);
 static void ref_pool_put(struct venc_chn *ch);
 
 static void chn_free_mem(struct venc_chn *ch)
@@ -741,6 +741,10 @@ static void chn_free_mem(struct venc_chn *ch)
 	if (ch->own_work && ch->work_va)
 		dma_free_coherent(venc_eng->dev, ch->work_size, ch->work_va,
 				  ch->work_pa);
+	if (ch->ext_va)
+		dma_free_coherent(venc_eng->dev, ch->ext_size, ch->ext_va,
+				  ch->ext_pa);
+	ch->ext_va = NULL;
 	ref_pool_put(ch);
 	ch->work_va = NULL;
 	ch->own_work = false;
@@ -1059,7 +1063,7 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 	struct venc_cfg cfg;
 	struct venc_ctx *c = &ch->ctx;
 	KDRV_VDOENC_RATE_CONTROL rc;
-	u32 need;
+	u32 need, i;
 	int ret;
 
 	if (in->bTileEn) {
@@ -1161,7 +1165,13 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 	if (!ch->ctl_va)
 		goto nomem;
 	memset(ch->ctl_va, 0, VENC_CTL_SIZE);
-	need = c->lay.total;
+	/*
+	 * The frame-buffer blocks: in the caller's buffer, else -- as the
+	 * vendor's references -- a reference pool buffer each of the
+	 * vendor's size for one, else one allocation of ours with the rest.
+	 */
+	need = c->lay.nfb * c->lay.fb_stride;
+	c->split = false;
 	if (in->buf_addr) {
 		VOS_ADDR pa;
 
@@ -1182,17 +1192,31 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 		ch->work_va = NULL;
 		ch->work_size = in->buf_size;
 		ch->own_work = false;
-	} else if (!ref_pool_take(ch, need)) {
-		/* as the vendor: a free buffer of the chip's reference pool */
+		c->split = true;
+		for (i = 0; i < c->lay.nfb; i++)
+			c->fb_pa[i] = pa + i * c->lay.fb_stride;
+	} else if (!ref_pool_take(ch, max_t(u32, c->lay.fb_size,
+					    venc_ref_size(cfg.codec, cfg.width, cfg.height)),
+				  c->lay.nfb)) {
 		ch->work_va = NULL;
 		ch->own_work = false;
+		c->split = true;
 	} else {
-		ch->work_size = need;
-		ch->work_va = dma_alloc_coherent(venc_eng->dev, need,
+		ch->work_size = c->lay.total;
+		ch->work_va = dma_alloc_coherent(venc_eng->dev, c->lay.total,
 						 &ch->work_pa, GFP_KERNEL);
 		if (!ch->work_va)
 			goto nomem;
 		ch->own_work = true;
+	}
+	if (c->split) {
+		/* the rest: the channel's own (the vendor's comes from its info pool) */
+		ch->ext_size = c->lay.ext_size;
+		ch->ext_va = dma_alloc_coherent(venc_eng->dev, ch->ext_size,
+						&ch->ext_pa, GFP_KERNEL);
+		if (!ch->ext_va)
+			goto nomem;
+		c->ext_pa = ch->ext_pa;
 	}
 	c->work_pa = ch->work_pa;
 	c->ov = &ch->ov;
@@ -1434,16 +1458,19 @@ static void ref_pool_drop(struct venc_chn *ch, u8 id)
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
 }
 
-static int ref_pool_take(struct venc_chn *ch, u32 need)
+/* n frame-buffer blocks, a reference pool buffer of need bytes each, or none */
+static int ref_pool_take(struct venc_chn *ch, u32 need, u32 n)
 {
-	u32 pa, size;
+	u32 pa, size, i;
 
-	if (ref_pool_grab(ch, need, &ch->pool_id, &pa, &size))
-		return -1;
-	ch->pool_work = true;
-	ch->pool_chip = 0;
-	ch->work_pa = pa;
-	ch->work_size = size;
+	for (i = 0; i < n; i++) {
+		if (ref_pool_grab(ch, need, &ch->pool_id[i], &pa, &size)) {
+			ref_pool_put(ch);
+			return -1;
+		}
+		ch->pool_n = i + 1;
+		ch->ctx.fb_pa[i] = pa;
+	}
 	return 0;
 }
 
@@ -1463,10 +1490,8 @@ void venc_ref_pool_show(struct seq_file *m)
 
 static void ref_pool_put(struct venc_chn *ch)
 {
-	if (!ch->pool_work)
-		return;
-	ref_pool_drop(ch, ch->pool_id);
-	ch->pool_work = false;
+	while (ch->pool_n)
+		ref_pool_drop(ch, ch->pool_id[--ch->pool_n]);
 }
 
 static int ref_buf_get(KDRV_VDOENC_REF_BUF_INFO *b)
@@ -1709,7 +1734,7 @@ INT32 kdrv_videoenc_get(UINT32 id, KDRV_VDOENC_GET_PARAM_ID pid, VOID *param)
 		if (!m->width || !m->height)
 			return -1;
 		m->size = venc_mem_size(m->width, m->height, m->svc_layer,
-					m->ltr_interval);
+					m->ltr_interval, m->tile_mode_en);
 		return 0;
 	}
 	case VDOENC_GET_TMNR_MEM_SIZE: {
