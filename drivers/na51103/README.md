@@ -103,7 +103,12 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   firmware #3068, and the smoke test then sets LCD310 up through
   `lcd300mp` and runs `flcd300_selftest`); `cvbswb`, the same
   console, `wb_selftest`'s HD -> CVBS mirror (LCD310's write-back of its
-  desktop shown by LCD210: four colour stripes). The guest cannot
+  desktop shown by LCD210: four colour stripes); `cvbsiq` (LCD210's
+  brightness over the GUI bars), `cvbscursor` and `hdcursor` (the two
+  controllers' hardware cursors). A line `=== qom PATH PROP VALUE` the
+  guest prints is run as HMP `qom-set` on the model: `hdmi_selftest`
+  plugs HDMI monitors in, swaps and pulls them out this way, and the
+  smoke test the CVBS TV for `open_nvt_tve100`'s plug detection. The guest cannot
   power off: QEMU is stopped once `SMOKE-RC=` is out. `QEXTRA` adds QEMU
   options (`-global nvt-h26xdec.hevc-16x2=on` for the H.265 decoder
   test).
@@ -138,11 +143,15 @@ kernel uses (`FORCE_MAX_ZONEORDER=10`, which nvtmem needs for the boards'
   `tools/flcd200`, `tools/kflow_audioio`, `tools/xm_video` exercise their
   devices; `flcd300_selftest.ko`, `flcd200_selftest.ko` and
   `au_selftest.ko` put frames and audio blocks through em to the display
-  and audio entities; `wb_selftest.ko` checks LCD310's write-back and its
-  mirror on LCD210. qemu-bench models LCD310 (planes drawn 1:1, frame
-  interrupt), the HDMI transmitter's status registers and the DAIs; LCD210,
-  the TV encoder/DACs and the video input chips are unmodelled windows,
-  where only loading, the ioctls and the absence of hangs are checked.
+  and audio entities (`flcd300_selftest` also reads plane 0's colour
+  blocks back through the write-back, `au_selftest` the TX loopback);
+  `wb_selftest.ko` checks LCD310's write-back and its mirror on LCD210;
+  `hdmi_selftest.ko` the HDMI hotplug and EDID changes. qemu-bench models
+  LCD310 and LCD210 (planes, colour blocks, cursors, frame interrupts), the
+  HDMI transmitter with a monitor that comes and goes, the TV encoder /
+  DACs with plug detection, and the DAIs; the video input chips are
+  unmodelled windows, where only loading, the ioctls and the absence of
+  hangs are checked.
 - The stock modules above em/ms (vcap316, kflow_videoenc, ...) cannot be
   tried against open_em/open_ms: they are 4.19.148 builds and 5.10
   refuses them (version magic); the smoke test shows that, uncounted, for
