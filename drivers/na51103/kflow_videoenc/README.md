@@ -62,7 +62,11 @@ One engine-1 entity a type; an fd's chip and minor pick the channel
    an IDR) and `kdrv_videoenc_trigger(id, frame)` /
    `kdrv_videoenc_jpeg_trigger(id, item)`.
 3. **kdrv's completion** (any context): the job's output properties are
-   written, `video_postprocess()`, the bitstream's cache lines are
+   written, `video_postprocess()` (H.26x: with the bitstream length, 1024
+   for a failed picture, as the vendor's `h26xenc_vg_callback`: em's H.26x
+   postprocess completes the variable-size output buffer with it; given
+   nothing, every picture's buffer completed empty and em logged
+   "em_complete_buffer fail!"), the bitstream's cache lines are
    invalidated, the job's status (1 / -1) set and `job->callback(job)`
    called; the channel takes its next job.
    - H.26x output properties, in the vendor's order: `slice_type` 0x809

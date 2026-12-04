@@ -241,6 +241,7 @@ static int h26x_start(struct venc_job *j)
 		return -EIO;
 	}
 	j->preprocessed = 1;
+	j->post_param = 1024;		/* until it is coded */
 	for (i = 0; i < 10 && pre[i].id; i++)
 		if (pre[i].id == VENC_PROP_FORCE_INTRA && pre[i].value == 1)
 			cfg->in.force_idr = 1;
@@ -282,6 +283,7 @@ static int h26x_cb(void *info, void *user_data)
 	if (job->out_prop.p)
 		venc_h26x_result_props(res, job->out_prop.p, job->out_prop.max_p_num);
 	j->chn->last_bs_len = ok ? res->bs_len : 0;
+	j->post_param = ok && res->bs_len ? res->bs_len : 1024;
 	out = &job->out_buf.buf[0];
 	if (ok && res->bs_len && out->addr_va) {
 		vos_cpu_dcache_sync(out->addr_va, res->bs_len, VOS_DMA_FROM_DEVICE_NON_ALIGN);

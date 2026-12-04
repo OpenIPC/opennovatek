@@ -85,7 +85,7 @@ void venc_job_done(struct venc_job *j, int ok)
 	unsigned long flags;
 
 	if (j->preprocessed)
-		video_postprocess(job, NULL);
+		video_postprocess(job, (void *)j->post_param);
 	job->status = ok ? JOB_STATUS_FINISH : JOB_STATUS_FAIL;
 	if (ok)
 		c->done++;
