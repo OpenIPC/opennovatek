@@ -12,6 +12,7 @@
  */
 #include <linux/atomic.h>
 #include <linux/capability.h>
+#include <linux/jiffies.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/miscdevice.h>
@@ -25,6 +26,9 @@
 #include <linux/vmalloc.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
+#include <asm/cacheflush.h>
+#include <asm/outercache.h>
+#define VPE68_NOW()	((unsigned int)jiffies)
 #include "vpe68_flow.h"
 
 #define VPE68_VERSION	"1.1.19.000-open"
@@ -74,11 +78,22 @@ struct vpe_req {
 	struct vpe321_config_s *cfg;
 };
 
+/* the fds' MD level maps (kflow's own buffers) */
+static void vpe_md_free(struct vpe68_fd *fd, unsigned int n)
+{
+	unsigned int i;
+
+	for (i = 0; fd && i < n; i++) {
+		kfree(fd[i].md_lv_va);
+		fd[i].md_lv_va = NULL;
+	}
+}
+
 static int vpe_ctx_alloc(unsigned int chips, unsigned int engines, unsigned int minors)
 {
 	struct vpe68_fd *fd, *old;
 	unsigned long flags;
-	unsigned int i, n;
+	unsigned int i, n, old_n;
 
 	if (!chips || !engines || !minors || chips > 16 || engines > 256 || minors > 256)
 		return -EINVAL;
@@ -90,11 +105,13 @@ static int vpe_ctx_alloc(unsigned int chips, unsigned int engines, unsigned int 
 		vpe68_fd_init(&fd[i]);
 	spin_lock_irqsave(&vpe_lock, flags);
 	old = vpe_ctx.fd;
+	old_n = vpe_ctx.chips * vpe_ctx.engines * vpe_ctx.minors;
 	vpe_ctx.fd = fd;
 	vpe_ctx.chips = chips;
 	vpe_ctx.engines = engines;
 	vpe_ctx.minors = minors;
 	spin_unlock_irqrestore(&vpe_lock, flags);
+	vpe_md_free(old, old_n);
 	vfree(old);
 	return 0;
 }
@@ -105,8 +122,14 @@ static void vpe_req_complete(struct vpe_req *r, bool all_fail)
 {
 	struct video_entity_job_t *root = r->jobs[0];
 	bool ok = !all_fail;
+	unsigned long flags;
 	int i;
 
+	/* MD: each job's status and windows, for MD_STS_INFO / MD_EVT_INFO */
+	spin_lock_irqsave(&vpe_lock, flags);
+	for (i = 0; i < r->n && !all_fail; i++)
+		vpe68_md_done(vpe68_ctx_fd(&vpe_ctx, r->jobs[i]->fd), &r->cfg[i]);
+	spin_unlock_irqrestore(&vpe_lock, flags);
 	/* the vendor finishes a chain as a whole: one failed job fails it */
 	for (i = 0; i < r->n && ok; i++)
 		ok = r->cfg[i].job_status == STATUS_DONE;
@@ -194,6 +217,17 @@ static int vpe_putjob(void *data)
 		vos_list_add_tail(&r->cfg[i].config_list, &r->list.job_list);
 	}
 	if (!ret) {
+		/* the level maps kflow wrote, to memory before the engine reads them */
+		for (i = 0; i < n; i++)
+			if (r->cfg[i].func_mode & FUNC_MD_EN) {
+				struct vpe68_fd *f = vpe68_ctx_fd(&vpe_ctx, r->jobs[i]->fd);
+				unsigned int len = VPE68_MD_COLS * 32 * r->cfg[i].md_param.md_win_y_num;
+
+				if (f && f->md_lv_va) {
+					__cpuc_flush_dcache_area(f->md_lv_va, len);
+					outer_clean_range(f->md_lv_pa, f->md_lv_pa + len);
+				}
+			}
 		vpe_dbg("chain %p fd %#x: %d jobs\n", root, root->fd, n);
 		if (!kdrv_vpe321_trigger(0, &r->list))
 			return 0;
@@ -284,11 +318,26 @@ EXPORT_SYMBOL(vpe_module_uninit);
 static int vpe_ctl_locked(unsigned int cmd, void *arg)
 {
 	unsigned long flags;
+	void *lv = NULL;
 	int ret;
 
+	/* MD on: the fd gets its level map (kflow's, as the vendor's pool) */
+	if (VPE68_IOC_NR(cmd) == 210 && VPE68_IOC_IS_SET(cmd) &&
+	    ((fd_en_info_t *)arg)->enable)
+		lv = kzalloc(VPE68_MD_LV_BYTES, GFP_KERNEL);
 	spin_lock_irqsave(&vpe_lock, flags);
 	ret = vpe68_ctl(&vpe_ctx, cmd, arg);
+	if (lv && !ret) {
+		struct vpe68_fd *f = vpe68_ctx_fd(&vpe_ctx, ((fd_en_info_t *)arg)->fd);
+
+		if (f && !f->md_lv_va) {
+			f->md_lv_va = lv;
+			f->md_lv_pa = virt_to_phys(lv);
+			lv = NULL;
+		}
+	}
 	spin_unlock_irqrestore(&vpe_lock, flags);
+	kfree(lv);
 	return ret;
 }
 
@@ -450,6 +499,7 @@ err_init:
 	vpe_module_uninit();
 err_wq:
 	destroy_workqueue(vpe_wq);
+	vpe_md_free(vpe_ctx.fd, vpe_ctx.chips * vpe_ctx.engines * vpe_ctx.minors);
 	vfree(vpe_ctx.fd);
 	return ret;
 }
@@ -465,6 +515,7 @@ static void __exit vpe68_exit(void)
 	 */
 	wait_event(vpe_drain_wq, !atomic_read(&vpe_inflight));
 	destroy_workqueue(vpe_wq);
+	vpe_md_free(vpe_ctx.fd, vpe_ctx.chips * vpe_ctx.engines * vpe_ctx.minors);
 	vfree(vpe_ctx.fd);
 }
 
