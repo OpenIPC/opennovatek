@@ -72,7 +72,7 @@ the open modules are built against the running kernel's headers.
 
 - `make test`: host tests of the NA51068-specific logic: the DMA DDR map,
   nvtmem's map and mmap ranges, IR presets and proc parsing, TSE
-  registers, the DDR arbiter's commands → registers, the `/dev/vpd`
+  registers and payload rules, the DDR arbiter's commands → registers, the `/dev/vpd`
   NA51068 ↔ NA51103 conversions, the board drivers' chip plans, AT24
   addressing, BM8563/RSM4337 coding, ES8310 framing. The shared code is
   covered by `make -C ../na51103 test`.
@@ -115,9 +115,10 @@ the open modules are built against the running kernel's headers.
   show `flcd200 bars`' GUI bars over `flcd200_selftest`'s video bars at
   NTSC. A failed or missing check fails the run.
 - Not testable in QEMU: the video-input chips, the RTC and ES8310 (absent,
-  so `open_rtc_BM`/`open_es8310` refuse to load there, by design), TSE's
-  data path, and the DDR arbiter's priority register read-back (qemu-bench
-  maps a generic DDR-controller model there).
+  so `open_rtc_BM`/`open_es8310` refuse to load there, by design), and
+  the DDR arbiter's priority register read-back (qemu-bench maps a
+  generic DDR-controller model there). TSE's data path is: the smoke
+  runs `w demux` (qemu-bench's `nvt-tse`).
 
 ## Conventions
 

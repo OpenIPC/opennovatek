@@ -244,6 +244,10 @@ have nvt_busmon && w "r apbparse" /proc/busmon/cmd
 have nvt_tse && x test -c /dev/nvt_drv_tse0
 have nvt_tse && x cat /proc/nvt_tse/cmd
 have nvt_tse && w "w dbglevel 1" /proc/nvt_tse/cmd
+# the TS demuxer's data path (qemu-bench's nvt-tse): register read-back,
+# then demux runs (block lists, adaptation fields, errors) checked byte for byte
+have nvt_tse && w "w reg" /proc/nvt_tse/cmd
+have nvt_tse && w "w demux" /proc/nvt_tse/cmd && dmesg | grep "tse: demux"
 have em && x cat /proc/videograph/em/entity
 have ms && x cat /proc/videograph/ms/ver
 if have vpd; then	# the NA51068 user ABI (vpd68.h) through open_vpd/open_gs/open_ms

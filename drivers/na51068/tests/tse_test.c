@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-/* Host tests for open_nvt_tse: filter registers, frequencies, buffer checks. */
+/*
+ * Host tests for open_nvt_tse: filter registers, frequencies, buffer checks,
+ * the payload rules and the self test's packets.
+ */
 #include "host.h"
 #include <errno.h>
 typedef struct _TSE_BUF_INFO {
@@ -54,10 +57,46 @@ static void test_lists(void)
 	CHECK_EQ(tsde_check_dst(&a, 64), -EINVAL);
 }
 
+static void test_packets(void)
+{
+	u8 p[TSE_TS_PACKET_SIZE];
+	u32 off = 0;
+
+	tsde_make_packet(p, 0x1abc, 0x17, 1, 0, 0x40);
+	CHECK_EQ(p[0], 0x47);
+	CHECK_EQ(p[1], 0x1a);			/* 13-bit PID */
+	CHECK_EQ(p[2], 0xbc);
+	CHECK_EQ(p[3], 0x17);			/* payload only, counter 7 */
+	CHECK_EQ(tsde_payload(p, &off), 184);
+	CHECK_EQ(off, 4);
+	CHECK_EQ(p[4], 0x40);
+	CHECK_EQ(p[187], (u8)(0x40 + 183));
+
+	tsde_make_packet(p, 0x100, 2, 3, 10, 0);	/* field + payload */
+	CHECK_EQ(p[4], 10);
+	CHECK_EQ(p[14], 0xFF);
+	CHECK_EQ(tsde_payload(p, &off), 173);
+	CHECK_EQ(off, 15);
+	CHECK_EQ(p[15], 0);
+
+	tsde_make_packet(p, 0x100, 2, 3, 182, 0);	/* one payload byte */
+	CHECK_EQ(tsde_payload(p, &off), 1);
+	CHECK_EQ(off, 187);
+	p[4] = 183;					/* too long with a payload */
+	CHECK_EQ(tsde_payload(p, &off), 0);
+	tsde_make_packet(p, 0x100, 2, 2, 183, 0);	/* the field alone */
+	CHECK_EQ(tsde_payload(p, &off), 0);
+	tsde_make_packet(p, 0x100, 2, 0, 0, 0);		/* reserved */
+	CHECK_EQ(tsde_payload(p, &off), 0);
+	CHECK_EQ(tsde_err_sts[TSDE_ERR_ADAP_LEN], 0x0D0);
+	CHECK_EQ(tsde_err_en[TSDE_ERR_ADAP_LEN], 0x0C0);
+}
+
 int main(void)
 {
 	test_regs();
 	test_freq();
 	test_lists();
+	test_packets();
 	TEST_DONE();
 }
