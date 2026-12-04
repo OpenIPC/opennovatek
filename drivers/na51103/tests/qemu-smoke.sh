@@ -150,7 +150,17 @@ x bin/dma_util set 0x9600000 0x1000 0x5a5a5a5a
 x bin/XmGpio print
 t bin/xm_gpio_test selftest 3 15
 x bin/XmDemux print
-t bin/xm_pse info
+if [ -c /dev/xm_pse ]; then
+	# XmLT8612C (refused above: no LT8619C) shares XmPse's GPIO2_8/GPIO2_9
+	# bus; its cancel must leave the bus to XmPse. The reset makes the
+	# thread read the revision again (0xffff: the chip did not answer).
+	x bin/xm_pse rd 0xe8 1 3 2
+	x bin/xm_pse reset
+	sleep 3
+	x sh -c 'v=$(bin/xm_pse info) && echo "$v" && case "$v" in hwRev:0xffff*) exit 1;; esac'
+else
+	t bin/xm_pse info
+fi
 t cat /proc/pseinfo
 w t /proc/nvt_jiffies/nvt_jiffies_cmd
 # display
