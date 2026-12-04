@@ -593,6 +593,10 @@ static void test_md(void)
 
 static void test_abi(void)
 {
+	/* NA51103 serves its one structure version */
+	CHECK(vcap_ioc_version_ok(VCAP_IOC_VERSION));
+	CHECK(!vcap_ioc_version_ok(0x202));
+	CHECK(!vcap_ioc_version_ok(0x203));
 	/* the ioctl numbers carry the sizes the static asserts pin */
 	CHECK_EQ(VCAP_IOC_SIZE(VCAP_IOC_HOST_INIT), 0x130);
 	CHECK_EQ(sizeof(struct vcap_ioc_host_t), 0x130);

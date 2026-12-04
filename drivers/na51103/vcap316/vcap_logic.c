@@ -541,6 +541,15 @@ u32 vcap_vi_mode_ch_mask(int vi_mode)
 	return vi_mode > 0 && vi_mode < VCAP_IOC_VI_MODE_MAX ? m[vi_mode] : 0;
 }
 
+bool vcap_ioc_version_ok(u32 version)
+{
+#ifdef VCAP_IOC_VERSION_OLD
+	if (version == VCAP_IOC_VERSION_OLD)
+		return true;
+#endif
+	return version == VCAP_IOC_VERSION;
+}
+
 /* channels a VI's TDM mode carries (VCAP_IOC_VI_TDM_*) */
 u32 vcap_tdm_ch_mask(int tdm)
 {

@@ -204,6 +204,12 @@ int vcap_fps_take(struct vcap_fps *f);
 
 u32 vcap_vi_mode_ch_mask(int vi_mode);
 u32 vcap_tdm_ch_mask(int tdm);
+/*
+ * Whether an ioctl structure's version is one this /dev/vcap0 serves:
+ * VCAP_IOC_VERSION, and on a chip header that names one,
+ * VCAP_IOC_VERSION_OLD (an older vendor build's structures, same layout).
+ */
+bool vcap_ioc_version_ok(u32 version);
 u32 vcap_tdm_hw(int tdm);
 u32 vcap_vi_ch_cfg(const struct vcap_input_ch_t *c);
 u32 vcap_vi_ch_size(const struct vcap_input_ch_t *c, int tdm);

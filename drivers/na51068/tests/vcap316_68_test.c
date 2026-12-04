@@ -115,6 +115,12 @@ static void test_abi(void)
 {
 	CHECK_EQ(VCAP_IOC_VERSION, 0x203);
 	CHECK_EQ(VCAP_KDRV_VERSION, 0x202);
+	/* structures 0x203 (0.2.12) and 0x202 (0.2.11, the AHB88N04R-LM's HDAL) */
+	CHECK(vcap_ioc_version_ok(0x203));
+	CHECK(vcap_ioc_version_ok(0x202));
+	CHECK(!vcap_ioc_version_ok(0x301));
+	CHECK(!vcap_ioc_version_ok(0x201));
+	CHECK(!vcap_ioc_version_ok(0));
 	CHECK_EQ(sizeof(struct vcap_ioc_host_t), 0xb0);
 	CHECK_EQ(VCAP_IOC_SIZE(VCAP_IOC_HOST_INIT), 0xb0);
 	CHECK_EQ(offsetof(struct vcap_ioc_host_t, md), 0x8c);
