@@ -232,6 +232,16 @@ static void var_fragments(struct video_bufinfo_t *info, void *hdr)
 /*
  * A new output buffer for e. NULL with *nobuf 0: the node has its count
  * of buffers; with *nobuf 1: ms (or memory) had none.
+ *
+ * A buffer of a variable-size pool is only probed here (need_realloc 0:
+ * ms allocates nothing and answers 1 when it could go ahead), as the
+ * vendor's allocate_real_buffer does for a new run buffer: the job waits
+ * without memory, with need_realloc_val 1 and no address, and gets its
+ * buffer from buffer_realloc_func when the entity starts it (em's h26x,
+ * jpeg and datain preprocess). ms keeps one incomplete buffer per slot
+ * (the producer's fd): a real buffer for every queued job would fill the
+ * slot with buffers nobody writes, and the job being started could get
+ * none.
  */
 /*
  * A frame of e's output buffer node that other sources are producing and e
@@ -287,35 +297,38 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 		user_token_t token = MS_USER_TOKEN(gs.next_rb_id, i);
 		void *hdr;
 
-		if (p->type == POOL_FIXED_SIZE) {
-			hdr = ms_fixed_buf_alloc(p->ms_pool, vb->size, token, b->name, MS_GS, e->fd);
-		} else {
-			/* 0 would only probe (ms sets it to 1 and allocates nothing) */
-			unsigned char realloc = 1;
+		vb->buf_prop.max_p_num = 0;
+		vb->buf_prop.p = NULL;
+		if (p->type != POOL_FIXED_SIZE) {
+			unsigned int win = vb->vari_win_size ? vb->vari_win_size : vb->size;
+			unsigned char realloc = 0;	/* a probe */
 
-			hdr = ms_varlen_buf_alloc(p->ms_pool, e->fd,
-						  vb->vari_win_size ? vb->vari_win_size : vb->size,
-						  &realloc, token, 0, MS_GS);
-			vb->need_realloc_val = realloc;
 			rb->var = 1;
+			hdr = ms_varlen_buf_alloc(p->ms_pool, e->fd, win, &realloc, token, 0, MS_GS);
+			if (hdr)	/* a probe allocates nothing */
+				ms_buf_free(hdr, MS_GS);
+			if (!realloc)
+				goto nobuf;
+			vb->need_realloc_val = 1;
+			vb->size = win;
+			vb->addr_pa = 0;
+			vb->addr_va = 0;
+			vb->buf_header_addr = 0;
+			if (count == 1) {	/* no second fragment yet */
+				rb->info.buf[1].addr_pa = 0;
+				rb->info.buf[1].addr_va = 0;
+				rb->info.buf[1].size = 0;
+			}
+			continue;
 		}
-		if (!hdr) {
-			while (i--)
-				ms_buf_free(rb->hdr[i], MS_GS);
-			GS_FREE(rb);
-			gs.alloc_fail++;
-			*nobuf = 1;
-			return NULL;
-		}
+		hdr = ms_fixed_buf_alloc(p->ms_pool, vb->size, token, b->name, MS_GS, e->fd);
+		if (!hdr)
+			goto nobuf;
 		rb->hdr[i] = hdr;
 		vb->addr_pa = ms_get_buf_pa(hdr);
 		vb->addr_va = ms_get_buf_va(hdr);
 		vb->ddr_id = ms_get_ddr_id(hdr);
 		vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
-		vb->buf_prop.max_p_num = 0;
-		vb->buf_prop.p = NULL;
-		if (p->type != POOL_FIXED_SIZE && i == 0)
-			var_fragments(&rb->info, hdr);
 	}
 	rb->info.buf[0].buf_prop.max_p_num = GS_PROPS;
 	rb->info.buf[0].buf_prop.p = rb->prop;
@@ -325,6 +338,14 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	rb->prod_jobs = 1;
 	rb_link(rb, b);
 	return rb;
+nobuf:
+	while (i--)
+		if (rb->hdr[i])
+			ms_buf_free(rb->hdr[i], MS_GS);
+	GS_FREE(rb);
+	gs.alloc_fail++;
+	*nobuf = 1;
+	return NULL;
 }
 
 /* on-site node: its output is its input buffer, carried on in a run buffer of its own */
@@ -1477,6 +1498,9 @@ static struct gs_rb *rb_by_pa(unsigned int pa)
 {
 	struct gs_list *gl, *bl, *l;
 
+	if (!pa)
+		return NULL;	/* a variable-size buffer not allocated yet */
+
 	gs_for_each(gl, &gs.vers) {
 		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
 
@@ -1514,51 +1538,61 @@ static struct gs_rb *out_rb_of(struct video_bufinfo_t *bi)
 
 /*
  * buffer_realloc_func(&job->out_buf, jid): em's h26x/jpeg/datain
- * preprocess found the variable-size output too small: a new buffer for
- * the run buffer, its bufinfo copied back into the job's.
+ * preprocess, the job's variable-size output has need_realloc_val set: the
+ * real buffer the run buffer was only probed for (rb_alloc), in the slot
+ * of its producer with the node's window, copied into the job's bufinfo.
+ * A buffer the run buffer already has is kept (the vendor's
+ * fn_sch_realloc_job_buffer_by_user -> allocate_real_buffer skips buffers
+ * with an address). -1 when ms has none (the slot still has an
+ * incomplete buffer, no room in or out of the layout).
  */
 int gs_buf_realloc(void *binfo, int job_id)
 {
 	struct video_bufinfo_t *bi = binfo;
-	struct gs_pool *p;
 	struct gs_rb *rb;
-	struct video_buf_t *vb, *tmpl;
 	unsigned long flags;
-	unsigned char realloc = 1;	/* 0 only probes */
-	void *hdr;
-	int ret = -1;
+	int i, ret = -1;
 
 	if (!bi)
 		return -1;
 	gsp_lock(&flags);
 	rb = out_rb_of(bi);
-	if (!rb || !rb->var || !rb->bn || rb->dup_of || !rb->hdr[0])
+	if (!rb || !rb->var || !rb->bn || rb->dup_of)
 		goto out;
-	p = rb->bn->pool[0];
-	vb = &rb->info.buf[0];
-	/* the size the node asks for, not what the last buffer turned out to be */
-	tmpl = &rb->bn->info.buf[0];
-	hdr = ms_varlen_buf_alloc(p->ms_pool, rb->producer,
-				  tmpl->vari_win_size ? tmpl->vari_win_size : tmpl->size, &realloc,
-				  MS_USER_TOKEN(job_id, 0), 0, MS_GS);
-	if (!hdr)
-		goto out;
-	ms_buf_free(rb->hdr[0], MS_GS);
-	rb->hdr[0] = hdr;
-	vb->addr_pa = ms_get_buf_pa(hdr);
-	vb->addr_va = ms_get_buf_va(hdr);
-	vb->ddr_id = ms_get_ddr_id(hdr);
-	vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
-	vb->need_realloc_val = realloc;
-	vb->size = tmpl->size;
-	var_fragments(&rb->info, hdr);
-	/* the job keeps its own property pointer (the run buffer's) */
-	bi->buf[0].addr_pa = vb->addr_pa;
-	bi->buf[0].addr_va = vb->addr_va;
-	bi->buf[0].ddr_id = vb->ddr_id;
-	bi->buf[0].buf_header_addr = vb->buf_header_addr;
-	bi->buf[0].need_realloc_val = vb->need_realloc_val;
-	bi->buf[0].size = vb->size;
+	for (i = 0; i < rb->info.count && i < EM_MAX_BUF_COUNT; i++) {
+		struct gs_pool *p = rb->bn->pool[i] ? rb->bn->pool[i] : rb->bn->pool[0];
+		struct video_buf_t *vb = &rb->info.buf[i];
+		/* the size the node asks for, not what the last buffer turned out to be */
+		struct video_buf_t *tmpl = &rb->bn->info.buf[i];
+		unsigned int win = tmpl->vari_win_size ? tmpl->vari_win_size : tmpl->size;
+		unsigned char realloc = 1;	/* 0 would only probe */
+		void *hdr;
+
+		if (p->type == POOL_FIXED_SIZE || rb->hdr[i])
+			continue;
+		hdr = ms_varlen_buf_alloc(p->ms_pool, rb->producer, win, &realloc,
+					  MS_USER_TOKEN(job_id, i), 0, MS_GS);
+		if (!hdr)
+			goto out;
+		rb->hdr[i] = hdr;
+		vb->addr_pa = ms_get_buf_pa(hdr);
+		vb->addr_va = ms_get_buf_va(hdr);
+		vb->ddr_id = ms_get_ddr_id(hdr);
+		vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
+		vb->need_realloc_val = realloc;
+		vb->size = win;
+		if (i == 0)
+			var_fragments(&rb->info, hdr);
+	}
+	/* the job keeps its own property pointers (buf[0]: the run buffer's) */
+	for (i = 0; i < rb->info.count && i < EM_MAX_BUF_COUNT; i++) {
+		bi->buf[i].addr_pa = rb->info.buf[i].addr_pa;
+		bi->buf[i].addr_va = rb->info.buf[i].addr_va;
+		bi->buf[i].ddr_id = rb->info.buf[i].ddr_id;
+		bi->buf[i].buf_header_addr = rb->info.buf[i].buf_header_addr;
+		bi->buf[i].need_realloc_val = rb->info.buf[i].need_realloc_val;
+		bi->buf[i].size = rb->info.buf[i].size;
+	}
 	if (rb->info.count == 1) {
 		void *prop = bi->buf[1].buf_prop.p;
 		unsigned int max = bi->buf[1].buf_prop.max_p_num;
@@ -1782,7 +1816,6 @@ GS_EXPORT(sch_get_head_buf_cnt_by_entity);
 int sch_get_var_allocate_count_by_entity(ENTITY_FD entity_fd, unsigned int *p_count)
 {
 	struct gs_enode *e;
-	struct gs_list *l;
 	unsigned long flags;
 	int ret = -1, n = 0;
 
@@ -1791,14 +1824,16 @@ int sch_get_var_allocate_count_by_entity(ENTITY_FD entity_fd, unsigned int *p_co
 	gsp_lock(&flags);
 	e = gs_find_running_enode(entity_fd);
 	if (e && e->out) {
-		gs_for_each(l, &e->out->rbs) {
-			struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+		struct gs_pool *p = e->out->pool[0];
 
-			if (rb->var && rb->producer == entity_fd && !rb->dup_of)
-				n++;
-		}
-		*p_count = (unsigned int)n;
-		ret = 0;
+		/*
+		 * the buffers ms has out in the entity's slot (vendor: the
+		 * same question to ms): queued jobs hold none until started
+		 */
+		if (p && p->type != POOL_FIXED_SIZE)
+			n = ms_varlen_get_usedbuf_counter(p->ms_pool, (unsigned int)entity_fd);
+		*p_count = n > 0 ? (unsigned int)n : 0;
+		ret = n < 0 ? -1 : 0;
 	}
 	gsp_unlock(flags);
 	return ret;
