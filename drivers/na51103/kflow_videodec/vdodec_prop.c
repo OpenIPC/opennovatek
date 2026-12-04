@@ -92,7 +92,7 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	const struct video_buf_t *in = &job->in_buf.buf[0];
 	const struct video_buf_t *out = &job->out_buf.buf[0];
 	unsigned int w = 0, h = 0, area, sub_pack = 0;
-	unsigned long long frame, mb_off, mb_size;
+	unsigned long long frame, mb_off;
 	int i, n = prop_limit(props, MAX_HUGE_PROPERTIES), err = 0, sub = 0;
 
 	*seen = 0;
@@ -150,16 +150,20 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 		return err;
 
 	/*
-	 * The frame (64-aligned background, 4:2:0) and then, 16-aligned, the
-	 * MB info the decoder writes for it: both must fit in out buf 0. w and
-	 * h are below 64 Ki and 64-aligned; the sums are 64-bit.
+	 * The frame of the 64-aligned background (4:2:0) must fit in out buf 0.
+	 * The MB info follows it, 16-aligned; the decoder writes it for the
+	 * picture it decodes, not for the background, so its room is the
+	 * App's to size: the NBD80N32RA-KL-V3 App's 4096x2176 buffers hold the
+	 * frame and w*h/16 more, less than the w*h*5/16 an H.264 picture of
+	 * the whole background would take. As the vendor, the size passed
+	 * down is the one of the background. w and h are below 64 Ki and
+	 * 64-aligned; the sums are 64-bit.
 	 */
 	frame = (unsigned long long)w * h * 3 / 2;
 	mb_off = ALIGN_UP((unsigned long long)out->addr_pa + frame, 16) - out->addr_pa;
-	mb_size = ((unsigned long long)w * h * (codec == VDODEC_CODEC_H264 ? 5 : 1)) >> 4;
 	if (!w || !h)
 		return VDODEC_ERR_SIZE;
-	if (mb_off + mb_size > out->size || (unsigned long long)out->addr_pa + mb_off + mb_size > 0x100000000ull)
+	if (frame > out->size || (unsigned long long)out->addr_pa + mb_off > 0x100000000ull)
 		return VDODEC_ERR_OUT_SIZE;
 	area = w * h;
 	prm->in_bs_buffer.ddr_id = (int)in->ddr_id;

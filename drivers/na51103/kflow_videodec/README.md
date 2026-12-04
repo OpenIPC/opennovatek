@@ -67,9 +67,11 @@ module of the stock firmware imports it.
 ## Differences from the vendor module
 
 - An H.26x job whose output buffer (out buf 0) is smaller than the frame
-  of `DST_BG_DIM` plus the MB info the decoder writes after it fails
-  (the vendor passed a size computed from the dimensions, not the
-  buffer's).
+  of `DST_BG_DIM` fails (the vendor passed a size computed from the
+  dimensions, not the buffer's). The MB info after the frame is not
+  checked against the buffer: the decoder writes it for the picture it
+  decodes, and the NBD80N32RA-KL-V3 App leaves only w*h/16 for it after a
+  4096x2176 frame.
 
 - Where the vendor panics (`damnit`) on a channel index past its table, on
   an H.26x result with a sub-copy ratio it has no fraction for (8, 16) or

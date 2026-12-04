@@ -122,11 +122,18 @@ static void test_h26x_parse(void)
 	CHECK_EQ(p.mbinfo_buffer.size, 1920 * 1088 * 5 / 16);
 	CHECK_EQ(p.sub_out_frame_buffer.addr_pa, 0);
 
-	/* the frame and its MB info must fit in out buf 0 (also with sizes past 32 bits) */
-	job.out_buf.buf[0].size = 1920 * 1088 * 3 / 2 + 1920 * 1088 * 5 / 16 - 1;
+	/* the frame must fit in out buf 0 (also with sizes past 32 bits) */
+	job.out_buf.buf[0].size = 1920 * 1088 * 3 / 2 - 1;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), VDODEC_ERR_OUT_SIZE);
 	job.out_buf.buf[0].size++;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
+	CHECK_EQ(p.mbinfo_buffer.size, 1920 * 1088 * 5 / 16);	/* the background's, as the vendor */
+	/* the NBD80N32RA-KL-V3 App: 4096x2176 frames with w*h/16 after them */
+	in_p[3].value = 4096 << 16 | 2176;
+	job.out_buf.buf[0].size = 13926400;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
+	CHECK_EQ(p.mbinfo_buffer.addr_pa, 0x20000000 + 4096 * 2176 * 3 / 2);
+	in_p[3].value = 1920 << 16 | 1088;
 	in_p[3].value = 0xffc0ffc0u;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), VDODEC_ERR_OUT_SIZE);
 	job.out_buf.buf[0].size = 0xffffffffu;
