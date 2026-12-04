@@ -519,6 +519,7 @@ static int __init pip_init(void)
 	int n, ret;
 
 	mutex_init(&p->lock);
+	pip_wb_init(p);
 	p->lcd = lcd310_get(0);
 	if (!p->lcd)
 		pr_warn("flcd300-pip: no LCD310 #0 (open_flcd300-drv bound to nothing)\n");

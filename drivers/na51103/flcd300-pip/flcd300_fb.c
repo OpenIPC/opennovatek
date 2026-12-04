@@ -44,6 +44,8 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		struct lcd300_write_back_xm wbxm;
 		struct lcd300_write_back wb16;
 		struct lcd300_wbaddr_ex wbx;
+		struct lcd300_wb_job job;
+		int wb56[4];
 		unsigned int u;
 		int i;
 	} a;
@@ -56,6 +58,13 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	if ((_IOC_DIR(cmd) & _IOC_WRITE) && _IOC_SIZE(cmd) <= sizeof(a) &&
 	    copy_from_user(&a, up, _IOC_SIZE(cmd)))
 		return -EFAULT;
+	if (cmd == LCD300_IOC_WB_53) {
+		/* a finished write-back job, out through an _IOW number (the vendor's) */
+		ret = pip_wb_job_get(p, &a.job);
+		if (!ret && copy_to_user(up, &a.job, sizeof(a.job)))
+			ret = -EFAULT;
+		return ret;
+	}
 
 	mutex_lock(&p->lock);
 	switch (cmd) {
@@ -204,8 +213,14 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	case LCD300_IOC_SET_WRITEBACK16:
 	case LCD300_IOC_SET_WBADDR_EX:
 	case LCD300_IOC_GET_WBADDR_EX:
+	case LCD300_IOC_WB_52:
 		ret = pip_wb_ioctl(p, cmd, &a);	/* flcd300_wb.c */
 		break;
+	case LCD300_IOC_WB_56:
+		ret = pip_wb_ioctl(p, cmd, &a);
+		mutex_unlock(&p->lock);
+		/* the vendor copies out through an _IOW number */
+		return !ret && copy_to_user(up, a.wb56, sizeof(a.wb56)) ? -EFAULT : ret;
 	case LCD300_IOC_GET_HUESAT:
 	case LCD300_IOC_GET_YGAMMA:
 		mutex_unlock(&p->lock);
@@ -214,11 +229,6 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	case LCD300_IOC_SET_HUESAT:
 	case LCD300_IOC_SET_YGAMMA:
 		break;			/* accepted, not applied: see the README */
-	case LCD300_IOC_WB_52:
-	case LCD300_IOC_WB_53:
-	case LCD300_IOC_WB_56:
-		ret = -EOPNOTSUPP;	/* XM's write-back jobs (frames into em): not implemented */
-		break;
 	default:
 		ret = -ENOTTY;
 	}

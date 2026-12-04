@@ -70,5 +70,11 @@ int flcd300_set_writeback(int chip, const struct lcd300_write_back_xm *wb);
 int flcd300_set_wbaddr_ex(int chip, const struct lcd300_wbaddr_ex *wb);
 /* the frames written into the ring since SET_WBADDR_EX */
 unsigned int flcd300_wb_frames(int chip);
+/*
+ * Any of the write-back ioctls of /dev/fbN (SET/GET_FHD_WB, SET_WRITEBACK,
+ * SET/GET_WBADDR_EX, the XM jobs WB_52 / WB_53 / WB_56) with a kernel
+ * pointer to its argument.
+ */
+int flcd300_wb_ioctl(int chip, unsigned int cmd, void *arg);
 
 #endif /* _VIDEOOUT_LCD310_H_ */

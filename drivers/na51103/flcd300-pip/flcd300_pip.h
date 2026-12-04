@@ -4,6 +4,8 @@
 #define _FLCD300_PIP_H_
 
 #include <linux/mutex.h>
+#include <linux/spinlock.h>
+#include <linux/wait.h>
 #include <videoout/lcd300.h>
 #include <videoout/lcd310.h>
 #include <videoout/lcd_codec.h>
@@ -11,6 +13,8 @@
 #include "lcd310_logic.h"
 
 struct fb_info;
+
+#define PIP_WBJ_MAX	8		/* write-back jobs queued / finished, each */
 
 struct pip_plane {
 	int state;			/* user's on/off (LCD300_IOC_SET_PLANE_STATE) */
@@ -43,6 +47,15 @@ struct pip {
 	struct lcd300_wbaddr_ex wbx;	/* the ring (SET_WBADDR_EX) */
 	u32 *wb_shm;			/* its shared memory */
 	unsigned int wb_frames;
+	/* XM's write-back jobs (WB_52 / WB_53): queued, being written, finished */
+	spinlock_t wbj_lock;
+	wait_queue_head_t wbj_wait;
+	struct lcd300_wb_job wbj_q[PIP_WBJ_MAX], wbj_done[PIP_WBJ_MAX], wbj_cur;
+	unsigned int wbj_qh, wbj_qn, wbj_dh, wbj_dn;
+	int wbj_busy;			/* wbj_cur is being written */
+	int wbj_owns;			/* the write-back is the jobs': p->wb_saved after */
+	struct l3_wb wb_saved;
+	unsigned int wbj_queued, wbj_finished, wbj_dropped;
 	struct lcd300_mp mp;
 	int mp_init_done;
 	unsigned int cursor;		/* x << 16 | y */
@@ -78,6 +91,8 @@ void pip_wb_vsync(struct pip *p);
 void pip_wb_off(struct pip *p);
 long pip_wb_ioctl(struct pip *p, unsigned int cmd, void *a);
 void pip_wb_proc(struct pip *p, struct seq_file *m);
+void pip_wb_init(struct pip *p);
+int pip_wb_job_get(struct pip *p, struct lcd300_wb_job *j);
 
 /* flcd300_vg.c: the em display entity */
 int pip_vg_init(struct pip *p);

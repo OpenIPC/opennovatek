@@ -120,6 +120,8 @@ static int selftest(const char *dev)
 	struct lcd300_wbaddr_ex wx;
 	struct lcd300_fhd_wb fw;
 	struct lcd300_write_back w16;
+	struct lcd300_wb_job job;
+	int v4[4];
 	unsigned int u;
 	int fd = open_dev(dev);
 
@@ -163,6 +165,14 @@ static int selftest(const char *dev)
 	CHECK(!ioctl(fd, LCD300_IOC_SET_WRITEBACK16, &w16));	/* state 0: off */
 	w16.state = 1;
 	CHECK(ioctl(fd, LCD300_IOC_SET_WRITEBACK16, &w16) < 0 && errno == EINVAL);
+	/* XM's write-back jobs: the constant, nothing finished, an invalid job */
+	memset(v4, 0, sizeof(v4));
+	CHECK(!ioctl(fd, LCD300_IOC_WB_56, v4) && v4[0] == 80 && v4[2] == 80 && !v4[3]);
+	CHECK(ioctl(fd, LCD300_IOC_WB_53, &job) < 0 && errno == ENOENT);
+	memset(&job, 0, sizeof(job));
+	CHECK(!ioctl(fd, LCD300_IOC_WB_52, &job));		/* valid 0: not queued */
+	job.valid = 1;
+	CHECK(ioctl(fd, LCD300_IOC_WB_52, &job) < 0 && errno == EINVAL);
 	CHECK(ioctl(fd, _IO('g', 99)) < 0 && errno == ENOTTY);
 	close(fd);
 	printf("selftest %s: %d failure(s)\n", dev, fails);

@@ -219,6 +219,22 @@ struct lcd300_write_back_xm {			/* 52 bytes */
 	unsigned int wb_paddr;
 };
 
+/*
+ * XM's write-back jobs (LCD300_IOC_WB_52 queues one, LCD300_IOC_WB_53
+ * takes a finished one): the vendor's pip ioctl and set_wb_action() map
+ * the 44 bytes so. A job with valid 0 is not queued; WB_53 returns
+ * { width, height, 0.., paddr, 0.. } of the oldest finished job.
+ */
+struct lcd300_wb_job {				/* 44 bytes */
+	int width, height;			/* the buffer */
+	int ctrl3;				/* passed through (struct lcd300_write_back_xm) */
+	int reserved;
+	int fmt;				/* 0 YUV 4:2:2, 1 4:2:0 */
+	int valid;
+	unsigned int paddr;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+};
+
 /* NA51068 (the SDK's lcd300_fb.h): the whole desktop into width x height, 4:2:2 */
 struct lcd300_write_back {			/* 16 bytes */
 	int width;
@@ -326,9 +342,11 @@ struct lcd300_mp {
 #define LCD300_IOC_GET_DEVICE_CAPABILITY _IOR(LCD300_IOC_MAGIC, 49, struct edid_info)
 #define LCD300_IOC_SET_WBADDR_EX	_IOW(LCD300_IOC_MAGIC, 50, struct lcd300_wbaddr_ex)
 #define LCD300_IOC_GET_WBADDR_EX	_IOR(LCD300_IOC_MAGIC, 51, struct lcd300_wbaddr_ex)
-#define LCD300_IOC_WB_52		_IOW(LCD300_IOC_MAGIC, 52, char[0x2c])	/* write-back job (XM) */
-#define LCD300_IOC_WB_53		_IOW(LCD300_IOC_MAGIC, 53, char[0x2c])
-#define LCD300_IOC_WB_56		_IOW(LCD300_IOC_MAGIC, 56, char[0x10])
+/* XM's write-back jobs: queue one; take a finished one (copied out, waits up to 1 s) */
+#define LCD300_IOC_WB_52		_IOW(LCD300_IOC_MAGIC, 52, struct lcd300_wb_job)
+#define LCD300_IOC_WB_53		_IOW(LCD300_IOC_MAGIC, 53, struct lcd300_wb_job)
+/* copies out four ints, the vendor's constant { 80, 80, 80, 0 } */
+#define LCD300_IOC_WB_56		_IOW(LCD300_IOC_MAGIC, 56, int[4])
 
 /* on /dev/hdal_lcd300_0 */
 #define LCD300_IOC_SET_MP_INIT		_IOW(LCD300_IOC_MAGIC, 35, struct lcd300_mp)

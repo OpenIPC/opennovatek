@@ -6,8 +6,9 @@ LCD310 #0 as user space sees it. Load after `open_flcd300-drv.ko`, with
 - `/dev/hdal_lcd300_0`: the HDAL's module parameters.
 - `/dev/fb0`, `/dev/fb1`, `/dev/fb2`: the three planes (video, GUI, cursor as
   the NVR firmware uses them) with the `LCD300_IOC_*` ioctls. Needs
-  `CONFIG_FB` in the kernel (the OpenIPC NA51103 config has none yet: then
-  there are no `/dev/fbN`, everything else works).
+  `CONFIG_FB` in the kernel (the OpenIPC nt98331 / nt98332 kernels have it
+  since firmware #3068; without it there are no `/dev/fbN`, everything
+  else works).
   Numbering, as the vendor's: the HDAL in App takes `/dev/fb0` as LCD310's
   first plane and `/dev/fb3` as LCD210's (its strings "/dev/fb0",
   "/dev/fb3", "/dev/fb%d" for the plane offset), and the XM GUI draws into
@@ -57,8 +58,10 @@ frame. Exported for kernel users: `flcd300_set_writeback()`,
 Accepted, kept, not applied: `GET/SET_IQ`, `SET_HUESAT`, `SET_YGAMMA`,
 `SET_EDID`, the RLE refresh calls, `SET_PALETTE`; `GET_HUESAT`,
 `GET_YGAMMA` return zeros.
-Refused (`-EOPNOTSUPP`): XM's write-back job commands (52, 53, 56: frames
-into em). Other `'g'` numbers: `-ENOTTY`.
+XM's write-back jobs: `WB_52` queues a buffer, `WB_53` takes a finished one
+(waits up to a second, `-ENOENT`), `WB_56` the vendor's constant; for
+kernel users `flcd300_wb_ioctl()` takes any write-back command. Other
+`'g'` numbers: `-ENOTTY`.
 Standard fbdev: `FBIOGET/PUT_VSCREENINFO` (16 bpp ARGB1555/RGB565, 32 bpp
 ARGB8888/RGB888; the plane follows), `FBIOPAN_DISPLAY` (y), blanking (plane
 off), `mmap` of the plane's memory.

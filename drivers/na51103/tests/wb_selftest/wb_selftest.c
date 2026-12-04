@@ -10,7 +10,11 @@
  *    720x480 4:2:2 with an 8 / 4 pixel margin; the picture's samples are
  *    the stripes' Y, Cb, Cr exactly, the margin is left alone;
  *    NA51103: the same as 4:2:0 (NA51068 refuses that format);
- * 2. the ring (SET_WBADDR_EX on both sides): three 720x480 4:2:2 buffers
+ * 2. XM's write-back jobs (LCD300_IOC_WB_52 / 53 / 56): two queued, each
+ *    written in a frame and taken back in order with its picture; with
+ *    none finished WB_53 gives up after a second (-ENOENT); WB_56's
+ *    constant; the write-back off again afterwards;
+ * 3. the ring (SET_WBADDR_EX on both sides): three 720x480 4:2:2 buffers
  *    and their shared memory, LCD310 writing, LCD210 (CVBS, set to NTSC
  *    by "flcd200 init 0") showing them on plane 0: LCD310 moves its
  *    write index, LCD210 reads, every buffer holds the picture, LCD210's
@@ -210,7 +214,39 @@ static int __init st_init(void)
 	x.enable = 0;
 	ST_CHECK(flcd300_set_writeback(0, &x) == 0);
 
-	/* 2. the ring, mirrored on LCD210 */
+	/* 2. XM's write-back jobs, into the ring's buffers (not used yet) */
+	{
+		struct lcd300_wb_job j = { 0 }, got;
+		int v[4] = { 0 };
+
+		ST_CHECK(flcd300_wb_ioctl(0, LCD300_IOC_WB_56, v) == 0);
+		ST_CHECK(v[0] == 80 && v[1] == 80 && v[2] == 80 && v[3] == 0);
+		ST_CHECK(flcd300_wb_ioctl(0, LCD300_IOC_WB_53, &got) == -ENOENT);
+		j.width = WW;
+		j.height = WH;
+		ST_CHECK(flcd300_wb_ioctl(0, LCD300_IOC_WB_52, &j) == 0);	/* not valid */
+		j.valid = 1;
+		ST_CHECK(flcd300_wb_ioctl(0, LCD300_IOC_WB_52, &j) == -EINVAL);	/* no memory */
+		for (i = 0; i < 2; i++) {
+			memset(ring[i].va, 0x55, WSZ);
+			j.paddr = ring[i].pa;
+			ST_CHECK(flcd300_wb_ioctl(0, LCD300_IOC_WB_52, &j) == 0);
+		}
+		for (i = 0; i < 2; i++) {
+			memset(&got, 0xEE, sizeof(got));
+			ST_CHECK(flcd300_wb_ioctl(0, LCD300_IOC_WB_53, &got) == 0);
+			ST_CHECK(got.paddr == ring[i].pa && got.width == WW && got.height == WH &&
+				 got.valid == 0 && got.wb_lx == 0);
+			ST_CHECK(check_422(ring[i].va, WW, 0, 0, WW, WH) == 0);
+		}
+		/* after the jobs the write-back is off again: nothing more written */
+		wait_frames(l, 2);
+		memset(ring[1].va, 0x55, 64);
+		wait_frames(l, 3);
+		ST_CHECK(((u8 *)ring[1].va)[0] == 0x55 && ((u8 *)ring[1].va)[1] == 0x55);
+	}
+
+	/* 3. the ring, mirrored on LCD210 */
 	for (i = 0; i < NPIECE; i++) {
 		memset(ring[i].va, 0x10, WSZ);
 		rx.wb_ba[i] = dx.wb_ba[i] = ring[i].pa;

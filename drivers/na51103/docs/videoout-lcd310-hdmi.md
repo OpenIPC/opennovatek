@@ -87,12 +87,15 @@ Channel registers (base 0x010 + 0x28·n):
 | 0x14 / 0x18 | Y_OFS / CBR_OFS | bytes skipped at each line end |
 | 0x1C | SC_SIZE | after the input scaler, pair(h, w) |
 | 0x20 | ALPHA | [31:24] alpha for ARGB1555 A=1, [23:16] for A=0, [15:8] global |
-| 0x24 | CTRL | bit 31 on, [3:0] format; the driver always sets `4 << 20 \| 1 << 18 \| 0xC000 \| 32 << 4` (reload, burst) |
+| 0x24 | CTRL | bit 31 on, bit 30 byte order (`fmt_swap`), [3:0] format; the driver always sets `4 << 20 \| 1 << 18 \| 0xC000 \| 32 << 4` (reload, burst) |
 
-Formats (CTRL [3:0]): 1 ARGB1555, 2 RGB888 in 32 bits, 3 RGB565,
-5 ARGB8888, 8 YUV 4:2:2 packed, 9 YUV 4:2:0 (luma plane, then CbCr
-interleaved). Codes 0, 4, 6, 7 are the palette and compressed formats, not
-used here. The controller fetches 128 bits at a time: buffer and crop
+Formats (CTRL [3:0], `lcd310_logic.h`): 0 RGB565, 1 ARGB1555, 2 RGB888 in
+32 bits, 3 ARGB8888, 4..7 1/2/4/8 bits a pixel through the palette, 8 YUV
+4:2:2 packed, 9 YUV 4:2:0 (luma plane, then CbCr interleaved). CTRL bit 30
+is the SDK's `channel_t.fmt_swap` ("0: ARGB/CbYCrY format, 1: RGBA/YCbrYCr
+format"; the vendor's `dev_channel_cfg()` writes it there): both vendors
+and this driver leave it clear, so 4:2:2 is Cb Y0 Cr Y1 (the HDAL's
+`YUV422_ONE`, "UYVY"), the order the write-back writes and LCD210 reads. The controller fetches 128 bits at a time: buffer and crop
 offsets must be 16-byte aligned.
 
 Input scaler coefficients (from the vendor driver's tables): divisor
@@ -204,8 +207,18 @@ reversed from the AHB80N04R-MH-V3 and AHB80N16T-LM-V2 builds:
 - The vendor's IRQ handler counts `0x1A4` bit 4 (underrun) and bit 6
   (write-back FIFO over-run); a written frame has no status bit of its
   own, it is in memory at the next frame end.
-- XM's write-back job commands (52, 53, 56: frames into em) are not
-  implemented (`-EOPNOTSUPP`).
+- XM's write-back jobs (the vendor's `wb_add_one()`, `set_wb_action()`,
+  `lcdvg_get_wb_doqueue_addr()`): `LCD300_IOC_WB_52` queues a 44-byte
+  `struct lcd300_wb_job` (width, height, a control bit, format, valid,
+  paddr, margins; valid 0: not queued); at the next frame end the
+  write-back goes to its buffer, at the one after it is finished;
+  `LCD300_IOC_WB_53` (an `_IOW` number that copies out) takes the oldest
+  finished one, `{ width, height, 0.., paddr, 0.. }`, waiting up to 100
+  jiffies (-2, `-ENOENT`, then: "timeout!!!"); `LCD300_IOC_WB_56` copies
+  out a constant `{ 80, 80, 80, 0 }` from the vendor's rodata. The vendor
+  leaves the write-back on the last job's buffer (still writing it while
+  the caller reads it); the open driver goes back to the setting from
+  before the jobs. The stock Apps send none of the three.
 
 The open modules: `l3_wb_regs()` / `l3_write_wb()` (`lcd310_logic.h`),
 `lcd310_set_writeback()` / `lcd310_writeback_addr()` (open_flcd300-drv),
