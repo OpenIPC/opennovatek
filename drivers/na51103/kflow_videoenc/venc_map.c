@@ -135,7 +135,16 @@ unsigned int venc_h26x_update(struct venc_h26x_cfg *cfg, const h26x_param_set *p
 		unsigned int w = cfg->in.src_dim >> 16, h = cfg->in.src_dim & 0xffff;
 		const VG_ENC_BUF_PARAM *b = &ps->enc_buf_param;
 
-		cfg->y_lofs = b->source_y_line_offset ? b->source_y_line_offset : w;
+		/*
+		 * As the vendor, the line offsets and the chroma offset are
+		 * enc_buf_param's. Left 0 they are the buffer's own: a line
+		 * of the width, or for a YUV420 SCE buffer a compressed line
+		 * (3 bytes for every 4 pixels of the width rounded up to 32,
+		 * then up to 16: HDAL's FORMAT_SIZE_YUV420_SCE, 720 for 960
+		 * pixels), the chroma that many lines down.
+		 */
+		cfg->y_lofs = b->source_y_line_offset ? b->source_y_line_offset :
+			      cfg->in.src_fmt == VENC_FMT_YUV420_SCE ? venc_sce_lofs(w) : w;
 		cfg->c_lofs = b->source_c_line_offset ? b->source_c_line_offset : cfg->y_lofs;
 		cfg->c_ofs = b->source_chroma_offset ? b->source_chroma_offset : cfg->y_lofs * h;
 	}

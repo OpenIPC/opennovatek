@@ -72,6 +72,16 @@ static inline u32 venc_src_height(const struct venc_cfg *c)
 }
 
 /*
+ * A compressed (SCE) source line: 3 bytes for every 4 pixels of the
+ * width rounded up to 32 (the capture's DMA_CW).  HDAL sizes the line
+ * offset of a YUV420 SCE buffer to it, rounded up to 16.
+ */
+static inline u32 venc_sce_line(u32 width)
+{
+	return ((width + 31) & ~31u) * 3 / 4;
+}
+
+/*
  * Frame buffer indexes, the vendor's (h264/h265Enc_modifyRefFrm): the
  * short-term buffer, the long-term one, the second short-term one (three
  * layers), and "not a reference" (no reconstruction written; it aliases
@@ -296,6 +306,7 @@ struct venc_ctx {
 /* a picture's buffers, physical */
 struct venc_io {
 	u32 src_y, src_c, src_y_lofs, src_c_lofs;	/* bytes */
+	u32 src_cmpr;		/* SCE: both planes compressed (FUNC_CFG0 bits 2, 3) */
 	u32 bs, bs_size;
 	u32 ctl_pa;		/* the control block */
 	u8 *ctl_va;
@@ -323,6 +334,12 @@ int venc_ctx_init(struct venc_ctx *c, const struct venc_cfg *cfg);
 /* the layout for a size, and the memory it takes (both codecs' maximum) */
 void venc_layout(struct venc_layout *l, u32 codec, u32 width, u32 height, u32 nfb);
 u32 venc_mem_size(u32 width, u32 height, u32 svc, u32 ltr);
+/*
+ * A picture's source against the set-up, as kdrv_videoenc_trigger takes
+ * it: line offsets a multiple of 4, the luma one at least a source line
+ * (a compressed one with cmpr).  0, or < 0.
+ */
+int venc_src_check(const struct venc_cfg *cfg, u32 y_lofs, u32 c_lofs, u32 cmpr);
 /* the next picture's type; force_idr makes it an IDR */
 u32 venc_next_type(const struct venc_ctx *c);
 /*

@@ -9,7 +9,8 @@
  * the parameter sets (VPS) SPS PPS on the IDR, slice types, and that
  * VDOENC_SET_RESET_IFRAME makes the next picture an IDR; then a channel
  * a codec with temporal layers and a long-term reference (run_svc), and
- * one with TMNR (run_tmnr), and rotated ones (run_rotate).  One
+ * one with TMNR (run_tmnr), rotated ones (run_rotate) and ones with a
+ * compressed (SCE) source (run_sce).  One
  * "venc_selftest: <check> PASS/FAIL" line each; insmod fails (-EINVAL) if
  * one does not hold.
  *
@@ -717,6 +718,99 @@ out:
 	buf_free(&src);
 }
 
+/*
+ * A compressed (SCE) source, as kflow_videoenc passes HDAL's YUV420 SCE
+ * buffers: src_cmps_en, line offsets of 3/4 of the width (240 for 320),
+ * the chroma 240 such lines down.  The buffer holds the plain gradient:
+ * qemu-bench reads an SCE source as the plain picture it stands for, the
+ * way its capture writes SCE outputs (lines of 4/3 the line offset, the
+ * chroma as many lines down), so with dump_bs the pictures decode to the
+ * gradient (venc_psnr.py); on hardware the engine would decompress
+ * nonsense and only the completion checks mean something.  A plain line
+ * offset of 240 is refused.
+ */
+static void run_sce(int h265)
+{
+	const char *name = h265 ? "H.265" : "H.264";
+	struct st_buf src = { 0 }, bs = { 0 };
+	KDRV_VDOENC_CALLBACK_FUNC cb = { .callback = st_callback };
+	KDRV_VDOENC_INIT init;
+	char what[96];
+	int id, i, ret = 0, bad = 0, t;
+	u32 hdr, lofs = W * 3 / 4;
+
+	if (buf_alloc(&src, W * H * 3 / 2) || buf_alloc(&bs, 3 * BS_SIZE)) {
+		check(false, "SCE: allocate buffers", 0, 0);
+		goto out;
+	}
+	fill_gradient(&src);
+	id = kdrv_videoenc_open(0, 0);
+	if (id < 0) {
+		check(false, "SCE: open", id, 0);
+		goto out;
+	}
+	memset(&init, 0, sizeof(init));
+	init.codec_type = h265 ? VDOENC_TYPE_H265 : VDOENC_TYPE_H264;
+	init.width = W;
+	init.height = H;
+	init.gop = 30;
+	init.init_i_qp = init.init_p_qp = 30;
+	init.max_i_qp = init.max_p_qp = 51;
+	init.e_profile = KDRV_VDOENC_PROFILE_MAIN;
+	ret = kdrv_videoenc_set(id, VDOENC_SET_CB_FUN, &cb);
+	ret |= kdrv_videoenc_set(id, VDOENC_SET_INIT, &init);
+	snprintf(what, sizeof(what), "%s SCE source set-up", name);
+	check(!ret, what, ret, 0);
+	if (ret)
+		goto close;
+	memset(&svc_frames[0], 0, sizeof(svc_frames[0]));
+	svc_frames[0].param.y_addr = src.pa;
+	svc_frames[0].param.c_addr = src.pa + lofs * H;
+	svc_frames[0].param.y_line_offset = svc_frames[0].param.c_line_offset = lofs;
+	svc_frames[0].param.bs_addr_pa = bs.pa;
+	svc_frames[0].param.bs_size = BS_SIZE;
+	ret = kdrv_videoenc_trigger(id, &svc_frames[0]);
+	snprintf(what, sizeof(what), "%s line offset %u without SCE refused", name, lofs);
+	check(ret < 0, what, ret, 0);
+	ret = 0;
+	atomic_set(&ncb, 0);
+	init_completion(&done);
+	for (i = 0; i < 3 && !ret; i++) {
+		KDRV_VDOENC_FRAME *f = &svc_frames[i];
+
+		memset(f, 0, sizeof(*f));
+		f->user_priv = (void *)3;
+		f->param.y_addr = src.pa;
+		f->param.c_addr = src.pa + lofs * H;
+		f->param.y_line_offset = f->param.c_line_offset = lofs;
+		f->param.src_cmps_en = 1;
+		f->param.bs_addr_pa = bs.pa + i * BS_SIZE;
+		f->param.bs_size = BS_SIZE;
+		ret = kdrv_videoenc_trigger(id, f);
+	}
+	if (!ret)
+		ret = !wait_for_completion_timeout(&done, msecs_to_jiffies(5000));
+	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)bs.va, bs.size, VOS_DMA_FROM_DEVICE);
+	for (i = 0; !ret && i < 3; i++)
+		bad += svc_frames[i].result.status != KDRV_VDOENC_OK;
+	t = !ret && !bad ? nal_type((u8 *)bs.va + svc_frames[0].result.sps_offset,
+				    svc_frames[0].result.bs_len, h265, &hdr) : -1;
+	snprintf(what, sizeof(what), "%s SCE source: 3 pictures, SPS", name);
+	check(!ret && !bad && t == (h265 ? 33 : 7), what, bad, t);
+	for (i = 0; dump_bs && !ret && !bad && i < 3; i++)
+		if (svc_frames[i].result.bs_len <= BS_SIZE)
+			venc_bs_dump("venc_selftest", h265 ? "sce265" : "sce264", h265,
+				     "grad", W, H, i, (u8 *)bs.va + i * BS_SIZE,
+				     svc_frames[i].result.bs_len);
+close:
+	ret = kdrv_videoenc_close(id);
+	snprintf(what, sizeof(what), "%s SCE close", name);
+	check(!ret, what, ret, 0);
+out:
+	buf_free(&bs);
+	buf_free(&src);
+}
+
 /* close with pictures queued: each comes back (coded or failed) before close returns */
 static void run_close(void)
 {
@@ -776,6 +870,8 @@ static int __init venc_selftest_init(void)
 	run_tmnr();
 	run_rotate(0);
 	run_rotate(1);
+	run_sce(0);
+	run_sce(1);
 	run_close();
 	pr_info("venc_selftest: %d checks, %d failed: %s\n", checks, failures,
 		failures ? "FAIL" : "PASS");

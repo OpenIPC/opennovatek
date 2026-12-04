@@ -84,7 +84,7 @@ give the value the vendor uses.
 | 0x08C | SRCOUT_LOFS | words, Y / C | pic |
 | 0x094 | QPMAP_LOFS | QP map line offset in words | pic |
 | 0x090 | SIDE_LOFS | H.264: (width+63)/64; H.265: align32(8 * ((width+63)/64)) / 4 | seq |
-| 0x0A0 | FUNC_CFG0 | bit 0 H.264 (0 H.265); [2:1] codec mode 0; bits 2/3 compressed source (pic); bit 4 1; bit 5 fast search; bit 6 skip frame (pic); bit 7 FRO enable; [10:9] rotation; [12:11] gray; bit 12 PSNR statistics; bit 13 / 19 rec / ref FBC (pic); bit 15 NAL length report (H.265); bit 16 source output mode; bit 8 QP map; bit 17 source CbCr order: the vendor sets it from its `SourceCbCrIv` default (1), not from the frame; bit 18 HW padding; bits 20, 21 source direct from IME; bit 24 (H.265 pic); bit 26 1 (H.264); bit 27 (H.265: TU4 disable field) | seq/pic |
+| 0x0A0 | FUNC_CFG0 | bit 0 H.264 (0 H.265); [2:1] codec mode 0; bits 2 / 3 luma / chroma source decompression (SCE, pic; see "Compressed (SCE) source"); bit 4 1; bit 5 fast search; bit 6 skip frame (pic); bit 7 FRO enable; [10:9] rotation; [12:11] gray; bit 12 PSNR statistics; bit 13 / 19 rec / ref FBC (pic); bit 15 NAL length report (H.265); bit 16 source output mode; bit 8 QP map; bit 17 source CbCr order: the vendor sets it from its `SourceCbCrIv` default (1), not from the frame; bit 18 HW padding; bits 20, 21 source direct from IME; bit 24 (H.265 pic); bit 26 1 (H.264); bit 27 (H.265: TU4 disable field) | seq/pic |
 | 0x0A4 | FUNC_CFG1 | H.264: [23:22] and [25:24] search range = width <= 2176; bit 28 CABAC; bit 29 8x8 transform; bit 31 0. H.265: bit 0 TMVP; bit 1 1; bit 2 1; bit 5 1 (strong intra filter); [18:16] 6; bit 20 simple merge disable; [23:22], [25:24] = width <= 2176 ? 1 : width <= 2560 ? 0 : 2 | seq |
 | 0x0A8 | SEQ_CFG0 | display width [15:0], height [31:16] | seq |
 | 0x0AC | SEQ_CFG1 | coded width [15:0], height rounded to 16 [31:16] | seq |
@@ -381,6 +381,47 @@ driver) the line offsets are align64(coded width) / 4 for both planes,
 rotated or not. VDOENC_GET_MEM_SIZE has no rotation field: open_kdrv_venc
 gives the larger of the two orientations.
 
+### Compressed (SCE) source
+
+HDAL's YUV420 SCE buffers (`HD_VIDEO_PXLFMT_YUV420_NVX3`, em / vpd
+buffer type 0x11; the capture writes them, `SUBCH` bit 8) are coded
+straight from their compressed form: the engine decompresses the source
+as it reads it. The chain, from the binaries:
+
+- kflow_videoenc.ko (the job scheduler) takes source format 0x10 or 0x11
+  for H.264 / H.265, anything else "encode not support source format".
+  Its frame for kdrv (`KDRV_VDOENC_PARAM` of the vendor's layout) gets the
+  job's address, the chroma at that + `enc_buf_param.source_chroma_offset`,
+  `source_y_line_offset` / `source_c_line_offset` as they are (no
+  defaults, no SCE arithmetic; the same offsets again as the source output
+  ones), and one word "source compressed" = `src_fmt == 0x11`. The
+  AHB80N16T-LM-V2's Sofia sends a 960x1080 SCE picture with line offsets
+  720 / 720 and the chroma 720 x 1080 bytes on, a 704x576 one with 528 and
+  528 x 576: HDAL's `FORMAT_SIZE_YUV420_SCE` line, 3 bytes for every 4
+  pixels of the width rounded up to 32, then up to 16.
+- kdrv_venc.ko (`h26xenc_start_job`) copies that word into both
+  `bSrcYDeCmpsEn` and `bSrcCDeCmpsEn` of the picture's `H264ENC_INFO` /
+  `H265ENC_INFO` (the NA51068 SDK's `h264enc_api.h` names the fields),
+  next to the addresses and line offsets; `kdrv_videoenc_trigger` checks
+  nothing about them.
+- `h264Enc_wrapPicCfg` / `h265Enc_wrapPicCfg` write FUNC_CFG0 bit 2 =
+  `bSrcYDeCmpsEn`, bit 3 = `bSrcCDeCmpsEn`, SRC_Y / SRC_C and SRC_LOFS
+  (line offsets / 4) exactly as for a plain source.
+
+Nothing else: no side-info buffer, no decompression tables or stripe
+sizes (the SDK's `KDRV_H26XENC_SRC_COMPRESS_INFO` and `KDRV_VDOENC_SDC`
+are the 520-generation's and unused here), no change to the coded size,
+reconstruction or anything sequence-level. INT bit 24 is the engine's
+source decompression error; the vendor does not enable it (INT_EN
+0x10101701). NA51068's h26xenc.ko does the same with the same bits
+([../../na51068/docs/h26x-enc68.md](../../na51068/docs/h26x-enc68.md)).
+
+open_kdrv_venc does the same from `KDRV_VDOENC_PARAM.src_cmps_en` (what
+open_kflow_videoenc sets for format 0x11). Its trigger check holds the
+luma line offset against a compressed line (3/4 of the width rounded up
+to 32) instead of the width for such a source; direct (D2D) and source
+output are still refused.
+
 ### Sequence set-up (`h264Enc_wrapSeqCfg`, `h265Enc_wrapSeqCfg`)
 
 The fields marked seq above; the H.264 values come from `h264Enc_initCfg`:
@@ -515,7 +556,11 @@ qemu-bench's `nvt-media.c` ("NA51103 / NA51090's H.26x encoder") models
 the control registers, link lists, BSDMA and report as above, with two
 differences from the vendor driver: it puts the QP sum at report word 19
 (the vendor reads 20) and the bits at 10; open_kdrv_venc falls back to
-the QP it programmed when word 20 is 0. It takes FUNC_CFG0 bit 17 as
+the QP it programmed when word 20 is 0. A compressed source (FUNC_CFG0
+bits 2 / 3) is read as the plain picture it stands for, the way the
+model's capture writes its SCE outputs: lines of 4/3 of the line offset
+(rounded down to 32: 960 pixels for 720), the chroma as many of those
+lines down as SRC_C is compressed lines after SRC_Y. It takes FUNC_CFG0 bit 17 as
 "swap Cb and Cr" of an NV12 source, while the vendor sets that bit by
 default; this only matters to the model's x264/x265 path. It codes a
 picture of several slices as a filler. Without x264/x265 the model writes

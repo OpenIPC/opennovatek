@@ -17,6 +17,12 @@
 #define VENC_FMT_YUV420		0x10	/* NV12 */
 #define VENC_FMT_YUV420_SCE	0x11	/* NA51103's compressed 4:2:0 */
 
+/* a YUV420 SCE buffer's line offset for a width (HDAL's FORMAT_SIZE_YUV420_SCE) */
+static inline unsigned int venc_sce_lofs(unsigned int w)
+{
+	return (((w + 31) / 32 * 3 + 1) / 2) * 16;
+}
+
 /* em property ids the encoders read */
 #define VENC_PROP_SRC_FMT	0x001
 #define VENC_PROP_SRC_DIM	0x003	/* w << 16 | h */

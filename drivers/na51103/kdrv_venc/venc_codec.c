@@ -285,6 +285,25 @@ int venc_ctx_init(struct venc_ctx *c, const struct venc_cfg *cfg)
 	return 0;
 }
 
+/*
+ * The vendor takes a picture's line offsets as given (h26xenc_start_job
+ * copies them; the wrap functions write them in words).  A compressed
+ * (SCE) source -- KDRV_VDOENC_PARAM's src_cmps_en, which the vendor's
+ * kflow sets for HDAL's YUV420 SCE buffers -- has lines of about 3/4 of
+ * the width (HDAL: 720 for 960 pixels), so the luma line offset is held
+ * against a compressed line there, against the width otherwise.
+ */
+int venc_src_check(const struct venc_cfg *cfg, u32 y_lofs, u32 c_lofs, u32 cmpr)
+{
+	u32 w = venc_src_width(cfg);
+
+	if ((y_lofs & 3) || (c_lofs & 3))
+		return -1;
+	if (y_lofs < (cmpr ? venc_sce_line(w) : w))
+		return -1;
+	return 0;
+}
+
 /* ---- picture order ---- */
 
 u32 venc_next_type(const struct venc_ctx *c)
@@ -1323,6 +1342,9 @@ int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 	*venc_img_reg(img, VENC_HDR_LEN) = pi->hdr_len;
 	venc_setf(img, VENC_SRC_LOFS, io->src_y_lofs >> 2, 0, 16);
 	venc_setf(img, VENC_SRC_LOFS, io->src_c_lofs >> 2, 16, 16);
+	/* SCE: the engine decompresses luma and chroma as it reads them */
+	venc_setf(img, VENC_FUNC0, !!io->src_cmpr, 2, 1);
+	venc_setf(img, VENC_FUNC0, !!io->src_cmpr, 3, 1);
 	venc_setf(img, VENC_FUNC0, c->cbcr_iv, 17, 1);
 
 	venc_setf(img, VENC_PIC, type == VENC_P_SLICE, 0, 1);

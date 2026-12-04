@@ -79,6 +79,14 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   registers and headers are checked on the host, and with x264 / x265 in
   the qemu build the rotated pictures decode to the turned source
   (target, `venc_psnr.py`).
+- Compressed (SCE) sources (`param.src_cmps_en`, kflow_videoenc's YUV420
+  SCE, HDAL's line offsets of 3/4 of the width): FUNC_CFG0 bits 2 and 3,
+  the line offsets as given, as the vendor
+  ([docs/h26x-enc.md](../docs/h26x-enc.md), "Compressed (SCE) source");
+  the trigger holds the luma line offset against a compressed line
+  instead of the width. Checked on the host and, in qemu-bench (which
+  reads an SCE source as the plain picture, like its capture writes
+  one), by venc_selftest / venc_e2e pictures that decode to the source.
 - TMNR, the engine's noise reduction of the source (`VDOENC_SET/GET_TMNR_EN`,
   `SET/GET_TMNR_PARAM`, `GET_TMNR_MEM_SIZE`): the vendor's parameter
   block and defaults, reference compression tables and dithering,
@@ -116,8 +124,7 @@ SET_INIT follows the vendor's checks: 208x144 at least, GOP <= 4096 (else
 30), H.264 `disable_db` 0/1 (2 and more become 0), offsets -12..12.
 
 Not implemented (set returns -1, logged): smart ROI, MD, 3DNR (SET_3DNR / 3DNRCB),
-H.265 tiles, compressed
-(SCE), direct (D2D) or output sources, reference (FBC) compression
+H.265 tiles, direct (D2D) or output sources, reference (FBC) compression
 (coded without, with a warning), several jobs a link list
 (`h26xenc_max_ll_num` is accepted, one job a list is used). The vendor's
 other tuning blocks that default off (LPM, RND, JND, BGR, motion AQ
@@ -202,8 +209,9 @@ encodes 320x240 H.264 and H.265 pictures through the kdrv API (one channel
 with driver memory, one with a caller buffer) and checks every result,
 then a channel a codec with SVC and a long-term interval (slice types,
 key P, `svc_layer`), one with TMNR (defaults and parameters read back,
-pictures coded with it on) and rotated ones (H.265 in a caller buffer of
-`VDOENC_GET_MEM_SIZE` bytes);
+pictures coded with it on), rotated ones (H.265 in a caller buffer of
+`VDOENC_GET_MEM_SIZE` bytes) and ones with an SCE source (line offsets
+of 3/4 of the width; the same offsets without SCE refused);
 it passes in qemu-bench's `nt98331` machine in link-list and direct mode,
 with and without open_nvt_vencrc. With x264 / x265 in the qemu build the
 model codes real slices under the driver's headers; `venc_selftest` and

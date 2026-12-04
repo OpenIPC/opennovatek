@@ -42,8 +42,14 @@ One engine-1 entity a type; an fd's chip and minor pick the channel
      everything. Feature / VUI / deblock (or the first job) →
      `VDOENC_SET_INIT`; rate control → `VDOENC_SET_CBR/VBR/FIXQP/EVBR`; row
      RC, user QP map, AQ, ROI, slice split, GDR → their kdrv settings. Line
-     offsets and the chroma offset come from `enc_buf_param`, by default the
-     width and width × height.
+     offsets and the chroma offset come from `enc_buf_param`, as the vendor
+     takes them; left 0 they are the width and width × height, for an SCE
+     source the compressed line (`FORMAT_SIZE_YUV420_SCE`'s: 3 bytes for
+     every 4 pixels of the width rounded up to 32, then up to 16; 720 for
+     960) and that × height. An SCE source goes to kdrv as `src_cmps_en`
+     (the vendor's kflow: `src_fmt == 0x11`), with its line offsets as
+     they are: the encoder decompresses it as it reads (FUNC_CFG0 bits 2
+     and 3, [../docs/h26x-enc.md](../docs/h26x-enc.md)).
    - **JPEG**: `src_fmt` (4:2:0 only), `src_dim`, `src_bg_dim` (0x004: the
      buffer, for line offset and chroma), `image_quality` (0x802; else
      `qp_value` 0x853; default 50), `restart_interval` (0x801),

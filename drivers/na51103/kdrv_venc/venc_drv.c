@@ -358,6 +358,7 @@ static void job_code(struct venc_chn *ch, KDRV_VDOENC_FRAME *f)
 	io.src_c = p->c_addr;
 	io.src_y_lofs = p->y_line_offset;
 	io.src_c_lofs = p->c_line_offset;
+	io.src_cmpr = !!p->src_cmps_en;
 	io.bs = p->bs_addr_pa;
 	io.bs_size = p->bs_size;
 	io.ctl_pa = ch->ctl_pa;
@@ -819,18 +820,18 @@ INT32 kdrv_videoenc_trigger(UINT32 id, void *param)
 		return -1;
 	}
 	if (!f->param.y_addr || !f->param.c_addr || !f->param.bs_addr_pa ||
-	    !f->param.bs_size || (f->param.y_line_offset & 3) ||
-	    (f->param.c_line_offset & 3) ||
-	    f->param.y_line_offset < venc_src_width(&ch->ctx.cfg)) {
-		venc_err("channel %u: bad frame (y 0x%x c 0x%x lofs %u/%u bs 0x%x+%u)\n",
+	    !f->param.bs_size ||
+	    venc_src_check(&ch->ctx.cfg, f->param.y_line_offset,
+			   f->param.c_line_offset, f->param.src_cmps_en)) {
+		venc_err("channel %u: bad frame (y 0x%x c 0x%x lofs %u/%u%s bs 0x%x+%u)\n",
 			 id, f->param.y_addr, f->param.c_addr,
 			 f->param.y_line_offset, f->param.c_line_offset,
+			 f->param.src_cmps_en ? " SCE" : "",
 			 f->param.bs_addr_pa, f->param.bs_size);
 		return -1;
 	}
-	if (f->param.src_cmps_en || f->param.src_d2d_en || f->param.src_out_en) {
-		venc_err("channel %u: compressed, direct or output source not supported\n",
-			 id);
+	if (f->param.src_d2d_en || f->param.src_out_en) {
+		venc_err("channel %u: direct or output source not supported\n", id);
 		return -1;
 	}
 	job = kmalloc(sizeof(*job), GFP_ATOMIC);

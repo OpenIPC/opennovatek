@@ -5,7 +5,8 @@
  * (and open_nvt_vencrc if loaded) -- the way HDAL's user triggers use it.
  *
  * It encodes a 320x240 NV12 gradient: H.264 and H.265 (five pictures each,
- * synchronous, then two with a callback) and JPEG (two pictures), and
+ * synchronous, then two with a callback), both again from a YUV420 SCE
+ * buffer (three pictures each) and JPEG (two pictures), and
  * checks what comes back: a bitstream length, the slice type (the first
  * picture I), Annex-B start codes, the parameter set NAL units on the
  * IDR, JPEG SOI/EOI. Every check is logged ("venc_e2e: ... PASS/FAIL");
@@ -80,9 +81,17 @@ static int enc_cb(void *cb_info, void *user_data)
 	return 0;
 }
 
-static void test_h26x(int h265)
+/*
+ * sce: the frame as a YUV420 SCE buffer (VPD_BUFTYPE_YUV420_SCE): kflow
+ * gives kdrv a compressed source with HDAL's SCE line offsets (240 for
+ * 320 pixels); the frame holds the plain picture, which is what
+ * qemu-bench reads an SCE source as (see venc_selftest's run_sce).
+ */
+static void test_h26x(int h265, int sce)
 {
-	const char *name = h265 ? "H.265" : "H.264";
+	const char *name = sce ? (h265 ? "H.265 SCE" : "H.264 SCE") : h265 ? "H.265" : "H.264";
+	const char *stream = sce ? (h265 ? "e2e265s" : "e2e264s") : h265 ? "e2e265" : "e2e264";
+	unsigned int pics = sce ? 3 : 5;
 	usr_video_adv_h26xenc_param_t p;
 	VG_H26XENC_FEATURE feat;
 	VG_H26XENC_RATE_CONTROL rc;
@@ -100,7 +109,7 @@ static void test_h26x(int h265)
 	memset(&p, 0, sizeof(p));
 	memset(&feat, 0, sizeof(feat));
 	memset(&rc, 0, sizeof(rc));
-	p.in_frame_info.type = VPD_BUFTYPE_YUV420_SP;
+	p.in_frame_info.type = sce ? VPD_BUFTYPE_YUV420_SCE : VPD_BUFTYPE_YUV420_SP;
 	p.in_frame_info.dim.w = W;
 	p.in_frame_info.dim.h = H;
 	p.enc_type = h265 ? VPUSR_ENC_TYPE_H265 : VPUSR_ENC_TYPE_H264;
@@ -125,7 +134,7 @@ static void test_h26x(int h265)
 	buf(&in, frame, FRAME_SZ);
 	buf(&ref, NULL, 0);
 
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < pics; i++) {
 		memset(bs, 0xa5, 64);
 		vos_cpu_dcache_sync((VOS_ADDR)bs, 64, VOS_DMA_TO_DEVICE);
 		buf(&out, bs, BS_SZ);
@@ -147,13 +156,13 @@ static void test_h26x(int h265)
 			name, i, res.out_bs_length, res.slice_type, t, 16, bs);
 		if (dump_bs && res.out_bs_length > 0 && res.out_bs_length <= BS_SZ) {
 			vos_cpu_dcache_sync((VOS_ADDR)bs, res.out_bs_length, VOS_DMA_FROM_DEVICE);
-			venc_bs_dump("venc_e2e", h265 ? "e2e265" : "e2e264", h265, "diag", W, H,
-				     i, bs, res.out_bs_length);
+			venc_bs_dump("venc_e2e", stream, h265, "diag", W, H, i, bs,
+				     res.out_bs_length);
 		}
 	}
 
 	/* with a callback */
-	for (i = 0; i < 2; i++) {
+	for (i = 0; !sce && i < 2; i++) {
 		init_completion(&cw.done);
 		buf(&out, bs, BS_SZ);
 		memset(&res, 0, sizeof(res));
@@ -171,8 +180,8 @@ static void test_h26x(int h265)
 			cw.info.bs_len, cw.info.slice_type, cw.info.qp, cw.info.status);
 		if (dump_bs && cw.info.bs_len <= BS_SZ) {
 			vos_cpu_dcache_sync((VOS_ADDR)bs, cw.info.bs_len, VOS_DMA_FROM_DEVICE);
-			venc_bs_dump("venc_e2e", h265 ? "e2e265" : "e2e264", h265, "diag", W, H,
-				     5 + i, bs, cw.info.bs_len);
+			venc_bs_dump("venc_e2e", stream, h265, "diag", W, H, pics + i, bs,
+				     cw.info.bs_len);
 		}
 	}
 	usr_stop_fd(fd);
@@ -225,8 +234,9 @@ static void test_jpeg(void)
 	usr_free_fd(fd);
 }
 
-static int run_h264 = 1, run_h265 = 1, run_jpeg = 1;
+static int run_h264 = 1, run_h265 = 1, run_jpeg = 1, run_sce = 1;
 module_param(run_h264, int, 0444);
+module_param(run_sce, int, 0444);
 module_param(run_h265, int, 0444);
 module_param(run_jpeg, int, 0444);
 
@@ -250,9 +260,13 @@ static int __init venc_e2e_init(void)
 	vos_cpu_dcache_sync((VOS_ADDR)frame, FRAME_SZ, VOS_DMA_TO_DEVICE);
 
 	if (run_h264)
-		test_h26x(0);
+		test_h26x(0, 0);
 	if (run_h265)
-		test_h26x(1);
+		test_h26x(1, 0);
+	if (run_sce && run_h264)
+		test_h26x(0, 1);
+	if (run_sce && run_h265)
+		test_h26x(1, 1);
 	if (run_jpeg)
 		test_jpeg();
 

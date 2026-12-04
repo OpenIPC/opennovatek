@@ -1455,6 +1455,79 @@ static void test_rotation(void)
 	CHECK_EQ(venc_ctx_init(&c, &cfg), -2);
 }
 
+/*
+ * A compressed (SCE) source, as h264/h265Enc_wrapPicCfg program it: FUNC_CFG0
+ * bits 2 (luma) and 3 (chroma) from the picture's decompression flags, the
+ * line offsets as given (HDAL's 3/4 of the width) in words; nothing else
+ * changes.  The trigger's check takes a compressed line there.
+ */
+static void test_sce(void)
+{
+	struct venc_cfg cfg;
+	struct venc_ctx c;
+	struct venc_io io;
+	struct venc_picinfo pi;
+	u32 *img = (u32 *)(ctl + VENC_CTL_IMG);
+	u32 codec, func, t;
+
+	for (codec = 0; codec < 2; codec++) {
+		base_cfg(&cfg, codec ? VENC_CODEC_H265 : VENC_CODEC_H264);
+		cfg.width = 960;
+		cfg.height = 1080;
+		CHECK_EQ(venc_ctx_init(&c, &cfg), 0);
+		memset(&io, 0, sizeof(io));
+		io.src_y = 0x13856600;		/* Sofia's 960x1080 SCE frame */
+		io.src_c = 0x13856600 + 720 * 1080;
+		io.src_y_lofs = io.src_c_lofs = 720;
+		io.src_cmpr = 1;
+		io.bs = 0x30000000;
+		io.bs_size = 0x80000;
+		io.ctl_pa = 0x40000000;
+		io.ctl_va = ctl;
+		t = venc_next_type(&c);
+		CHECK_EQ(venc_prepare(&c, &io, t, 30, &pi), 0);
+		func = *venc_img_reg(img, VENC_FUNC0);
+		CHECK_EQ(func & 0xc, 0xc);
+		CHECK_EQ(*venc_img_reg(img, VENC_SRC_Y), 0x13856600);
+		CHECK_EQ(*venc_img_reg(img, VENC_SRC_C), 0x13856600 + 720 * 1080);
+		CHECK_EQ(*venc_img_reg(img, VENC_SRC_LOFS), (180 << 16) | 180);
+		CHECK_EQ(*venc_img_reg(img, VENC_REC_LOFS), (240 << 16) | 240);
+		CHECK_EQ(*venc_img_reg(img, VENC_SEQ0), (1080 << 16) | 960);
+		venc_done(&c, t, 1);
+		/* the next plain picture clears them, the rest as before */
+		io.src_cmpr = 0;
+		io.src_y_lofs = io.src_c_lofs = 960;
+		t = venc_next_type(&c);
+		CHECK_EQ(venc_prepare(&c, &io, t, 30, &pi), 0);
+		CHECK_EQ(*venc_img_reg(img, VENC_FUNC0), func & ~0xcu);
+		CHECK_EQ(*venc_img_reg(img, VENC_SRC_LOFS), (240 << 16) | 240);
+	}
+
+	/* the trigger's line offsets: a compressed line for SCE */
+	base_cfg(&cfg, VENC_CODEC_H264);
+	cfg.width = 960;
+	cfg.height = 1080;
+	CHECK_EQ(venc_sce_line(960), 720);
+	CHECK_EQ(venc_sce_line(704), 528);
+	CHECK_EQ(venc_sce_line(352), 264);
+	CHECK_EQ(venc_src_check(&cfg, 960, 960, 0), 0);
+	CHECK(venc_src_check(&cfg, 720, 720, 0) < 0);	/* Sofia's "bad frame" */
+	CHECK_EQ(venc_src_check(&cfg, 720, 720, 1), 0);
+	CHECK_EQ(venc_src_check(&cfg, 960, 960, 1), 0);
+	CHECK(venc_src_check(&cfg, 716, 716, 1) < 0);
+	CHECK(venc_src_check(&cfg, 722, 720, 1) < 0);
+	CHECK(venc_src_check(&cfg, 720, 722, 1) < 0);
+	cfg.width = 704;
+	cfg.height = 576;
+	CHECK_EQ(venc_src_check(&cfg, 528, 528, 1), 0);
+	/* rotated: the source's lines (1920 wide, coded 1088x1920) */
+	cfg.rotate = 1;
+	cfg.width = 1088;
+	cfg.height = 1920;
+	CHECK_EQ(venc_src_check(&cfg, 1440, 1440, 1), 0);
+	CHECK(venc_src_check(&cfg, 1088 * 3 / 4, 816, 1) < 0);
+}
+
 int main(void)
 {
 	test_bits();
@@ -1470,5 +1543,6 @@ int main(void)
 	test_svc_ltr();
 	test_tmnr();
 	test_rotation();
+	test_sce();
 	TEST_DONE();
 }
