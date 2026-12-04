@@ -127,12 +127,29 @@ static void test_h26x_parse(void)
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), VDODEC_ERR_OUT_SIZE);
 	job.out_buf.buf[0].size++;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
-	CHECK_EQ(p.mbinfo_buffer.size, 1920 * 1088 * 5 / 16);	/* the background's, as the vendor */
+	/*
+	 * A frame-only buffer: no room for MB info, none said to h26xdec
+	 * (H.264 writes it only with disable_mv_wo=0, and only into this).
+	 */
+	CHECK_EQ(p.mbinfo_buffer.size, 0);
+	/* H.265 always writes its MB info: a frame-only buffer is refused */
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), VDODEC_ERR_OUT_SIZE);
+	job.out_buf.buf[0].size += 1920 * 1088 / 16 - 1;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), VDODEC_ERR_OUT_SIZE);
+	job.out_buf.buf[0].size++;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), 0);
+	CHECK_EQ(p.mbinfo_buffer.size, 1920 * 1088 / 16);
+	/* H.264 in it: the room there, less than the background's w*h*5/16 */
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
+	CHECK_EQ(p.mbinfo_buffer.size, 1920 * 1088 / 16);
 	/* the NBD80N32RA-KL-V3 App: 4096x2176 frames with w*h/16 after them */
 	in_p[3].value = 4096 << 16 | 2176;
 	job.out_buf.buf[0].size = 13926400;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
 	CHECK_EQ(p.mbinfo_buffer.addr_pa, 0x20000000 + 4096 * 2176 * 3 / 2);
+	CHECK_EQ(p.mbinfo_buffer.size, 4096 * 2176 / 16);
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), 0);
+	CHECK_EQ(p.mbinfo_buffer.size, 4096 * 2176 / 16);
 	in_p[3].value = 1920 << 16 | 1088;
 	in_p[3].value = 0xffc0ffc0u;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), VDODEC_ERR_OUT_SIZE);

@@ -32,7 +32,10 @@ module's debug objects in the NT9832x SDK (`vdodec_*.o`, same code as the
     (`kdrv_videodec_lmt.h`: `H264D_MBINFO_SIZE` 0, "sdk mode is not
     support B frame"), and the NBD80N32RA-KL's Sofia decodes H.264 into
     720x576 backgrounds with the H.265 size, 691200 bytes: the picture
-    and less than the `area * 5 / 16` passed down.
+    and less than `area * 5 / 16`. H.264 writes no MB info with
+    h26xdec's `disable_mv_wo` (the vendor's default); the size passed
+    down is `area * 5 / 16` or the room after the picture, the smaller,
+    the bound h26xdec keeps to with `disable_mv_wo=0`.
   - `SUB_YUV` (0x500): 0, 2, 4, 8, 16 (NA51068's copies), else the job
     fails.
   - Results: `DST_FMT` = vpd type of the picture, then the sub copy's

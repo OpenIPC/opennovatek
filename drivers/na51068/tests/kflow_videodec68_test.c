@@ -141,9 +141,14 @@ static void test_h26x_parse(void)
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
 	CHECK_EQ(p.out_frame_buffer.size, 691200);
 	CHECK_EQ(p.mbinfo_buffer.addr_pa, 0x20000000 + 720 * 576 * 3 / 2);
-	CHECK_EQ(p.mbinfo_buffer.size, 720 * 576 * 5 / 16);	/* as the vendor */
+	/* the room after the frame, not the vendor's 720 * 576 * 5 / 16 */
+	CHECK_EQ(p.mbinfo_buffer.size, 691200 - 720 * 576 * 3 / 2);
+	job.out_buf.buf[0].size = 0x400000;	/* room for all of it: the vendor's */
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
+	CHECK_EQ(p.mbinfo_buffer.size, 720 * 576 * 5 / 16);
 	job.out_buf.buf[0].size = 720 * 576 * 3 / 2;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
+	CHECK_EQ(p.mbinfo_buffer.size, 0);	/* no room: none */
 	job.out_buf.buf[0].size = 720 * 576 * 3 / 2 - 1;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), VDODEC_ERR_OUT_SIZE);
 	job.out_buf.buf[0].size = 0x400000;
