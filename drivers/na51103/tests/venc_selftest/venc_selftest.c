@@ -7,14 +7,15 @@
  * bytes), queues FRAMES pictures at once, waits for their callbacks and
  * checks each result: status, bitstream length, start code at bs_offset,
  * the parameter sets (VPS) SPS PPS on the IDR, slice types, and that
- * VDOENC_SET_RESET_IFRAME makes the next picture an IDR; then a channel
- * a codec with temporal layers and a long-term reference (run_svc), and
- * one with TMNR (run_tmnr), rotated ones (run_rotate) and ones with a
+ * VDOENC_SET_RESET_IFRAME makes the next picture an IDR (H.264 in slices
+ * of 5 MB rows, H.265 of 2 CTB rows); then a channel a codec with temporal
+ * layers and a long-term reference of a moving source (run_svc), and one
+ * with TMNR (run_tmnr), rotated ones (run_rotate) and ones with a
  * compressed (SCE) source (run_sce).  One
  * "venc_selftest: <check> PASS/FAIL" line each; insmod fails (-EINVAL) if
  * one does not hold.
  *
- * With dump_bs=1 (the default) run_codec's pictures also go to the log,
+ * With dump_bs=1 (the default) the coded pictures also go to the log,
  * as "venc_selftest: bs ..." lines (see venc_bs_dump.h): venc_psnr.py
  * decodes them on the host with ffmpeg and checks them against the
  * source, which needs an engine that codes real pictures (qemu-bench with
@@ -116,6 +117,22 @@ static void fill_gradient(struct st_buf *src)
 		y[i] = (i % W) * 255 / W / 2 + (i / W) * 255 / H / 2;
 	memset(y + W * H, 0x80, W * H / 2);
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)src->va, src->size, VOS_DMA_TO_DEVICE);
+}
+
+/*
+ * Picture pic of a moving source: the gradient with a 32x32 box at
+ * (16 + 8 pic, 64), so a picture coded against the wrong reference shows
+ * (venc_psnr.py's "move").
+ */
+static void fill_move(u8 *y, int pic)
+{
+	int i, r;
+
+	for (i = 0; i < W * H; i++)
+		y[i] = (i % W) * 255 / W / 2 + (i / W) * 255 / H / 2;
+	for (r = 64; r < 96; r++)
+		memset(y + r * W + 16 + 8 * pic, 235, 32);
+	memset(y + W * H, 0x80, W * H / 2);
 }
 
 static void run_codec(int h265)
@@ -300,14 +317,15 @@ static void run_codec(int h265)
 		check(ret < 0, what, ret, 0);
 	}
 
-	/* H.264 in slices of 5 MB rows (3 a picture) */
-	if (!h265) {
-		KDRV_VDOENC_SLICE_SPLIT sl = { .enable = 1, .slice_row_num = 5 }, sg;
+	/* H.264 in slices of 5 MB rows (3 a picture), H.265 of 2 CTB rows (2) */
+	{
+		u32 rows = h265 ? 2 : 5;
+		KDRV_VDOENC_SLICE_SPLIT sl = { .enable = 1, .slice_row_num = rows }, sg;
 
 		ret = kdrv_videoenc_set(id, VDOENC_SET_SLICESPLIT, &sl);
 		ret |= kdrv_videoenc_get(id, VDOENC_GET_SLICESPLIT, &sg);
 		snprintf(what, sizeof(what), "%s slice split set and read back", name);
-		check(!ret && sg.slice_row_num == 5, what, ret, sg.slice_row_num);
+		check(!ret && sg.slice_row_num == rows, what, ret, sg.slice_row_num);
 	}
 
 	/* FRAMES pictures at once, then one more after RESET_IFRAME */
@@ -448,11 +466,13 @@ static void run_svc(int h265)
 	snprintf(what, sizeof(what), "%s SVC %u + long-term: GET_MEM_SIZE grows", name, svc);
 	check(!ret && mem.size > mem0.size, what, mem0.size, mem.size);
 
-	if (buf_alloc(&src, W * H * 3 / 2) || buf_alloc(&bs, SVC_FRAMES * BS_SIZE)) {
+	if (buf_alloc(&src, SVC_FRAMES * W * H * 3 / 2) ||
+	    buf_alloc(&bs, SVC_FRAMES * BS_SIZE)) {
 		check(false, "SVC: allocate buffers", 0, 0);
 		goto out;
 	}
-	memset(src.va, 0x80, W * H * 3 / 2);
+	for (i = 0; i < SVC_FRAMES; i++)
+		fill_move((u8 *)src.va + i * W * H * 3 / 2, i);
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)src.va, src.size, VOS_DMA_TO_DEVICE);
 	id = kdrv_videoenc_open(0, 0);
 	if (id < 0) {
@@ -491,8 +511,8 @@ static void run_svc(int h265)
 		memset(f, 0, sizeof(*f));
 		f->frame_id = i;
 		f->user_priv = (void *)(uintptr_t)SVC_FRAMES;
-		p->y_addr = src.pa;
-		p->c_addr = src.pa + W * H;
+		p->y_addr = src.pa + i * W * H * 3 / 2;
+		p->c_addr = p->y_addr + W * H;
 		p->y_line_offset = p->c_line_offset = W;
 		p->bs_addr_pa = bs.pa + i * BS_SIZE;
 		p->bs_size = BS_SIZE;
@@ -522,16 +542,20 @@ static void run_svc(int h265)
 			bad++;
 			continue;
 		}
-		/* the qemu model codes no picture whose reference is not the
-		 * one before (a filler NAL in place of the slice), so only
-		 * that there is a NAL is checked here; the slice headers are
-		 * checked on the host (tests/kdrv_venc_test.c) */
+		/* the slice headers are checked on the host
+		 * (tests/kdrv_venc_test.c); the pictures, coded against the
+		 * references they name, by venc_psnr.py from dump_bs */
 		t = nal_type(b + r->bs_offset, r->bs_len - r->bs_offset, h265, &hdr);
 		if (t < 0)
 			bad++;
 	}
 	snprintf(what, sizeof(what), "%s SVC: slice types (key P every 4), layers", name);
 	check(!bad, what, bad, SVC_FRAMES);
+	for (i = 0; dump_bs && !bad && i < SVC_FRAMES; i++)
+		if (svc_frames[i].result.bs_len <= BS_SIZE)
+			venc_bs_dump("venc_selftest", h265 ? "svc265" : "svc264", h265, "move",
+				     W, H, i, (u8 *)bs.va + i * BS_SIZE,
+				     svc_frames[i].result.bs_len);
 close:
 	ret = kdrv_videoenc_close(id);
 	snprintf(what, sizeof(what), "%s SVC close", name);

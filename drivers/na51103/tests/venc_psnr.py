@@ -32,8 +32,15 @@ DATA = re.compile(r'(\w+): bs (\w+) (\d+) @([0-9a-f]+) ([0-9a-f]+)')
 SKIP = {'grad': [(16, 16, 48, 32), (100, 100, 161, 141)]}
 
 
-def source(name, w, h):
-    """The Y plane of the named w x h picture (its chroma is all 0x80)."""
+def source(name, w, h, pic=0):
+    """The Y plane of the named w x h picture, picture pic of its stream
+    (its chroma is all 0x80)."""
+    if name == 'move':      # venc_selftest's run_svc: a box moving 8 a picture
+        y = bytearray(source('grad', w, h))
+        for r in range(64, 96):
+            o = r * w + 16 + 8 * pic
+            y[o:o + 32] = bytes([235]) * 32
+        return bytes(y)
     if name == 'grad':      # venc_selftest
         return bytes((i % w) * 255 // w // 2 + (i // w) * 255 // h // 2
                      for i in range(w * h))
@@ -128,10 +135,10 @@ def check(key, s, mindb, tmp):
     fsz = w * h * 3 // 2
     frames = [r.stdout[i:i + fsz] for i in range(0, len(r.stdout) - fsz + 1, fsz)]
     err = r.stderr.decode(errors='replace').strip()
-    y = source(s['src'], w, h)
     c = bytes([0x80]) * (w * h // 4)
     worst = 99.0
     for i, f in enumerate(frames):
+        y = source(s['src'], w, h, i)
         py = psnr(f[:w * h], y, SKIP.get(s['src']), w)
         pc = min(psnr(f[w * h:w * h * 5 // 4], c, None, w // 2),
                  psnr(f[w * h * 5 // 4:], c, None, w // 2))

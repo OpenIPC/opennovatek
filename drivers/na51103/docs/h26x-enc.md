@@ -562,6 +562,10 @@ model's capture writes its SCE outputs: lines of 4/3 of the line offset
 (rounded down to 32: 960 pixels for 720), the chroma as many of those
 lines down as SRC_C is compressed lines after SRC_Y. It takes FUNC_CFG0 bit 17 as
 "swap Cb and Cr" of an NV12 source, while the vendor sets that bit by
-default; this only matters to the model's x264/x265 path. It codes a
-picture of several slices as a filler. Without x264/x265 the model writes
-the driver's headers and a filler NAL as the slice.
+default; this only matters to the model's x264/x265 path. Pictures that
+refer to other than the picture before (temporal layers, long-term
+references) are coded against the picture in the frame buffer REF_Y
+names (PIC_CFG bit 4 off: nothing refers to the picture); H.265 in slices
+of whole CTB rows is coded slice by slice, intra (a last slice shorter
+than a CTB is a filler); other slice layouts are a filler. Without x264/x265 the model writes the driver's headers and a
+filler NAL as the slice.
