@@ -767,8 +767,9 @@ static void test_dout(void)
 	CHECK_EQ(vpd_dout_changes(&in, &last), VPD_FLAG_NEW_BITRATE);
 
 	/* the bitstream fits in buf[0] */
-	m.va = 0x1000000; m.pa = 0x8000000; m.size = 0x4000; m.va2 = 0; m.pa2 = 0; m.ddr_id = 1;
-	vpd_dout_fill(&in, &m, 1234, 0x10, &o);
+	m.va = 0x1000000; m.pa = 0x8000000; m.size = 0x4000; m.va2 = 0; m.pa2 = 0; m.size2 = 0;
+	m.ddr_id = 1;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 1234, 0x10, &o), 0);
 	CHECK_EQ(o.bs_va, 0x1000100);
 	CHECK_EQ(o.bs_pa, 0x8000100);
 	CHECK_EQ(o.bs_len, 0x3000);
@@ -787,14 +788,38 @@ static void test_dout(void)
 	CHECK_EQ(o.merge_cu_num, 18);
 	CHECK_EQ(o.qp_value, 30);
 	CHECK_EQ(o.motion_ratio, 7);
-	/* wrapped: the rest from buf[1] */
+	/* wrapped: what does not fit after the offset comes from buf[1] */
 	m.size = 0x2000;
 	m.va2 = 0x2000000;
 	m.pa2 = 0x9000000;
-	vpd_dout_fill(&in, &m, 0, 0, &o);
-	CHECK_EQ(o.bs_len, 0x2000);
+	m.size2 = 0x2000;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), 0);
+	CHECK_EQ(o.bs_va, 0x1000100);
+	CHECK_EQ(o.bs_len, 0x1f00);
 	CHECK_EQ(o.bs2_va, 0x2000000);
-	CHECK_EQ(o.bs2_len, 0x1000);
+	CHECK_EQ(o.bs2_len, 0x1100);
+	/* buf[1] too short for the rest: refused */
+	m.size2 = 0x1000;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
+
+	/*
+	 * cb2: a 0x16895-byte picture in a buffer of 0x14000 (the half-size
+	 * retry) with no second fragment, and gs saying 0x40000: copied past
+	 * the pool's mapping. With the real size it is refused, not copied.
+	 */
+	in.bs_offset = 0;
+	in.bs_len = 0x16895;
+	m.size = 0x14000; m.va2 = m.pa2 = m.size2 = 0;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
+	/* the same picture wrapped into a ring pool's buffer: two parts */
+	m.va2 = 0x2000000; m.pa2 = 0x9000000; m.size2 = 0x14000;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), 0);
+	CHECK_EQ(o.bs_len, 0x14000);
+	CHECK_EQ(o.bs2_len, 0x2895);
+	/* an offset past the buffer */
+	in.bs_offset = 0x15000;
+	in.bs_len = 0x10;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
 
 	/* audio: the identifier's channel */
 	vpd_dout_parse(audio, sizeof(audio) / sizeof(audio[0]), &in);
@@ -804,12 +829,15 @@ static void test_dout(void)
 	CHECK_EQ(in.au_bs_len, 0x20);
 	CHECK_EQ(in.has_timestamp, 0);
 	m.va = 0x1000000; m.pa = 0x8000000; m.size = 0x4000;
-	vpd_dout_fill(&in, &m, 0, 0, &o);
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), 0);
 	CHECK_EQ(o.bitstream_type, 5);
 	CHECK_EQ(o.extra_va, 0x1000200);
 	CHECK_EQ(o.extra_len, 0x60);
 	CHECK_EQ(o.bs_va, 0x1000700);
 	CHECK_EQ(o.bs_len, 0x20);
+	/* an audio channel past the buffer: refused */
+	m.size = 0x700;
+	CHECK_EQ(vpd_dout_fill(&in, &m, 0, 0, &o), -1);
 }
 
 static void test_usr_codec(void)

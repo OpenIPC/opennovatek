@@ -1275,16 +1275,27 @@ unsigned int vpd_dout_changes(const struct vpd_dout_info *in, struct vpd_dout_la
 	return f;
 }
 
-void vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
-		   unsigned long long ts, unsigned int new_bs, vpd_dout_bs_t *o)
+/* [ofs, ofs + len) inside a buffer of size bytes (no wrap of the sum) */
+static int inside(unsigned int ofs, unsigned int len, unsigned int size)
+{
+	return ofs <= size && len <= size - ofs;
+}
+
+int vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
+		  unsigned long long ts, unsigned int new_bs, vpd_dout_bs_t *o)
 {
 	unsigned int len1, len2 = 0;
+	int ok;
 
 	memset(o, 0, sizeof(*o));
-	/* the vendor splits by the buffer size, not counting the offset */
-	if (in->bs_len >= m->size) {
-		len1 = m->size;
-		len2 = in->bs_len - m->size;
+	/*
+	 * What does not fit in buf[0] after the offset continues at buf[1].
+	 * (The vendor splits by the buffer size alone, which reads offset
+	 * bytes past buf[0] and leaves out as many at the wrap.)
+	 */
+	if (in->bs_offset < m->size && in->bs_len > m->size - in->bs_offset) {
+		len1 = m->size - in->bs_offset;
+		len2 = in->bs_len - len1;
 	} else {
 		len1 = in->bs_len;
 	}
@@ -1311,6 +1322,12 @@ void vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
 			o->bs2_len = len2;
 		}
 	}
+	if (in->slice_type == 5)
+		ok = inside(in->bs_offset, in->bs_len, m->size) &&
+		     (!in->au_bs_len || inside(in->au_bs_offset, in->au_bs_len, m->size));
+	else
+		ok = inside(in->bs_offset, len1, m->size) &&
+		     (!len2 || (m->pa2 && inside(0, len2, m->size2)));
 	o->new_bs = new_bs & (VPD_FLAG_NEW_FRAME_RATE | VPD_FLAG_NEW_GOP | VPD_FLAG_NEW_DIM |
 			      VPD_FLAG_NEW_BITRATE);
 	o->codec = in->codec;
@@ -1328,6 +1345,7 @@ void vpd_dout_fill(const struct vpd_dout_info *in, const struct vpd_dout_mem *m,
 	memcpy(&o->intra_32_cu_num, in->cu, sizeof(in->cu));
 	memcpy(&o->psnr_y_mse, in->psnr_qp_evbr, sizeof(in->psnr_qp_evbr));
 	o->motion_ratio = in->motion_ratio;
+	return ok ? 0 : -1;
 }
 
 /* ---- buffers pulled from an entity ---- */

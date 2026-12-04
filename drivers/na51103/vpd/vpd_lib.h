@@ -205,11 +205,12 @@ unsigned int vpd_dout_changes(const struct vpd_dout_info *i, struct vpd_dout_las
 /* where the job's bitstream is */
 struct vpd_dout_mem {
 	unsigned int va, pa, size;	/* in_buf.buf[0] */
-	unsigned int va2, pa2;		/* in_buf.buf[1] (wrap) */
+	unsigned int va2, pa2, size2;	/* in_buf.buf[1] (wrap) */
 	unsigned int ddr_id;
 };
-void vpd_dout_fill(const struct vpd_dout_info *i, const struct vpd_dout_mem *m,
-		   unsigned long long timestamp_us, unsigned int new_bs, vpd_dout_bs_t *o);
+/* 0, or -1 when the bitstream does not lie inside the buffer(s): nothing to copy */
+int vpd_dout_fill(const struct vpd_dout_info *i, const struct vpd_dout_mem *m,
+		  unsigned long long timestamp_us, unsigned int new_bs, vpd_dout_bs_t *o);
 
 /* ---- buffers pulled from an entity ---- */
 
