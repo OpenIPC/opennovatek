@@ -133,6 +133,20 @@ static void test_h26x_parse(void)
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), VDODEC_ERR_OUT_SIZE);
 	job.out_buf.buf[0].size = 768 * 576 * 3 / 2 + 768 * 576 / 16;
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), 0);
+	/*
+	 * H.264: the frame alone (the SDK sizes no MB info for it); the
+	 * NBD80N32RA-KL's Sofia hands 720x576 H.264 jobs that H.265 buffer
+	 */
+	job.out_buf.buf[0].size = 691200;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
+	CHECK_EQ(p.out_frame_buffer.size, 691200);
+	CHECK_EQ(p.mbinfo_buffer.addr_pa, 0x20000000 + 720 * 576 * 3 / 2);
+	CHECK_EQ(p.mbinfo_buffer.size, 720 * 576 * 5 / 16);	/* as the vendor */
+	job.out_buf.buf[0].size = 720 * 576 * 3 / 2;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), 0);
+	job.out_buf.buf[0].size = 720 * 576 * 3 / 2 - 1;
+	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H264, &flag, &seen), VDODEC_ERR_OUT_SIZE);
+	job.out_buf.buf[0].size = 0x400000;
 	job.out_buf.buf[0].addr_pa = 0xfffc0000;	/* 256 KiB below 4 GiB */
 	CHECK_EQ(vdodec_h26x_parse(&p, &job, VDODEC_CODEC_H265, &flag, &seen), VDODEC_ERR_OUT_SIZE);
 	job.out_buf.buf[0].addr_pa = 0x20000000;

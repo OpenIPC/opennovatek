@@ -100,14 +100,19 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 					    (unsigned long long)ALIGN64(w) * ALIGN64(h);
 	{
 		/*
-		 * The frame and then, 16-aligned, the MB info the decoder writes
-		 * for it: both in out buf 0, below 4 GiB (64-bit sums), as on
-		 * NA51103.
+		 * The frame and then, 16-aligned, the MB info: both in out buf 0,
+		 * below 4 GiB (64-bit sums). The MB info that has to fit is the
+		 * one the SDK sizes the App's buffers with (kdrv_videodec_lmt.h):
+		 * none for H.264 (H264D_MBINFO_SIZE is 0, "sdk mode is not
+		 * support B frame"), a sixteenth of the area for H.265 here (what
+		 * goes down to the decoder). The NBD80N32RA-KL's Sofia decodes
+		 * H.264 into 720x576 backgrounds with the H.265 size, 691200
+		 * bytes: the frame and less than the w*h*5/16 passed down.
 		 */
 		unsigned long long mb_off, mb_size;
 
 		mb_off = ALIGN16((unsigned long long)out->addr_pa + area * 3 / 2) - out->addr_pa;
-		mb_size = (area * (codec == VDODEC_CODEC_H264 ? 5 : 1)) >> 4;
+		mb_size = codec == VDODEC_CODEC_H264 ? 0 : area >> 4;
 		if (mb_off + mb_size > out->size ||
 		    (unsigned long long)out->addr_pa + mb_off + mb_size > 0x100000000ull)
 			return VDODEC_ERR_OUT_SIZE;

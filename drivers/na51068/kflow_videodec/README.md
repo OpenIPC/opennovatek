@@ -27,6 +27,12 @@ module's debug objects in the NT9832x SDK (`vdodec_*.o`, same code as the
     64); the picture area is 16-aligned for H.264, 64-aligned for H.265;
     the out buffer's size is the job's buffer's; mbinfo after the
     picture, `area * 5 / 16` (H.264) or `area / 16` (H.265).
+  - Out buf 0 must hold the picture, and for H.265 its mbinfo too. For
+    H.264 the picture alone: the SDK sizes no MB info for it
+    (`kdrv_videodec_lmt.h`: `H264D_MBINFO_SIZE` 0, "sdk mode is not
+    support B frame"), and the NBD80N32RA-KL's Sofia decodes H.264 into
+    720x576 backgrounds with the H.265 size, 691200 bytes: the picture
+    and less than the `area * 5 / 16` passed down.
   - `SUB_YUV` (0x500): 0, 2, 4, 8, 16 (NA51068's copies), else the job
     fails.
   - Results: `DST_FMT` = vpd type of the picture, then the sub copy's
@@ -70,6 +76,8 @@ channels, kdrv_jpg optional at load). And:
   buffer), as NA51103's AHB build; the vendor passes in buf 0 only.
 - NA51103's `0x40086484` (the channel's last property 0x40c) is answered;
   the vendor returns 0 for it without doing anything.
+- An H.26x job whose out buf 0 cannot hold the picture (and, for H.265,
+  its mbinfo) fails; the vendor checks nothing.
 - No `kflow_videodec_jpeg_get` export (the vendor has none either).
 - On unload the JPEG callback is cleared with `set(0, 4, NULL)`;
   open_kdrv_jpg refuses a NULL callback (see the enc group's README),
