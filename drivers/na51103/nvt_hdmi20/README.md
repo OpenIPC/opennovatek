@@ -14,7 +14,9 @@ TMDS clock with the eFuse trims, AVI InfoFrame, HDMI or DVI (from the EDID),
 unmute. On unplug it stops; unloading leaves a running picture on. A
 hotplug interrupt with the monitor in at both looks (out and in again
 faster than the work item ran) reads the EDID again and restarts the
-transmitter if it is another monitor's.
+transmitter if it is another monitor's. A re-read that fails (DDC not
+answering, a bad header) keeps the EDID and the running set-up and is
+tried again at the next looks, up to five.
 
 ## /dev/hdmi20 (misc)
 
@@ -66,5 +68,6 @@ Monitor and transmitter state, the mode, the trim source, the monitor's modes.
   test checks the EDID table after each (HDMI 1080p, DVI 1024x768, none,
   HDMI 720p, back to QEMU's).
 
-`/proc/flcd_codec/hdmi20` also counts unplugs and monitor changes and shows
+`/proc/flcd_codec/hdmi20` also counts unplugs, monitor changes and failed
+EDID re-reads and shows
 the EDID's size and HDMI / DVI.
