@@ -115,7 +115,16 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   with "out of DMA memory"; sized for the whole channel, 15 of Sofia's 16
   main streams failed so, until the blocks went by the vendor's sizes). A channel's TMNR buffer comes from
   the pool the same way (cleared through a mapping), its own DMA memory
-  only when no free buffer fits. `info` lists the buffers and which
+  only when no free buffer fits; it is sized as the vendor's
+  `h26xEnc_queryTmnrPaBufSize` for the configured reference compression
+  (on by default), which is what libhdal's pool holds (1080p: 2366464
+  bytes in a 2949120 slot; uncompressed, 3149824, it took a main stream's
+  4055040 frame-buffer slot and three of the AHB80N04R-MH-V3 App's four
+  main streams found none). The vendor takes the first free buffer (list
+  order) when a channel's first job starts; ours are taken at SET_INIT /
+  TMNR set-up, in another order, where a first fit put Sofia's sub
+  streams into its main streams' slots: the smallest that fits lands each
+  where libhdal meant it. `info` lists the buffers and which
   are in use. A buffer in use stays as it is until its channel closes:
   releasing or replacing it is refused (-1, so EIO), and the release of
   the whole pool keeps such buffers (and fails), so no second channel

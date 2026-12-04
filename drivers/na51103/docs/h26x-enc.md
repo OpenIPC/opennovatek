@@ -522,9 +522,19 @@ QP sum 20 instead of 19, the statistics 59 instead of 42.)
 
 The vendor takes each of a channel's reference frame buffers (one; two
 or three with SVC / long-term, `h26xenc_start_job`) from the reference
-pool libhdal fills (`VDOENC_SET_REF_BUF`): the first free buffer of at
-least `h264/h265Enc_queryPaMemSize(1, height, width, height)` bytes
-(rotated: (1, width, height, width)). Its channel buffers (headers,
+pool libhdal fills (`VDOENC_SET_REF_BUF`): the first free buffer, in list
+order (`allocate_buffer_from_mem_pool`), of at least
+`h264/h265Enc_queryPaMemSize(1, height, width, height)` bytes (rotated:
+(1, width, height, width)); with TMNR on, its TMNR buffer the same way,
+`h26xEnc_queryTmnrPaBufSize(codec, w, h, ref_cmpr, gray)` bytes (motion
+flags + luma, 3/4 of a line with reference compression, + chroma unless
+gray; compression on by default). libhdal sizes the pool so: the
+AHB80N04R-MH-V3 App 4 x 4055040 + 4 x 2949120 (1080p H.265 main frame /
+TMNR), 4 x 671744 + 4 x 565248, 2 x 1622016 + 1179648; the
+AHB80N16T-LM-V2 Sofia 16 x 1662976 + 16 x 1269760 (960x1080 main),
+35 x 647168. open_kdrv_venc takes them at SET_INIT / TMNR set-up rather
+than at the first job, so it takes the smallest free buffer that fits,
+which lands each in the class libhdal meant whatever the order. Its channel buffers (headers,
 lists, H.265 aux, row RC, ...) come from memory it maps at load
 (`h26xenc_init_buffer`) or its info pool. The sizes, with c = ceil(w /
 64), mbr = ceil(h / 16), r = ceil(h / 64), A(x, a) = x rounded up to a:

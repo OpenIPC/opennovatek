@@ -222,6 +222,15 @@ static void test_mem(void)
 		{  320,  240,  120608,  128384 },
 	};
 	struct venc_layout l;
+
+	/*
+	 * The AHB80N16T-LM-V2 Sofia's pool (libhdal): 16 x 1662976 (960x1080
+	 * main frame buffers), 16 x 1269760 (their TMNR, sized with
+	 * reference compression, the default), 647168 (704x576 subs, both)
+	 */
+	CHECK(venc_tmnr_size(VENC_CODEC_H265, 960, 1080, 1, 0) <= 1269760);
+	CHECK(venc_tmnr_size(VENC_CODEC_H265, 960, 1080, 0, 0) > 1269760);
+	CHECK(venc_tmnr_size(VENC_CODEC_H265, 704, 576, 1, 0) <= 647168);
 	unsigned int i, codec;
 
 	for (i = 0; i < sizeof(v) / sizeof(v[0]); i++) {

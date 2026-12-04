@@ -1381,6 +1381,23 @@ static void test_tmnr(void)
 	CHECK_EQ(venc_tmnr_size(VENC_CODEC_H264, 320, 240, 1, 1), 288 * 240 + 640);
 	CHECK_EQ(venc_tmnr_size(VENC_CODEC_H265, 320, 240, 0, 0), 4 * 5 * 0x1000 * 3 / 2 + 640);
 	CHECK_EQ(venc_tmnr_size(VENC_CODEC_H265, 320, 240, 1, 0), 256 * 240 * 3 / 2 + 640);
+	/*
+	 * libhdal's reference pools hold a channel's frame buffer and its
+	 * TMNR buffer sized with reference compression (the default):
+	 * AHB80N04R-MH-V3 App 4055040 / 2949120 (1080p H.265 main),
+	 * 565248 (704x480 sub); AHB80N16T-LM-V2 Sofia 1662976 / 1269760
+	 * (960x1080 main), 647168 (704x576 sub). Uncompressed, the 1080p
+	 * TMNR buffer (3149824) needs a main stream's frame-buffer slot.
+	 */
+	CHECK(venc_ref_size(VENC_CODEC_H265, 1920, 1080) <= 4055040);
+	CHECK_EQ(venc_tmnr_size(VENC_CODEC_H265, 1920, 1080, 1, 0), 2366464);
+	CHECK(venc_tmnr_size(VENC_CODEC_H265, 1920, 1080, 0, 0) > 2949120);
+	CHECK(venc_ref_size(VENC_CODEC_H265, 704, 480) <= 565248);
+	CHECK(venc_tmnr_size(VENC_CODEC_H265, 704, 480, 1, 0) <= 565248);
+	CHECK(venc_ref_size(VENC_CODEC_H265, 960, 1080) <= 1662976);
+	CHECK(venc_tmnr_size(VENC_CODEC_H265, 960, 1080, 1, 0) <= 1269760);
+	CHECK(venc_ref_size(VENC_CODEC_H265, 704, 576) <= 647168);
+	CHECK(venc_tmnr_size(VENC_CODEC_H265, 704, 576, 1, 0) <= 647168);
 
 	memset(&t, 0, sizeof(t));
 	venc_tmnr_defaults(&t);

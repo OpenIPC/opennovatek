@@ -573,8 +573,12 @@ static void tmnr_free(struct venc_chn *ch)
 
 /*
  * The TMNR buffer for the channel's set-up (h26xenc_start_job allocates it
- * when TMNR is on and frees it when off); sized without reference
- * compression, the larger.  Caller holds ch->lock.
+ * when TMNR is on and frees it when off), sized as the vendor's for the
+ * current reference compression (h26xEnc_queryTmnrPaBufSize(codec, w, h,
+ * ref_cmpr, gray); on by default) -- libhdal's pool has buffers of that
+ * size: sized uncompressed, a 1080p channel's needs a main stream's
+ * frame-buffer slot. Turning compression off later reallocates it.
+ * Caller holds ch->lock.
  */
 static int tmnr_buffer(struct venc_chn *ch)
 {
@@ -585,7 +589,8 @@ static int tmnr_buffer(struct venc_chn *ch)
 		tmnr_free(ch);
 		return 0;
 	}
-	need = venc_tmnr_size(c->codec, c->width, c->height, 0, c->gray);
+	need = venc_tmnr_size(c->codec, c->width, c->height, ch->tmnr.ref_cmpr,
+			      c->gray);
 	if (ch->tmnr_pa && ch->tmnr_size != need)
 		tmnr_free(ch);
 	if (!ch->tmnr_pa) {
@@ -1413,11 +1418,18 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 
 /*
  * The vendor's channels take their frame buffers from this pool
- * (allocate_buffer_from_mem_pool) and give them back at close; libhdal
- * sizes the pool for the channels the App will open, one buffer each. A
- * channel here takes the smallest free buffer that holds its whole working
- * memory (so a sub stream does not take a main stream's), else allocates
- * its own. Its TMNR buffer the same way (tmnr_buffer).
+ * (allocate_buffer_from_mem_pool, kdrv_venc.ko) and give them back at
+ * close; libhdal sizes the pool for the channels the App will open: a
+ * frame buffer and a TMNR buffer each, of the vendor's sizes. The vendor
+ * takes the first free buffer, in list order, large enough, when a
+ * channel's first job starts (h26xenc_start_job). Ours are taken at
+ * SET_INIT and when TMNR is set up, in another order, so a first fit
+ * here put the AHB80N16T-LM-V2 Sofia's sub streams and TMNR buffers in
+ * its main streams' slots (11 of its 16 main channels failed). The
+ * smallest free buffer that fits lands each where libhdal meant it,
+ * whatever the order, as the sizes are the vendor's (frame buffers:
+ * venc_ref_size; TMNR: compressed as configured, tmnr_buffer). Else the
+ * channel allocates its own. Its TMNR buffer the same way.
  */
 static int ref_pool_grab(struct venc_chn *ch, u32 need, u8 *id, u32 *pa, u32 *size)
 {
