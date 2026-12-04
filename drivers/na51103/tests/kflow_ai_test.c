@@ -109,15 +109,15 @@ static void test_flow(void)
 
 	/* begin, jobs 5..9, end: one network to pull, failed */
 	j.job_id = KFLOW_AI_JOB_BEGIN;
-	kai_push_job(&s, &j);
+	CHECK_EQ(kai_push_job(&s, &j), 0);
 	for (i = 5; i < 10; i++) {
 		j.job_id = i;
-		kai_push_job(&s, &j);
+		CHECK_EQ(kai_push_job(&s, &j), 0);	/* no waiter to wake inside begin / end */
 		CHECK_EQ(j.wait_ms, 0);
 	}
 	CHECK_EQ(kai_pull_ready(&s, 2), 0);	/* not ended yet */
 	j.job_id = KFLOW_AI_JOB_END;
-	kai_push_job(&s, &j);
+	CHECK_EQ(kai_push_job(&s, &j), 1);
 	CHECK_EQ(kai_pull_ready(&s, 2), 1);
 	j.job_id = KFLOW_AI_JOB_PULL;
 	CHECK_EQ(kai_pull_job(&s, &j), 0);
@@ -135,9 +135,9 @@ static void test_flow(void)
 	 * end, then one pull. One run, pulled once, failed.
 	 */
 	j.job_id = 7;
-	kai_push_job(&s, &j);
+	CHECK_EQ(kai_push_job(&s, &j), 1);
 	j.job_id = 12;
-	kai_push_job(&s, &j);
+	CHECK_EQ(kai_push_job(&s, &j), 1);
 	CHECK_EQ(s.net[2].pending, 1);
 	j.job_id = KFLOW_AI_JOB_PULL;
 	CHECK_EQ(kai_pull_job(&s, &j), 0);
@@ -164,6 +164,29 @@ static void test_flow(void)
 	CHECK_EQ(kai_set_job(&s, &j), -1);
 	CHECK_EQ(kai_unmap(&s, 2), 0);
 	CHECK_EQ(s.net[2].mapped, 0);
+}
+
+/* a proc_id outside the networks: nothing recorded, no waiter woken */
+static void test_bad_proc(void)
+{
+	static struct kai_state s;
+	VENDOR_AIS_FLOW_JOB_INFO j;
+	kai_u32 id;
+
+	kai_reset(&s);
+	memset(&j, 0, sizeof(j));
+	for (id = KFLOW_AI_NET_MAX; id < KFLOW_AI_NET_MAX + 2; id++) {
+		j.proc_id = id;
+		j.job_id = 3;
+		CHECK_EQ(kai_push_job(&s, &j), 0);
+		j.job_id = KFLOW_AI_JOB_END;
+		CHECK_EQ(kai_push_job(&s, &j), 0);
+		CHECK_EQ(kai_set_job(&s, &j), -1);
+		CHECK_EQ(kai_bind_job(&s, &j), -1);
+	}
+	j.proc_id = 0xffffffff;
+	j.job_id = 0;
+	CHECK_EQ(kai_push_job(&s, &j), 0);
 }
 
 /* the library's CPU / DSP threads sleep until the network or the core closes */
@@ -202,6 +225,7 @@ int main(void)
 	test_abi();
 	test_versions();
 	test_flow();
+	test_bad_proc();
 	test_cpu_wait();
 	TEST_DONE();
 }

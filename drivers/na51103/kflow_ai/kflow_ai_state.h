@@ -58,7 +58,12 @@ int kai_set_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j);
 int kai_bind_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j);
 void kai_sum_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j);
 void kai_lock_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j);
-void kai_push_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j);
+/*
+ * PUSH_JOB: 1 when a PULL_JOB waiter must look again (an end marker, or a
+ * job pushed outside begin / end); 0 for anything else, including a
+ * proc_id outside the networks.
+ */
+int kai_push_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j);
 /*
  * PULL_JOB. For KFLOW_AI_JOB_PULL: returns 1 when no pushed network is
  * waiting (the caller waits, as the vendor's queue does), else 0 with the

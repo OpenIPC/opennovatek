@@ -159,16 +159,16 @@ void kai_lock_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 	}
 }
 
-void kai_push_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
+int kai_push_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 {
 	struct kai_net *n = kai_net(s, j->proc_id);
 
 	if (!n)
-		return;
+		return 0;
 	if (j->job_id == KFLOW_AI_JOB_BEGIN) {
 		n->pushing = 1;
 		n->pushed = 0;
-		return;
+		return 0;
 	}
 	if (j->job_id == KFLOW_AI_JOB_END) {
 		if (n->pushing && n->pushed && !n->pending) {
@@ -176,13 +176,13 @@ void kai_push_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 			n->procs++;
 		}
 		n->pushing = 0;
-		return;
+		return 1;
 	}
 	if (j->job_id >= 0xf0000000)
-		return;
+		return 0;
 	if (!job_ok(n, j->job_id)) {
 		j->wait_ms = -1;
-		return;
+		return 0;
 	}
 	if (n->pushing) {
 		if (!n->pushed)
@@ -200,6 +200,7 @@ void kai_push_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)
 	n->last_job = j->job_id;
 	n->pushed++;
 	j->wait_ms = 0;
+	return !n->pushing;
 }
 
 int kai_pull_job(struct kai_state *s, VENDOR_AIS_FLOW_JOB_INFO *j)

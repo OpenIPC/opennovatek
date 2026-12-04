@@ -284,6 +284,11 @@ static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			ret = -EFAULT;
 			break;
 		}
+		/* every job command names a network: refuse one outside them */
+		if (!kai_net(&kai, j.proc_id)) {
+			ret = -EINVAL;
+			break;
+		}
 		switch (cmd) {
 		case VENDOR_AIS_FLOW_IOC_SET_JOB:
 		case VENDOR_AIS_FLOW_IOC_SET_JOB2:
@@ -303,9 +308,7 @@ static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			kai_lock_job(&kai, &j);
 			break;
 		case VENDOR_AIS_FLOW_IOC_PUSH_JOB:
-			kai_push_job(&kai, &j);
-			if (j.job_id == KFLOW_AI_JOB_END ||
-			    (j.job_id < 0xf0000000 && !kai_net(&kai, j.proc_id)->pushing))
+			if (kai_push_job(&kai, &j))
 				wake_up_interruptible(&kai_pull_wq);
 			break;
 		default:
