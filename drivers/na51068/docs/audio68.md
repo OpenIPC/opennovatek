@@ -66,8 +66,9 @@ parameters at load:
 
 AHB80N04R-MH, AHB80N16T-LM-V2, NBD80N32RA-KL: slot 0 = SSP1, 16 channels
 recorded at 8 kHz / 16 bit (slave, BCLK 2.048 MHz), and played; slot 1 =
-SSP6 (HDMI) playing, master, ×6 (48 kHz). AHB88N04R-LM's tree could not
-be read from its dump (its older `nvt_audio.ko` build is not covered).
+SSP6 (HDMI) playing, master, ×6 (48 kHz). AHB88N04R-LM's tree (packed in
+its loader) has the same audio node (its older `nvt_audio.ko` build is not
+covered).
 
 The module parameters are the slots' arrays (`audio_ssp_num`,
 `audio_in_enable`, `audio_out_enable`, `audio_ssp_chan`, `sample_size`,

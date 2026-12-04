@@ -201,5 +201,10 @@ and audio modules than the other three boards: lcd_codec, nvt_tve100
 (same command numbers as 2.1.24, checked), flcd200-common 1.0.12,
 flcd200-pip 2.0.31, nvt_audio 1.00.09, kflow_audio 1.00.04. The open
 modules follow the newer builds; for AHB88N04R-LM they have run only in
-QEMU, with its vg_boot.sh parameters on the AHB80N04R-MH tree (its own
-tree could not be read from the dump).
+QEMU, with its vg_boot.sh parameters on the AHB80N04R-MH tree. Its own
+tree is in its loader partition, packed (BCL1 LZ at flash 0xE7B4): 128 MiB
+of DDR, Linux 0x5000000. Its stock Sofia runs on the open modules through
+the board's loader and U-Boot, but the dump's HWID says CPU type 31
+(production model 0x11a, 10 video channels), which that Sofia rejects
+("System CPU type[16] or [18] is not maching saved CPU type[31]"), so it
+sets up no analog channel.
