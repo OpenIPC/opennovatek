@@ -506,6 +506,20 @@ HD_RESULT hd_videoenc_set(HD_PATH_ID path_id, HD_VIDEOENC_PARAM_ID id, VOID *p)
 		memcpy(&c->rc, p, n);
 		c->changes++;
 		c->set |= HD_ENC_SET_RC;
+#if HD_CHIP == HD_CHIP_NA51068
+		/*
+		 * NA51068's vendor library (no libvendor_media JPEG block) takes
+		 * a JPEG line's frame rate and bitrate from the rate control
+		 */
+		if (rc->rc_mode == HD_RC_MODE_FIX_QP) {
+			c->jpeg_rc.frame_rate_base = rc->fixqp.frame_rate_base;
+			c->jpeg_rc.frame_rate_incr = rc->fixqp.frame_rate_incr;
+		} else {
+			c->jpeg_rc.bitrate = rc->cbr.bitrate;
+			c->jpeg_rc.frame_rate_base = rc->cbr.frame_rate_base;
+			c->jpeg_rc.frame_rate_incr = rc->cbr.frame_rate_incr;
+		}
+#endif
 		return HD_OK;
 	}
 	case HD_VIDEOENC_PARAM_OUT_RATE_CONTROL2:

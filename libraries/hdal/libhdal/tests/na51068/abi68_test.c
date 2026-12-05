@@ -413,6 +413,70 @@ static void test_display(void)
 	CHECK(rd(last, 20) == 0 && rd(last, 24) == 0 && rd(last, sizeof(h) - 4) == sizeof(h));
 }
 
+static void test_encoder(void)
+{
+	static usr_trigger_enc_t e;
+	static vpd_multi_dout_t md[2];
+	static vpd_pull_t pl;
+	vpd_poll_obj_t po[2];
+	vpd_poll_t p;
+	vpd_get_copy_multi_bs_t h;
+	unsigned int k;
+
+	memset(&e, 0, sizeof(e));
+	e.fd = 0x31000000;
+	e.in.addr_pa = 0x12000000;
+	e.out.addr_pa = 0x13000000;
+	e.enc_type = 1;
+	e.src_frame_rate = 30;
+	e.fps_ratio = 0x10001;
+	for (k = 0; k < sizeof(e.param); k += 4)
+		wr(e.param, k, k / 4);
+	e.queue_handle = 0x44;
+	CHECK(hd_chip_ioctl(3, USR_PROC_TRIGGER_ADV_ENCODE, &e, 0) == 0 && last_cmd == 0xc2c05511UL);
+	CHECK(rd(last, 4 + 4) == 0x12000000 && rd(last, 64 + 4) == 0x13000000 && rd(last, 224) == 1);
+	CHECK(rd(last, 228) == 30 && rd(last, 232) == 0x10001 && rd(last, 696) == 0x44);
+	/* the set: the rate control's last 16 bytes (words 39..42) left out */
+	CHECK(rd(last, 236 + 4 * 38) == 38 && rd(last, 236 + 4 * 39) == 43 && rd(last, 236 + 448) == 116);
+
+	memset(po, 0, sizeof(po));
+	po[1].channel_fd.line_idx = 64;
+	po[1].channel_fd.id = 1;
+	po[1].event = 1;
+	memset(&p, 0, sizeof(p));
+	p.timeout_ms = 500;
+	p.nr_poll = 2;
+	p.poll_objs = (kulong)(uintptr_t)po;
+	CHECK(hd_chip_ioctl(3, VPD_POLL, &p, 0) == 0 && last_cmd == VPD_POLL && rd(last, 4) == 2);
+
+	memset(md, 0, sizeof(md));
+	md[1].dout.channel_fd.line_idx = 64;
+	md[1].dout.bs_buf_len = 4096;
+	md[1].dout.bs_buf = 0x1000;
+	memset(&h, 0, sizeof(h));
+	h.nr_bs = 2;
+	h.multi_bs = (kulong)(uintptr_t)md;
+	CHECK(hd_chip_ioctl(3, VPD_GET_COPY_MULTI_DOUT, &h, 0) == 0 && last_cmd == VPD_GET_COPY_MULTI_DOUT);
+
+	memset(answer, 0, 456);
+	wr(answer, 44 + 12, 2761);	/* bs.bs_len */
+	wr(answer, 44 + 20, 1);		/* bs.codec */
+	wr(answer, 44 + 24, 3);		/* bs.slice_type */
+	wr(answer, 44 + 64, 7);		/* bs.sps_offset */
+	wr(answer, 208, 0x15000000);	/* buf_pa */
+	wr(answer, 212, 2761);
+	answer_len = 456;
+	memset(&pl, 0, sizeof(pl));
+	pl.channel_fd.line_idx = 64;
+	pl.timeout_ms = 500;
+	CHECK(hd_chip_ioctl(3, VPD_PULL_OUT_BUFFER, &pl, sizeof(pl)) == 0 && last_cmd == 0xc0e05618UL);
+	CHECK(rd(last, 24) == 64 && rd(last, 216) == 500);
+	CHECK(pl.bs_pa == 0x15000000 && pl.bs_len == 2761 && rd(pl.bs, 20) == 2761 && rd(pl.bs, 44) == 3);
+	CHECK(rd(pl.bs, 88) == 7 && pl.dout.channel_fd.line_idx == 64);
+	CHECK(hd_chip_ioctl(3, VPD_RELEASE_OUT_BUFFER, &pl.dout, sizeof(pl.dout)) == 0 && last_cmd == 0xc0e05619UL);
+	CHECK(rd(last, 168) == 64);	/* the channel after the description */
+}
+
 #endif
 
 static void test_refused(void)
@@ -423,7 +487,7 @@ static void test_refused(void)
 	memset(&m, 0, sizeof(m));
 	errno = 0;
 	CHECK(hd_chip_ioctl(3, VPD_SET_HDAL_MODULE_INFO, &m, 0) < 0 && errno == ENOTTY);
-	CHECK(hd_chip_ioctl(3, VPD_POLL, &m, 0) < 0 && errno == ENOTTY);
+	CHECK(hd_chip_ioctl(3, KFLOW_VIDEOENC_IOC_GET_HW_SPEC, &m, 0) < 0 && errno == ENOTTY);
 	CHECK(nr_ioctl == n);
 }
 
@@ -435,6 +499,7 @@ int main(void)
 	test_platform();
 	test_renumbered();
 	test_display();
+	test_encoder();
 #endif
 	test_refused();
 	printf("abi68_test: %s (%d failures)\n", failures ? "FAILED" : "ok", failures);

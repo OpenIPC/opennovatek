@@ -134,30 +134,6 @@ static void frame_from68(const void *src, void *dst)
 	memcpy(dst, &d, sizeof(d));
 }
 
-/* ---- graphs: entity data re-laid ---- */
-
-static unsigned int data_size68(unsigned int type, unsigned int size)
-{
-	switch (type) {
-	case VPD_DEC_ENTITY: return size >= 52 ? K68_DEC_DATA_SIZE : size;
-	case VPD_DIN_ENTITY: return size >= 40 ? K68_DIN_DATA_SIZE : size;
-	case VPD_VPE_1_ENTITY: return size >= 268 ? K68_VPE_DATA_SIZE : size;
-	default: return size;
-	}
-}
-
-static void data_to68(unsigned int type, const unsigned char *s, unsigned int size, unsigned char *d)
-{
-	if (type == VPD_DIN_ENTITY && size >= 40) {
-		/* pch, fmt, buf_dim; not dim; attr_vch, is_audio; not the side information */
-		memcpy(d, s, 16);
-		memcpy(d + 16, s + 24, 8);
-		return;
-	}
-	/* the decoder and the vpe: NA51103's has words more at its end */
-	memcpy(d, s, data_size68(type, size));
-}
-
 static uint32_t rd32(const unsigned char *p)
 {
 	uint32_t v;
@@ -169,6 +145,71 @@ static uint32_t rd32(const unsigned char *p)
 static void wr32(unsigned char *p, uint32_t v)
 {
 	memcpy(p, &v, 4);
+}
+
+/* ---- graphs: entity data re-laid ---- */
+
+static unsigned int data_size68(unsigned int type, unsigned int size)
+{
+	switch (type) {
+	case VPD_DEC_ENTITY: return size >= 52 ? K68_DEC_DATA_SIZE : size;
+	case VPD_DIN_ENTITY: return size >= 40 ? K68_DIN_DATA_SIZE : size;
+	case VPD_VPE_1_ENTITY: return size >= 268 ? K68_VPE_DATA_SIZE : size;
+	case VPD_MJPEG_ENTITY: return size >= VPD_MJPEG_DATA_SIZE ? K68_MJPEG_DATA_SIZE : size;
+	case VPD_H26X_ENTITY: return size >= VPD_H26X_DATA_SIZE ? K68_H26X_DATA_SIZE : size;
+	default: return size;
+	}
+}
+
+/* the H.26x parameter set: NA51103's rate control block 16 bytes longer */
+static void h26x_set_to68(const unsigned char *s, unsigned char *d)
+{
+	memcpy(d, s, K68_H26X_RC_OFF + K68_H26X_RC_SIZE);
+	memcpy(d + K68_H26X_RC_OFF + K68_H26X_RC_SIZE, s + K68_H26X_RC_OFF + K68_H26X_RC_SIZE + 16,
+	       K68_H26X_SET_SIZE - K68_H26X_RC_OFF - K68_H26X_RC_SIZE);
+}
+
+/*
+ * The MJPEG entity: NA51103's {pch, src_fmt, bg, rect, rc {vbr_mode,
+ * quality, min, max, bitrate, rate base, rate incr}, rotate, restart};
+ * NA51068's rate control {mode, source rate, fps ratio, quality, bitrate,
+ * bitrate max}: mode 0 and ratio 30/30 as the vendor library sends them,
+ * the source rate the output's
+ */
+static void mjpeg_to68(const unsigned char *s, unsigned char *d)
+{
+	uint32_t fri = rd32(s + 56) ? rd32(s + 56) : 1;
+
+	memcpy(d, s, 32);
+	wr32(d + 32, 0);
+	wr32(d + 36, rd32(s + 52) / fri);
+	wr32(d + 40, 0x001e001e);
+	wr32(d + 44, rd32(s + 36));
+	wr32(d + 48, rd32(s + 48));
+	wr32(d + 52, rd32(s + 48));
+	wr32(d + 56, rd32(s + 60));
+	wr32(d + 60, rd32(s + 64));
+}
+
+static void data_to68(unsigned int type, const unsigned char *s, unsigned int size, unsigned char *d)
+{
+	if (type == VPD_H26X_ENTITY && size >= VPD_H26X_DATA_SIZE) {
+		memcpy(d, s, 0x108);
+		h26x_set_to68(s + 0x108, d + 0x108);
+		return;
+	}
+	if (type == VPD_MJPEG_ENTITY && size >= VPD_MJPEG_DATA_SIZE) {
+		mjpeg_to68(s, d);
+		return;
+	}
+	if (type == VPD_DIN_ENTITY && size >= 40) {
+		/* pch, fmt, buf_dim; not dim; attr_vch, is_audio; not the side information */
+		memcpy(d, s, 16);
+		memcpy(d + 16, s + 24, 8);
+		return;
+	}
+	/* the decoder and the vpe: NA51103's has words more at its end */
+	memcpy(d, s, data_size68(type, size));
 }
 
 #define ENT_HEAD	8	/* "ENTY", the next record's offset */
@@ -752,6 +793,235 @@ static int recv_dec68(int fd, usr_recv_dec_t *s)
 	return r;
 }
 
+/* ---- the encoder: user trigger, results, dataout ---- */
+
+static int trig_enc68(int fd, usr_trigger_enc_t *s)
+{
+	k68_trig_enc_t d;
+	int r;
+
+	memset(&d, 0, sizeof(d));
+	d.fd = s->fd;
+	buf_to68(&s->in, &d.in);
+	buf_to68(&s->out, &d.out);
+	frame_to68(&s->info, &d.info);
+	buf_to68(&s->ref, &d.ref);
+	d.enc_type = s->enc_type;
+	d.src_frame_rate = s->src_frame_rate;
+	d.fps_ratio = s->fps_ratio;
+	if (s->enc_type) {
+		h26x_set_to68(s->param, d.param);
+	} else {
+		/*
+		 * JPEG: NA51068's {rc_mode, init_quality, bitrate, src_dim,
+		 * rotate} from NA51103's {quality, w, h, rotate, bitrate, rate
+		 * base, rate incr, quality, min, max, vbr_mode}
+		 */
+		const unsigned char *j = s->param;
+		uint32_t vbr = rd32(j + 40);
+
+		wr32(d.param, vbr == 2 ? 3 : vbr ? 2 : 1);
+		wr32(d.param + 4, rd32(j));
+		wr32(d.param + 8, rd32(j + 16));
+		wr32(d.param + 12, rd32(j + 4));
+		wr32(d.param + 16, rd32(j + 8));
+		wr32(d.param + 20, rd32(j + 12));
+	}
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.p_user_data = (uint32_t)s->p_user_data;
+	r = hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_ADV_ENCODE, &d, 0);
+	if (r >= 0) {
+		s->out_bs_length = d.out_bs_length;
+		s->out_slice_type = d.out_slice_type;
+	}
+	return r;
+}
+
+static int recv_enc68(int fd, usr_recv_enc_t *s)
+{
+	k68_recv_enc_t d;
+	int r;
+
+	memset(&d, 0, sizeof(d));
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.wait_ms = s->wait_ms;
+	r = hd_sys_ioctl(fd, K68_USR_PROC_RECV_DATA_ADV_ENC, &d, 0);
+	if (r < 0)
+		return r;
+	s->fd = d.fd;
+	s->status = d.status;
+	s->addr_pa = d.addr_pa;
+	s->bs_info = 0;		/* NA51068 says no JPEG offset: the picture at the start */
+	s->ddr_id = d.ddr_id;
+	s->bs_len = d.bs_len;
+	s->p_user_data = d.p_user_data;
+	s->qp = d.qp;
+	s->evbr_state = d.evbr_state;
+	s->frame_type = d.frame_type;
+	s->slice_type = d.slice_type;
+	memcpy(&s->sps_offset, d.stats, sizeof(d.stats));
+	s->motion_ratio = d.motion_ratio;
+	s->timestamp = d.timestamp;
+	return r;
+}
+
+static int poll68(int fd, unsigned long cmd, vpd_poll_t *p)
+{
+	vpd_poll_obj_t *s = (vpd_poll_obj_t *)(uintptr_t)p->poll_objs;
+	vpd_poll_t p68 = *p;
+	k68_poll_obj_t *d;
+	unsigned int i;
+	int r, err;
+
+	if (!p->nr_poll || !s)
+		return hd_sys_ioctl(fd, cmd, p, 0);
+	d = calloc(p->nr_poll, sizeof(*d));
+	if (!d) {
+		errno = ENOMEM;
+		return -1;
+	}
+	for (i = 0; i < p->nr_poll; i++) {
+		d[i].fd = (uint32_t)s[i].fd;
+		d[i].event = s[i].event;
+		memcpy(d[i].channel_fd, &s[i].channel_fd, sizeof(d[i].channel_fd));
+	}
+	p68.poll_objs = (kulong)(uintptr_t)d;
+	r = hd_sys_ioctl(fd, cmd, &p68, 0);
+	err = errno;
+	for (i = 0; i < p->nr_poll; i++) {
+		s[i].r_event = d[i].r_event;
+		s[i].r_bs_len = d[i].r_bs_len;
+		s[i].r_extra_len = d[i].r_extra_len;
+		s[i].r_keyframe = d[i].r_keyframe;
+	}
+	free(d);
+	errno = err;
+	return r;
+}
+
+/* a bitstream description, NA51068's into NA51103's (the DDR id and the physical address as given) */
+static void dout_bs_from68(const k68_dout_bs_t *s, vpd_dout_bs_t *d, uint32_t ddr_id, uint32_t pa)
+{
+	memset(d, 0, sizeof(*d));
+	d->extra_va = s->extra_va;
+	d->extra_len = s->extra_len;
+	d->ddr_id = ddr_id;
+	d->bs_va = s->bs_va;
+	d->bs_pa = pa;
+	d->bs_len = s->bs_len;
+	d->new_bs = s->new_bs;
+	d->codec = s->codec;
+	d->bitstream_type = s->slice_type;
+	d->ref_frame = s->ref_frame;
+	d->checksum = s->checksum;
+	memcpy(d->timestamp, s->timestamp, sizeof(s->timestamp));
+	memcpy(d->slice_offset, s->rest, sizeof(s->rest));
+}
+
+static void dout_bs_to68(const vpd_dout_bs_t *s, k68_dout_bs_t *d)
+{
+	memset(d, 0, sizeof(*d));
+	d->extra_va = s->extra_va;
+	d->extra_len = s->extra_len;
+	d->bs_va = s->bs_va;
+	d->bs_len = s->bs_len;
+	d->new_bs = s->new_bs;
+	d->codec = s->codec;
+	d->slice_type = s->bitstream_type;
+	d->ref_frame = s->ref_frame;
+	d->checksum = s->checksum;
+	memcpy(d->timestamp, s->timestamp, sizeof(d->timestamp));
+	memcpy(d->rest, s->slice_offset, sizeof(d->rest));
+}
+
+static void dout_to68(const vpd_dout_t *s, k68_dout_t *d)
+{
+	memset(d, 0, sizeof(*d));
+	dout_bs_to68(&s->bs, &d->bs);
+	memcpy(d->channel_fd, &s->channel_fd, sizeof(d->channel_fd));
+	d->bs_buf_len = s->bs_buf_len;
+	d->bs_buf = (uint32_t)s->bs_buf;
+	d->extra_buf_len = s->extra_buf_len;
+	d->extra_buf = (uint32_t)s->extra_buf;
+	d->retval = s->retval;
+	d->priv2 = s->priv;
+}
+
+static void dout_from68(const k68_dout_t *s, vpd_dout_t *d)
+{
+	dout_bs_from68(&s->bs, &d->bs, 0, 0);
+	d->bs_buf_len = s->bs_buf_len;
+	d->extra_buf_len = s->extra_buf_len;
+	d->retval = s->retval;
+	d->priv = s->priv2;
+}
+
+static int multi_dout68(int fd, unsigned long cmd, vpd_get_copy_multi_bs_t *h)
+{
+	vpd_multi_dout_t *s = (vpd_multi_dout_t *)(uintptr_t)h->multi_bs;
+	vpd_get_copy_multi_bs_t h68 = *h;
+	k68_multi_dout_t *d;
+	unsigned int i;
+	int r, err;
+
+	if (!h->nr_bs || !s)
+		return hd_sys_ioctl(fd, cmd, h, 0);
+	d = calloc(h->nr_bs, sizeof(*d));
+	if (!d) {
+		errno = ENOMEM;
+		return -1;
+	}
+	for (i = 0; i < h->nr_bs; i++) {
+		memcpy(d[i].user_private, s[i].user_private, sizeof(d[i].user_private));
+		dout_to68(&s[i].dout, &d[i].dout);
+	}
+	h68.multi_bs = (kulong)(uintptr_t)d;
+	r = hd_sys_ioctl(fd, cmd, &h68, 0);
+	err = errno;
+	for (i = 0; i < h->nr_bs; i++)
+		dout_from68(&d[i].dout, &s[i].dout);
+	free(d);
+	errno = err;
+	return r;
+}
+
+static int pull_out68(int fd, vpd_pull_t *s)
+{
+	k68_pull_t d;
+	vpd_dout_bs_t bs;
+	int r;
+
+	memset(&d, 0, sizeof(d));
+	memcpy(d.channel_fd, &s->channel_fd, sizeof(d.channel_fd));
+	d.timeout_ms = s->timeout_ms;
+	r = hd_sys_ioctl(fd, K68_VPD_PULL_OUT_BUFFER, &d, sizeof(d));
+	if (r < 0)
+		return r;
+	dout_bs_from68(&d.bs, &bs, d.ddr_id, d.buf_pa);
+	memcpy(s->bs, &bs, sizeof(s->bs));
+	s->ddr_id = d.ddr_id;
+	s->bs_pa = d.buf_pa;
+	s->bs_len = d.buf_size;
+#if !KAPI_LP64	/* (NA51068 is AArch32; an LP64 build is the host tests') */
+	s->bs2_pa = 0;
+	s->bs2_len = 0;
+#endif
+	memset(&s->dout, 0, sizeof(s->dout));
+	dout_from68(&d.dout, &s->dout);
+	s->dout.channel_fd = s->channel_fd;
+	memcpy(&s->dout.bs, &bs, sizeof(bs));
+	return r;
+}
+
+/* VPD_RELEASE_OUT_BUFFER: the dout part (232 bytes under the VG buffer's number) */
+static int release_out68(int fd, const vpd_dout_t *s)
+{
+	k68_dout_t d;
+
+	dout_to68(s, &d);
+	return hd_sys_ioctl(fd, K68_VPD_RELEASE_OUT_BUFFER, &d, sizeof(d));
+}
+
 /* ---- the funnel ---- */
 
 /* an ioctl number with another size */
@@ -765,8 +1035,10 @@ static const unsigned long refused[] = {
 	VPD_DRAW_LINE, VPD_GET_DRAW_LINE, VPD_SET_HDAL_MODULE_INFO, VPD_GET_HDAL_MODULE_INFO,
 	VPD_CLEAR_BLK_BY_POOL, VPD_SET_CHK_TRI_BUF_INFO, VPD_GET_CHK_TRI_BUF_INFO, USR_MS_GET_POOL_SIZE,
 	VPE_IOC_SET_SCA_UV_SWAP, H26X_ENC_IOC_SET_INFO_BUFFER_INFO,
-	/* the encoder's and the OSG's results, not converted yet */
-	VPD_POLL, VPD_GET_COPY_MULTI_DOUT, USR_PROC_RECV_DATA_OSG,
+	/* the encoder's limits: another layout (the library then checks none) */
+	KFLOW_VIDEOENC_IOC_GET_HW_SPEC,
+	/* the OSG's results, not converted yet */
+	USR_PROC_RECV_DATA_OSG,
 };
 
 int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
@@ -828,6 +1100,18 @@ int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return hdal_base68(fd, arg);
 	case _IOC(_IOC_READ | _IOC_WRITE, 'd', 102, 160):
 		return vdec_spec68(fd, arg);
+	case USR_PROC_TRIGGER_ADV_ENCODE:
+		return trig_enc68(fd, arg);
+	case USR_PROC_RECV_DATA_ADV_ENC:
+		return recv_enc68(fd, arg);
+	case VPD_POLL:
+		return poll68(fd, cmd, arg);
+	case VPD_GET_COPY_MULTI_DOUT:
+		return multi_dout68(fd, cmd, arg);
+	case VPD_PULL_OUT_BUFFER:
+		return pull_out68(fd, arg);
+	case VPD_RELEASE_OUT_BUFFER:
+		return release_out68(fd, arg);
 	case VPE_IOC_GET_HW_SPEC_INFO:
 		/* NA51068's is NA51103's without the two valid bytes and the padding */
 		return hd_sys_ioctl(fd, IOC_SIZE(cmd, 44), arg, dump_len);

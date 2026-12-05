@@ -1411,7 +1411,8 @@ static int user_proc_in(const HD_VIDEO_FRAME *dec)
 	HD_VIDEOPROC_CROP crop;
 	HD_RESULT r;
 
-	if (!bw || !bh) {
+	/* NA51068's vendor library puts a path id there, no size */
+	if (!bw || !bh || bw >= 0x10000) {
 		bw = dec->dim.w;
 		bh = dec->dim.h;
 	}
