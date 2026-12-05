@@ -107,6 +107,9 @@ long vpd_ioctl_data(unsigned int cmd, void __user *arg);
 /* the em fd of a line's dataout (which 0), datain (1) or decoder (2); 0 if none */
 unsigned int vpd_channel_fd(int id, int line_idx, int which);
 
+/* vpd_graph.c: VPD_SET_GRAPH refuses descriptions of this length or more */
+unsigned int vpd_graph_max_len(unsigned int type);
+
 /* vpd_main.c: the native handler (vpd_compat.c runs converted commands through it) */
 long vpd_native_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 

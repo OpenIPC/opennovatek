@@ -354,106 +354,176 @@ void vpd_compat_entity_in(unsigned int type, const void *d32, void *d64)
 	memcpy(d64, d32, n32);		/* vpe: the extra word stays 0 */
 }
 
-unsigned int vpd_compat_graph_cap(unsigned int len32)
-{
-	/*
-	 * every entity grows at most by 12 + 12 (entity, h26x data) and needs
-	 * 8 bytes of map; 8 bytes the header; rounded up to 8
-	 */
-	unsigned int n = len32 / (VPD_ENTITY_HEAD_LEN + VPD32_ENTITY) + 1;
+#define GRAPH_MAX_ENTITIES	4096	/* as vpd_graph_check() in set_graph() */
+#define GRAPH_MAX_LEN		0x1000000
 
-	return (len32 + n * 32 + 16 + 7) & ~7u;
+#define REJ(w, a, v, l) do {						\
+	if (err) {							\
+		err->what = (w);					\
+		err->at = (a);						\
+		err->val = (v);						\
+		err->lim = (l);						\
+	}								\
+	return -1;							\
+} while (0)
+
+/*
+ * The AArch32 build's entity_ok() on an AArch32 entity at offs (named by
+ * the word at where): its data size for the caller, or -1.
+ */
+static int entity32_ok(const unsigned char *a, unsigned int len32, unsigned int offs,
+		       unsigned int where, struct vpd_compat_err *err)
+{
+	unsigned int type;
+	int s32;
+
+	if (offs < VPD32_GRAPH || (offs & 3) || offs > len32 ||
+	    len32 - offs < VPD_ENTITY_HEAD_LEN + VPD32_ENTITY)
+		REJ("entity offset outside the description", where, offs, len32);
+	if (c_rd32(a + offs) != VPD_ENTITY_MAGIC_NUM)
+		REJ("entity magic", offs, c_rd32(a + offs), VPD_ENTITY_MAGIC_NUM);
+	type = c_rd32(a + offs + VPD_ENTITY_HEAD_LEN);
+	s32 = vpd_compat_entity_size(type);
+	if (s32 < 0 || type == VPD_NONE_ENTITY_TYPE)
+		REJ("entity type", offs + VPD_ENTITY_HEAD_LEN, type, VPD_TOTAL_ENTITY_CNT);
+	if (offs + VPD_ENTITY_HEAD_LEN + VPD32_ENTITY + (unsigned int)s32 > len32)
+		REJ("entity data past the end", offs, offs + VPD_ENTITY_HEAD_LEN + VPD32_ENTITY + s32,
+		    len32);
+	return s32;
 }
 
-#define GRAPH_MAX_ENTITIES	4096
+/*
+ * The entity at offs (checked) at *at in b (when b), unchained; its native
+ * offset goes to o64[offs / 4]. Both passes advance *at alike.
+ */
+static int put_entity(const unsigned char *a, unsigned int offs, unsigned int *o64,
+		      unsigned char *b, unsigned int cap, unsigned int *at,
+		      struct vpd_compat_err *err)
+{
+	unsigned int type = c_rd32(a + offs + VPD_ENTITY_HEAD_LEN);
+	unsigned int n64 = VPD_ENTITY_HEAD_LEN + sizeof(vpd_entity_t) + vpd_entity_data_size(type);
+	const unsigned char *e32 = a + offs + VPD_ENTITY_HEAD_LEN;
+	unsigned char *e64;
 
-int vpd_compat_graph(const void *g32, unsigned int len32, void *g64, unsigned int cap,
-		     unsigned int *len64)
+	if (b) {
+		if (*at + n64 > cap)
+			REJ("no room for the native description", offs, *at + n64, cap);
+		e64 = b + *at + VPD_ENTITY_HEAD_LEN;
+		c_wr32(b + *at, VPD_ENTITY_MAGIC_NUM);
+		vpd_seg_in(vpd_seg_entity, e32, e64);
+		vpd_compat_entity_in(type, e32 + VPD32_ENTITY, e64 + sizeof(vpd_entity_t));
+	}
+	o64[offs / 4] = *at;
+	*at += n64;
+	return 0;
+}
+
+int vpd_compat_graph(const void *g32, unsigned int len32, unsigned int *o64, void *g64,
+		     unsigned int cap, unsigned int *len64, struct vpd_compat_err *err)
 {
 	const unsigned char *a = g32;
 	unsigned char *b = g64;
-	struct { unsigned int o32, o64; } *map, *m;
-	unsigned int offs, at, n = 0, i, steps = 0;
-	unsigned int first_line;
+	unsigned int offs, next, at, n = 0, steps = 0, prev = 0, prev32 = 0, l;
 
-	if (len32 < VPD32_GRAPH || c_rd32(a + 24) != len32 || cap < sizeof(vpd_graph_t))
-		return -1;
-	memset(g64, 0, cap);
-	vpd_seg_in(vpd_seg_graph, a, b);
+	if (len32 < VPD32_GRAPH)
+		REJ("description shorter than its header", VPD32_GRAPH_LEN, len32, VPD32_GRAPH);
+	if (c_rd32(a + VPD32_GRAPH_LEN) != len32)
+		REJ("len is not the size copied", VPD32_GRAPH_LEN, c_rd32(a + VPD32_GRAPH_LEN), len32);
+	if (len32 > GRAPH_MAX_LEN)
+		REJ("len", VPD32_GRAPH_LEN, len32, GRAPH_MAX_LEN);
+	memset(o64, 0, VPD_COMPAT_GRAPH_SCRATCH(len32));
+	if (b) {
+		if (cap < sizeof(vpd_graph_t))
+			REJ("no room for the native description", 0, sizeof(vpd_graph_t), cap);
+		memset(b, 0, cap);
+		vpd_seg_in(vpd_seg_graph, a, b);
+	}
 	at = sizeof(vpd_graph_t);
-	/* entities, in chain order; first count them (the chain moves forward) */
-	for (offs = c_rd32(a + 64); offs; offs = c_rd32(a + offs + 4)) {
-		if (offs < VPD32_GRAPH || (offs & 3) ||
-		    offs > len32 - VPD_ENTITY_HEAD_LEN - VPD32_ENTITY ||
-		    c_rd32(a + offs) != VPD_ENTITY_MAGIC_NUM || ++n > GRAPH_MAX_ENTITIES)
-			return -1;
-		if (c_rd32(a + offs + 4) && c_rd32(a + offs + 4) <= offs)
-			return -1;
-	}
-	/*
-	 * [o32, o64] of each entity, for the links: kept at the end of g64's
-	 * room, the description is built below it
-	 */
-	cap &= ~7u;
-	if (cap < sizeof(vpd_graph_t) + n * sizeof(*map))
-		return -1;
-	cap -= n * sizeof(*map);
-	map = (void *)(b + cap);
-	i = 0;
-	for (offs = c_rd32(a + 64); offs; offs = c_rd32(a + offs + 4), i++) {
-		const unsigned char *e32 = a + offs + VPD_ENTITY_HEAD_LEN;
-		unsigned int type = c_rd32(e32);
-		int s32 = vpd_compat_entity_size(type), s64 = vpd_entity_data_size(type);
 
-		if (s32 < 0 || s64 < 0 ||
-		    offs + VPD_ENTITY_HEAD_LEN + VPD32_ENTITY + (unsigned int)s32 > len32 ||
-		    at + VPD_ENTITY_HEAD_LEN + sizeof(vpd_entity_t) + (unsigned int)s64 > cap)
-			return -1;
-		map[i].o32 = offs;
-		map[i].o64 = at;
-		c_wr32(b + at, VPD_ENTITY_MAGIC_NUM);
-		vpd_seg_in(vpd_seg_entity, e32, b + at + VPD_ENTITY_HEAD_LEN);
-		vpd_compat_entity_in(type, e32 + VPD32_ENTITY,
-				     b + at + VPD_ENTITY_HEAD_LEN + sizeof(vpd_entity_t));
-		at += VPD_ENTITY_HEAD_LEN + sizeof(vpd_entity_t) + s64;
-	}
-	/* next offsets */
-	for (i = 0; i < n; i++)
-		c_wr32(b + map[i].o64 + 4, i + 1 < n ? map[i + 1].o64 : 0);
-	((vpd_graph_t *)b)->entity_offs = n ? map[0].o64 : 0;
-	/* lines, in chain order, their links remapped */
-	first_line = 0;
-	for (offs = c_rd32(a + 68); offs; offs = c_rd32(a + offs + 4)) {
-		unsigned int nr, l, next = c_rd32(a + offs + 4);
+	/* entities, in chain order (the chain moves forward) */
+	for (offs = c_rd32(a + VPD32_GRAPH_ENTITY_OFFS); offs; offs = next) {
+		unsigned int where = prev ? prev + 4 : VPD32_GRAPH_ENTITY_OFFS;
+		unsigned int here = at;
 
-		if (offs < VPD32_GRAPH || (offs & 3) || offs > len32 - VPD_LINE_HEAD_LEN ||
-		    c_rd32(a + offs) != VPD_LINE_MAGIC_NUM || ++steps > 4096)
+		if (entity32_ok(a, len32, offs, where, err) < 0)
 			return -1;
-		nr = c_rd32(a + offs + 12);
-		if (nr > VPD_MAX_LINE_ENTITY_NUM || offs + VPD_LINE_HEAD_LEN + nr * 8 > len32 ||
-		    at + VPD_LINE_HEAD_LEN + nr * 8 > cap || (next && next <= offs))
+		if (++n > GRAPH_MAX_ENTITIES)
+			REJ("more entities than vpd takes", offs, n, GRAPH_MAX_ENTITIES);
+		next = c_rd32(a + offs + 4);
+		if (next && next <= offs)
+			REJ("entity chain does not move forward", offs + 4, next, offs);
+		if (put_entity(a, offs, o64, b, cap, &at, err))
 			return -1;
-		if (!first_line)
-			first_line = at;
-		memcpy(b + at, a + offs, VPD_LINE_HEAD_LEN);
-		for (l = 0; l < nr * 2; l++) {
-			unsigned int o = c_rd32(a + offs + VPD_LINE_HEAD_LEN + l * 4), r = 0;
-
-			for (i = 0, m = map; i < n; i++, m++)
-				if (m->o32 == o)
-					r = m->o64;
-			if (!r)
-				return -1;
-			c_wr32(b + at + VPD_LINE_HEAD_LEN + l * 4, r);
+		if (b) {
+			if (prev)
+				c_wr32(b + o64[prev / 4] + 4, here);
+			else
+				((vpd_graph_t *)b)->entity_offs = here;
 		}
-		c_wr32(b + at + 4, next ? at + VPD_LINE_HEAD_LEN + nr * 8 : 0);
+		prev = offs;
+	}
+
+	/*
+	 * lines, in chain order, their links remapped; a link may name an
+	 * entity off the chain (the AArch32 check takes any entity): it is
+	 * converted here, unchained, before the line
+	 */
+	prev = 0;
+	for (offs = c_rd32(a + VPD32_GRAPH_LINE_OFFS); offs; offs = next) {
+		unsigned int nr, where = prev32 ? prev32 + 4 : VPD32_GRAPH_LINE_OFFS;
+
+		if (offs < VPD32_GRAPH || (offs & 3) || offs > len32 - VPD_LINE_HEAD_LEN)
+			REJ("line offset outside the description", where, offs, len32);
+		if (c_rd32(a + offs) != VPD_LINE_MAGIC_NUM)
+			REJ("line magic", offs, c_rd32(a + offs), VPD_LINE_MAGIC_NUM);
+		nr = c_rd32(a + offs + 12);
+		if (nr > VPD_MAX_LINE_ENTITY_NUM)
+			REJ("line link_nr", offs + 12, nr, VPD_MAX_LINE_ENTITY_NUM);
+		if (offs + VPD_LINE_HEAD_LEN + nr * 8 > len32)
+			REJ("line links past the end", offs + 12, offs + VPD_LINE_HEAD_LEN + nr * 8,
+			    len32);
+		for (l = 0; l < nr * 2; l++) {
+			unsigned int w = offs + VPD_LINE_HEAD_LEN + l * 4, o = c_rd32(a + w);
+
+			if (o < len32 && !(o & 3) && o64[o / 4])
+				continue;	/* converted */
+			if (entity32_ok(a, len32, o, w, err) < 0 ||
+			    put_entity(a, o, o64, b, cap, &at, err))
+				return -1;
+		}
+		next = c_rd32(a + offs + 4);
+		if (next && next <= offs)
+			REJ("line chain does not move forward", offs + 4, next, offs);
+		if (++steps > 4096)
+			REJ("more lines than vpd takes", offs, steps, 4096);
+		if (b) {
+			if (at + VPD_LINE_HEAD_LEN + nr * 8 > cap)
+				REJ("no room for the native description", offs,
+				    at + VPD_LINE_HEAD_LEN + nr * 8, cap);
+			memcpy(b + at, a + offs, VPD_LINE_HEAD_LEN);
+			c_wr32(b + at + 4, 0);
+			for (l = 0; l < nr * 2; l++)
+				c_wr32(b + at + VPD_LINE_HEAD_LEN + l * 4,
+				       o64[c_rd32(a + offs + VPD_LINE_HEAD_LEN + l * 4) / 4]);
+			if (prev)
+				c_wr32(b + prev + 4, at);
+			else
+				((vpd_graph_t *)b)->line_offs = at;
+		}
+		prev = at;
+		prev32 = offs;
 		at += VPD_LINE_HEAD_LEN + nr * 8;
 	}
-	((vpd_graph_t *)b)->line_offs = first_line;
-	((vpd_graph_t *)b)->len = at;
+	if (b) {
+		if (at > cap)
+			REJ("no room for the native description", 0, at, cap);
+		((vpd_graph_t *)b)->len = at;
+	}
 	*len64 = at;
 	return 0;
 }
+
+#undef REJ
 
 /* ---- datain entries ---- */
 
