@@ -170,4 +170,88 @@ struct gfx_age_dst {
 	uint8_t rsv2;
 };
 
+/*
+ * The AArch32 layouts, for 32-bit callers of the AArch64 kernel
+ * (compat_ioctl; nvt_compat.h): the same fields, user pointers and
+ * physical addresses 32 bits. The blending block is laid out alike.
+ */
+struct gfx_ssca_ioc32 {		/* 12 bytes */
+	uint32_t job_num;
+	uint32_t p_in;
+	uint32_t p_out;
+};
+
+struct gfx_age_ioc32 {		/* 20 bytes */
+	uint32_t job_num;
+	uint32_t p_src1, p_src2, p_blend, p_dst;
+};
+
+struct gfx_ssca_img32 {		/* 0x1c bytes */
+	uint32_t addr[2];
+	uint8_t ddr_id;
+	uint8_t rsv0;
+	uint16_t width;
+	uint16_t height;
+	uint16_t lofs;
+	uint32_t fmt;
+	uint32_t data_type;
+	uint8_t alpha;
+	uint8_t rsv1[3];
+};
+
+struct gfx_age_src1_32 {	/* 0x34 bytes */
+	uint8_t en;
+	uint8_t rsv0[3];
+	uint32_t addr[3];
+	uint8_t ddr_id;
+	uint8_t rsv1;
+	uint16_t width;
+	uint16_t height;
+	uint16_t lofs[3];
+	uint32_t fmt;
+	uint32_t type;
+	uint32_t op;
+	uint32_t mode;
+	uint32_t rsv2;
+	uint8_t alpha[2];
+	uint8_t rsv3[2];
+};
+
+struct gfx_age_src2_32 {	/* 0x6c bytes */
+	uint8_t en;
+	uint8_t pat_en;
+	uint8_t rsv0[2];
+	uint32_t addr[3];
+	uint8_t ddr_id;
+	uint8_t rsv1;
+	uint16_t width;
+	uint16_t height;
+	uint16_t lofs[3];
+	uint32_t fmt;
+	uint32_t type;
+	uint32_t mode;
+	uint8_t data[0x40];
+	uint8_t ext[2];
+	uint8_t rsv2[2];
+};
+
+struct gfx_age_dst32 {		/* 0x28 bytes */
+	uint32_t addr[3];
+	uint8_t ddr_id;
+	uint8_t rsv0[3];
+	uint32_t fmt;
+	uint16_t lofs[3];
+	uint16_t rsv1;
+	uint32_t type;
+	uint8_t dith_en;
+	uint8_t key[6];
+	uint8_t rsv2;
+};
+
+#define IOCTL_GFX_SCA32			_IOWR(GFX_IOC_MAGIC, 1, struct gfx_ssca_ioc32)	/* 0xC00C4701 */
+#define IOCTL_GFX_AGE_COPY32		_IOWR(GFX_IOC_MAGIC, 2, struct gfx_age_ioc32)	/* 0xC0144702 */
+#define IOCTL_GFX_AGE_DRAW_RECT32	_IOWR(GFX_IOC_MAGIC, 3, struct gfx_age_ioc32)
+#define IOCTL_GFX_AGE_DRAW_LINE32	_IOWR(GFX_IOC_MAGIC, 4, struct gfx_age_ioc32)
+#define IOCTL_GFX_AGE_ROTATE32		_IOWR(GFX_IOC_MAGIC, 5, struct gfx_age_ioc32)
+
 #endif /* _KFLOW_GFX_GFX_IOCTL_H_ */

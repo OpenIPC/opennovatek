@@ -14,6 +14,9 @@ pictures' physical addresses are pointer-wide, so the commands are
 `0xC0184701` and `0xC028470{2..5}` and the elements 0x28 (SSCA picture),
 0x48 (source 1), 0x80 (source 2), 0x2c (blending), 0x38 (destination)
 bytes; an address past 4 GiB is refused (-2), the engines' are 32 bits.
+32-bit callers of the AArch64 kernel (CONFIG_COMPAT) use the AArch32 numbers;
+their arrays are copied in their layout (`struct gfx_*32`) and converted entry
+by entry before the same job code runs; GET_SYSCAPS is passed on.
 
 Load after `open_ms.ko`, `open_log.ko`, `open_kdrv_ssca.ko` and
 `open_kdrv_age.ko` (`Load_NT98331`: `insmod kflow_gfx.ko`). No

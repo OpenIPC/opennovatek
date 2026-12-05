@@ -15,6 +15,19 @@ NVT_ABI_SIZE(struct gfx_age_dst, 0x28, 0x38);
 NVT_ABI_VALUE(IOCTL_GFX_SCA, 0xC00C4701, 0xC0184701);
 NVT_ABI_VALUE(IOCTL_GFX_AGE_DRAW_RECT, 0xC0144703, 0xC0284703);
 
+/* the AArch32 layouts a 32-bit caller of the AArch64 kernel uses (compat) */
+static_assert(sizeof(struct gfx_ssca_ioc32) == 12, "ssca_ioc32");
+static_assert(sizeof(struct gfx_age_ioc32) == 20, "age_ioc32");
+static_assert(sizeof(struct gfx_ssca_img32) == 0x1c, "ssca_img32");
+static_assert(sizeof(struct gfx_age_src1_32) == 0x34, "src1_32");
+static_assert(offsetof(struct gfx_age_src1_32, alpha) == 0x30, "src1_32 alpha");
+static_assert(sizeof(struct gfx_age_src2_32) == 0x6c, "src2_32");
+static_assert(offsetof(struct gfx_age_src2_32, data) == 0x28, "src2_32 data");
+static_assert(sizeof(struct gfx_age_dst32) == 0x28, "dst32");
+static_assert(offsetof(struct gfx_age_dst32, type) == 0x1c, "dst32 type");
+static_assert(IOCTL_GFX_SCA32 == 0xC00C4701u, "SCA32");
+static_assert(IOCTL_GFX_AGE_ROTATE32 == 0xC0144705u, "ROTATE32");
+
 static void test_abi(void)
 {
 	CHECK_EQ(IOCTL_GFX_SCA, NVT_ABI(0xC00C4701u, 0xC0184701u));
@@ -176,11 +189,58 @@ static void test_age(void)
 	CHECK_EQ(gfx_age_dst(&dd, &ud), GFX_ERR_TYPE);
 }
 
+/* a 32-bit caller's entries become the native ones field by field */
+static void test_from32(void)
+{
+	struct gfx_ssca_img32 i32;
+	struct gfx_ssca_img i;
+	struct gfx_age_src2_32 s32;
+	struct gfx_age_src2 s;
+	struct gfx_age_dst32 d32;
+	struct gfx_age_dst d;
+
+	memset(&i32, 0, sizeof(i32));
+	i32.addr[0] = 0x9700000;
+	i32.addr[1] = 0x9800000;
+	i32.width = 704;
+	i32.lofs = 1408;
+	i32.fmt = SSCA_FMT_420SP_UV;
+	i32.alpha = 0x80;
+	gfx_ssca_img_from32(&i, &i32);
+	CHECK_EQ(i.addr[1], 0x9800000);
+	CHECK_EQ(i.width, 704);
+	CHECK_EQ(i.lofs, 1408);
+	CHECK_EQ(i.fmt, SSCA_FMT_420SP_UV);
+	CHECK_EQ(i.alpha, 0x80);
+	memset(&s32, 0, sizeof(s32));
+	s32.en = 1;
+	s32.addr[2] = 0x300;
+	s32.lofs[2] = 64;
+	s32.mode = 1;
+	s32.data[63] = 0x5a;
+	s32.ext[1] = 7;
+	gfx_age_src2_from32(&s, &s32);
+	CHECK_EQ(s.addr[2], 0x300);
+	CHECK_EQ(s.lofs[2], 64);
+	CHECK_EQ(s.mode, 1);
+	CHECK_EQ(s.data[63], 0x5a);
+	CHECK_EQ(s.ext[1], 7);
+	memset(&d32, 0, sizeof(d32));
+	d32.addr[0] = 0x400;
+	d32.type = 2;
+	d32.key[5] = 9;
+	gfx_age_dst_from32(&d, &d32);
+	CHECK_EQ(d.addr[0], 0x400);
+	CHECK_EQ(d.type, 2);
+	CHECK_EQ(d.key[5], 9);
+}
+
 int main(void)
 {
 	test_abi();
 	test_fmt();
 	test_ssca();
 	test_age();
+	test_from32();
 	TEST_DONE();
 }

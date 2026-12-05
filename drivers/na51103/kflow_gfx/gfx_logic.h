@@ -209,6 +209,84 @@ static inline int gfx_age_dst(struct age_dst *d, const struct gfx_age_dst *u)
 	return 0;
 }
 
+/* ---- a 32-bit caller's entries (AArch32 layouts) to the native ones ---- */
+
+static inline void gfx_ssca_img_from32(struct gfx_ssca_img *d, const struct gfx_ssca_img32 *s)
+{
+	memset(d, 0, sizeof(*d));
+	d->addr[0] = s->addr[0];
+	d->addr[1] = s->addr[1];
+	d->ddr_id = s->ddr_id;
+	d->rsv0 = s->rsv0;
+	d->width = s->width;
+	d->height = s->height;
+	d->lofs = s->lofs;
+	d->fmt = s->fmt;
+	d->data_type = s->data_type;
+	d->alpha = s->alpha;
+	memcpy(d->rsv1, s->rsv1, sizeof(d->rsv1));
+}
+
+static inline void gfx_age_src1_from32(struct gfx_age_src1 *d, const struct gfx_age_src1_32 *s)
+{
+	unsigned int k;
+
+	memset(d, 0, sizeof(*d));
+	d->en = s->en;
+	for (k = 0; k < 3; k++) {
+		d->addr[k] = s->addr[k];
+		d->lofs[k] = s->lofs[k];
+	}
+	d->ddr_id = s->ddr_id;
+	d->width = s->width;
+	d->height = s->height;
+	d->fmt = s->fmt;
+	d->type = s->type;
+	d->op = s->op;
+	d->mode = s->mode;
+	d->rsv2 = s->rsv2;
+	d->alpha[0] = s->alpha[0];
+	d->alpha[1] = s->alpha[1];
+}
+
+static inline void gfx_age_src2_from32(struct gfx_age_src2 *d, const struct gfx_age_src2_32 *s)
+{
+	unsigned int k;
+
+	memset(d, 0, sizeof(*d));
+	d->en = s->en;
+	d->pat_en = s->pat_en;
+	for (k = 0; k < 3; k++) {
+		d->addr[k] = s->addr[k];
+		d->lofs[k] = s->lofs[k];
+	}
+	d->ddr_id = s->ddr_id;
+	d->width = s->width;
+	d->height = s->height;
+	d->fmt = s->fmt;
+	d->type = s->type;
+	d->mode = s->mode;
+	memcpy(d->data, s->data, sizeof(d->data));
+	d->ext[0] = s->ext[0];
+	d->ext[1] = s->ext[1];
+}
+
+static inline void gfx_age_dst_from32(struct gfx_age_dst *d, const struct gfx_age_dst32 *s)
+{
+	unsigned int k;
+
+	memset(d, 0, sizeof(*d));
+	for (k = 0; k < 3; k++) {
+		d->addr[k] = s->addr[k];
+		d->lofs[k] = s->lofs[k];
+	}
+	d->ddr_id = s->ddr_id;
+	d->fmt = s->fmt;
+	d->type = s->type;
+	d->dith_en = s->dith_en;
+	memcpy(d->key, s->key, sizeof(d->key));
+}
+
 /* which arrays an AGE ioctl reads (bit 0 src1, 1 src2, 2 blend, 3 dst) */
 static inline unsigned int gfx_age_parts(unsigned int cmd)
 {
