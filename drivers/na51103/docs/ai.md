@@ -161,6 +161,18 @@ library".
     time a picture under TCG, the face detector about 0.55 s; their output
     tensors are byte-identical to a numpy implementation of the same
     engine rules (the bit-exact CNN rules measured on NA51089 silicon).
+- The stock AHB80N04R-MH-V3 App on qemu-bench (all open modules; a
+  1920x1080 scene on its cameras, `nvt-vcap316` `picture=`): its
+  libvendor_ai opens the three networks, every run completes (one hour:
+  about 200 runs of each, no failed PULL_JOB, no list error or timeout),
+  and the App acts on what they find: with people in the scene it runs
+  the face detector and the face blur on them and shows the faces it
+  captured in its "smart capture" panel; with an empty scene it runs the
+  person detector only; with the two scenes alternating, the face blur
+  runs in the people periods only. The person detector's output in the
+  App's I/O buffer marks the people where they stand. One run lasts
+  about 7 s of host time under TCG with the App's other work (4.5 s the
+  face detector, 0.6 s the face blur).
 
 ## What is not covered
 
@@ -169,6 +181,13 @@ library".
   measured. NUE2's output colour order (B, G, R to outputs 0, 1, 2) and
   its scaling are taken from the models (their mean coefficients) and
   NA51089's model, not measured.
+- The App raised no "HumanDetect" alarm (NetIP alarm subscription) in any
+  scene, still or alternating, with motion detection on or off: what it
+  wants for one is not known; its detectors' work is visible only as
+  above.
+- The App hands NUE2 its pictures as NV21 (YUV mode 1); qemu-bench's
+  capture and VPE write U first, so the detector sees U and V swapped.
+  Which of the two the silicon does for this App is not known.
 - The vendor's `/dev/nvt_ai_module0` commands other than the version
   (user-space LL triggering) are not implemented; libvendor_ai does not
   use them.
