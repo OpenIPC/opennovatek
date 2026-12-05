@@ -9,6 +9,8 @@ struct proc_dir_entry;
 
 /* /dev/ms ioctl */
 long ms_pool_ioctl(unsigned int cmd, unsigned long arg);
+/* a 32-bit caller on the AArch64 kernel (CONFIG_COMPAT) */
+long ms_pool_compat_ioctl(unsigned int cmd, unsigned long arg);
 
 /* ms_pool.c: the pools' state and /proc files (fixed_pool_count, ...) */
 int ms_pool_init(struct proc_dir_entry *ms_dir, struct proc_dir_entry *fixed,

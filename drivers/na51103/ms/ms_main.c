@@ -28,6 +28,7 @@
 #include <comm/log.h>
 #include <kflow_common/ms.h>
 #include "ms_cache.h"
+#include <nvt_compat.h>
 #include "ms_int.h"
 
 #define MS_VERSION	"v2.58"
@@ -445,9 +446,17 @@ static long ms_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	return ms_pool_ioctl(cmd, arg);
 }
 
+#if NVT_HAVE_COMPAT
+static long ms_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return ms_pool_compat_ioctl(cmd, arg);
+}
+#endif
+
 static const struct file_operations ms_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = ms_ioctl,
+	NVT_COMPAT_IOCTL(ms_compat_ioctl)
 };
 
 static struct miscdevice ms_dev = {

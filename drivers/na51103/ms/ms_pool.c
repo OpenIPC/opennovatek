@@ -28,6 +28,7 @@
 #include "ms_pool.h"
 #include "ms_int.h"
 #include <nvt_abi.h>
+#include <nvt_compat.h>
 
 /* /dev/ms: vendor ms.ko v2.57 (AArch32) / v2.63 (AArch64) */
 NVT_ABI_SIZE(ms_usr_alloc_info_t, 0x60, 0x78);
@@ -1401,13 +1402,24 @@ int ms_query_reserve_buf_fd_by_pool(int fd_arry_nr, unsigned int *fd_result, cha
 EXPORT_SYMBOL(ms_query_reserve_buf_fd_by_pool);
 
 /* arg: a user pointer to ms_usr_query_size_t; the pool's total size into free_size */
+static int pool_size_ioctl(void __user *u, bool c);
+
 int ms_ioctl_user_get_pool_size(unsigned long arg)
+{
+	return pool_size_ioctl((void __user *)arg, false);
+}
+EXPORT_SYMBOL(ms_ioctl_user_get_pool_size);
+
+static int query_in(ms_usr_query_size_t *q, const void __user *u, bool c);
+static int query_put_free(void __user *u, unsigned int v, bool c);
+
+static int pool_size_ioctl(void __user *u, bool c)
 {
 	ms_usr_query_size_t q;
 	unsigned long flags;
 	struct msp_pool *p;
 
-	if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+	if (query_in(&q, u, c))
 		return -EFAULT;
 	q.pool_name[MAX_POOL_NAME_LEN] = 0;
 	if (q.ddr_id >= MSP_MAX_DDR) {
@@ -1418,30 +1430,177 @@ int ms_ioctl_user_get_pool_size(unsigned long arg)
 	p = msp_pool_by_name(&mgr, q.pool_name, q.ddr_id);
 	q.free_size = p ? p->size : 0;
 	spin_unlock_irqrestore(&msp_lock, flags);
-	if (put_user(q.free_size, &((ms_usr_query_size_t __user *)arg)->free_size))
+	if (query_put_free(u, q.free_size, c))
 		return -EFAULT;
 	return 0;
 }
-EXPORT_SYMBOL(ms_ioctl_user_get_pool_size);
 
 /* ---- /dev/ms ---- */
+
+/*
+ * 32-bit callers on the AArch64 kernel: the AArch32 layouts (the vendor's
+ * v2.57 numbers), converted at the edge; the handlers below work on the
+ * native structures. c: the caller is a compat task.
+ */
+#if NVT_HAVE_COMPAT
+struct ms_buf32 {
+	int ddr_id;
+	u32 addr_pa, addr_va;
+	int size;
+	u32 addr_pa2, addr_va2;
+	int size2;
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+	u32 alloc_tag;
+};
+struct ms_alloc32 {
+	struct ms_buf32 info;
+	char user_name[32];
+};
+struct ms_query32 {
+	u32 addr_pa, ddr_id;
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+	u32 free_size;
+};
+struct ms_layout32 {
+	compat_uptr_t layout_attr;
+	int layout_attr_nr;
+	int user_del_layout;
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+};
+struct ms_list32 {			/* GET_POOL_BUF_INFO and GET_POOL_LAYOUT */
+	int nr;
+	compat_uptr_t list;
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+};
+struct ms_bufinfo32 {
+	u32 phy_addr, buf_size;
+};
+NVT_COMPAT_SIZE(struct ms_alloc32, 0x60);
+NVT_COMPAT_OFFSET(struct ms_alloc32, info.alloc_tag, 0x3c);
+NVT_COMPAT_SIZE(struct ms_query32, 0x2c);
+NVT_COMPAT_SIZE(struct ms_layout32, 0x2c);
+NVT_COMPAT_SIZE(struct ms_list32, 0x28);
+NVT_COMPAT_SIZE(struct ms_bufinfo32, 8);
+#define USR_MS32_ALLOC_BUFFER		_IOWR(USR_MS_IOC_MAGIC, 1, struct ms_alloc32)
+#define USR_MS32_FREE_BUFFER		_IOWR(USR_MS_IOC_MAGIC, 2, struct ms_alloc32)
+#define USR_MS32_GET_BUFFER_SZ		_IOWR(USR_MS_IOC_MAGIC, 3, struct ms_query32)
+#define USR_MS32_POOL_LAYOUT		_IOWR(USR_MS_IOC_MAGIC, 4, struct ms_layout32)
+#define USR_MS32_GET_POOL_BUF_INFO	_IOWR(USR_MS_IOC_MAGIC, 5, struct ms_list32)
+#define USR_MS32_GET_POOL_SIZE		_IOWR(USR_MS_IOC_MAGIC, 6, struct ms_query32)
+#define USR_MS32_GET_POOL_LAYOUT	_IOWR(USR_MS_IOC_MAGIC, 7, struct ms_list32)
+static_assert(USR_MS32_ALLOC_BUFFER == 0xC0604D01 && USR_MS32_GET_BUFFER_SZ == 0xC02C4D03 &&
+	      USR_MS32_POOL_LAYOUT == 0xC02C4D04 && USR_MS32_GET_POOL_BUF_INFO == 0xC0284D05 &&
+	      USR_MS32_GET_POOL_LAYOUT == 0xC0284D07, "the AArch32 numbers");
+#endif
+
+static int alloc_in(ms_usr_alloc_info_t *a, const void __user *u, bool c)
+{
+#if NVT_HAVE_COMPAT
+	if (c) {
+		struct ms_alloc32 s;
+
+		if (copy_from_user(&s, u, sizeof(s)))
+			return -EFAULT;
+		memset(a, 0, sizeof(*a));
+		a->info.ddr_id = s.info.ddr_id;
+		a->info.addr_pa = s.info.addr_pa;
+		a->info.addr_va = s.info.addr_va;
+		a->info.size = s.info.size;
+		a->info.addr_pa2 = s.info.addr_pa2;
+		a->info.addr_va2 = s.info.addr_va2;
+		a->info.size2 = s.info.size2;
+		memcpy(a->info.pool_name, s.info.pool_name, sizeof(a->info.pool_name));
+		a->info.alloc_tag = s.info.alloc_tag;
+		memcpy(a->user_name, s.user_name, sizeof(a->user_name));
+		return 0;
+	}
+#endif
+	return copy_from_user(a, u, sizeof(*a)) ? -EFAULT : 0;
+}
+
+/* only the physical address of an allocation goes back */
+static int alloc_put_pa(void __user *u, unsigned int pa, bool c)
+{
+#if NVT_HAVE_COMPAT
+	if (c)
+		return put_user(pa, &((struct ms_alloc32 __user *)u)->info.addr_pa);
+#endif
+	return put_user((unsigned long)pa, &((ms_usr_alloc_info_t __user *)u)->info.addr_pa);
+}
+
+static int query_in(ms_usr_query_size_t *q, const void __user *u, bool c)
+{
+#if NVT_HAVE_COMPAT
+	if (c) {
+		struct ms_query32 s;
+
+		if (copy_from_user(&s, u, sizeof(s)))
+			return -EFAULT;
+		q->addr_pa = s.addr_pa;
+		q->ddr_id = s.ddr_id;
+		memcpy(q->pool_name, s.pool_name, sizeof(q->pool_name));
+		q->free_size = s.free_size;
+		return 0;
+	}
+#endif
+	return copy_from_user(q, u, sizeof(*q)) ? -EFAULT : 0;
+}
+
+static int query_put_free(void __user *u, unsigned int v, bool c)
+{
+#if NVT_HAVE_COMPAT
+	if (c)
+		return put_user(v, &((struct ms_query32 __user *)u)->free_size);
+#endif
+	return put_user(v, &((ms_usr_query_size_t __user *)u)->free_size);
+}
+
+/* the count, pointer and name of a GET_POOL_BUF_INFO / GET_POOL_LAYOUT request */
+static int list_in(int *nr, void __user **list, char *name, const void __user *u, bool c)
+{
+#if NVT_HAVE_COMPAT
+	if (c) {
+		struct ms_list32 s;
+
+		if (copy_from_user(&s, u, sizeof(s)))
+			return -EFAULT;
+		*nr = s.nr;
+		*list = compat_ptr(s.list);
+		memcpy(name, s.pool_name, MAX_POOL_NAME_LEN + 1);
+		return 0;
+	}
+#endif
+	{
+		ms_user_pool_buf_info_t s;	/* the same head as ms_user_get_pool_layout_t */
+
+		BUILD_BUG_ON(offsetof(ms_user_pool_buf_info_t, buf_info) !=
+			     offsetof(ms_user_get_pool_layout_t, layout) ||
+			     offsetof(ms_user_pool_buf_info_t, pool_name) !=
+			     offsetof(ms_user_get_pool_layout_t, pool_name));
+		if (copy_from_user(&s, u, sizeof(s)))
+			return -EFAULT;
+		*nr = s.buf_info_nr;
+		*list = (void __user *)s.buf_info;
+		memcpy(name, s.pool_name, MAX_POOL_NAME_LEN + 1);
+		return 0;
+	}
+}
 
 static int is_user_tag(unsigned int tag)
 {
 	return tag == MS_USR || tag == MS_LIB;
 }
 
-static long ioc_alloc(unsigned long arg)
+static long ioc_alloc(void __user *u, bool c)
 {
 	ms_usr_alloc_info_t a;
-	ms_usr_alloc_info_t __user *u = (void __user *)arg;
 	unsigned long flags;
 	struct msp_pool *p;
 	struct msp_buf *b = NULL;
 	unsigned int pa;
 	long ret = 0;
 
-	if (copy_from_user(&a, u, sizeof(a)))
+	if (alloc_in(&a, u, c))
 		return -EFAULT;
 	a.info.pool_name[MAX_POOL_NAME_LEN] = 0;
 	a.user_name[sizeof(a.user_name) - 1] = 0;
@@ -1469,7 +1628,7 @@ static long ioc_alloc(unsigned long arg)
 		return ret;
 	if (!b) {
 		ms_err("*alloc buf size(%d) from pool(%s) fail\n", a.info.size, a.info.pool_name);
-		if (put_user(0ul, &u->info.addr_pa))
+		if (alloc_put_pa(u, 0, c))
 			return -EFAULT;
 		return -ENOMEM;
 	}
@@ -1477,7 +1636,7 @@ static long ioc_alloc(unsigned long arg)
 	       a.info.size, a.info.alloc_tag);
 	/* as the vendor: only the address goes back (no mapping for user space) */
 	pa = b->pa;
-	if (put_user((unsigned long)pa, &u->info.addr_pa)) {
+	if (alloc_put_pa(u, pa, c)) {
 		/* the caller never learns the address: the buffer goes back (if still there) */
 		int freed = 0;
 
@@ -1495,7 +1654,7 @@ static long ioc_alloc(unsigned long arg)
 	return 0;
 }
 
-static long ioc_free(unsigned long arg)
+static long ioc_free(void __user *u, bool c)
 {
 	ms_usr_alloc_info_t a;
 	unsigned long flags;
@@ -1503,7 +1662,7 @@ static long ioc_free(unsigned long arg)
 	struct msp_buf *b;
 	int ret, freed = 0;
 
-	if (copy_from_user(&a, (void __user *)arg, sizeof(a)))
+	if (alloc_in(&a, u, c))
 		return -EFAULT;
 	if (!is_user_tag(a.info.alloc_tag))
 		return -EINVAL;
@@ -1540,7 +1699,7 @@ static long ioc_free(unsigned long arg)
 	return 0;
 }
 
-static long ioc_query_size(unsigned long arg)
+static long ioc_query_size(void __user *u, bool c)
 {
 	ms_usr_query_size_t q;
 	unsigned long flags;
@@ -1548,7 +1707,7 @@ static long ioc_query_size(unsigned long arg)
 	unsigned int left = 0;
 	long ret = 0;
 
-	if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+	if (query_in(&q, u, c))
 		return -EFAULT;
 	if (!q.addr_pa || q.addr_pa > U32_MAX || q.ddr_id >= MSP_MAX_DDR)
 		return -EINVAL;
@@ -1569,12 +1728,12 @@ static long ioc_query_size(unsigned long arg)
 		ms_dbg(1, "query_size pa(%#lx) fail\n", q.addr_pa);
 		return ret;
 	}
-	if (put_user(left, &((ms_usr_query_size_t __user *)arg)->free_size))
+	if (query_put_free(u, left, c))
 		return -EFAULT;
 	return 0;
 }
 
-static long ioc_layout(unsigned long arg)
+static long ioc_layout(void __user *uarg, bool c)
 {
 	ms_user_fixed_pool_layout_t u;
 	ms_fixed_buf_des_t *des;
@@ -1585,7 +1744,19 @@ static long ioc_layout(unsigned long arg)
 	long ret = 0;
 	int i, busy = 0, ver = 0;
 
-	if (copy_from_user(&u, (void __user *)arg, sizeof(u)))
+#if NVT_HAVE_COMPAT
+	if (c) {
+		struct ms_layout32 s;
+
+		if (copy_from_user(&s, uarg, sizeof(s)))
+			return -EFAULT;
+		u.layout_attr = (ms_user_layout_attr_t *)compat_ptr(s.layout_attr);
+		u.layout_attr_nr = s.layout_attr_nr;
+		u.user_del_layout = s.user_del_layout;
+		memcpy(u.pool_name, s.pool_name, sizeof(u.pool_name));
+	} else
+#endif
+	if (copy_from_user(&u, uarg, sizeof(u)))
 		return -EFAULT;
 	u.pool_name[MAX_POOL_NAME_LEN] = 0;
 	des = kcalloc(MSP_MAX_USER_LAYOUT + 1, sizeof(*des), GFP_KERNEL);
@@ -1654,17 +1825,19 @@ out:
 
 #define MSP_MAX_BUF_INFO	0xFFF
 
-static long ioc_buf_info(unsigned long arg)
+static long ioc_buf_info(void __user *uarg, bool c)
 {
 	ms_user_pool_buf_info_t u;
-	ms_user_pool_buf_info_t __user *up = (void __user *)arg;
+	ms_user_pool_buf_info_t __user *up = uarg;	/* buf_info_nr at 0 in both widths */
 	ms_user_buf_info_t *info = NULL;
+	void __user *list;
 	unsigned long flags;
 	struct msp_pool *p = NULL;
 	int i, n;
 
-	if (copy_from_user(&u, up, sizeof(u)))
+	if (list_in(&u.buf_info_nr, &list, u.pool_name, uarg, c))
 		return -EFAULT;
+	u.buf_info = (ms_user_buf_info_t *)list;
 	u.pool_name[MAX_POOL_NAME_LEN] = 0;
 	if (u.buf_info_nr > MSP_MAX_BUF_INFO) {
 		ms_err("buf_info_nr(%d)>=max alloc number(%d) fail\n", u.buf_info_nr,
@@ -1685,8 +1858,23 @@ static long ioc_buf_info(unsigned long arg)
 		kfree(info);
 		return -ENOENT;
 	}
-	if (put_user(n, &up->buf_info_nr) ||
-	    (info && n && copy_to_user((void __user *)u.buf_info, info, n * sizeof(*info)))) {
+	if (put_user(n, &up->buf_info_nr)) {
+		kfree(info);
+		return -EFAULT;
+	}
+#if NVT_HAVE_COMPAT
+	if (c && info && n) {
+		struct ms_bufinfo32 __user *o = list;
+
+		for (i = 0; i < n; i++)
+			if (put_user((u32)info[i].phy_addr, &o[i].phy_addr) ||
+			    put_user(info[i].buf_size, &o[i].buf_size)) {
+				kfree(info);
+				return -EFAULT;
+			}
+	} else
+#endif
+	if (info && n && copy_to_user(list, info, n * sizeof(*info))) {
 		kfree(info);
 		return -EFAULT;
 	}
@@ -1695,17 +1883,20 @@ static long ioc_buf_info(unsigned long arg)
 }
 
 /* USR_MS_GET_POOL_LAYOUT: the fixed pool's current layout */
-static long ioc_get_layout(unsigned long arg)
+static long ioc_get_layout(void __user *uarg, bool c)
 {
 	ms_user_get_pool_layout_t u;
-	ms_user_get_pool_layout_t __user *up = (void __user *)arg;
+	ms_user_get_pool_layout_t __user *up = uarg;	/* layout_nr at 0 in both widths */
 	ms_user_layout_info_t *info;
+	void __user *list;
 	unsigned long flags;
 	struct msp_pool *p = NULL;
 	int i, n = 0;
 
-	if (copy_from_user(&u, up, sizeof(u)))
+	/* the entries are 16 bytes in both widths */
+	if (list_in(&u.layout_nr, &list, u.pool_name, uarg, c))
 		return -EFAULT;
+	u.layout = (ms_user_layout_info_t *)list;
 	u.pool_name[MAX_POOL_NAME_LEN] = 0;
 	if (u.layout_nr <= 0 || u.layout_nr > MSP_MAX_SUBPOOL || !u.layout)
 		return -EINVAL;
@@ -1735,14 +1926,14 @@ static long ioc_get_layout(unsigned long arg)
 	return 0;
 }
 
-static long ioc_ring(unsigned long arg)
+static long ioc_ring(void __user *uarg)
 {
 	ms_usr_ringbuf_state_t r;
 	unsigned long flags;
 	size_t len;
 	int i, ret = 0;
 
-	if (copy_from_user(&r, (void __user *)arg, sizeof(r)))
+	if (copy_from_user(&r, uarg, sizeof(r)))
 		return -EFAULT;
 	r.pool_name[MAX_POOL_NAME_LEN] = 0;
 	/* the vendor matches the name without its last two characters ("venc_0": "venc") */
@@ -1765,26 +1956,58 @@ static long ioc_ring(unsigned long arg)
 
 long ms_pool_ioctl(unsigned int cmd, unsigned long arg)
 {
+	void __user *u = (void __user *)arg;
+
 	switch (cmd) {
 	case USR_MS_ALLOC_BUFFER:
-		return ioc_alloc(arg);
+		return ioc_alloc(u, false);
 	case USR_MS_FREE_BUFFER:
-		return ioc_free(arg);
+		return ioc_free(u, false);
 	case USR_MS_GET_BUFFER_SZ:
-		return ioc_query_size(arg);
+		return ioc_query_size(u, false);
 	case USR_MS_POOL_LAYOUT:
-		return ioc_layout(arg);
+		return ioc_layout(u, false);
 	case USR_MS_GET_POOL_BUF_INFO:
-		return ioc_buf_info(arg);
+		return ioc_buf_info(u, false);
 	case USR_MS_GET_POOL_SIZE:
 		/* the vendor falls through into the ring-buffer case here (a bug) */
-		return ms_ioctl_user_get_pool_size(arg);
+		return pool_size_ioctl(u, false);
 	case USR_MS_GET_POOL_LAYOUT:
-		return ioc_get_layout(arg);
+		return ioc_get_layout(u, false);
 	case USR_MS_SET_RINGBUF_STATE:
-		return ioc_ring(arg);
+		return ioc_ring(u);
 	default:
 		ms_err("Unknown ioctl cmd(%#x)\n", cmd);
 		return -ENOTTY;
 	}
 }
+
+#if NVT_HAVE_COMPAT
+/* a 32-bit caller: the AArch32 numbers and layouts */
+long ms_pool_compat_ioctl(unsigned int cmd, unsigned long arg)
+{
+	void __user *u = compat_ptr(arg);
+
+	switch (cmd) {
+	case USR_MS32_ALLOC_BUFFER:
+		return ioc_alloc(u, true);
+	case USR_MS32_FREE_BUFFER:
+		return ioc_free(u, true);
+	case USR_MS32_GET_BUFFER_SZ:
+		return ioc_query_size(u, true);
+	case USR_MS32_POOL_LAYOUT:
+		return ioc_layout(u, true);
+	case USR_MS32_GET_POOL_BUF_INFO:
+		return ioc_buf_info(u, true);
+	case USR_MS32_GET_POOL_SIZE:
+		return pool_size_ioctl(u, true);
+	case USR_MS32_GET_POOL_LAYOUT:
+		return ioc_get_layout(u, true);
+	case USR_MS_SET_RINGBUF_STATE:	/* the same layout */
+		return ioc_ring(u);
+	default:
+		ms_err("Unknown 32-bit ioctl cmd(%#x)\n", cmd);
+		return -ENOTTY;
+	}
+}
+#endif
