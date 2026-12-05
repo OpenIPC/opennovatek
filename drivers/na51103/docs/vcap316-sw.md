@@ -617,11 +617,11 @@ three fds). All sizes equal the SDK's except HOST_INIT.
 | 40 | 0x80245628 | SCALER_GET_PARAM | 0x24 | | |
 | 41 | 0x40245629 | SCALER_SET_PARAM | 0x24 | | |
 | 50 | 0x401c5632 | MD_CTRL | 0x1c | yes | start/stop MD of a channel (device md_start/md_stop) |
-| 51 | 0x80645633 | MD_GET_INFO | 0x64 | yes | AArch64 0x80805633 (0x80: event / level addresses as longs) |
+| 51 | 0x80645633 | MD_GET_INFO | 0x64 | yes | AArch64 0x80805633 (0x80: event / level addresses as longs); an AArch32 caller on the AArch64 kernel gets the 0x64 layout (compat_ioctl) |
 | 52 | 0x80245634 | MD_GET_PARAM | 0x24 | yes | |
 | 53 | 0x40245635 | MD_SET_PARAM | 0x24 | yes | |
 | 54 | 0x402c5636 | MD_SET_MB_LEVEL | 0x2c | yes | |
-| 55 | 0x40585637 | MD_BUFFER_ASSIGN | 0x58 | yes | AArch64 0x40705637 (0x70: `{long paddr; size; ddr_id}` per buffer) |
+| 55 | 0x40585637 | MD_BUFFER_ASSIGN | 0x58 | yes | AArch64 0x40705637 (0x70: `{long paddr; size; ddr_id}` per buffer); the 0x58 layout converted for AArch32 callers (compat_ioctl) |
 | 56 | 0x40085638 | MD_BUFFER_RELEASE | 8 | yes | |
 | 57 | 0x401c5639 | MD_RESET | 0x1c | yes | |
 | 58 | 0x8018563a | MD_GET_MB_SIZE | 0x18 | | |
