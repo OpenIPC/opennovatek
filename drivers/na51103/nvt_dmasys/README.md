@@ -28,12 +28,15 @@ Misc device (dynamic minor), mode 0600. `Sofia`/`App` opens it.
 
 | Command | Value | Argument | |
 |---|---|---|---|
-| `DMA_UTIL_DO_DMA_MEMCPY` | 0x40186801 | `dma_util_t` (24 bytes) | `dst_ddr_id`, `dst_addr`, `src_ddr_id`, `src_addr`, `size` |
-| `DMA_UTIL_DO_DMA_MEMSET` | 0x40186802 | `dma_util_t` | `dst_ddr_id`, `dst_addr`, `size`, `pattern` |
+| `DMA_UTIL_DO_DMA_MEMCPY` | 0x40186801 / 0x40286801 | `dma_util_t` (24 / 40 bytes) | `dst_ddr_id`, `dst_addr`, `src_ddr_id`, `src_addr`, `size` |
+| `DMA_UTIL_DO_DMA_MEMSET` | 0x40186802 / 0x40286802 | `dma_util_t` | `dst_ddr_id`, `dst_addr`, `size`, `pattern` |
 
-`dma_util_t` = `{ u32 dst_ddr_id; u32 dst_addr; u32 src_ddr_id; u32
-src_addr; s32 size; u32 pattern; }`. `size` must be a positive multiple
-of 32.
+`dma_util_t` = `{ u32 dst_ddr_id; unsigned long dst_addr; u32 src_ddr_id;
+unsigned long src_addr; s32 size; u32 pattern; }`: AArch32 / AArch64
+values (the vendor's aarch64 build copies 40 bytes and reads the addresses
+at 8 and 24, `size` at 32, `pattern` at 36). `size` must be a positive
+multiple of 32, and the range must lie below 4 GiB (the engine's
+addresses are 32 bits).
 
 Returns 0; `-EFAULT`; `-EINVAL` for a bad size or ddr id, or (open
 driver only) a range outside the DDR bank `nvtmem` reports for that id

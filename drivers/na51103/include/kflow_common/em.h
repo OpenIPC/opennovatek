@@ -15,6 +15,8 @@
 #ifndef _KFLOW_COMMON_EM_H_
 #define _KFLOW_COMMON_EM_H_
 
+#include <nvt_abi.h>
+
 /* ---- entity fd ---- */
 
 /*
@@ -132,11 +134,27 @@ struct video_properties_t {
 #define TYPE_FIX_MEM		0x2002
 #define EM_BEHAVIOR_NO_RESERVE	(1 << 1)	/* buf[0].behavior_bitmap: em does not reserve it */
 
-struct video_buf_t {			/* 0x34 bytes */
+/*
+ * Addresses in em's buffer descriptions: 32 bits in the AArch32 build (the
+ * vendor layout, offsets below), unsigned long in AArch64, where a kernel
+ * virtual address does not fit 32 bits and the vendor's aarch64 modules
+ * keep the physical address in 8 bytes too (kflow_videodec reads a job's
+ * in-buffer va, pa, ddr_id at 128, 136, 144). em_va_t for kernel virtual
+ * addresses, em_pa_t for physical ones (DRAM is the first GiB on both).
+ */
+#if NVT_ABI_64
+typedef unsigned long em_va_t;
+typedef unsigned long em_pa_t;
+#else
+typedef unsigned int em_va_t;
+typedef unsigned int em_pa_t;
+#endif
+
+struct video_buf_t {			/* 0x34 bytes (AArch32) */
 	int mtype;			/* 0x00 memory type */
 	int btype;			/* 0x04 buffer format (buf_type_t) */
-	unsigned int addr_va;		/* 0x08 */
-	unsigned int addr_pa;		/* 0x0c */
+	em_va_t addr_va;		/* 0x08 */
+	em_pa_t addr_pa;		/* 0x0c */
 	unsigned int ddr_id;		/* 0x10 */
 	struct {			/* 0x14 buffer properties, passed downstream */
 		unsigned int max_p_num;
@@ -148,7 +166,7 @@ struct video_buf_t {			/* 0x34 bytes */
 	unsigned short height;		/* 0x26 */
 	unsigned int behavior_bitmap;	/* 0x28 */
 	unsigned int vari_win_size;	/* 0x2c */
-	unsigned int buf_header_addr;	/* 0x30 */
+	em_va_t buf_header_addr;	/* 0x30 */
 };
 
 struct video_bufinfo_t {		/* 0xdc bytes (SDK 0xd8) */
@@ -263,7 +281,8 @@ struct buffer_operations {
 	int (*buffer_free_func)(void *binfo, int index, unsigned int bitmap);
 	int (*buffer_alloc_func)(void *job, int dir, void *binfo);
 	int (*buffer_realloc_func)(void *p_video_bufinfo, int job_id);
-	int (*buffer_complete_func)(void *p_video_bufinfo, int used_size);
+	/* used_size: pointer-sized (the address of unsigned int used[2] in this build) */
+	int (*buffer_complete_func)(void *p_video_bufinfo, long used_size);
 	void *(*buffer_va_to_pa)(void *va);
 	int (*entity_clock_tick)(void *clk_data, unsigned int last_jiffies, void *last_job);
 };
@@ -323,21 +342,21 @@ struct video_user_work_t {
 	/* bufinfo.buf[0] */
 	unsigned int in_ddr_id;		/* 0x020 */
 	unsigned int in_addr_pa;
-	unsigned int in_addr_va;
+	em_va_t in_addr_va;
 	unsigned int in_size;
 	unsigned int out_ddr_id;	/* 0x030 */
 	unsigned int out_addr_pa;
-	unsigned int out_addr_va;
+	em_va_t out_addr_va;
 	unsigned int out_size;
 
 	/* bufinfo.buf[1] */
 	unsigned int in_ddr_id2;	/* 0x040 */
 	unsigned int in_addr_pa2;
-	unsigned int in_addr_va2;
+	em_va_t in_addr_va2;
 	unsigned int in_size2;
 	unsigned int out_ddr_id2;	/* 0x050 */
 	unsigned int out_addr_pa2;
-	unsigned int out_addr_va2;
+	em_va_t out_addr_va2;
 	unsigned int out_size2;
 
 	struct video_user_param_t in_param[MAX_PROCESS_PROPERTIES];	/* 0x060 */

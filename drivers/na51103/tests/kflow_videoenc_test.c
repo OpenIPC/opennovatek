@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include "../kflow_videoenc/venc_map.c"
 #include <kflow_videoenc/kflow_videoenc_h26x.h>
+#include <nvt_abi.h>
 
 static void prop(struct video_property_t *p, unsigned int id, unsigned int v)
 {

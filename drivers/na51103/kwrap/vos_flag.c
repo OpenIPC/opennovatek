@@ -352,6 +352,23 @@ void vos_flag_dump(int (*dump)(const char *fmt, ...))
 }
 EXPORT_SYMBOL(vos_flag_dump);
 
+/* table size, as the vendor reports it (id 0 is never handed out) */
+int vos_flag_max_cnt(void)
+{
+	return flag_max;
+}
+EXPORT_SYMBOL(vos_flag_max_cnt);
+
+int vos_flag_used_cnt(void)
+{
+	int id, used = 0;
+
+	for (id = 1; flag_tbl && id < flag_max; id++)
+		used += READ_ONCE(flag_tbl[id].used);
+	return used;
+}
+EXPORT_SYMBOL(vos_flag_used_cnt);
+
 int vos_flag_init(unsigned int max)
 {
 	int i;

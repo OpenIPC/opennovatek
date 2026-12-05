@@ -129,26 +129,30 @@ typedef struct {
 	void *layout_attr;
 } ms_hybrid_pool_info_t;
 
-/* /dev/ms ioctls (ms_ioctl.h) */
+/*
+ * /dev/ms ioctls (ms_ioctl.h). Addresses and user pointers are unsigned
+ * long, as in the vendor's builds: the structures grow in AArch64 (sizes
+ * AArch32 / AArch64 below, from the aarch64 ms.ko v2.63's handlers).
+ */
 #define MAX_POOL_NAME_LEN	31
 typedef struct {
 	int ddr_id;
-	unsigned int addr_pa;
-	unsigned int addr_va;
+	unsigned long addr_pa;
+	unsigned long addr_va;
 	int size;
-	unsigned int addr_pa2;
-	unsigned int addr_va2;
+	unsigned long addr_pa2;
+	unsigned long addr_va2;
 	int size2;
 	char pool_name[MAX_POOL_NAME_LEN + 1];
 	enum MS_TAG alloc_tag;
 } ms_usr_buffer_info_t;
 
 typedef struct {
-	unsigned int addr_pa;
+	unsigned long addr_pa;
 	unsigned int ddr_id;
 	char pool_name[MAX_POOL_NAME_LEN + 1];
 	unsigned int free_size;
-} ms_usr_query_size_t;
+} ms_usr_query_size_t;			/* 44 / 48 bytes */
 
 typedef struct {
 	unsigned int size;
@@ -157,22 +161,40 @@ typedef struct {
 } ms_user_layout_attr_t;
 
 typedef struct {
-	unsigned int phy_addr;
+	unsigned long phy_addr;
 	unsigned int buf_size;
-} ms_user_buf_info_t;
+} ms_user_buf_info_t;			/* 8 / 16 bytes */
 
 typedef struct {
 	int buf_info_nr;
 	ms_user_buf_info_t *buf_info;
 	char pool_name[MAX_POOL_NAME_LEN + 1];
-} ms_user_pool_buf_info_t;
+} ms_user_pool_buf_info_t;		/* 40 / 48 bytes */
 
 typedef struct {
 	ms_user_layout_attr_t *layout_attr;
 	int layout_attr_nr;
 	int user_del_layout;		/* 1: drop the user layout, gs's applies again */
 	char pool_name[MAX_POOL_NAME_LEN + 1];
-} ms_user_fixed_pool_layout_t;
+} ms_user_fixed_pool_layout_t;		/* 44 / 48 bytes */
+
+/*
+ * USR_MS_GET_POOL_LAYOUT (AArch64 vendor build only, served in both): the
+ * current fixed layout of pool_name, at most layout_nr entries of 16 bytes
+ * into layout; the count back in layout_nr.
+ */
+typedef struct {
+	unsigned int size;
+	unsigned int nr;
+	unsigned int range;
+	unsigned int reserved;
+} ms_user_layout_info_t;
+
+typedef struct {
+	int layout_nr;
+	ms_user_layout_info_t *layout;
+	char pool_name[MAX_POOL_NAME_LEN + 1];
+} ms_user_get_pool_layout_t;		/* 40 / 48 bytes */
 
 #define USR_MS_IOC_MAGIC	'M'
 /*
@@ -182,14 +204,14 @@ typedef struct {
 typedef struct {
 	ms_usr_buffer_info_t info;
 	char user_name[32];
-} ms_usr_alloc_info_t;
+} ms_usr_alloc_info_t;			/* 96 / 120 bytes */
 
 typedef struct {
 	int state;			/* 1: variable buffers may wrap (two fragments) */
 	char pool_name[MAX_POOL_NAME_LEN + 1];	/* matched without its last 2 chars */
 } ms_usr_ringbuf_state_t;
 
-/* the numbers the vendor module compares (0xC0604D01 ...); 32-bit layouts */
+/* the numbers the vendor modules compare: AArch32 0xC0604D01 ..., AArch64 0xC0784D01 ... */
 #define USR_MS_ALLOC_BUFFER		_IOWR(USR_MS_IOC_MAGIC, 1, ms_usr_alloc_info_t)
 #define USR_MS_FREE_BUFFER		_IOWR(USR_MS_IOC_MAGIC, 2, ms_usr_alloc_info_t)
 #define USR_MS_GET_BUFFER_SZ		_IOWR(USR_MS_IOC_MAGIC, 3, ms_usr_query_size_t)
@@ -197,6 +219,8 @@ typedef struct {
 #define USR_MS_GET_POOL_BUF_INFO	_IOWR(USR_MS_IOC_MAGIC, 5, ms_user_pool_buf_info_t)
 /* pool's total size into free_size (by pool_name and ddr_id) */
 #define USR_MS_GET_POOL_SIZE		_IOWR(USR_MS_IOC_MAGIC, 6, ms_usr_query_size_t)
+#define USR_MS_GET_POOL_LAYOUT		_IOWR(USR_MS_IOC_MAGIC, 7, ms_user_get_pool_layout_t)
+/* AHB AArch32 build (v2.57) only; served in both widths */
 #define USR_MS_SET_RINGBUF_STATE	_IOWR(USR_MS_IOC_MAGIC, 8, ms_usr_ringbuf_state_t)
 
 #ifdef __KERNEL__
@@ -234,8 +258,9 @@ ms_check_result_t ms_check_fixed_buf(ms_pool_t *ms_pool[], unsigned int size[],
 ms_check_result_t ms_get_fixed_buf_nr(ms_pool_t *ms_pool[], unsigned int size[],
 				      unsigned int *pool_nr[], const user_token_t user, char *name);
 unsigned int ms_get_buf_pa(void *header);
-unsigned int ms_get_buf_va(void *header);
-unsigned int ms_user_pa_to_va(unsigned int user_pa, unsigned int ddrid);
+/* kernel virtual addresses: unsigned long (they were 32 bits in the AArch32 prototypes) */
+unsigned long ms_get_buf_va(void *header);
+unsigned long ms_user_pa_to_va(unsigned int user_pa, unsigned int ddrid);
 unsigned int ms_get_ddr_id(void *header);
 unsigned int ms_fixed_buf_query_wait(ms_pool_t *ms_pool);
 int ms_reserve_varlen_buffer(void *buf, enum MS_TAG caller);
@@ -277,7 +302,7 @@ unsigned int ms_get_buf_pa_idx(void *header, unsigned int index);
  */
 int ms_varlen_buf_complete_sz(ms_pool_t *pool, unsigned int slot_id, void *buf,
 			      const unsigned int complete_sz[2]);
-unsigned int ms_get_buf_va_idx(void *header, unsigned int index);
+unsigned long ms_get_buf_va_idx(void *header, unsigned int index);
 #endif /* __KERNEL__ */
 
 #endif /* _KFLOW_COMMON_MS_H_ */

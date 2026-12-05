@@ -22,7 +22,18 @@
 
 int user_trigger_log_level;
 
-/* the layouts em and vpd were built against (Xiongmai NA51103, 32-bit ARM) */
+/*
+ * The layouts the vendor's em and vpd were built against (Xiongmai NA51103,
+ * 32-bit ARM). Kernel structures between modules: they only matter for
+ * mixing with vendor modules, so they are pinned for AArch32 only; in
+ * AArch64 they are ours (usr_param_vpe_t as the aarch64 vpd v2.136 fills
+ * it: the pointers from 112, vpe_slice at 184).
+ */
+NVT_ABI_SIZE(usr_param_vpe_t, 0x9c, 0xc0);
+NVT_ABI_OFFSET(usr_param_vpe_t, p_in_frame_buffer, 0x70, 0x70);
+NVT_ABI_OFFSET(usr_param_vpe_t, side_info_ofs, 0x94, 0xb0);
+NVT_ABI_SIZE(h26x_param_set, 0x1d4, 0x1e0);
+#if !NVT_ABI_64
 #define CHECK_OFF(type, member, off) static_assert(offsetof(type, member) == (off))
 static_assert(sizeof(struct video_user_param_t) == 0x20);
 CHECK_OFF(struct video_user_param_t, id, 0x16);
@@ -81,6 +92,7 @@ CHECK_OFF(usr_enc_cb_info, timestamp, 0x80);
 static_assert(sizeof(usr_dec_cb_info) == 0x48);
 CHECK_OFF(usr_dec_cb_info, out_addr_pa, 0x30);
 static_assert(sizeof(usr_au_grab_cb_info) == 0x10c);
+#endif
 
 /* ---- /proc/videograph/user_trigger/dbglevel ---- */
 

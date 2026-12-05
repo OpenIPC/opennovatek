@@ -15,6 +15,7 @@
 #endif
 
 #include "venc_map.h"
+#include <nvt_abi.h>
 
 #ifdef HOST_TEST
 #define VENC_ASSERT(c, m)	_Static_assert(c, m)

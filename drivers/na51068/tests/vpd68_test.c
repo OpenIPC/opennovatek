@@ -111,10 +111,14 @@ static void test_sizes(void)
 	CHECK_EQ(VPD68_SET_MEM_INIT, 0x5000564A);	/* as the boards' Sofia issues them */
 	CHECK_EQ(VPD68_GET_POOL_INFO, 0xC020564C);
 	CHECK_EQ(VPD68_CLEAR_ALL_BLK, 0xC004564E);
+#if !NVT_ABI_64	/* NA51068 is AArch32: the host (LP64) has longer NA51103 structures */
 	CHECK_EQ(USR68_MS_ALLOC_BUFFER, 0xC0404D01);
+#endif
 	CHECK_EQ(GS68_IOC_GET_LEFT_FRAMES, 0xC0104701);
 	/* where NA51103 has the same number, nothing is converted */
+#if !NVT_ABI_64
 	CHECK_EQ(USR68_PROC_RECV_DATA_OSG, USR_PROC_RECV_DATA_OSG);
+#endif
 	CHECK(USR68_PROC_TRIGGER_VPE != USR_PROC_TRIGGER_VPE);
 }
 

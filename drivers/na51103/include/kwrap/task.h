@@ -57,6 +57,11 @@ int vos_task_get_name(VK_TASK_HANDLE task_hdl, char *name, unsigned int len);
 
 /* obsolete, use vos_util_delay_ms() */
 void vos_task_delay_ms(int ms);
+/* kthread_should_stop() for a vos task (exported by the AArch64 vendor build) */
+int vos_task_should_stop(void);
+/* table size and cells in use (exported by the AArch64 vendor build) */
+int vos_task_max_cnt(void);
+int vos_task_used_cnt(void);
 
 #if defined(__KERNEL__)
 #define THREAD_HANDLE				VK_TASK_HANDLE

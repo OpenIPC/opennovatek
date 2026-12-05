@@ -15,20 +15,30 @@
  * v2.132) has a usr_buffer_info_t one word shorter, so its user-trigger and
  * VG-buffer structures are 8 bytes smaller each (see vpd/README.md).
  *
+ * AArch64 (NBD80N36RA-KL-V3, vpd v2.136 aarch64 and its glibc App): the same
+ * source compiled LP64. Fields that are pointers, longs or addresses in the
+ * vendor build are unsigned long here, so the structures grow with them;
+ * the packed ones (aligned(8)) keep no padding. Where v2.136 differs beyond
+ * width (a field more, a field less, another order) the layout is chosen by
+ * NVT_ABI_64 and marked "v2.136". Sizes in comments: AArch32 / AArch64.
+ * All taken from the aarch64 vpd.ko's handlers (copy sizes, the offsets
+ * they read and write); vpd/vpd_abi.c pins them.
+ *
  * Plain C types (enums as unsigned int): the header builds in the kernel, in
- * user space (tools/vpd.c) and on the host (tests/vpd_test.c). The kernel
- * sees 32-bit ARM; pointers in these structures are 32 bits.
+ * user space (tools/vpd.c) and on the host (tests/vpd_test.c, LP64, so the
+ * AArch64 layouts).
  */
 #ifndef _KFLOW_COMMON_VPD_H_
 #define _KFLOW_COMMON_VPD_H_
 
 #include <kflow_common/usr.h>	/* dim_t, rect_t, usr_buffer_info_t, ... */
 #include <kwrap/ioctl.h>
+#include <nvt_abi.h>
 
 #define VPD_DEV_NAME		"vpd"
 
-/* VPD_GET_PLATFORM_VERSION: what this build reports (v2.133) */
-#define VPD_VERSION_CODE	0x00020085
+/* VPD_GET_PLATFORM_VERSION: what this build reports (v2.133 / v2.136) */
+#define VPD_VERSION_CODE	NVT_ABI(0x00020085, 0x00020088)
 
 #define VPLIB_NULL_VALUE	0xFEFEFEFE	/* "not set" in entity data */
 
@@ -118,10 +128,10 @@
 typedef struct {
 	int line_idx;		/* line of the graph */
 	int id;			/* graph id (chip/cpu/graph) */
-	int entity_fd;
+	long entity_fd;		/* a long (8 bytes at 8) in v2.136 aarch64 */
 	int gs_ver_id;
 	int reserve[1];
-} vpd_channel_fd_t;		/* 20 bytes */
+} vpd_channel_fd_t;		/* 20 / 24 bytes */
 
 typedef struct {
 	unsigned int type;		/* pool type (VPD_*_POOL) */
@@ -148,12 +158,12 @@ typedef struct {
 	int group_id;			/* VPLIB_NULL_VALUE: none */
 	vpd_pool_t pool[VPD_MAX_BUFFER_NUM];	/* output buffers */
 	int sn;				/* the entity: em fd layout, type[31:24] */
-	unsigned int e;			/* (kernel) entity data, set by vpd */
-	unsigned int priv;		/* (kernel) vpd's private data */
+	unsigned long e;		/* (kernel) entity data, set by vpd */
+	unsigned long priv;		/* (kernel) vpd's private data */
 	unsigned int ap_bindfd;
 	int extra_buffers;
 	int max_buffer_size;
-} vpd_entity_t;			/* 532 bytes */
+} vpd_entity_t;			/* 532 / 544 bytes */
 
 /*
  * The VPD_SET_GRAPH argument: this header, then len - sizeof(vpd_graph_t)
@@ -174,12 +184,12 @@ typedef struct {
 	unsigned int type;	/* GRAPH_* */
 	int entity_nr;
 	int line_nr;
-	unsigned int group;	/* gmlib only */
-	unsigned int gs_priv;	/* vpd */
-	unsigned int entity_priv;	/* vpd */
+	unsigned long group;	/* gmlib only */
+	unsigned long gs_priv;	/* vpd */
+	unsigned long entity_priv;	/* vpd */
 	unsigned int entity_offs;	/* first entity */
 	unsigned int line_offs;		/* first line */
-} __attribute__((packed, aligned(8))) vpd_graph_t;	/* 72 bytes */
+} __attribute__((packed, aligned(8))) vpd_graph_t;	/* 72 / 80 bytes */
 
 #define VPD_ENTITY_HEAD_LEN	8	/* magic + next offset */
 #define VPD_LINE_HEAD_LEN	16	/* magic + next + line_idx + link_nr */
@@ -201,7 +211,7 @@ typedef struct {
 	vpd_channel_fd_t channel_fd;	/* graph id and line of the entity */
 	vpd_entity_t entity;
 	unsigned int entity_offs;	/* offset of the entity data from magic */
-} __attribute__((packed, aligned(8))) vpd_update_entity_t;	/* 568 bytes */
+} __attribute__((packed, aligned(8))) vpd_update_entity_t;	/* 568 / 584 bytes */
 
 typedef struct {
 	int len;
@@ -221,8 +231,8 @@ typedef struct {
 
 typedef struct {
 	int id;			/* low 16 bits 0: list the graphs in use */
-	unsigned int g_array;	/* int[VPD_MAX_GRAPH_ID + 1] in user space */
-} __attribute__((packed, aligned(8))) vpd_query_graph_t;	/* 8 bytes */
+	unsigned long g_array;	/* int[VPD_MAX_GRAPH_ID + 1] in user space */
+} __attribute__((packed, aligned(8))) vpd_query_graph_t;	/* 8 / 16 bytes */
 
 /* ---- entity data (vpd_entity_t.e) ---- */
 
@@ -267,7 +277,7 @@ typedef struct {			/* 52 bytes; XM: two words more */
 	unsigned int xm_word12;		/* XM, sent in em's dec_out_mode [15:8] */
 } vpd_dec_entity_t;
 
-typedef struct {			/* 264 bytes */
+typedef struct {			/* 264 / 268 bytes */
 	int attr_vch;
 	int pch_count;
 	int engine_nu;
@@ -308,9 +318,12 @@ typedef struct {			/* 264 bytes */
 	unsigned int copy_raw_enable;
 	unsigned int is_combined_job;
 	unsigned int sub_ratio_thld;
+#if NVT_ABI_64
+	unsigned int reserved_v2136;	/* v2.136: one word more (entity size 268), use unknown */
+#endif
 } vpd_vpe_1_entity_t;
 
-typedef struct {			/* 732 bytes */
+typedef struct {			/* 732 / 744 bytes */
 	int pch;
 	unsigned int enc_type;
 	unsigned int src_frame_rate;
@@ -478,8 +491,8 @@ typedef struct {
 
 typedef struct {
 	unsigned int length;		/* at most 318 */
-	unsigned int str;		/* user pointer */
-} vpd_send_log_t;			/* 8 bytes */
+	unsigned long str;		/* user pointer */
+} vpd_send_log_t;			/* 8 / 16 bytes */
 
 typedef struct {
 	char name[48];
@@ -500,12 +513,12 @@ typedef struct {			/* 40 bytes */
 	int reserved[4];
 } vpd_cap_sys_info_t;
 
-typedef struct {			/* 228 bytes */
+typedef struct {			/* 228 / 240 bytes */
 	unsigned int word[2];		/* lcdid, chipid, is3di, fps, type, ... */
 	vpd_lcd_res_info_t fb0_win;
 	vpd_lcd_res_info_t desk_res;
 	vpd_lcd_res_info_t output_type;
-	unsigned int fb_vaddr;
+	unsigned long fb_vaddr;
 	int active;
 	unsigned int lcd_fmt;		/* src_fmt of the display entity */
 	unsigned int max_pixel_per_bits;
@@ -528,8 +541,8 @@ typedef struct {
 	vpd_chip_info_t chip_info[VPD_MAX_CHIP_NUM];
 	vpd_cap_sys_info_t cap_info[VPD_MAX_CAPTURE_CHANNEL_NUM];
 	vpd_lcd_sys_info_t lcd_info[VPD_MAX_LCD_NUM];	/* at 5284 */
-	unsigned char rest[1676];			/* at 6652 */
-} __attribute__((packed, aligned(8))) vpd_sys_info_t;	/* 8328 bytes */
+	unsigned char rest[1676];			/* at 6652 / 6724 */
+} __attribute__((packed, aligned(8))) vpd_sys_info_t;	/* 8328 / 8400 bytes */
 
 typedef struct {
 	unsigned char qp;
@@ -547,8 +560,8 @@ typedef struct {
 /* VPD_SET_ENC_QP_RATIO: codec 0 jpeg (100 entries), 1 h264, 2 h265 (20) */
 typedef struct {
 	unsigned int codec_type;
-	unsigned int p_table;		/* user pointer to vpd_enc_qp_ratio_t[] */
-} vpd_codec_qp_ratio_t;			/* 8 bytes */
+	unsigned long p_table;		/* user pointer to vpd_enc_qp_ratio_t[] */
+} vpd_codec_qp_ratio_t;			/* 8 / 16 bytes */
 
 /* ---- notifications (read(), VPD_GET_SIG_INFO) ---- */
 
@@ -573,8 +586,8 @@ typedef struct {
 
 typedef struct {
 	int info_type;
-	unsigned int sig_jiffies;	/* when it was generated */
-	unsigned int query_jiffies;
+	unsigned long sig_jiffies;	/* when it was generated */
+	unsigned long query_jiffies;
 	union {
 		struct {
 			unsigned int entity_type;	/* VPD_*_ENTITY_TYPE */
@@ -587,7 +600,7 @@ typedef struct {
 		unsigned int words[9];
 	};
 	int reserved[4];
-} vpd_sig_info_t;			/* 64 bytes */
+} vpd_sig_info_t;			/* 64 / 80 bytes */
 
 #define VPD_SIG_RING_SIZE	1024
 
@@ -602,17 +615,17 @@ typedef struct {
 	unsigned int type;		/* pool type, VPD_END_POOL: unused */
 	unsigned int attr;		/* XM, printed as "Type"; use unknown */
 	unsigned int size;		/* 0 ends the list */
-	unsigned int start_addr;	/* physical */
+	unsigned long start_addr;	/* physical */
 	unsigned int blk_size;
 	unsigned int blk_cnt;
 	unsigned int shared_pool[VPD_SHARED_POOL_NUM];	/* hybrid members, VPD_END_POOL: none */
 	unsigned int add_to_ms;		/* 0: entry skipped */
-} vpd_pool_size_info_t;			/* 52 bytes (SDK 44) */
+} vpd_pool_size_info_t;			/* 52 / 56 bytes (SDK 44) */
 
 typedef struct {
 	vpd_pool_size_info_t pool_info[VPD_MAX_POOL_NUM];
-	unsigned int ddr_info[32];	/* XM: kept, returned by VPD_GET_HDAL_DDR_INFO */
-} vpd_mem_init_t;			/* 6784 bytes */
+	unsigned long ddr_info[32];	/* XM: kept, returned by VPD_GET_HDAL_DDR_INFO */
+} vpd_mem_init_t;			/* 6784 / 7424 bytes */
 
 /* VPD_CLEAR_BLK_BY_POOL */
 typedef struct {
@@ -627,15 +640,15 @@ typedef struct {
 #define VPD_FLUSH_DIR_DMA_FROM_DEVICE	2
 typedef struct {
 	unsigned int dir;
-	unsigned int addr_va;		/* user virtual */
+	unsigned long addr_va;		/* user virtual */
 	unsigned int size;
-} vpd_flush_data_t;			/* 12 bytes */
+} vpd_flush_data_t;			/* 12 / 24 bytes */
 
 typedef struct {
-	unsigned int va;		/* in: user virtual address */
-	unsigned int pa;		/* out */
+	unsigned long va;		/* in: user virtual address */
+	unsigned long pa;		/* out */
 	int cached;			/* out */
-} vpd_get_usr_va_info_t;		/* 12 bytes */
+} vpd_get_usr_va_info_t;		/* 12 / 24 bytes */
 
 /* mmap(): offset = physical address; with this bit in the offset, uncached */
 #define NONCACHE_FLAG		0x80000000
@@ -675,7 +688,7 @@ typedef struct {
 #define USR_PROC_STOP_FD_BUF_CLEAR	2
 
 typedef struct {
-	unsigned int queue_handle;	/* out (CREATE), in (DESTROY) */
+	unsigned long queue_handle;	/* out (CREATE), in (DESTROY) */
 } __attribute__((packed, aligned(8))) usr_proc_queue_info_t;	/* 8 bytes */
 
 typedef struct {
@@ -685,11 +698,11 @@ typedef struct {
 
 typedef struct {
 	usr_proc_fd_t usr_proc_fd;
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	unsigned int left_frames;	/* out: triggered, not yet done */
 	unsigned int done_frames;	/* out: done, not yet received */
 	unsigned int dti_buf_cnt;
-} __attribute__((packed, aligned(8))) usr_proc_queue_status_t;	/* 40 bytes */
+} __attribute__((packed, aligned(8))) usr_proc_queue_status_t;	/* 40 / 48 bytes */
 
 /*
  * The trigger structures. queue_handle 0: run synchronously (vpe: refused);
@@ -712,9 +725,9 @@ typedef struct {
 	unsigned int ext_manual_v;
 	unsigned int cap_method;	/* XM */
 	dim_t dst_bg_dim;
-	unsigned int queue_handle;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_trigger_capture_t;	/* 224 bytes */
+	unsigned long queue_handle;
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_trigger_capture_t;	/* 224 / 256 bytes */
 
 typedef struct {
 	unsigned int fd;
@@ -729,24 +742,27 @@ typedef struct {
 		unsigned int di_mode, dn_mode, shrp_mode;
 		int false_color;
 	} quality;
-	unsigned int queue_handle;
-	unsigned int p_user_data;
-	unsigned int p_next;		/* user pointer to the next job of the group */
+	unsigned long queue_handle;
+	unsigned long p_user_data;
+	unsigned long p_next;		/* user pointer to the next job of the group */
 	unsigned int vpe_num;
 	unsigned int uv_swap;
 	unsigned int sub_ratio_thld;
 	unsigned int side_info_ofs;	/* XM */
 	unsigned int side_info_size;	/* XM */
-} __attribute__((packed, aligned(8))) usr_proc_trigger_vpe_t;	/* 360 bytes */
+#if NVT_ABI_64
+	unsigned int vpe_slice;		/* v2.136: VPLIB_NULL_VALUE none, else slice [15:0] */
+#endif
+} __attribute__((packed, aligned(8))) usr_proc_trigger_vpe_t;	/* 360 / 424 bytes */
 
 typedef struct {
 	unsigned int fd;
 	usr_buffer_info_t in_frame_buffer;
 	usr_video_frame_info_t in_frame_info;
 	unsigned int direction;
-	unsigned int queue_handle;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_trigger_osg_t;	/* 144 bytes */
+	unsigned long queue_handle;
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_trigger_osg_t;	/* 144 / 176 bytes */
 
 typedef struct {
 	unsigned int fd;
@@ -754,26 +770,26 @@ typedef struct {
 	usr_video_frame_info_t in_frame_info;
 	usr_lcd_param_t lcd_param;
 	int is_cb_put_queue;		/* XM */
-	unsigned int queue_handle;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_trigger_lcd_t;	/* 192 bytes */
+	unsigned long queue_handle;
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_trigger_lcd_t;	/* 192 / 224 bytes */
 
 typedef struct {
 	unsigned int fd;
 	usr_buffer_info_t out_frame_buffer;
 	usr_au_grab_param_t au_grab_param;
-	unsigned int queue_handle;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_trigger_au_grab_t;	/* 104 bytes */
+	unsigned long queue_handle;
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_trigger_au_grab_t;	/* 104 / 136 bytes */
 
 typedef struct {
 	unsigned int fd;
 	usr_buffer_info_t in_frame_buffer;
 	usr_au_render_param_t au_render_param;
-	unsigned int queue_handle;
-	unsigned int p_user_data;
+	unsigned long queue_handle;
+	unsigned long p_user_data;
 	int is_cb_put_queue;
-} __attribute__((packed, aligned(8))) usr_proc_trigger_au_render_t;	/* 104 bytes */
+} __attribute__((packed, aligned(8))) usr_proc_trigger_au_render_t;	/* 104 / 136 bytes */
 
 typedef struct {
 	unsigned int fd;
@@ -785,9 +801,9 @@ typedef struct {
 	usr_buffer_info_t ref_frame_buffer;
 	/* in: type, dim, poc, codec (src_fmt 0 jpeg 1 h264 2 h265), ...; out (synchronous): decoded type, dim */
 	usr_video_frame_info_t decoded_out_frame_info;
-	unsigned int queue_handle;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_trigger_decode_t;	/* 464 bytes */
+	unsigned long queue_handle;
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_trigger_decode_t;	/* 464 / 616 bytes */
 
 typedef struct {
 	unsigned int fd;
@@ -808,36 +824,36 @@ typedef struct {
 	};
 	int out_bs_length;		/* out (synchronous) */
 	int out_slice_type;
-	unsigned int queue_handle;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_trigger_adv_encode_t;	/* 760 bytes */
+	unsigned long queue_handle;
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_trigger_adv_encode_t;	/* 760 / 856 bytes */
 
 /* results (USR_PROC_RECV_DATA_*); queue_handle and wait_ms (ms, <= 0: no wait) in */
 typedef struct {
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	int wait_ms;
 	unsigned int fd;
 	int status;
 	unsigned long long timestamp;
-	unsigned int addr_pa;
+	unsigned long addr_pa;
 	unsigned int out_w;
 	unsigned int out_h;
 	unsigned int out_fmt;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_cap_cb_info_t;	/* 48 bytes */
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_cap_cb_info_t;	/* 48 / 56 bytes */
 
 typedef struct {			/* XM: ddr_id added */
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	int wait_ms;
 	unsigned int fd;
 	unsigned int ddr_id;
-	unsigned int addr_pa;
+	unsigned long addr_pa;
 	int status;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_vpe_cb_info_t;	/* 32 bytes */
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_vpe_cb_info_t;	/* 32 / 40 bytes */
 
 typedef struct {			/* XM: buf_type2 added */
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	int wait_ms;
 	unsigned int fd;
 	int status;
@@ -847,24 +863,24 @@ typedef struct {			/* XM: buf_type2 added */
 	dim_t bg_dim2;
 	unsigned int buf_type;
 	unsigned int buf_type2;
-	unsigned int addr_pa;
-	unsigned int addr_pa2;
+	unsigned long addr_pa;
+	unsigned long addr_pa2;
 	unsigned int poc_info;
 	unsigned int ddr_id;
-	unsigned int p_user_data;
+	unsigned long p_user_data;
 	unsigned long long timestamp;
-} __attribute__((packed, aligned(8))) usr_proc_dec_cb_info_t;	/* 88 bytes */
+} __attribute__((packed, aligned(8))) usr_proc_dec_cb_info_t;	/* 88 / 104 bytes */
 
 typedef struct {			/* XM: bs_info added */
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	int wait_ms;
 	unsigned int fd;
 	int status;
-	unsigned int addr_pa;
+	unsigned long addr_pa;
 	unsigned int bs_info;
 	unsigned int ddr_id;
 	unsigned int bs_len;
-	unsigned int p_user_data;
+	unsigned long p_user_data;
 	unsigned int qp;
 	unsigned int evbr_state;
 	unsigned int frame_type;
@@ -872,44 +888,44 @@ typedef struct {			/* XM: bs_info added */
 	unsigned int stats[21];		/* sps_offset .. psnr_v_mse, as usr_enc_cb_info */
 	unsigned int motion_ratio;
 	unsigned long long timestamp;
-} __attribute__((packed, aligned(8))) usr_proc_adv_enc_cb_info_t;	/* 152 bytes */
+} __attribute__((packed, aligned(8))) usr_proc_adv_enc_cb_info_t;	/* 152 / 160 bytes */
 
 typedef struct {			/* XM order */
-	unsigned int queue_handle;
-	unsigned int addr_pa;
+	unsigned long queue_handle;
+	unsigned long addr_pa;
 	int wait_ms;
 	unsigned int fd;
 	int status;
 	unsigned int ddr_id;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_lcd_cb_info_t;	/* 32 bytes */
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_lcd_cb_info_t;	/* 32 / 40 bytes */
 
 typedef struct {			/* XM: addr_pa added */
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	int wait_ms;
 	unsigned int fd;
-	unsigned int addr_pa;
+	unsigned long addr_pa;
 	int status;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_osg_cb_info_t;	/* 24 bytes */
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_osg_cb_info_t;	/* 24 / 40 bytes */
 
 typedef struct {
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	int wait_ms;
 	unsigned int fd;
 	int status;
 	unsigned int timestamp;
 	struct { unsigned int offset, size; } ch[USR_AU_GRAB_MAX_CH_COUNT];
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_au_grab_cb_info_t;	/* 280 bytes */
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_au_grab_cb_info_t;	/* 280 / 288 bytes */
 
 typedef struct {
-	unsigned int queue_handle;
+	unsigned long queue_handle;
 	int wait_ms;
 	unsigned int fd;
 	int status;
-	unsigned int p_user_data;
-} __attribute__((packed, aligned(8))) usr_proc_au_render_cb_info_t;	/* 24 bytes */
+	unsigned long p_user_data;
+} __attribute__((packed, aligned(8))) usr_proc_au_render_cb_info_t;	/* 24 / 32 bytes */
 
 /* ---- bitstreams to and from user space (datain / dataout) ---- */
 
@@ -926,20 +942,42 @@ typedef struct {
 
 typedef struct {
 	vpd_channel_fd_t channel_fd;	/* line_idx, id: the datain/dataout's line; gs_ver_id: its fd (out) */
-	unsigned int fd;		/* gmlib's */
+	unsigned long fd;		/* gmlib's */
 	unsigned int event;		/* VPD_POLL_READ or VPD_POLL_WRITE */
 	vpd_poll_ret_events_t revent;	/* out */
 	unsigned int reserved;
-} vpd_poll_obj_t;			/* 56 bytes (XM) */
+} vpd_poll_obj_t;			/* 56 / 64 bytes (XM) */
 
 typedef struct {
 	int timeout_ms;			/* -1: 8 s */
 	unsigned int nr_poll;
-	unsigned int poll_objs;		/* user pointer to vpd_poll_obj_t[nr_poll] */
-} vpd_poll_t;				/* 12 bytes */
+	unsigned long poll_objs;	/* user pointer to vpd_poll_obj_t[nr_poll] */
+} vpd_poll_t;				/* 12 / 16 bytes */
 
-/* one bitstream from a dataout (XM layout) */
+/*
+ * One bitstream from a dataout (XM layout). The kernel addresses (*_va,
+ * *_pa) are vpd's own and zeroed before the structure goes back to user
+ * space. v2.136 (aarch64) has another head: no second part in its user
+ * layout, the physical address (with the DDR id in its low 4 bits) at 48;
+ * open_vpd keeps its second part in words that build leaves unused
+ * (bs2_len at 44, bs2_pa at 60, bs2_va after priv), all kernel-only.
+ */
 typedef struct {
+#if NVT_ABI_64
+	unsigned long extra_va;		/* 0: audio: the second bitstream */
+	unsigned int extra_len;		/* 8 */
+	unsigned int ddr_id;		/* 12 */
+	unsigned long bs_va;		/* 16: kernel address (first part) */
+	unsigned int bs_len;		/* 24: first part; 0 if no bs_buf was given */
+	unsigned int new_bs;		/* 28 */
+	unsigned int codec;		/* 32 */
+	unsigned int bitstream_type;	/* 36 */
+	unsigned int ref_frame;		/* 40 */
+	unsigned int bs2_len;		/* 44: open_vpd only */
+	unsigned long bs_pa;		/* 48: | ddr_id in [3:0] (vendor) */
+	unsigned int checksum;		/* 56 */
+	unsigned int bs2_pa;		/* 60: open_vpd only (DRAM is below 4 GiB) */
+#else
 	unsigned int extra_va;		/* audio: the second bitstream */
 	unsigned int extra_len;
 	unsigned int ddr_id;
@@ -956,6 +994,7 @@ typedef struct {
 	unsigned int reserved13;
 	unsigned int checksum;
 	unsigned int reserved15;
+#endif
 	unsigned long long timestamp __attribute__((packed, aligned(4)));	/* us */
 	unsigned int slice_offset[4];
 	unsigned int sps_offset;
@@ -982,9 +1021,14 @@ typedef struct {
 	unsigned int qp_value;
 	unsigned int evbr_state;
 	unsigned int motion_ratio;
+#if NVT_ABI_64
+	unsigned long priv;		/* 184: kernel */
+	unsigned long bs2_va;		/* 192: open_vpd only */
+#else
 	unsigned int priv;		/* kernel */
 	unsigned int reserved;
-} vpd_dout_bs_t;			/* 192 bytes (XM) */
+#endif
+} vpd_dout_bs_t;			/* 192 / 200 bytes (XM) */
 
 #define VPD_FLAG_NEW_FRAME_RATE	(1 << 3)
 #define VPD_FLAG_NEW_GOP	(1 << 4)
@@ -995,32 +1039,36 @@ typedef struct {
 	vpd_channel_fd_t channel_fd;	/* line_idx, id in; gs_ver_id: the dataout fd (out) */
 	vpd_dout_bs_t bs;		/* out */
 	unsigned int bs_buf_len;	/* 0: the bitstream is not copied */
-	unsigned int bs_buf;		/* user pointer */
+	unsigned long bs_buf;		/* user pointer */
 	unsigned int extra_buf_len;
-	unsigned int extra_buf;
+	unsigned long extra_buf;
 	unsigned int reserved1;
 	int retval;			/* out: 0, -1 no dataout, -2 bs_buf too small, -3 extra too small, -4 none */
 	int priv;
 	unsigned int reserved[4];
-} vpd_get_copy_dout_t;			/* 256 bytes (XM) */
+} __attribute__((packed, aligned(8))) vpd_get_copy_dout_t;	/* 256 / 280 bytes (XM) */
 
 typedef struct {
-	int user_private[56];		/* gmlib's */
+	int user_private[NVT_ABI(56, 60)];	/* gmlib's */
 	vpd_get_copy_dout_t dout;
-} vpd_multi_dout_t;			/* 480 bytes (XM) */
+} vpd_multi_dout_t;			/* 480 / 520 bytes (XM) */
 
 typedef struct {
 	unsigned int nr_bs;
-	unsigned int multi_bs;		/* user pointer to vpd_multi_dout_t[nr_bs] */
-} vpd_get_copy_multi_bs_t;		/* 8 bytes */
+	unsigned long multi_bs;		/* user pointer to vpd_multi_dout_t[nr_bs] */
+} vpd_get_copy_multi_bs_t;		/* 8 / 16 bytes */
 
-/* a datain buffer (XM layout) */
+/*
+ * A datain buffer (XM layout, v2.133). In AArch64 open_vpd works on this
+ * layout internally only; the user's entries are the v2.132 layout with
+ * longs (vpd_multi_din_v2132_t below), as v2.136 aarch64 has them.
+ */
 typedef struct {
-	unsigned int va;
-	unsigned int pa;
+	unsigned long va;
+	unsigned long pa;
 	unsigned int size;
-	unsigned int va2;
-	unsigned int pa2;
+	unsigned long va2;
+	unsigned long pa2;
 	unsigned int size2;
 	unsigned int total;		/* size + size2 */
 	unsigned int used_size;
@@ -1030,13 +1078,13 @@ typedef struct {
 	unsigned int time_ofs;		/* out */
 	unsigned long long timestamp __attribute__((packed, aligned(4)));	/* us */
 	unsigned long long ap_timestamp __attribute__((packed, aligned(4)));	/* the user's (mode 2) */
-	unsigned int priv;
-} vpd_din_buf_t;			/* 68 bytes */
+	unsigned long priv;
+} __attribute__((packed, aligned(4))) vpd_din_buf_t;	/* 68 bytes (AArch32) */
 
 typedef struct {
 	vpd_channel_fd_t channel_fd;	/* line_idx, id in; gs_ver_id: the datain fd (out) */
 	unsigned int bs_len;		/* bytes in bs_buf */
-	unsigned int bs_buf;		/* user pointer */
+	unsigned long bs_buf;		/* user pointer */
 	unsigned int time_align_by_user;	/* 0 graph rate, 1 one frame, 2 ap_timestamp */
 	int timeout_ms;
 	vpd_din_buf_t din_buf;
@@ -1046,22 +1094,24 @@ typedef struct {
 	 * din_buf.reserved before it uses the entry (both vendor builds)
 	 */
 	unsigned int reserved[10];
-} vpd_put_copy_din_t;			/* 144 bytes (XM) */
+} __attribute__((packed, aligned(8))) vpd_put_copy_din_t;	/* 144 bytes (XM, AArch32) */
 
 typedef struct {
 	int user_private[12];		/* gmlib's */
 	vpd_put_copy_din_t din;
-} vpd_multi_din_t;			/* 192 bytes (XM) */
+} vpd_multi_din_t;			/* 192 bytes (XM, AArch32) */
 
 /*
  * The same entry as the older vendor build (vpd v2.132, Feb 2023, on the
  * YK-NBD80N32RA-KL-V3) and its libhdal have it: the datain buffer has no
  * second fragment (va2, pa2, size2, total), 16 bytes less. open_vpd takes
- * it with vendor_build=v2.132 and converts it to vpd_multi_din_t.
+ * it with vendor_build=v2.132 and converts it to vpd_multi_din_t. v2.136
+ * aarch64 has this layout too, with long va, pa, priv, bs_buf and 14 words
+ * of gmlib data in front: 208 bytes (fail_job_count at 128, time_ofs 136).
  */
 typedef struct {
-	unsigned int va;
-	unsigned int pa;
+	unsigned long va;
+	unsigned long pa;
 	unsigned int size;
 	unsigned int used_size;
 	unsigned int user_flag;
@@ -1070,29 +1120,29 @@ typedef struct {
 	unsigned int time_ofs;		/* out */
 	unsigned long long timestamp __attribute__((packed, aligned(4)));
 	unsigned long long ap_timestamp __attribute__((packed, aligned(4)));
-	unsigned int priv;
-} vpd_din_buf_v2132_t;			/* 52 bytes */
+	unsigned long priv;
+} __attribute__((packed, aligned(4))) vpd_din_buf_v2132_t;	/* 52 / 64 bytes */
 
 typedef struct {
 	vpd_channel_fd_t channel_fd;
 	unsigned int bs_len;
-	unsigned int bs_buf;
+	unsigned long bs_buf;
 	unsigned int time_align_by_user;
 	int timeout_ms;
 	vpd_din_buf_v2132_t din_buf;
 	unsigned int reserved[10];	/* as in vpd_put_copy_din_t */
-} vpd_put_copy_din_v2132_t;		/* 128 bytes */
+} __attribute__((packed, aligned(8))) vpd_put_copy_din_v2132_t;	/* 128 / 152 bytes */
 
 typedef struct {
-	int user_private[12];
+	int user_private[NVT_ABI(12, 14)];
 	vpd_put_copy_din_v2132_t din;
-} vpd_multi_din_v2132_t;		/* 176 bytes */
+} vpd_multi_din_v2132_t;		/* 176 / 208 bytes */
 
 typedef struct {
 	unsigned int nr_bs;
 	int timeout_ms;			/* -1: 8 s */
-	unsigned int multi_bs;		/* user pointer to vpd_multi_din_t[nr_bs] */
-} vpd_put_copy_multi_bs_t;		/* 12 bytes */
+	unsigned long multi_bs;		/* user pointer to vpd_multi_din_t[nr_bs] */
+} vpd_put_copy_multi_bs_t;		/* 12 / 16 bytes */
 
 /* VPD_FREE_DATAOUT_JOB_BY_TIME: drop a dataout's waiting bitstreams older than timestamp */
 typedef struct {
@@ -1132,22 +1182,33 @@ typedef struct {
 	unsigned int post_handling;
 	int timeout_ms;			/* < 0: 8 s */
 	unsigned int reserved;
-} __attribute__((packed, aligned(8))) vpd_vg_buffer_t;	/* 256 bytes */
+} __attribute__((packed, aligned(8))) vpd_vg_buffer_t;	/* 256 / 280 bytes */
 
-/* VPD_PULL_OUT_BUFFER: the next bitstream of a dataout without copying (XM) */
+/*
+ * VPD_PULL_OUT_BUFFER: the next bitstream of a dataout without copying
+ * (XM). v2.136 aarch64: no second part (bs2_pa, bs2_len), the physical
+ * address a long at 248 (a wrapped bitstream cannot be pulled there).
+ */
 typedef struct {
 	vpd_channel_fd_t channel_fd;	/* line_idx, id */
-	unsigned int reserved1[7];
+	unsigned int reserved1[NVT_ABI(7, 8)];
 	unsigned char bs[184];		/* out: vpd_dout_bs_t up to motion_ratio (addresses 0) */
 	unsigned int ddr_id;		/* out */
+#if NVT_ABI_64
+	unsigned int reserved3;
+	unsigned long bs_pa;		/* out */
+	unsigned int bs_len;		/* out */
+	int timeout_ms;			/* -1: 8 s */
+#else
 	unsigned int bs_pa;		/* out */
 	unsigned int bs_len;		/* out */
 	unsigned int bs2_pa;		/* out: the rest, if the buffer wrapped */
 	unsigned int bs2_len;		/* out */
 	int timeout_ms;			/* -1: 8 s */
 	unsigned int reserved2[2];
+#endif
 	vpd_get_copy_dout_t dout;	/* for VPD_RELEASE_OUT_BUFFER (channel_fd) */
-} __attribute__((packed, aligned(8))) vpd_pull_t;	/* 520 bytes */
+} __attribute__((packed, aligned(8))) vpd_pull_t;	/* 520 / 544 bytes */
 
 /* ---- display: clear window, lines ---- */
 
@@ -1156,12 +1217,12 @@ typedef struct {
 	int in_width;
 	int in_height;
 	unsigned int in_fmt;		/* 0x10 or 0x20 (2 bytes a pixel) */
-	unsigned int in_buf;		/* the picture */
+	unsigned long in_buf;		/* the picture */
 	int lcd_vch;
 	int out_x, out_y, out_width, out_height;
 	unsigned int mode;		/* 0: when the display is ready, 1: at once */
 	int reserved[5];
-} vpd_clr_win_t;			/* 80 bytes */
+} __attribute__((packed, aligned(8))) vpd_clr_win_t;	/* 80 / 88 bytes */
 
 typedef struct {
 	int lcd_vch;			/* 0..2 */
@@ -1171,10 +1232,10 @@ typedef struct {
 
 #define VPD_LINE_PARAM_SIZE	24	/* one line (gmlib's layout, kept as is) */
 typedef struct {
-	unsigned int lines;		/* user pointer to line_nu * 24 bytes */
+	unsigned long lines;		/* user pointer to line_nu * 24 bytes */
 	unsigned int line_nu;		/* set: how many; get: in the room, out the count */
 	unsigned int lcd_id;		/* 0..5 */
-	unsigned int reserved[5];
+	unsigned int reserved[NVT_ABI(5, 4)];
 } vpd_draw_lines_t;			/* 32 bytes */
 
 /* ---- ioctls ---- */
@@ -1191,14 +1252,14 @@ typedef struct {
 #define VPD_REQUEST_KEYFRAME		_IOW('V', 20, vpd_channel_fd_t)
 #define VPD_GET_VG_BUFFER		_IOWR('V', 22, vpd_vg_buffer_t)
 #define VPD_RELEASE_VG_BUFFER		_IOWR('V', 23, vpd_vg_buffer_t)	/* App only */
-/* the number says 256 bytes; the vendor copies 520 (vpd_pull_t) */
-#define VPD_PULL_OUT_BUFFER		VPD_IOC(_IOC_READ | _IOC_WRITE, 24, 256)
-#define VPD_RELEASE_OUT_BUFFER		_IOWR('V', 25, vpd_get_copy_dout_t)
+/* the number says sizeof(vpd_vg_buffer_t); the vendor copies vpd_pull_t (520 / 544) */
+#define VPD_PULL_OUT_BUFFER		_IOWR('V', 24, vpd_vg_buffer_t)
+#define VPD_RELEASE_OUT_BUFFER		_IOWR('V', 25, vpd_get_copy_dout_t)	/* 256 / 280 */
 #define VPD_FREE_DATAOUT_JOB_BY_TIME	_IOWR('V', 30, vpd_free_dout_by_time_t)	/* XM */
-#define VPD_CLEAR_WINDOW		VPD_IOC(_IOC_WRITE, 40, 80)
-#define VPD_GET_CLEAR_STATE		VPD_IOC(_IOC_WRITE, 42, 24)
-#define VPD_DRAW_LINE			VPD_IOC(_IOC_WRITE, 43, 32)	/* XM */
-#define VPD_GET_DRAW_LINE		VPD_IOC(_IOC_WRITE, 44, 32)	/* XM */
+#define VPD_CLEAR_WINDOW		_IOW('V', 40, vpd_clr_win_t)
+#define VPD_GET_CLEAR_STATE		_IOW('V', 42, vpd_get_clr_win_t)
+#define VPD_DRAW_LINE			_IOW('V', 43, vpd_draw_lines_t)	/* XM */
+#define VPD_GET_DRAW_LINE		_IOW('V', 44, vpd_draw_lines_t)	/* XM */
 #define VPD_GET_GMLIB_DBG_MODE		_IOR('V', 50, vpd_gmlib_dbg_t)
 #define VPD_SEND_LOGMSG			_IOW('V', 51, vpd_send_log_t)
 #define VPD_GET_PLATFORM_INFO		_IOR('V', 52, vpd_sys_info_t)
@@ -1209,7 +1270,8 @@ typedef struct {
 #define VPD_GET_SIG_NR			_IOWR('V', 57, int)
 #define VPD_SET_SIG_NR			_IOWR('V', 58, int)
 #define VPD_GET_TIMESTAMP		_IOWR('V', 60, unsigned int)
-#define VPD_GET_TIMESTAMP2		VPD_IOC(_IOC_READ | _IOC_WRITE, 60, 8)	/* XM: nvt, linux jiffies */
+/* XM: nvt, linux jiffies (two longs) */
+#define VPD_GET_TIMESTAMP2		VPD_IOC(_IOC_READ | _IOC_WRITE, 60, 2 * sizeof(unsigned long))
 #define VPD_GET_SYS_SPEC_INFO		_IOR('V', 61, vpd_sys_spec_info_t)
 #define VPD_QUERY_GRAPH			_IOR('V', 71, vpd_query_graph_t)
 #define VPD_GET_FD			_IOWR('V', 72, vpd_get_fd_t)
@@ -1227,8 +1289,8 @@ typedef struct {
 #define VPD_GET_HDAL_MODULE_INFO	_IOWR('V', 84, vpd_hdal_module_info_t)	/* XM */
 #define VPD_CLEAR_ALL_BLK		_IOWR('V', 85, int)	/* XM number (SDK: 78) */
 #define VPD_CLEAR_BLK_BY_POOL		_IOWR('V', 86, vpd_clear_pool_blk_t)	/* XM */
-/* XM: the number says 16 bytes; 128 (vpd_mem_init_t.ddr_info) are written */
-#define VPD_GET_HDAL_DDR_INFO		VPD_IOC(_IOC_READ | _IOC_WRITE, 87, 16)
+/* XM: the number says 4 longs; all of vpd_mem_init_t.ddr_info (128 / 256 bytes) is written */
+#define VPD_GET_HDAL_DDR_INFO		VPD_IOC(_IOC_READ | _IOC_WRITE, 87, 4 * sizeof(unsigned long))
 #define VPD_SET_CHK_TRI_BUF_INFO	_IOWR('V', 88, vpd_chk_trigger_buf_t)	/* XM */
 #define VPD_GET_CHK_TRI_BUF_INFO	_IOWR('V', 89, vpd_chk_trigger_buf_t)	/* XM */
 #define VPD_SET_HDAL_MAX_FPS		_IOWR('V', 90, vpd_hdal_max_fps_t)	/* XM */

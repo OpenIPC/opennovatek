@@ -12,8 +12,14 @@
 #include <kflow_common/em.h>
 #include <nvt_abi.h>
 
+/* the ms cache object sizes (the vendor's in AArch32) */
+#if NVT_ABI_64
+#define USR_WORK_SIZE		sizeof(struct video_user_work_t)
+#define USR_H26X_PARAM_SIZE	sizeof(h26x_param_set)
+#else
 #define USR_WORK_SIZE		0x898	/* sizeof(struct video_user_work_t) */
-#define USR_H26X_PARAM_SIZE	NVT_ABI(0x1d4, 0x1e0)	/* sizeof(h26x_param_set) */
+#define USR_H26X_PARAM_SIZE	0x1d4	/* sizeof(h26x_param_set) */
+#endif
 #define USR_MIN_CROP		64	/* smallest vpe source crop */
 
 /* entity type of an em fd */

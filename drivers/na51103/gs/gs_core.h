@@ -414,7 +414,7 @@ int gs_buf_reserve(void *job, int index, int dir, unsigned int bitmap);
 int gs_buf_free(void *binfo, int index, unsigned int bitmap);
 int gs_buf_alloc(void *job, int dir, void *binfo);
 int gs_buf_realloc(void *binfo, int job_id);
-int gs_buf_complete(void *binfo, int used_size);
+int gs_buf_complete(void *binfo, long used_size);
 void *gs_va_to_pa(void *va);
 struct gs_clk *gs_clk_get_locked(ENTITY_FD fd, struct gs_ver *v, int fps);
 void gs_clk_put_locked(struct gs_clk *c);

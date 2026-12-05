@@ -15,7 +15,7 @@
 static struct file *vfile(VOS_FILE f)
 {
 	BUILD_BUG_ON(sizeof(VOS_FILE) != sizeof(struct file *));
-	return (struct file *)f;
+	return (struct file *)(uintptr_t)f;
 }
 
 VOS_FILE vos_file_open(const char *pathname, int flags, vos_mode_t mode)
@@ -26,7 +26,7 @@ VOS_FILE vos_file_open(const char *pathname, int flags, vos_mode_t mode)
 		vos_err(rtos_file_debug_level, "open [%s] failed, ret %ld\n", pathname, PTR_ERR(f));
 		return VOS_FILE_INVALID;
 	}
-	return (VOS_FILE)f;
+	return (VOS_FILE)(uintptr_t)f;
 }
 EXPORT_SYMBOL(vos_file_open);
 

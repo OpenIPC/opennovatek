@@ -3,13 +3,18 @@
  * Basic VOS types (uITRON-style names used throughout the HDAL code).
  *
  * Kernel side the fixed-width names map to the kernel's own types; user
- * space (the tools) gets <stdint.h> types. All targets are 32-bit ARM, so
- * long and pointers are 32 bits wide.
+ * space (the tools) gets <stdint.h> types. The targets are AArch32 (long
+ * and pointers 32 bits) and AArch64 (LP64); VOS_LEGACY_ARCH32 selects the
+ * types that the SDK keeps 32 bits wide in the 32-bit build only
+ * (VOS_ADDR, VOS_FILE, MEM_RANGE), as the NS02501 SDK's kwrap does.
  */
 #ifndef _VOS_NVT_TYPE_H_
 #define _VOS_NVT_TYPE_H_
 
 #include <kwrap/platform.h>
+#include <nvt_abi.h>
+
+#define VOS_LEGACY_ARCH32	(!NVT_ABI_64)
 
 #if defined(__KERNEL__)
 #include <linux/types.h>

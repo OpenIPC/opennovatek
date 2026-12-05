@@ -223,7 +223,11 @@ static void test_vpe(void)
 	usr_build_vpe(&work, 0x40000102, &p);
 	CHECK_EQ(prop("src_dim2"), 0x014000f0);
 	CHECK_EQ(prop("src_type"), 0);
-	CHECK_EQ(nprops(), 21);
+	/* the AArch64 build (and this LP64 host) sends vpe_slice too */
+	CHECK_EQ(nprops(), NVT_ABI(21, 22));
+#if NVT_ABI_64
+	CHECK_EQ(prop("vpe_slice"), 0);
+#endif
 }
 
 static void test_h26x(void)
@@ -253,7 +257,12 @@ static void test_h26x(void)
 	CHECK_EQ(prop("src_fmt"), 0x11);
 	CHECK_EQ(prop("slice_type"), 2);
 	CHECK_EQ(prop("ref_frame_addr_va"), 0xc4000000);
+#if NVT_ABI_64
+	CHECK_EQ(prop("h26x_param_addr_l"), 0);
+	CHECK_EQ(prop("h26x_param_addr_h"), 0);
+#else
 	CHECK_EQ(prop("h26x_param_addr"), 0);
+#endif
 	CHECK_EQ(set.ver, 0x20200120);
 	CHECK_EQ(set.codec_type, VG_CODEC_TYPE_H265);
 	CHECK_EQ(set.update_mask, H26X_UPD_FEATURE | H26X_UPD_LPM);

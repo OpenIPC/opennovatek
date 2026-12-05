@@ -265,6 +265,28 @@ void vos_task_delay_ms(int ms)
 }
 EXPORT_SYMBOL(vos_task_delay_ms);
 
+int vos_task_should_stop(void)
+{
+	return kthread_should_stop();
+}
+EXPORT_SYMBOL(vos_task_should_stop);
+
+int vos_task_max_cnt(void)
+{
+	return task_max;
+}
+EXPORT_SYMBOL(vos_task_max_cnt);
+
+int vos_task_used_cnt(void)
+{
+	int id, used = 0;
+
+	for (id = 1; task_tbl && id < task_max; id++)
+		used += READ_ONCE(task_tbl[id].used);
+	return used;
+}
+EXPORT_SYMBOL(vos_task_used_cnt);
+
 void vos_task_dump_table(vos_dump_fn dump)
 {
 	int id, used = 0;

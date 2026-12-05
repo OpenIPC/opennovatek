@@ -34,7 +34,7 @@ typedef enum _VOS_MEM_TYPE {
 	VOS_MEM_TYPE_BUFFER,		/* write-combine */
 } VOS_MEM_TYPE;
 
-/* Same layout as the kernel's struct nvt_fmem_mem_info_t (32-bit). */
+/* Same layout as the kernel's struct nvt_fmem_mem_info_t (either width). */
 struct vos_mem_info_t {
 	VOS_MEM_TYPE	type;
 	ULONG		reserved1;	/* struct device *, may be 0 */

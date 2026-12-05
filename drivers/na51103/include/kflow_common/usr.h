@@ -9,13 +9,17 @@
  * Structures are those of the Xiongmai NA51103 build of usr_proc.ko, which
  * differs from the NA51068 SDK headers in places (marked "XM"). Offsets in
  * comments are bytes on the 32-bit ARM ABI; the ones usr_proc.ko reads are
- * checked by static asserts in usr_proc/usr_main.c. Plain C types: the
- * header also builds on the host for tests/usr_proc_test.c.
+ * checked by static asserts in usr_proc/usr_main.c (AArch32 only: these
+ * are kernel structures between our own modules, except usr_buffer_info_t
+ * and usr_video_frame_info_t, which are also in vpd's user ABI and pinned
+ * for both widths in vpd/vpd_abi.c). Plain C types: the header also builds
+ * on the host for tests/usr_proc_test.c.
  */
 #ifndef _KFLOW_COMMON_USR_H_
 #define _KFLOW_COMMON_USR_H_
 
 #include <kflow_common/h26x_param.h>
+#include <nvt_abi.h>
 
 /* ---- common geometry and buffer types (vpd ABI) ---- */
 
@@ -98,20 +102,22 @@ typedef enum {
 /*
  * XM: one word more than the SDK between size and addr_pa2 (the AHB build
  * reads addr_pa2/addr_va2/size2 at 20/24/28; the older NBD build at
- * 16/20/24 like the SDK). This header follows the AHB build.
+ * 16/20/24 like the SDK). This header follows the AHB build. The addresses
+ * are longs: in AArch64 (vpd v2.136) 88 bytes, pa 8, va 16, size 24, pa2
+ * 32, va2 40, size2 48 (offsets after the slash below).
  */
 #define MAX_POOL_NAME_LEN	31
 typedef struct {
 	int ddr_id;			/* 0 */
-	unsigned int addr_pa;		/* 4 */
-	unsigned int addr_va;		/* 8 */
-	int size;			/* 12 */
-	unsigned int reserved;		/* 16, XM AHB build, not read */
-	unsigned int addr_pa2;		/* 20 */
-	unsigned int addr_va2;		/* 24 */
-	int size2;			/* 28 */
+	unsigned long addr_pa;		/* 4 / 8 */
+	unsigned long addr_va;		/* 8 / 16 */
+	int size;			/* 12 / 24 */
+	unsigned int reserved;		/* 16 / 28, XM AHB build, not read */
+	unsigned long addr_pa2;		/* 20 / 32 */
+	unsigned long addr_va2;		/* 24 / 40 */
+	int size2;			/* 28 / 48 */
 	char pool_name[MAX_POOL_NAME_LEN + 1];
-} usr_buffer_info_t;
+} usr_buffer_info_t;			/* 64 / 88 bytes */
 
 /* XM: 64 bytes (SDK: 40); names of the reserved words are not known */
 typedef struct {
@@ -256,6 +262,9 @@ typedef struct usr_param_vpe {		/* 156 bytes */
 	unsigned int sub_ratio_thld;	/* 144, not read (see README) */
 	unsigned int side_info_ofs;	/* 148, XM */
 	unsigned int side_info_size;	/* 152, XM */
+#if NVT_ABI_64
+	unsigned int vpe_slice;		/* v2.136 (AArch64): em "vpe_slice", 0 none */
+#endif
 } usr_param_vpe_t;
 
 typedef struct {			/* XM: ddr_id added */

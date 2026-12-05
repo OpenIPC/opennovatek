@@ -14,7 +14,7 @@ VOS_ADDR vos_cpu_get_phy_addr(VOS_ADDR vaddr)
 	phys_addr_t pa = fmem_lookup_pa(vaddr);
 
 	if (pa == (phys_addr_t)-1) {
-		vos_err(rtos_cpu_debug_level, "no physical address for 0x%08x\n", vaddr);
+		vos_err(rtos_cpu_debug_level, "no physical address for 0x%08lx\n", (unsigned long)vaddr);
 		return VOS_ADDR_INVALID;
 	}
 	return pa;

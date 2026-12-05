@@ -19,13 +19,13 @@
 struct vpd_cb_ctx {
 	void *queue;
 	int type;		/* VPD_CB_* */
-	unsigned int user_data;
+	unsigned long user_data;
 	int put;		/* 0: count the job done without a result */
 };
 
 /* a queue item: usr_proc's cb_info, then the user's p_user_data */
 struct vpd_cb_item {
-	unsigned int user_data;
+	unsigned long user_data;
 	unsigned char info[];
 };
 
@@ -64,7 +64,7 @@ static usr_callback_func_t queue_cb = { .callback = vpd_usr_callback };
 static usr_callback_func_t lcd_nop_cb = { .callback = lcd_nop_callback };
 
 /* NULL with *err 0: no queue (synchronous); NULL with *err < 0: bad queue */
-static struct vpd_cb_ctx *new_ctx(unsigned int queue, int type, unsigned int user_data, int put,
+static struct vpd_cb_ctx *new_ctx(unsigned long queue, int type, unsigned long user_data, int put,
 				  int *err)
 {
 	struct vpd_cb_ctx *c;
@@ -129,7 +129,7 @@ static long trigger_vpe(void __user *arg, int push_list)
 	usr_proc_trigger_vpe_t *t;
 	usr_param_vpe_t *p;
 	unsigned int *fds;
-	unsigned int next = 0;
+	unsigned long next = 0;
 	int n = 0, i, err, r;
 	long ret = 0;
 
@@ -291,14 +291,14 @@ static long trigger_au_render(void __user *arg)
  * ms (pool memory) or the linear map. 0 if neither (the vendor then
  * ioremapped it; not done here).
  */
-static unsigned int buf_va(usr_buffer_info_t *b)
+static unsigned long buf_va(usr_buffer_info_t *b)
 {
 	if (b->addr_va || !b->addr_pa)
 		return b->addr_va;
 	if (!ms_check_user_buffer((void *)(unsigned long)b->addr_pa, b->ddr_id))
 		b->addr_va = ms_user_pa_to_va(b->addr_pa, b->ddr_id);
 	else if (pfn_valid(b->addr_pa >> PAGE_SHIFT))
-		b->addr_va = (unsigned int)(unsigned long)phys_to_virt(b->addr_pa);
+		b->addr_va = (unsigned long)phys_to_virt(b->addr_pa);
 	return b->addr_va;
 }
 
@@ -414,7 +414,7 @@ static long recv_data(void __user *arg, int type, size_t size, size_t wait_offs,
 {
 	unsigned char out[sizeof(usr_proc_au_grab_cb_info_t)];
 	struct vpd_cb_item *it = NULL;
-	unsigned int queue;
+	unsigned long queue;
 	int wait_ms, got = -1, r;
 
 	if (size > sizeof(out) || copy_from_user(out, arg, size))
@@ -504,7 +504,7 @@ static long queue_ioctl(unsigned int cmd, void __user *arg)
 	h = vg_create_queue();
 	if (!h)
 		return -ENOMEM;
-	q.queue_handle = (unsigned int)(unsigned long)h;
+	q.queue_handle = (unsigned long)h;
 	if (copy_to_user(arg, &q, sizeof(q))) {
 		vg_destroy_queue(h);
 		return -EFAULT;
@@ -545,21 +545,29 @@ long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
 	case USR_PROC_TRIGGER_ADV_ENCODE:
 		return trigger_encode(arg);
 	case USR_PROC_RECV_DATA_CAPTURE:
-		return recv_data(arg, VPD_CB_CAP, sizeof(usr_proc_cap_cb_info_t), 4, -15);
+		return recv_data(arg, VPD_CB_CAP, sizeof(usr_proc_cap_cb_info_t),
+				 offsetof(usr_proc_cap_cb_info_t, wait_ms), -15);
 	case USR_PROC_RECV_DATA_VPE:
-		return recv_data(arg, VPD_CB_VPE, sizeof(usr_proc_vpe_cb_info_t), 4, -15);
+		return recv_data(arg, VPD_CB_VPE, sizeof(usr_proc_vpe_cb_info_t),
+				 offsetof(usr_proc_vpe_cb_info_t, wait_ms), -15);
 	case USR_PROC_RECV_DATA_DEC:
-		return recv_data(arg, VPD_CB_DEC, sizeof(usr_proc_dec_cb_info_t), 4, -15);
+		return recv_data(arg, VPD_CB_DEC, sizeof(usr_proc_dec_cb_info_t),
+				 offsetof(usr_proc_dec_cb_info_t, wait_ms), -15);
 	case USR_PROC_RECV_DATA_ADV_ENC:
-		return recv_data(arg, VPD_CB_ENC, sizeof(usr_proc_adv_enc_cb_info_t), 4, -15);
+		return recv_data(arg, VPD_CB_ENC, sizeof(usr_proc_adv_enc_cb_info_t),
+				 offsetof(usr_proc_adv_enc_cb_info_t, wait_ms), -15);
 	case USR_PROC_RECV_DATA_LCD:
-		return recv_data(arg, VPD_CB_LCD, sizeof(usr_proc_lcd_cb_info_t), 8, -15);
+		return recv_data(arg, VPD_CB_LCD, sizeof(usr_proc_lcd_cb_info_t),
+				 offsetof(usr_proc_lcd_cb_info_t, wait_ms), -15);
 	case USR_PROC_RECV_DATA_OSG:
-		return recv_data(arg, VPD_CB_OSG, sizeof(usr_proc_osg_cb_info_t), 4, -1);
+		return recv_data(arg, VPD_CB_OSG, sizeof(usr_proc_osg_cb_info_t),
+				 offsetof(usr_proc_osg_cb_info_t, wait_ms), -1);
 	case USR_PROC_RECV_DATA_AU_GRAB:
-		return recv_data(arg, VPD_CB_AU_GRAB, sizeof(usr_proc_au_grab_cb_info_t), 4, -15);
+		return recv_data(arg, VPD_CB_AU_GRAB, sizeof(usr_proc_au_grab_cb_info_t),
+				 offsetof(usr_proc_au_grab_cb_info_t, wait_ms), -15);
 	case USR_PROC_RECV_DATA_AU_RENDER:
-		return recv_data(arg, VPD_CB_AU_RENDER, sizeof(usr_proc_au_render_cb_info_t), 4, -15);
+		return recv_data(arg, VPD_CB_AU_RENDER, sizeof(usr_proc_au_render_cb_info_t),
+				 offsetof(usr_proc_au_render_cb_info_t, wait_ms), -15);
 	}
 	return -ENOTTY;
 }

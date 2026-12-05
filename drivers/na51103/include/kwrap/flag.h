@@ -31,6 +31,9 @@ ER vos_flag_wait_interruptible(PFLGPTN p_flgptn, ID flgid, FLGPTN waiptn, UINT w
 FLGPTN vos_flag_chk(ID flgid, FLGPTN chkptn);
 char *vos_flag_get_name(ID flgid);
 void vos_flag_dump(int (*dump)(const char *fmt, ...));
+/* table size and flags in use (exported by the AArch64 vendor build) */
+int vos_flag_max_cnt(void);
+int vos_flag_used_cnt(void);
 
 #define vos_flag_iset	vos_flag_set
 #define vos_flag_iclr	vos_flag_clr

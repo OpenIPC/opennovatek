@@ -136,7 +136,7 @@ EXPORT_SYMBOL(printm);
 
 void master_print(const char *fmt, ...)
 {
-	log_cb_t cb = READ_ONCE(lg.master_print_cb);
+	log_ucb_t cb = READ_ONCE(lg.master_print_cb);
 	char buf[512];
 	va_list ap;
 
@@ -145,7 +145,7 @@ void master_print(const char *fmt, ...)
 	va_start(ap, fmt);
 	vscnprintf(buf, sizeof(buf), fmt, ap);
 	va_end(ap);
-	cb((int)(uintptr_t)buf);
+	cb((unsigned long)buf);
 }
 EXPORT_SYMBOL(master_print);
 
@@ -215,7 +215,7 @@ int unregister_printout_notifier(int (*func)(int))
 }
 EXPORT_SYMBOL(unregister_printout_notifier);
 
-static int log_cb_set(log_cb_t *slot, log_cb_t func)
+static int log_cb_set(log_ucb_t *slot, log_ucb_t func)
 {
 	int ret = 1;
 
@@ -230,25 +230,25 @@ static int log_cb_set(log_cb_t *slot, log_cb_t func)
 	return ret;
 }
 
-int register_master_print_notifier(int (*func)(int))
+int register_master_print_notifier(int (*func)(unsigned long))
 {
 	return log_cb_set(&lg.master_print_cb, func);
 }
 EXPORT_SYMBOL(register_master_print_notifier);
 
-int register_hdal_proc_notifier(int (*func)(int))
+int register_hdal_proc_notifier(int (*func)(unsigned long))
 {
 	return log_cb_set(&lg.hdal_proc_cb, func);
 }
 EXPORT_SYMBOL(register_hdal_proc_notifier);
 
-int register_hdal_flow_notifier(int (*func)(int))
+int register_hdal_flow_notifier(int (*func)(unsigned long))
 {
 	return log_cb_set(&lg.hdal_flow_cb, func);
 }
 EXPORT_SYMBOL(register_hdal_flow_notifier);
 
-int register_gmlib_flow_notifier(int (*func)(int))
+int register_gmlib_flow_notifier(int (*func)(unsigned long))
 {
 	return log_cb_set(&lg.gmlib_flow_cb, func);
 }
@@ -367,7 +367,7 @@ static void log_job_file(int i, const void *data, size_t len, const char *dir,
 		 dir ? dir : lg.dump_dir, name && name[0] ? name : "buffer.dat");
 }
 
-void dumpbuf_va(int ddr_id, unsigned int va, unsigned int size, char *filename, char *path)
+void dumpbuf_va(int ddr_id, unsigned long va, unsigned int size, char *filename, char *path)
 {
 	if (test_and_set_bit(LOG_ST_DUMPBUF, &lg.state)) {
 		pr_info("[LOG]dump buffer already busy write!\n");

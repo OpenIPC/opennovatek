@@ -94,6 +94,13 @@ static void test_props(void)
 	}
 }
 
+/* the host is LP64: the AArch64 names (the address in two halves) */
+#if NVT_ABI_64
+#define H26X_ADDR_NAME	"h26x_param_addr_l"
+#else
+#define H26X_ADDR_NAME	"h26x_param_addr"
+#endif
+
 /* every property name usr_proc sends (usr_proc/usr_build.c) */
 static const char *const usr_names[] = {
 	"au_block_size", "au_buf_length", "au_buf_offset", "au_channel_bmp", "au_channel_bmp2",
@@ -101,7 +108,7 @@ static const char *const usr_names[] = {
 	"au_tracks", "bitrate", "bitstream_size", "buf_size", "cap_extend_h", "cap_extend_v",
 	"cap_feature", "dec_out_mode", "didn_mode", "disp1_dim", "disp1_xy", "dst_bg_dim",
 	"dst_dim", "dst_dim2", "dst_fmt", "dst_xy", "dst_xy2", "feature", "flip_rotate",
-	"fps_ratio", "frame_rate_base", "frame_rate_incr", "h26x_param_addr", "hole_dim",
+	"fps_ratio", "frame_rate_base", "frame_rate_incr", H26X_ADDR_NAME, "hole_dim",
 	"hole_xy", "image_quality", "jpeg_vbr_mode", "max_qp_value", "max_ref_num",
 	"min_qp_value", "osg_param_1", "poc_info", "pps_buf_addr_pa", "pps_buf_size", "qp_value",
 	"ref_frame_addr_pa", "ref_frame_addr_size", "ref_frame_addr_va", "side_info_ofs",
@@ -136,7 +143,10 @@ static void test_names(void)
 	CHECK_EQ(em_prop_id("sub_yuv_frac"), 0x517);
 	CHECK_EQ(em_prop_id("bitstream_size"), 0x700);
 	CHECK_EQ(em_prop_id("stream_sz"), 0x700);
-	CHECK_EQ(em_prop_id("h26x_param_addr"), 0x810);
+	CHECK_EQ(em_prop_id(H26X_ADDR_NAME), 0x810);
+#if NVT_ABI_64
+	CHECK_EQ(em_prop_id("h26x_param_addr_h"), 0x811);
+#endif
 	CHECK_EQ(em_prop_id("slice_offset0"), 0x820);
 	CHECK_EQ(em_prop_id("aq"), 0x905);
 	CHECK_EQ(em_prop_id("jpeg_vbr_mode"), 0x908);
@@ -207,7 +217,7 @@ static void test_user_build(void)
 	param(3, "dst_bg_dim", 0, (720 << 16) | 576);
 	param(4, "bogus_name", 0, 7);
 	param(5, "dup_dst_bg_dim", 3, (360 << 16) | 288);
-	param(6, "h26x_param_addr", 0, 0);
+	param(6, H26X_ADDR_NAME, 0, 0);
 	CHECK_EQ(em_user_build_job(&work, &job, &extra, &unknown), 6);
 	CHECK_EQ(unknown, 1);
 	CHECK_EQ(work.in_param[1].id, 0x004);
@@ -216,7 +226,7 @@ static void test_user_build(void)
 	CHECK_EQ(in_p[3].id, 0x103);
 	CHECK_EQ(in_p[4].id, 0x108);		/* the unknown one is left out */
 	CHECK_EQ(in_p[4].pch, 3);
-	CHECK_EQ(in_p[5].value, (unsigned int)(unsigned long)&extra);
+	CHECK_EQ(in_p[5].value, (unsigned int)(uintptr_t)&extra);
 	CHECK_EQ(in_p[6].id, 0);
 	CHECK_EQ(em_props_count(&job.in_prop), 6);
 	/* buffers */
@@ -244,7 +254,7 @@ static void test_user_build(void)
 	CHECK_EQ(em_user_build_job(&work, &job, NULL, &unknown), -1);
 	/* without extra data h26x_param_addr keeps the user's value */
 	job_reset();
-	param(0, "h26x_param_addr", 0, 0x1234);
+	param(0, H26X_ADDR_NAME, 0, 0x1234);
 	CHECK_EQ(em_user_build_job(&work, &job, NULL, NULL), 1);
 	CHECK_EQ(in_p[0].value, 0x1234);
 	/* more than fit: cut at max_p_num */
@@ -521,9 +531,13 @@ static void test_type_build(void)
 		CHECK_EQ(t.e[3].pch, 1);
 		d.hdal_params.ver = VIDEOENC_PARAM_H_VER;
 		p = tl(&t, 32);
-		CHECK_EQ(em_build_property(TYPE_H26X_ENC, &d, 9, 0, p), 3);
+		CHECK_EQ(em_build_property(TYPE_H26X_ENC, &d, 9, 0, p), NVT_ABI(3, 4));
 		CHECK_EQ(t.e[2].id, ID_H26X_PARAM_ADDR);
-		CHECK_EQ(t.e[2].value, (unsigned int)(unsigned long)&d.hdal_params);
+		CHECK_EQ(t.e[2].value, (unsigned int)(uintptr_t)&d.hdal_params);
+#if NVT_ABI_64
+		CHECK_EQ(t.e[3].id, ID_H26X_PARAM_ADDR2);
+		CHECK_EQ(t.e[3].value, (unsigned int)((uintptr_t)&d.hdal_params >> 32));
+#endif
 		CHECK_EQ(d.hdal_params.param_ver, 9);
 	}
 	/* jpeg: this build's order */

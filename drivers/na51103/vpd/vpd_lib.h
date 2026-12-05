@@ -159,7 +159,7 @@ int vpd_cb_info_size(int type);
  * Fills a USR_PROC_RECV_DATA_* result (queue_handle/wait_ms untouched)
  * from a usr_*_cb_info of the given type; returns the result size or -1.
  */
-int vpd_usr_recv_fill(int type, const void *cb_info, unsigned int user_data, void *out);
+int vpd_usr_recv_fill(int type, const void *cb_info, unsigned long user_data, void *out);
 
 /* ---- dataout bitstreams ---- */
 
@@ -204,8 +204,9 @@ unsigned int vpd_dout_changes(const struct vpd_dout_info *i, struct vpd_dout_las
 
 /* where the job's bitstream is */
 struct vpd_dout_mem {
-	unsigned int va, pa, size;	/* in_buf.buf[0] */
-	unsigned int va2, pa2, size2;	/* in_buf.buf[1] (wrap) */
+	unsigned long va, va2;		/* kernel addresses of in_buf.buf[0], [1] */
+	unsigned int pa, size;		/* in_buf.buf[0] */
+	unsigned int pa2, size2;	/* in_buf.buf[1] (wrap) */
 	unsigned int ddr_id;
 };
 /* 0, or -1 when the bitstream does not lie inside the buffer(s): nothing to copy */
@@ -215,7 +216,8 @@ int vpd_dout_fill(const struct vpd_dout_info *i, const struct vpd_dout_mem *m,
 /* ---- buffers pulled from an entity ---- */
 
 struct vpd_vgbuf {
-	unsigned int ddr[2], pa[2], size[2], btype[2], hdr[2], mtype[2];
+	unsigned int ddr[2], pa[2], size[2], btype[2], mtype[2];
+	unsigned long hdr[2];		/* em's buf_header_addr (a kernel address) */
 	unsigned int w, h, bg_w, bg_h;
 	unsigned long long timestamp;
 	int has_timestamp;
@@ -256,8 +258,12 @@ void vpd_au_info_build(unsigned char *au, const char *text);
  */
 #define VPD_BUILD_V2133		0
 #define VPD_BUILD_V2132		1
+#define VPD_BUILD_V2136		2	/* the aarch64 build: the only one in AArch64 */
 extern int vpd_build;
-/* "v2.133" or "v2.132" (NULL or "": v2.133); 0, -1 for anything else */
+/*
+ * AArch32: "v2.133" or "v2.132" (NULL or "": v2.133); AArch64: "v2.136"
+ * (NULL or "" too). 0, -1 for anything else.
+ */
 int vpd_set_vendor_build(const char *name);
 const char *vpd_vendor_build_name(void);
 

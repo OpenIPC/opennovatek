@@ -138,13 +138,13 @@ static long dma_util_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		return -EINVAL;
 	}
 	if (!dmasys_map_range_ok(&ddr_map, p.dst_ddr_id, p.dst_addr, p.size)) {
-		pr_err("dma_util_ioctl: dst ddr%u 0x%x size %d out of range\n",
+		pr_err("dma_util_ioctl: dst ddr%u 0x%lx size %d out of range\n",
 		       p.dst_ddr_id, p.dst_addr, p.size);
 		return -EINVAL;
 	}
 	if (cmd == DMA_UTIL_DO_DMA_MEMCPY) {
 		if (!dmasys_map_range_ok(&ddr_map, p.src_ddr_id, p.src_addr, p.size)) {
-			pr_err("dma_util_ioctl: src ddr%u 0x%x size %d out of range\n",
+			pr_err("dma_util_ioctl: src ddr%u 0x%lx size %d out of range\n",
 			       p.src_ddr_id, p.src_addr, p.size);
 			return -EINVAL;
 		}

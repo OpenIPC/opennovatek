@@ -102,16 +102,17 @@ int register_printout_notifier(int (*func)(int));
 int unregister_printout_notifier(int (*func)(int));
 /*
  * Single hooks (1, or -1 if another one is registered; registering NULL
- * clears one). The int argument carries:
+ * clears one). The argument is pointer-sized (the aarch64 vendor log.ko
+ * passes the whole x0; it was an int in the 32-bit prototypes) and carries:
  *  master_print: the formatted text (char *) of master_print()
  *  hdal_proc:    the command written to /proc/hdal/setting (char *)
  *  hdal_flow:    the new /proc/hdal/flow mask
  *  gmlib_flow:   the text written to /proc/videograph/gmlib_flow (char *)
  */
-int register_master_print_notifier(int (*func)(int));
-int register_hdal_proc_notifier(int (*func)(int));
-int register_hdal_flow_notifier(int (*func)(int));
-int register_gmlib_flow_notifier(int (*func)(int));
+int register_master_print_notifier(int (*func)(unsigned long));
+int register_hdal_proc_notifier(int (*func)(unsigned long));
+int register_hdal_flow_notifier(int (*func)(unsigned long));
+int register_gmlib_flow_notifier(int (*func)(unsigned long));
 
 /*
  * Log a line into the ring buffer: "[tttt][MO]text", tttt the low 16 bits
@@ -130,7 +131,7 @@ int dumplog(char *module);
 /* write count buffers (physical) to <path>/<filename> */
 void dumpbuf_pa(dump_info_t *dump_info, unsigned int counts, char *path);
 /* write one kernel buffer to <path>/<filename>, asynchronously */
-void dumpbuf_va(int ddr_id, unsigned int va, unsigned int size, char *filename, char *path);
+void dumpbuf_va(int ddr_id, unsigned long va, unsigned int size, char *filename, char *path);
 /* "v0.7" style version shown by damnit (max 9 characters) */
 void register_version(char *ver);
 /* 0 normal, 1 or 2: a 100 ms sleep overran by the realtime threshold */

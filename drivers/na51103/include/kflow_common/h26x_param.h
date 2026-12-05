@@ -3,7 +3,7 @@
  * H.26x encoder parameter set that usr_trigger_video_adv_h26x_encode()
  * hands to the encoder through em (struct video_user_work_t extra data).
  *
- * Layout of the Xiongmai NA51103 build (468 bytes, version 0x20200120),
+ * Layout of the Xiongmai NA51103 build (468 / 480 bytes, version 0x20200120),
  * checked against the offsets usr_proc.ko writes. It follows the NA51068
  * HDAL SDK h26x_param_set except for the rate control block, which is
  * 80 bytes here (64 in the SDK); its extra 16 bytes are kept opaque.
@@ -84,9 +84,9 @@ typedef struct {				/* 80 bytes on this build */
 	} rc_param;
 } VG_H26XENC_RATE_CONTROL;
 
-typedef struct {				/* 8 bytes, 16 in AArch64 */
+typedef struct {				/* 8 / 16 bytes */
 	unsigned int enable;
-	unsigned long qp_map_addr;
+	unsigned long qp_map_addr;		/* a long: aligned to 8 in AArch64 */
 } VG_H26XENC_USR_QP;
 
 typedef struct {				/* 8 bytes */
@@ -168,7 +168,12 @@ typedef struct VG_H26XENC_TMNR VG_H26XENC_TMNR;
 #define H26X_UPD_MOTION_AQ	(1u << 17)
 #define H26X_UPD_TMNR		(1u << 18)
 
-typedef struct {				/* 468 bytes, 480 in AArch64 */
+/*
+ * 468 bytes in AArch32, 480 in AArch64 (usr_qp's address is a long, so
+ * usr_qp moves to 176 and everything after it 12 bytes on), as the
+ * aarch64 vpd v2.136 and usr_proc v2.17 lay it out.
+ */
+typedef struct {
 	unsigned int ver;			/* VIDEOENC_PARAM_H_VER */
 	unsigned int update_mask;		/* H26X_UPD_* */
 	unsigned int codec_type;		/* VG_CODEC_TYPE */
@@ -189,6 +194,9 @@ typedef struct {				/* 468 bytes, 480 in AArch64 */
 	unsigned int param_ver;
 } h26x_param_set;
 
-/* sizes and offsets pinned (both widths) in kflow_videoenc/kflow_videoenc_h26x.h */
+/*
+ * sizes and offsets pinned (both widths) in usr_proc/usr_main.c,
+ * vpd/vpd_abi.c and kflow_videoenc (kflow_videoenc_h26x.h on group E's branch)
+ */
 
 #endif /* _KFLOW_COMMON_H26X_PARAM_H_ */
