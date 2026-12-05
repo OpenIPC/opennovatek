@@ -238,6 +238,57 @@ struct lcd200_wb_xy_oft {			/* 28 bytes */
 /* declared with an int, copies the whole struct lcd200_mp (vendor) */
 #define LCD200_IOC_GET_MP		_IOR(LCD200_IOC_MAGIC, 38, int)
 
+/*
+ * The AArch32 layouts of the structures that differ, for 32-bit callers
+ * of the AArch64 kernel (compat_ioctl; nvt_compat.h): addresses and user
+ * pointers 32 bits; the commands are the AArch32 build's numbers.
+ */
+typedef struct lcd200_mp32 {		/* 168 bytes */
+	int indim;
+	int otype;
+	int fb0_fb1_buf_share;
+	int homology;
+	struct {
+		int max_w;
+		int max_h;
+		int max_bpp;
+		int gui_pan_display;
+		unsigned int buf_paddr;
+		unsigned int buf_len;
+		int reserved[5];
+	} plane[3];
+	int reserved[5];
+} lcd200_drv_mp32_t;
+
+struct lcd200_fb_cursor32 {		/* 72 bytes: a 32-bit struct fb_cursor */
+	unsigned short set, enable, rop, pad;
+	unsigned int mask;
+	unsigned short hot_x, hot_y;
+	struct {
+		unsigned int dx, dy, width, height, fg_color, bg_color;
+		unsigned char depth;
+		unsigned int data;
+		struct {
+			unsigned int start, len;
+			unsigned int red, green, blue, transp;
+		} cmap;
+	} image;
+};
+
+struct lcd200_wbaddr_ex32 {		/* 64 bytes */
+	int enable;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	unsigned int wb_ba[5];
+	unsigned int piece_buffer_sz;
+	unsigned int num_of_piece;
+	unsigned int share_mem_ba;
+	unsigned int share_mem_sz;
+};
+
+#define LCD200_IOC_SET_MP_INIT32	_IOW(LCD200_IOC_MAGIC, 35, struct lcd200_mp32)	/* 0x40a86823 */
+#define LCD200_IOC_SET_WBADDR_EX32	_IOW(LCD200_IOC_MAGIC, 51, struct lcd200_wbaddr_ex32)	/* 0x40406833 */
+
 #ifdef __KERNEL__
 #include <linux/types.h>
 

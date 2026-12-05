@@ -8,6 +8,12 @@ In AArch64 the layouts are the vendor's AArch64 build's (2.0.39, NBD80N36RA-KL-V
 its physical addresses are `unsigned long`, so `struct lcd200_mp` is 184
 bytes (SET_MP_INIT `0x40b86823`), `struct lcd200_wbaddr_ex` 96
 (`0x40606833`), and GET_FBPADDR copies 8 bytes under its 4-byte number.
+32-bit callers of the AArch64 kernel (CONFIG_COMPAT) get the AArch32 layouts:
+`/dev/hdal_lcd200_0` converts `struct lcd200_mp` (168 bytes) for SET_MP_INIT
+and GET_MP; the framebuffers (open_flcd200-common's `fb_compat_ioctl`, under
+the fb lock as the native path) convert SET_WBADDR_EX (64 bytes) and the
+72-byte `struct fb_cursor` of SET_IOCURSOR and copy 4 bytes for GET_FBPADDR;
+the rest is passed on.
 
 ## Framebuffers
 

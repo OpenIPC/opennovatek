@@ -39,6 +39,7 @@
 #include <videoout/lcd200_hw.h>
 #include <videoout/vg_lcdinfo.h>
 #include <nvt_abi.h>
+#include <nvt_compat.h>
 
 /* the user ABI in both widths, as the vendor's AArch32 (2.0.35) and AArch64 (2.0.39) copy it */
 NVT_ABI_SIZE(lcd200_drv_mp_t, 0xa8, 0xb8);
@@ -926,13 +927,11 @@ static int fb_plane(struct ffb200 *fb)
  * integer arithmetic on the components' low bytes); a 32-line 2-bit image
  * is loaded; enable shows it.
  */
-static int pip_cursor(void __user *argp)
+static int pip_cursor_k(const struct lcd200_fb_cursor *cp)
 {
-	struct lcd200_fb_cursor c;
+	const struct lcd200_fb_cursor c = *cp;	/* its pointers are the caller's */
 	int i;
 
-	if (copy_from_user(&c, argp, sizeof(c)))
-		return -EFAULT;
 	if (c.image.width > LCD200_CURSOR_SIZE || c.image.height > LCD200_CURSOR_SIZE)
 		return -ENXIO;
 	if (c.set & (0x01 | 0x10 | 0x08))	/* SETIMAGE, SETSHAPE, SETCMAP */
@@ -968,6 +967,15 @@ static int pip_cursor(void __user *argp)
 		lcd200_hw_cursor_pos(c.image.dx, c.image.dy);
 	lcd200_hw_cursor_enable(c.enable);
 	return 0;
+}
+
+static int pip_cursor(void __user *argp)
+{
+	struct lcd200_fb_cursor c;
+
+	if (copy_from_user(&c, argp, sizeof(c)))
+		return -EFAULT;
+	return pip_cursor_k(&c);
 }
 
 static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
@@ -1126,6 +1134,84 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 	return -ENOTTY;
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller's framebuffer ioctls: GET_FBPADDR copies 4 bytes (as the
+ * AArch32 vendor module), SET_IOCURSOR's struct fb_cursor is 72 bytes and
+ * SET_WBADDR_EX's structure 64 (32-bit addresses), converted; the rest is
+ * laid out alike.
+ */
+NVT_COMPAT_SIZE(struct lcd200_fb_cursor32, 72);
+NVT_COMPAT_SIZE(struct lcd200_wbaddr_ex32, 64);
+
+static int pip_fb_compat_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
+{
+	void __user *argp = compat_ptr(arg);
+	int i;
+
+	switch (cmd) {
+	case LCD200_IOC_GET_FBPADDR: {
+		phys_addr_t pa = ffb200_cfg(fb)->paddr;
+		u32 pa32 = pa;
+
+		if (pa > U32_MAX)
+			return -EOVERFLOW;
+		return COPY_OUT(pa32);
+	}
+	case LCD200_IOC_SET_IOCURSOR: {
+		struct lcd200_fb_cursor32 c32;
+		struct lcd200_fb_cursor c;
+
+		COPY_IN(c32);
+		memset(&c, 0, sizeof(c));
+		c.set = c32.set;
+		c.enable = c32.enable;
+		c.rop = c32.rop;
+		c.mask = (unsigned long)compat_ptr(c32.mask);
+		c.hot_x = c32.hot_x;
+		c.hot_y = c32.hot_y;
+		c.image.dx = c32.image.dx;
+		c.image.dy = c32.image.dy;
+		c.image.width = c32.image.width;
+		c.image.height = c32.image.height;
+		c.image.fg_color = c32.image.fg_color;
+		c.image.bg_color = c32.image.bg_color;
+		c.image.depth = c32.image.depth;
+		c.image.data = (unsigned long)compat_ptr(c32.image.data);
+		c.image.cmap.start = c32.image.cmap.start;
+		c.image.cmap.len = c32.image.cmap.len;
+		c.image.cmap.red = (unsigned long)compat_ptr(c32.image.cmap.red);
+		c.image.cmap.green = (unsigned long)compat_ptr(c32.image.cmap.green);
+		c.image.cmap.blue = (unsigned long)compat_ptr(c32.image.cmap.blue);
+		c.image.cmap.transp = (unsigned long)compat_ptr(c32.image.cmap.transp);
+		return pip_cursor_k(&c);
+	}
+	case LCD200_IOC_SET_WBADDR_EX32: {
+		struct lcd200_wbaddr_ex32 w32;
+		struct lcd200_wbaddr_ex wb;
+
+		COPY_IN(w32);
+		memset(&wb, 0, sizeof(wb));
+		wb.enable = w32.enable;
+		wb.wb_lx = w32.wb_lx;
+		wb.wb_ty = w32.wb_ty;
+		wb.wb_rx = w32.wb_rx;
+		wb.wb_by = w32.wb_by;
+		wb.wb_width = w32.wb_width;
+		wb.wb_height = w32.wb_height;
+		for (i = 0; i < 5; i++)
+			wb.wb_ba[i] = w32.wb_ba[i];
+		wb.piece_buffer_sz = w32.piece_buffer_sz;
+		wb.num_of_piece = w32.num_of_piece;
+		wb.share_mem_ba = w32.share_mem_ba;
+		wb.share_mem_sz = w32.share_mem_sz;
+		return pip_set_wbaddr_ex(&wb);
+	}
+	}
+	return pip_fb_ioctl(fb, cmd, (unsigned long)argp);
+}
+#endif
+
 /* a pan: the new address goes up at the next frame */
 static int pip_fb_pan(struct ffb200 *fb, u32 paddr)
 {
@@ -1169,9 +1255,72 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	return 0;	/* the vendor accepts anything else */
 }
 
+#if NVT_HAVE_COMPAT
+/* a 32-bit caller: struct lcd200_mp is 168 bytes there, converted both ways */
+NVT_COMPAT_SIZE(lcd200_drv_mp32_t, 0xa8);
+NVT_COMPAT_OFFSET(lcd200_drv_mp32_t, plane[1].buf_paddr, 0x4c);
+
+static long hdal_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	void __user *argp = compat_ptr(arg);
+	lcd200_drv_mp32_t c;
+	lcd200_drv_mp_t mp;
+	int i, j, ret;
+
+	switch (cmd) {
+	case LCD200_IOC_SET_MP_INIT32:
+		COPY_IN(c);
+		memset(&mp, 0, sizeof(mp));
+		mp.indim = c.indim;
+		mp.otype = c.otype;
+		mp.fb0_fb1_buf_share = c.fb0_fb1_buf_share;
+		mp.homology = c.homology;
+		for (i = 0; i < 3; i++) {
+			mp.plane[i].max_w = c.plane[i].max_w;
+			mp.plane[i].max_h = c.plane[i].max_h;
+			mp.plane[i].max_bpp = c.plane[i].max_bpp;
+			mp.plane[i].gui_pan_display = c.plane[i].gui_pan_display;
+			mp.plane[i].buf_paddr = c.plane[i].buf_paddr;
+			mp.plane[i].buf_len = c.plane[i].buf_len;
+			for (j = 0; j < 5; j++)
+				mp.plane[i].reserved[j] = c.plane[i].reserved[j];
+		}
+		for (j = 0; j < 5; j++)
+			mp.reserved[j] = c.reserved[j];
+		ret = pip_mp_init(0, &mp, sizeof(mp));
+		if (!ret)
+			suspend_state = 1;
+		return ret;
+	case LCD200_IOC_GET_MP:
+		/* int-sized command, the whole set-up out: the AArch32 layout */
+		memset(&c, 0, sizeof(c));
+		c.indim = pip.mp.indim;
+		c.otype = pip.mp.otype;
+		c.fb0_fb1_buf_share = pip.mp.fb0_fb1_buf_share;
+		c.homology = pip.mp.homology;
+		for (i = 0; i < 3; i++) {
+			c.plane[i].max_w = pip.mp.plane[i].max_w;
+			c.plane[i].max_h = pip.mp.plane[i].max_h;
+			c.plane[i].max_bpp = pip.mp.plane[i].max_bpp;
+			c.plane[i].gui_pan_display = pip.mp.plane[i].gui_pan_display;
+			c.plane[i].buf_paddr = pip.mp.plane[i].buf_paddr;
+			c.plane[i].buf_len = pip.mp.plane[i].buf_len;
+			for (j = 0; j < 5; j++)
+				c.plane[i].reserved[j] = pip.mp.plane[i].reserved[j];
+		}
+		for (j = 0; j < 5; j++)
+			c.reserved[j] = pip.mp.reserved[j];
+		return COPY_OUT(c);
+	}
+	/* UNINIT, INIT_DONE: ints */
+	return hdal_ioctl(file, cmd, (unsigned long)argp);
+}
+#endif
+
 static const struct file_operations hdal_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= hdal_ioctl,
+	NVT_COMPAT_IOCTL(hdal_compat_ioctl)
 };
 
 static struct miscdevice hdal_misc = {
@@ -1357,6 +1506,9 @@ static int pip_create_fbs(void)
 		phys_addr_t pa;
 		void *va;
 
+#if NVT_HAVE_COMPAT
+		c.compat_ioctl = pip_fb_compat_ioctl;
+#endif
 		strscpy(c.id, plane_id[i], sizeof(c.id));
 		c.size = PAGE_SIZE;
 		ret = plane_get_mem(&pip.plane[i], 0, c.size, &pa, &va);

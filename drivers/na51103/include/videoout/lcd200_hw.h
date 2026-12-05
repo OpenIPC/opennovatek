@@ -87,6 +87,8 @@ struct ffb200_cfg {
 	size_t size;
 	/* the pip's handlers: fb ioctls, pan (new start address), mode change */
 	int (*ioctl)(struct ffb200 *fb, unsigned int cmd, unsigned long arg);
+	/* a 32-bit caller's (CONFIG_COMPAT; arg as the caller passed it), or NULL */
+	int (*compat_ioctl)(struct ffb200 *fb, unsigned int cmd, unsigned long arg);
 	int (*pan)(struct ffb200 *fb, u32 paddr);
 	void *priv;
 };
