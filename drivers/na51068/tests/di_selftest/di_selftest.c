@@ -293,7 +293,7 @@ static void test_kdrv(void)
 				ST_EQ(VA(DST_PA)[63 * 128 + 1], prog_px(0, 62, 1));
 			}
 		}
-		/* the same into 4:2:0: Y the picture's, CbCr its even rows' */
+		/* the same into 4:2:0: Y the picture's, CrCb its even rows' */
 		memset(VA(DST_PA), 0, 64 * 64 * 2);
 		st_list_init(&s[0], 1);
 		st_cfg_plain(&s[0].cfg[0], 64, 32);
@@ -305,8 +305,9 @@ static void test_kdrv(void)
 		ST_CHECK(wait_for_completion_timeout(&s[0].done, 2 * HZ) > 0);
 		for (i = 0, j = 0; i < 64 * 64; i++)
 			j += VA(DST_PA)[i] != prog_px((i % 64) & ~1u, i / 64, 1 + 2 * (i & 1));
+		/* the chroma pairs Cr first: NA51068's YUV420 is NV21 */
 		for (i = 0; i < 64 * 32; i++)
-			j += VA(DST_PA)[64 * 64 + i] != prog_px(0, i / 64 * 2, (i & 1) * 2);
+			j += VA(DST_PA)[64 * 64 + i] != prog_px(0, i / 64 * 2, !(i & 1) * 2);
 		ST_EQ(j, 0);
 		pr_info("di_selftest: kdrv pixels: woven; motion-adaptive, all static, all motion; 4:2:0\n");
 	}

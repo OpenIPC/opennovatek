@@ -79,6 +79,10 @@ static u8 pat_y(int x, int y) { return (x >> 2) + (y >> 3); }
 static u8 pat_cb(int x, int y) { return y * 2; }
 #define PAT_CR	0x80
 
+/*
+ * nv12: a 4:2:0 source, its chroma pairs Cr first as NA51068 holds HDAL's
+ * YUV420 (NV21: the NT9832x SDK's vendor_common.h); else packed 4:2:2
+ */
 static void fill_src(int w, int h, bool nv12)
 {
 	int x, y;
@@ -88,7 +92,7 @@ static void fill_src(int w, int h, bool nv12)
 			if (nv12) {
 				writeb(pat_y(x, y), px_src + y * w + x);
 				if (!(y & 1))
-					writeb(x & 1 ? PAT_CR : pat_cb(x & ~1, y),
+					writeb(x & 1 ? pat_cb(x & ~1, y) : PAT_CR,
 					       px_src + w * h + (y / 2) * w + x);
 			} else {
 				writeb(pat_y(x, y), px_src + (y * w + x) * 2 + 1);
@@ -106,7 +110,7 @@ static u8 dst_y(int fw, int x, int y, bool nv12)
 static u8 dst_cb(int fw, int fh, int x, int y, bool nv12)
 {
 	x &= ~1;
-	return nv12 ? readb(px_dst + fw * fh + (y / 2) * fw + x) :
+	return nv12 ? readb(px_dst + fw * fh + (y / 2) * fw + x + 1) :	/* NV21 */
 		readb(px_dst + (y * fw + x) * 2);
 }
 
@@ -498,8 +502,8 @@ static void t_fill(int type)
 				continue;
 			}
 			writeb(f_y(x, y), px_src + t_off(type, 0, y, x));
-			if (!(y & 1))
-				writeb(x & 1 ? f_cr(x, y) : f_cb(x, y),
+			if (!(y & 1))		/* NV21: Cr, then Cb */
+				writeb(x & 1 ? f_cb(x, y) : f_cr(x, y),
 				       px_src + t_off(type, 1, y / 2, x));
 		}
 }

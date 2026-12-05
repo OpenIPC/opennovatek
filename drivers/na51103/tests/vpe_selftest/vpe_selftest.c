@@ -106,6 +106,10 @@ struct win {
 	int x, y, w, h;
 };
 
+/*
+ * a window filled with (y, u, v): the chroma pairs Cr first, HDAL's YUV420
+ * being NV21 on NA51103 / NA51068 (the NT9832x SDK's vendor_common.h)
+ */
 static int check_fill(struct win w, u8 y, u8 u, u8 v)
 {
 	int r, c, bad = 0;
@@ -115,7 +119,7 @@ static int check_fill(struct win w, u8 y, u8 u, u8 v)
 			bad += dst_y()[r * DST_W + c] != y;
 	for (r = w.y / 2; r < (w.y + w.h) / 2; r++)
 		for (c = w.x; c < w.x + w.w; c += 2)
-			bad += dst_uv()[r * DST_W + c] != u || dst_uv()[r * DST_W + c + 1] != v;
+			bad += dst_uv()[r * DST_W + c] != v || dst_uv()[r * DST_W + c + 1] != u;
 	return bad;
 }
 
@@ -625,8 +629,8 @@ static void test_columns(void)
 		for (c = 0; c < MC_DST_W; c += 2) {
 			if (MC_NEAR_MASK(c, 2 * r)) {
 				if (c >= 610 && c < 670)
-					bad += duv[r * MC_DST_W + c] != 0x5a ||
-					       duv[r * MC_DST_W + c + 1] != 0xf0;
+					bad += duv[r * MC_DST_W + c] != 0xf0 ||	/* Cr */
+					       duv[r * MC_DST_W + c + 1] != 0x5a;	/* Cb */
 				continue;
 			}
 			e = duv[r * MC_DST_W + c] - r;		/* same height: the row */
@@ -709,18 +713,22 @@ static void f_fill(u8 *b, int w, int h, u8 (*fy)(int, int))
 		for (x = 0; x < w; x++)
 			b[y * w + x] = fy(x, y);
 	for (y = 0; y < h / 2; y++)
-		for (x = 0; x < w; x += 2) {
-			b[w * h + y * w + x] = f_u(x / 2, y);
-			b[w * h + y * w + x + 1] = f_v(x / 2, y);
+		for (x = 0; x < w; x += 2) {			/* NV21: Cr, Cb */
+			b[w * h + y * w + x] = f_v(x / 2, y);
+			b[w * h + y * w + x + 1] = f_u(x / 2, y);
 		}
 }
 
-/* (Y, Cb, Cr) of pixel (x, y) of an NV12 picture */
+/*
+ * (Y, Cb, Cr) of pixel (x, y) of a 4:2:0 picture as NA51103 / NA51068 hold
+ * HDAL's YUV420: the pairs Cr first (NV21, the NT9832x SDK's
+ * vendor_common.h), what the palette and mask colours are drawn in
+ */
 static void f_px(const u8 *b, int w, int h, int x, int y, u8 *p)
 {
 	p[0] = b[y * w + x];
-	p[1] = b[w * h + (y / 2) * w + (x & ~1)];
-	p[2] = b[w * h + (y / 2) * w + (x & ~1) + 1];
+	p[1] = b[w * h + (y / 2) * w + (x & ~1) + 1];
+	p[2] = b[w * h + (y / 2) * w + (x & ~1)];
 }
 
 static struct vpe_drv_job_cfg f_cfg;
