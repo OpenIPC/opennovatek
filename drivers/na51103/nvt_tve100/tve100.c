@@ -31,6 +31,7 @@
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <linux/delay.h>
+#include <nvt_compat.h>
 #include <plat/top.h>
 #include <plat/efuse_protected.h>
 #include <nvt_efuse.h>
@@ -498,7 +499,8 @@ static long tve_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 static const struct file_operations tve_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= tve_ioctl,
-	.compat_ioctl	= tve_ioctl,
+	/* laid out alike in both widths */
+	NVT_COMPAT_PTR_IOCTL
 };
 
 static struct miscdevice tve_misc = {

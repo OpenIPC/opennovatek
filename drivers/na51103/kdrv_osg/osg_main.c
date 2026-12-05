@@ -35,6 +35,7 @@
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
 #include <nvt_abi.h>
 #include "osg_logic.h"
 #include "osg_int.h"
@@ -652,7 +653,8 @@ static long osg_misc_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 static const struct file_operations osg_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = osg_misc_ioctl,
-	.compat_ioctl = osg_misc_ioctl,
+	/* laid out alike in both widths */
+	NVT_COMPAT_PTR_IOCTL
 };
 
 static struct miscdevice osg_misc = {

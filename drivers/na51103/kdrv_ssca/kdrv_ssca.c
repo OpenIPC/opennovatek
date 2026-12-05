@@ -30,6 +30,7 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
 #include <nvt_abi.h>
 #include "ssca_logic.h"
 
@@ -431,6 +432,7 @@ static long ssca_misc_ioctl(struct file *file, unsigned int cmd, unsigned long a
 static const struct file_operations ssca_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = ssca_misc_ioctl,
+	NVT_COMPAT_PTR_IOCTL	/* does nothing either way */
 };
 
 static struct miscdevice ssca_misc = {

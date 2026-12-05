@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
 #include <nvt_efuse.h>
 #include <videoout/hdmi20.h>
 #include <videoout/lcd_codec.h>
@@ -485,7 +486,8 @@ static long hdmi_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 static const struct file_operations hdmi_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= hdmi_ioctl,
-	.compat_ioctl	= hdmi_ioctl,
+	/* laid out alike in both widths */
+	NVT_COMPAT_PTR_IOCTL
 };
 
 static struct miscdevice hdmi_misc = {
