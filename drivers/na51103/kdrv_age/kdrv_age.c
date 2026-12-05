@@ -31,6 +31,7 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
 #include <nvt_abi.h>
 #include "age_logic.h"
 
@@ -441,6 +442,7 @@ static long age_misc_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations age_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = age_misc_ioctl,
+	NVT_COMPAT_PTR_IOCTL	/* does nothing either way */
 };
 
 static struct miscdevice age_misc = {
