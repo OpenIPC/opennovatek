@@ -30,7 +30,14 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_abi.h>
 #include "dei_flow_logic.h"
+
+/* the vendor's numbers carry a pointer's size (the 64-bit App issues 0x..08..) */
+NVT_ABI_VALUE(DI_IOC_GET_GMM_ENABLE, 0xc0047864, 0xc0087864);
+NVT_ABI_VALUE(DI_IOC_SET_DIE_INFO, 0x40047868, 0x40087868);
+NVT_ABI_VALUE(DI_IOC_SET_INIT, 0x400478d9, 0x400878d9);
+NVT_ABI_VALUE(DI_IOC_GET_HW_SPEC_INFO, 0xc02c78db, 0xc02c78db);
 
 #define KFLOW_DEI_VERSION	"2.0.5.000"
 
@@ -730,7 +737,6 @@ static long dei_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 static const struct file_operations dei_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = dei_ioctl,
-	.compat_ioctl = dei_ioctl,
 };
 
 static struct miscdevice dei_misc = {

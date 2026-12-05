@@ -4,6 +4,7 @@
 #include <linux/miscdevice.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
+#include <nvt_abi.h>
 #include "vdodec_int.h"
 
 static int cabac_buf(unsigned int cmd, unsigned long arg)
@@ -18,7 +19,7 @@ static int cabac_buf(unsigned int cmd, unsigned long arg)
 	}
 	memset(&cb, 0, sizeof(cb));
 	cb.cabac_buffer.ddr_id = (int)in.ddr_no;
-	cb.cabac_buffer.addr_pa = (int)in.addr_pa;
+	cb.cabac_buffer.addr_pa = in.addr_pa;
 	cb.cabac_buffer.size = (int)in.size;
 	cb.chip_id = in.chip_id;
 	cb.ddr_no = in.ddr_no;
@@ -38,6 +39,37 @@ static int cabac_buf(unsigned int cmd, unsigned long arg)
 	}
 	return 0;
 }
+
+#if defined(VDODEC_IOCTL_SET_JPEG_WK_BUF) && !VDODEC_CHIP_OWN_JPEG
+/*
+ * 133 / 134 (the AArch64 build's): the JPEG decoder's 4:2:2 work buffer,
+ * to kdrv_jpg on chip 0 / engine 0 as the vendor passes it (chip_id in the
+ * chip byte, ddr_no not passed).
+ */
+static int jpeg_wk_buf(unsigned int cmd, unsigned long arg)
+{
+	const struct vdodec_jpeg_ops *j = vdodec_jpeg();
+	int set = cmd == VDODEC_IOCTL_SET_JPEG_WK_BUF;
+	KDRV_VDOJPGD_WORKBUF wb;
+	VDODEC_BUFFER_INFO in;
+
+	if (copy_from_user(&in, (void __user *)arg, sizeof(in))) {
+		vd_err("copy_from_user error\n");
+		return -EFAULT;
+	}
+	memset(&wb, 0, sizeof(wb));
+	wb.chip = (UINT8)in.chip_id;
+	wb.engine = 0;
+	wb.size = in.size;
+	wb.addr_pa = in.addr_pa;
+	if (!j || !j->set || j->set(0, set ? VDODEC_SET_YUV422_WORKBUF : VDODEC_RELEASE_YUV422_WORKBUF,
+				   &wb) < 0) {
+		vd_err("%s jpeg work buffer fail\n", set ? "set" : "release");
+		return -EFAULT;
+	}
+	return 0;
+}
+#endif
 
 static int user_info(unsigned long arg)
 {
@@ -67,6 +99,16 @@ static int user_info(unsigned long arg)
 	return 0;
 }
 
+#ifdef VDODEC_IOC
+NVT_ABI_SIZE(VDODEC_BUFFER_INFO, 16, 24);
+NVT_ABI_VALUE(VDODEC_IOCTL_SET_H265D_CABAC_BUF, 0x40106482, 0x40186482);
+NVT_ABI_VALUE(VDODEC_IOCTL_RELEASE_H265D_CABAC_BUF, 0x40106483, 0x40186483);
+NVT_ABI_VALUE(VDODEC_IOCTL_SET_JPEG_WK_BUF, 0x40106485, 0x40186485);
+NVT_ABI_VALUE(VDODEC_IOCTL_RELEASE_JPEG_WK_BUF, 0x40106486, 0x40186486);
+NVT_ABI_SIZE(VDODEC_USER_INFO, 8, 8);
+NVT_ABI_SIZE(KFLOW_VIDEODEC_HW_SPEC_INFO, 0xa0, 0xa0);
+#endif
+
 static long vdodec_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	KFLOW_VIDEODEC_HW_SPEC_INFO spec;
@@ -84,6 +126,11 @@ static long vdodec_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		return cabac_buf(cmd, arg);
 	case VDODEC_IOCTL_GET_USER_INFO:
 		return user_info(arg);
+#if defined(VDODEC_IOCTL_SET_JPEG_WK_BUF) && !VDODEC_CHIP_OWN_JPEG
+	case VDODEC_IOCTL_SET_JPEG_WK_BUF:
+	case VDODEC_IOCTL_RELEASE_JPEG_WK_BUF:
+		return jpeg_wk_buf(cmd, arg);
+#endif
 	}
 	/* INIT/UNINIT_MODULE_PARAM and anything else: accepted, as the vendor does */
 	return 0;
@@ -102,7 +149,6 @@ static int vdodec_release(struct inode *inode, struct file *f)
 static const struct file_operations vdodec_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = vdodec_ioctl,
-	.compat_ioctl = vdodec_ioctl,
 	.open = vdodec_open,
 	.release = vdodec_release,
 };

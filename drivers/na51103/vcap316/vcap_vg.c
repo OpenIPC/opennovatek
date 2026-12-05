@@ -178,9 +178,9 @@ static int vcap_vg_putjob(void *data)
 			err = vcap_job_check(&it->prm, j->out_buf.buf[0].addr_pa,
 					     j->out_buf.buf[0].size);
 			if (err) {
-				vcap_err("job#%u ch#%d-p%d: %s (pa %#x fmt %#x dst %ux%u bg %ux%u)\n",
+				vcap_err("job#%u ch#%d-p%d: %s (pa %#lx fmt %#x dst %ux%u bg %ux%u)\n",
 					 j->id, ch, p, vcap_job_err_str(err),
-					 j->out_buf.buf[0].addr_pa, it->prm.fmt, it->prm.dst_w,
+					 (unsigned long)j->out_buf.buf[0].addr_pa, it->prm.fmt, it->prm.dst_w,
 					 it->prm.dst_h, it->prm.bg_w, it->prm.bg_h);
 				printm("VC", "job#%u: %s\n", j->id, vcap_job_err_str(err));
 				it->state = ITEM_FAIL;

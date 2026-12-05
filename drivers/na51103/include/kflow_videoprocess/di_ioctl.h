@@ -8,9 +8,10 @@
  * k_flow/include/kflow_videoprocess/di_ioctl.h (Novatek). Checked against
  * the NA51103 kflow_dei.ko handlers (dei_flow_ioctl, dei_gmm_ioctl,
  * dei_tmnr_ioctl, dei_dif_ioctl, dei_module_ioctl): the numbers are
- * Linux _IOW/_IOWR on magic 'x' with the size of a 32-bit pointer (the
- * SDK declares them with pointer types; uint32_t here keeps the numbers
- * right on a 64-bit host too) -- the
+ * Linux _IOW/_IOWR on magic 'x' with the size of a pointer (the SDK
+ * declares them with pointer types): 4 in AArch32, 8 in AArch64, as the
+ * 64-bit NBD80N36RA-KL-V3 App's HDAL issues them (0xc0087864 ..
+ * 0x40087868; GET_HW_SPEC_INFO stays 0xc02c78db) -- the
  * structures are copied with these sizes: fd_di_en_info_t 8,
  * fd_di_gmm_param_t 32, fd_di_tmnr_param_t 28, fd_di_die_param_t 120,
  * di_die_init_info_t 20 -- except DI_IOC_GET_HW_SPEC_INFO, which carries
@@ -151,18 +152,18 @@ typedef struct di_die_init_info {
 } di_die_init_info_t;
 
 #define DI_IOC_MAGIC		'x'
-#define DI_IOC_GET_GMM_ENABLE	_VOS_IOWR(DI_IOC_MAGIC, 100, uint32_t)		/* 0xc0047864 */
-#define DI_IOC_SET_GMM_ENABLE	_VOS_IOW(DI_IOC_MAGIC, 100, uint32_t)		/* 0x40047864 */
-#define DI_IOC_GET_GMM_INFO	_VOS_IOWR(DI_IOC_MAGIC, 101, uint32_t)	/* 0xc0047865 */
-#define DI_IOC_SET_GMM_INFO	_VOS_IOW(DI_IOC_MAGIC, 101, uint32_t)	/* 0x40047865 */
-#define DI_IOC_GET_TMNR_ENABLE	_VOS_IOWR(DI_IOC_MAGIC, 102, uint32_t)		/* 0xc0047866 */
-#define DI_IOC_SET_TMNR_ENABLE	_VOS_IOW(DI_IOC_MAGIC, 102, uint32_t)		/* 0x40047866 */
-#define DI_IOC_GET_TMNR_INFO	_VOS_IOWR(DI_IOC_MAGIC, 103, uint32_t)	/* 0xc0047867 */
-#define DI_IOC_SET_TMNR_INFO	_VOS_IOW(DI_IOC_MAGIC, 103, uint32_t)	/* 0x40047867 */
-#define DI_IOC_GET_DIE_INFO	_VOS_IOWR(DI_IOC_MAGIC, 104, uint32_t)	/* 0xc0047868 */
-#define DI_IOC_SET_DIE_INFO	_VOS_IOW(DI_IOC_MAGIC, 104, uint32_t)	/* 0x40047868 */
+#define DI_IOC_GET_GMM_ENABLE	_VOS_IOWR(DI_IOC_MAGIC, 100, void *)		/* 0xc0047864 */
+#define DI_IOC_SET_GMM_ENABLE	_VOS_IOW(DI_IOC_MAGIC, 100, void *)		/* 0x40047864 */
+#define DI_IOC_GET_GMM_INFO	_VOS_IOWR(DI_IOC_MAGIC, 101, void *)	/* 0xc0047865 */
+#define DI_IOC_SET_GMM_INFO	_VOS_IOW(DI_IOC_MAGIC, 101, void *)	/* 0x40047865 */
+#define DI_IOC_GET_TMNR_ENABLE	_VOS_IOWR(DI_IOC_MAGIC, 102, void *)		/* 0xc0047866 */
+#define DI_IOC_SET_TMNR_ENABLE	_VOS_IOW(DI_IOC_MAGIC, 102, void *)		/* 0x40047866 */
+#define DI_IOC_GET_TMNR_INFO	_VOS_IOWR(DI_IOC_MAGIC, 103, void *)	/* 0xc0047867 */
+#define DI_IOC_SET_TMNR_INFO	_VOS_IOW(DI_IOC_MAGIC, 103, void *)	/* 0x40047867 */
+#define DI_IOC_GET_DIE_INFO	_VOS_IOWR(DI_IOC_MAGIC, 104, void *)	/* 0xc0047868 */
+#define DI_IOC_SET_DIE_INFO	_VOS_IOW(DI_IOC_MAGIC, 104, void *)	/* 0x40047868 */
 
-#define DI_IOC_SET_INIT		_VOS_IOW(DI_IOC_MAGIC, 217, uint32_t)	/* 0x400478d9 */
+#define DI_IOC_SET_INIT		_VOS_IOW(DI_IOC_MAGIC, 217, void *)	/* 0x400478d9 */
 #define DI_IOC_SET_UNINIT	_VOS_IO(DI_IOC_MAGIC, 218)				/* 0x000078da */
 #define DI_IOC_GET_HW_SPEC_INFO	_VOS_IOWR(DI_IOC_MAGIC, 219, di_hw_info_t)		/* 0xc02c78db */
 

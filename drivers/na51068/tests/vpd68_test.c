@@ -160,9 +160,14 @@ static void test_h26x(void)
 	/* NA51103's 16 extra bytes are zero */
 	for (i = H26X_RC_OFFSET + H26X68_RC_SIZE; i < H26X_RC_OFFSET + sizeof(VG_H26XENC_RATE_CONTROL); i++)
 		CHECK_EQ(((unsigned char *)&d)[i], 0);
-	/* the rest moved by 16 */
+	/*
+	 * the rest moved by 16 (NA51068 is AArch32 only: in LP64, as on this
+	 * host, NA51103's set has a pointer-sized QP map address from usr_qp on)
+	 */
+#if !NVT_ABI_64
 	CHECK(!memcmp(&d.usr_qp, s.raw + H26X_RC_OFFSET + H26X68_RC_SIZE, sizeof(d.usr_qp)));
 	CHECK_EQ(d.param_ver, get32(s.raw, H26X68_PARAM_SIZE - 4));
+#endif
 }
 
 static void test_triggers(void)

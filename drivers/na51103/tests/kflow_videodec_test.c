@@ -8,21 +8,33 @@
  */
 #include <stddef.h>
 #include "host.h"
+#include <nvt_abi.h>
 #include "../kflow_videodec/vdodec_prop.c"
 
-_Static_assert(sizeof(KDRV_VDODEC_H26X_PARAM) == 0x70, "h26x param");
-_Static_assert(offsetof(KDRV_VDODEC_H26X_PARAM, in_bs_buffer) == 0x18, "in_bs");
-_Static_assert(offsetof(KDRV_VDODEC_H26X_PARAM, mbinfo_buffer) == 0x48, "mbinfo");
-_Static_assert(offsetof(KDRV_VDODEC_H26X_PARAM, sub_out_frame_buffer) == 0x58, "sub_out");
-_Static_assert(offsetof(KDRV_VDODEC_H26X_PARAM, sub_yuv_ratio) == 0x6c, "sub_ratio");
-_Static_assert(offsetof(KDRV_VDODEC_H26X_PARAM, sub_out_pack) == 0x6e, "sub_pack");
-_Static_assert(offsetof(KDRV_VDODEC_H26X_DATA, result) == 0x70, "result");
+/* AArch32 numbers, then the vendor AArch64 build's (x86-64 lays it out the same) */
+NVT_ABI_SIZE(KDRV_VDODEC_BUFFER_INFO, 0x10, 0x20);
+NVT_ABI_SIZE(KDRV_VDODEC_H26X_PARAM, 0x70, 0xc0);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_PARAM, in_bs_buffer, 0x18, 0x18);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_PARAM, out_frame_buffer, 0x28, 0x38);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_PARAM, mbinfo_buffer, 0x48, 0x78);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_PARAM, sub_out_frame_buffer, 0x58, 0x98);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_PARAM, yuv_width_thrd, 0x68, 0xb8);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_PARAM, sub_yuv_ratio, 0x6c, 0xbc);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_PARAM, sub_out_pack, 0x6e, 0xbe);
+NVT_ABI_OFFSET(KDRV_VDODEC_H26X_DATA, result, 0x70, 0xc0);
+NVT_ABI_OFFSET(KDRV_VDODEC_H265_CABAC_BUF, chip_id, 0x10, 0x20);
 _Static_assert(offsetof(KDRV_VDODEC_H26X_CB_DATA, frame_id) == 0x20, "frame_id");
 _Static_assert(offsetof(KDRV_VDODEC_H26X_CB_DATA, status) == 0x32, "status");
-/* the enc group's KDRV_VDOJPGD_PARAM (include/kdrv_videojpeg/kdrv_videodec_jpeg.h) */
-_Static_assert(offsetof(KDRV_VDOJPGD_PARAM, job_id) == 0x48, "jpeg job id");
+/* the enc group's KDRV_VDOJPGD_PARAM (include/kdrv_videojpeg/kdrv_videodec_jpeg.h): ours in AArch64 */
+NVT_ABI_OFFSET(KDRV_VDOJPGD_PARAM, job_id, 0x48, 0x54);
+NVT_ABI_SIZE(KDRV_VDOJPGD_SHIFT, 0x10, 0x20);
+NVT_ABI_OFFSET(KDRV_VDOJPGD_SHIFT, offset, 0xc, 0x18);
+NVT_ABI_SIZE(KDRV_VDOJPGD_WORKBUF, 0xc, 0x10);
+NVT_ABI_OFFSET(KDRV_VDOJPGD_WORKBUF, addr_pa, 0x8, 0x8);
+/* user space */
 _Static_assert(sizeof(KFLOW_VIDEODEC_HW_SPEC_INFO) == 0xa0, "hw spec");
-_Static_assert(sizeof(VDODEC_BUFFER_INFO) == 16, "buffer info");
+NVT_ABI_SIZE(VDODEC_BUFFER_INFO, 16, 24);
+NVT_ABI_OFFSET(VDODEC_BUFFER_INFO, size, 8, 16);
 _Static_assert(sizeof(VDODEC_USER_INFO) == 8, "user info");
 _Static_assert(sizeof(VDODEC_MOD_PARAM) == 0x1c, "mod param");
 
@@ -381,6 +393,9 @@ static void test_ioctl(void)
 	CHECK_EQ(VDODEC_IOCTL_SET_H265D_CABAC_BUF, IOC(1, 130, sizeof(VDODEC_BUFFER_INFO)));
 	CHECK_EQ(VDODEC_IOCTL_RELEASE_H265D_CABAC_BUF, IOC(1, 131, sizeof(VDODEC_BUFFER_INFO)));
 	CHECK_EQ(VDODEC_IOCTL_GET_USER_INFO, IOC(1, 132, sizeof(VDODEC_USER_INFO)));
+	CHECK_EQ(VDODEC_IOCTL_SET_H265D_CABAC_BUF, NVT_ABI(0x40106482, 0x40186482));
+	CHECK_EQ(VDODEC_IOCTL_SET_JPEG_WK_BUF, NVT_ABI(0x40106485, 0x40186485));
+	CHECK_EQ(VDODEC_IOCTL_RELEASE_JPEG_WK_BUF, NVT_ABI(0x40106486, 0x40186486));
 
 	CHECK_EQ(vdodec_user_info_check(EM_FD(TYPE_DECODER, 0, 0, 31)), 0);
 	CHECK_EQ(vdodec_user_info_check(EM_FD(TYPE_DECODER, 0, 1, 0x80)), 0);
