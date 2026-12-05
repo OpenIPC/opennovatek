@@ -18,8 +18,33 @@
 #include <kwrap/flag.h>
 #include <kwrap/perf.h>
 #include <kwrap/semaphore.h>
+#include <kwrap/task.h>
 #include <kwrap/util.h>
 #include "kwrap_internal.h"
+
+/* vendor kwrap 1.01.005 (AArch32) / 1.02.013 (AArch64) */
+NVT_ABI_SIZE(VOS_FLAG_IOARG, 64, 80);
+NVT_ABI_OFFSET(VOS_FLAG_IOARG, init_pattern, 12, 24);
+NVT_ABI_OFFSET(VOS_FLAG_IOARG, name, 24, 40);
+NVT_ABI_SIZE(VOS_SEM_IOARG, 48, 48);
+NVT_ABI_SIZE(VOS_TASK_IOARG, 8, 16);
+NVT_ABI_SIZE(VOS_TASK_IOARG_UINFO, 36, 48);
+NVT_ABI_SIZE(VOS_TASK_IOARG_REG_N_RUN, 40, 56);
+NVT_ABI_SIZE(VOS_PERF_IOARG, 28, 40);
+NVT_ABI_SIZE(VOS_CPU_IOARG, 16, 24);
+NVT_ABI_SIZE(VOS_CPU_IOARG_SYNC_CPU, 16, 24);
+NVT_ABI_SIZE(VOS_CPU_IOARG_VA_PA, 8, 16);
+NVT_ABI_SIZE(VOS_DEBUG_IOARG, 4, 8);
+NVT_ABI_VALUE(VOS_FLAG_IOCMD_WAIT, 0xC0405603, 0xC0505603);
+NVT_ABI_VALUE(VOS_SEM_IOCMD_WAIT, 0x4030560B, 0x4030560B);
+NVT_ABI_VALUE(VOS_TASK_IOCMD_REG_N_RUN, 0x40285614, 0x40385614);
+NVT_ABI_VALUE(VOS_TASK_IOCMD_SET_UINFO, 0x40245619, 0x40305619);
+NVT_ABI_VALUE(VOS_PERF_IOCMD_LIST_RESET, 0x401C5621, 0x40285621);
+NVT_ABI_VALUE(VOS_CPU_IOCMD_DCACHE_SYNC, 0x40105628, 0x40185628);
+NVT_ABI_VALUE(VOS_DEBUG_IOCMD_HALT, 0x40045632, 0x40085632);
+NVT_ABI_VALUE(VOS_FLAG_IOCMD_INFO, 0xC0085606, 0xC0085606);
+NVT_ABI_VALUE(VOS_SEM_IOCMD_INFO, 0x4008560E, 0x4008560E);
+NVT_ABI_VALUE(VOS_TASK_IOCMD_INFO, 0x4008561C, 0x4008561C);
 
 static dev_t vos_devt;
 static struct cdev vos_cdev;
@@ -30,6 +55,14 @@ static struct device *vos_device;
 static long wait_result(int ret)
 {
 	return ret == E_RLWAI ? -ERESTARTSYS : ret;
+}
+
+/* VOS_{FLAG,SEM,TASK}_IOCMD_INFO: table size and objects in use */
+static long ioc_info(void __user *uarg, int max_cnt, int used_cnt)
+{
+	VOS_FLAG_IOARG_INFO a = { .max_cnt = max_cnt, .used_cnt = used_cnt };
+
+	return copy_to_user(uarg, &a, sizeof(a)) ? -EFAULT : 0;
 }
 
 static long ioc_flag(unsigned int cmd, void __user *uarg)
@@ -218,7 +251,7 @@ static long ioc_cpu(unsigned int cmd, void __user *uarg)
 
 static long vos_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	void __user *uarg = (void __user *)arg;
+	void __user *uarg = (void __user *)(uintptr_t)arg;
 
 	if (_IOC_TYPE(cmd) != VOS_IOCTL_MAGIC)
 		return -ENOTTY;
@@ -226,6 +259,18 @@ static long vos_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	switch (_IOC_NR(cmd)) {
 	case 0 ... 5:
 		return ioc_flag(cmd, uarg);
+	case 6:
+		if (cmd != VOS_FLAG_IOCMD_INFO)
+			break;
+		return ioc_info(uarg, vos_flag_max_cnt(), vos_flag_used_cnt());
+	case 14:
+		if (cmd != VOS_SEM_IOCMD_INFO)
+			break;
+		return ioc_info(uarg, vos_sem_max_cnt(), vos_sem_used_cnt());
+	case 28:
+		if (cmd != VOS_TASK_IOCMD_INFO)
+			break;
+		return ioc_info(uarg, vos_task_max_cnt(), vos_task_used_cnt());
 	case 10 ... 13:
 		return ioc_sem(cmd, uarg);
 	case 20 ... 27:
@@ -268,19 +313,6 @@ static const struct file_operations vos_fops = {
 int vos_ioctl_init(void)
 {
 	int ret;
-
-	BUILD_BUG_ON(sizeof(VOS_FLAG_IOARG) != 64);
-	BUILD_BUG_ON(sizeof(VOS_SEM_IOARG) != 48);
-	BUILD_BUG_ON(sizeof(VOS_TASK_IOARG) != 8);
-	BUILD_BUG_ON(sizeof(VOS_TASK_IOARG_UINFO) != 36);
-	BUILD_BUG_ON(sizeof(VOS_TASK_IOARG_REG_N_RUN) != 40);
-	BUILD_BUG_ON(sizeof(VOS_PERF_IOARG) != 28);
-	BUILD_BUG_ON(sizeof(VOS_CPU_IOARG) != 16);
-	BUILD_BUG_ON(sizeof(VOS_CPU_IOARG_VA_PA) != 8);
-	BUILD_BUG_ON(VOS_FLAG_IOCMD_WAIT != 0xC0405603);
-	BUILD_BUG_ON(VOS_SEM_IOCMD_WAIT != 0x4030560B);
-	BUILD_BUG_ON(VOS_PERF_IOCMD_LIST_RESET != 0x401C5621);
-	BUILD_BUG_ON(VOS_DEBUG_IOCMD_HALT != 0x40045632);
 
 	ret = vos_alloc_chrdev_region(&vos_devt, 1, KWRAP_NAME);
 	if (ret)

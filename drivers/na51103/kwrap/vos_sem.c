@@ -230,6 +230,22 @@ void vos_sem_dump(int (*dump)(const char *fmt, ...), int level)
 }
 EXPORT_SYMBOL(vos_sem_dump);
 
+int vos_sem_max_cnt(void)
+{
+	return sem_max;
+}
+EXPORT_SYMBOL(vos_sem_max_cnt);
+
+int vos_sem_used_cnt(void)
+{
+	int id, used = 0;
+
+	for (id = 1; sem_tbl && id < sem_max; id++)
+		used += READ_ONCE(sem_tbl[id].used);
+	return used;
+}
+EXPORT_SYMBOL(vos_sem_used_cnt);
+
 int vos_sem_init(unsigned int max)
 {
 	sem_tbl = vzalloc(array_size(max, sizeof(*sem_tbl)));
