@@ -2,14 +2,15 @@
 /* Host test of the LCD210 register arithmetic (include/videoout/lcd200_logic.h). */
 #include "host.h"
 #include <videoout/lcd200_logic.h>
+#include <nvt_abi.h>
 
 int main(void)
 {
 	struct lcd200_mode_regs r;
 	unsigned int w, h;
 
-	/* ioctl words, as the NA51103 module compares them */
-	CHECK_EQ(LCD200_IOC_SET_MP_INIT, 0x40a86823);
+	/* ioctl words, as the NA51103 module compares them (AArch32 / AArch64 vendor) */
+	CHECK_EQ(LCD200_IOC_SET_MP_INIT, NVT_ABI(0x40a86823, 0x40b86823));
 	CHECK_EQ(LCD200_IOC_GET_MP_INIT_DONE, 0x80046825);
 	CHECK_EQ(LCD200_IOC_GET_MP, 0x80046826);
 	CHECK_EQ(LCD200_IOC_SET_MP_UNINIT, 0x40046824);
@@ -17,9 +18,14 @@ int main(void)
 	CHECK_EQ(LCD200_IOC_SET_IQ, 0x40206829);
 	CHECK_EQ(LCD200_IOC_GET_INFO, 0x8014681f);
 	CHECK_EQ(LCD200_IOC_SET_COLOR_KEY, 0x4014680c);
-	CHECK_EQ(LCD200_IOC_SET_WBADDR_EX, 0x40406833);
+	CHECK_EQ(LCD200_IOC_SET_WBADDR_EX, NVT_ABI(0x40406833, 0x40606833));
+	CHECK_EQ(LCD200_IOC_SET_WB_XY_OFT, 0x401c6834);
+	CHECK_EQ(LCD200_IOC_GET_WB_XY_OFT_EN, 0x80046835);
 	CHECK_EQ(LCD200_IOC_GET_LAYER_MAPPING, 0x800c6818);
-	CHECK_EQ(sizeof(lcd200_drv_mp_t), 168);
+	CHECK_EQ(sizeof(lcd200_drv_mp_t), NVT_ABI(168, 184));
+	CHECK_EQ(offsetof(lcd200_drv_mp_t, plane[1].buf_paddr), NVT_ABI(0x4c, 0x50));
+	CHECK_EQ(sizeof(struct lcd200_wbaddr_ex), NVT_ABI(64, 96));
+	CHECK_EQ(sizeof(struct lcd200_fb_cursor), NVT_ABI(72, 104));
 
 	/* BT.656 NTSC: 1716 cycles x 525 lines, fields at 4 and 266 */
 	lcd200_mode_regs(lcd200_timing_of(LCD200_OTYPE_CVBS_NTSC), &r);

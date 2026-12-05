@@ -4,6 +4,10 @@ What the LCD210 shows and its interfaces. Load after open_em,
 open_lcd_codec, open_nvt_tve100, open_flcd200-common and open_flcd200-drv;
 the boards' line is `insmod flcd200-pip.ko gui_ddr=0 suspend_state=1`.
 ABI header: [`include/videoout/lcd200.h`](../include/videoout/lcd200.h).
+In AArch64 the layouts are the vendor's AArch64 build's (2.0.39, NBD80N36RA-KL-V3):
+its physical addresses are `unsigned long`, so `struct lcd200_mp` is 184
+bytes (SET_MP_INIT `0x40b86823`), `struct lcd200_wbaddr_ex` 96
+(`0x40606833`), and GET_FBPADDR copies 8 bytes under its 4-byte number.
 
 ## Framebuffers
 
@@ -20,7 +24,11 @@ plane 1); `fb0_fb1_share` shares plane 0's memory.
 Ioctls on them (magic `'h'`, the vendor's 21): GET/SET_EDID, GET_FBPADDR,
 GET/SET_INDIM_OTYPE, SET_COLOR_KEY, GET/SET_INFMT, GET/SET_PLANE_STATE,
 GET/SET_LAYER_MAPPING, GET/SET_BLENDING, SET_PALETTE, GET_INFO,
-SET_DISPDEV, SET_CHIPSTATE, GET/SET_IQ, SET_WBADDR_EX: plane 0 shows
+SET_DISPDEV, SET_CHIPSTATE, GET/SET_IQ, the 2.0.39 pair the 64-bit App
+calls -- SET_WB_XY_OFT (`0x401c6834`, 7 ints: kept, not applied; the
+vendor uses them only while its xy offset is enabled through a kernel
+export) and GET_WB_XY_OFT_EN (`0x80046835`, 0 as the vendor's default) --,
+SET_WBADDR_EX: plane 0 shows
 LCD310's write-back ring (the vendor's `d1wb` mirror, HD on CVBS): at each
 frame, once both halves of the shared memory carry the magic, buffer
 (LCD310's write index - `wb_guard_buf`), 4:2:2, over any video frame; the
@@ -33,7 +41,7 @@ ring takes 2..5 buffers (open_flcd300-pip's side 3..5, as the vendor's).
 
 | Command | |
 |---|---|
-| `0x40a86823` SET_MP_INIT | `struct lcd200_mp` (168 bytes): desk, output, planes; starts the display, registers the em entity unless `homology` |
+| `0x40a86823` SET_MP_INIT (AArch64 `0x40b86823`) | `struct lcd200_mp` (168 / 184 bytes): desk, output, planes; starts the display, registers the em entity unless `homology` |
 | `0x40046824` SET_MP_UNINIT | stops it |
 | `0x80046825` GET_MP_INIT_DONE | int |
 | `0x80046826` GET_MP | the whole `struct lcd200_mp` (int-sized command, as the vendor's) |
@@ -73,8 +81,9 @@ SET_MP_INIT), `gui_ddr`, `fb0_num`..`fb2_num`, `fb_max_wh`,
 - Frames are not checked against the desk size (no scaler); YUV420 input
   is not supported by the controller.
 - `LCD200_IOC_SET_IOCURSOR` (the vendor's dev_cursor(); the argument is a
-  pointer to a 32-bit `struct fb_cursor`, `struct lcd200_fb_cursor32`, as
-  the SDK's `test_lcd_cur` sends it): wider or taller than 32 `-ENXIO`; a
+  pointer to the kernel's `struct fb_cursor`, `struct lcd200_fb_cursor`:
+  72 bytes in AArch32, 104 in AArch64, as the vendor's copies it; as the
+  SDK's `test_lcd_cur` sends it): wider or taller than 32 `-ENXIO`; a
   new image / shape / colour map hides it first; colours from the map's
   entries 1..3 (the vendor also wrote entry 0, over the place register:
   not kept); a 32-line 2-bit image; `FB_CUR_SETPOS` places it; `enable`.
