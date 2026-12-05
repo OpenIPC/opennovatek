@@ -439,6 +439,11 @@ static int vpe_minor(unsigned int dev, unsigned int out)
 	return -1;
 }
 
+int hd_chip_vpe_minor(unsigned int dev, unsigned int out)
+{
+	return vpe_minor(dev, out);
+}
+
 void hd_chip_graph_forget_dev(enum hd_unit u, unsigned int dev, unsigned int out)
 {
 	unsigned int i;
@@ -766,30 +771,23 @@ static void clear_disp_pool(unsigned int lcd, unsigned int w, unsigned int h, un
 	hd_mem_unmap(p);
 }
 
-HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
+/* the whole description of a group, from the current settings */
+static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 {
-	struct desc *d = calloc(1, sizeof(*d));
 	vpd_graph_t *g;
 	unsigned int line_first;
-	int i, lines, r = -1;
+	int i, lines;
 
-	if (!d)
-		return HD_ERR_NOMEM;
 	d->groupfd = gd->end_dev + 1;
-	if (!gd->graph_id) {
-		const vpd_lcd_sys_info_t *li = nvt_lcd(gd->end_dev);
-
-		clear_disp_pool(gd->end_dev, li->fb0_win.width, li->fb0_win.height, li->lcd_fmt);
-	}
 	if (desc_grow(d, sizeof(vpd_graph_t)) < 0)
-		goto out;
+		return -1;
 	d->len = sizeof(vpd_graph_t);
 	for (i = 0; i < gd->nr_lines; i++)
 		if (add_line(d, &gd->lines[i]) < 0)
-			goto out;
+			return -1;
 	lines = add_line_records(d, &line_first);
 	if (lines < 0)
-		goto out;
+		return -1;
 	desc_fix_pointers(d);
 	g = (vpd_graph_t *)d->buf;
 	g->valid = 1;
@@ -801,12 +799,117 @@ HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
 	g->line_nr = lines;
 	g->entity_offs = d->nr_ent ? sizeof(vpd_graph_t) : 0;
 	g->line_offs = line_first;
-	if (set_and_apply(d->buf, &gd->graph_id) == 0)
+	return 0;
+}
+
+HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
+{
+	struct desc *d = calloc(1, sizeof(*d));
+	int r = -1;
+
+	if (!d)
+		return HD_ERR_NOMEM;
+	if (!gd->graph_id) {
+		const vpd_lcd_sys_info_t *li = nvt_lcd(gd->end_dev);
+
+		clear_disp_pool(gd->end_dev, li->fb0_win.width, li->fb0_win.height, li->lcd_fmt);
+	}
+	if (build_desc(d, gd) == 0 && set_and_apply(d->buf, &gd->graph_id) == 0)
+		r = 0;
+	free(d->buf);
+	free(d);
+	return r ? HD_ERR_NG : HD_OK;
+}
+
+/*
+ * A running line's crop changed (HD_VIDEOPROC_PARAM_IN_CROP / _PSR): the
+ * vpe entity's new data goes to the kernel with VPD_UPDATE_ENTITY_SETTING
+ * instead of a new graph: a header (the line index and graph id, the
+ * entity's em fd), a copy of its vpd_entity_t, then its data.
+ */
+HD_RESULT hd_chip_graph_update_vpe(struct hd_group_desc *gd, const struct hd_line *l)
+{
+	struct desc *d = calloc(1, sizeof(*d));
+	struct {
+		vpd_update_entity_t h;
+		vpd_vpe_entity_t data;
+	} __attribute__((packed, aligned(8))) u;
+	unsigned int o;
+	int i, n = -1, r = -1;
+
+	if (!d)
+		return HD_ERR_NOMEM;
+	if (build_desc(d, gd) < 0)
+		goto out;
+	for (i = 0; i < d->nlines; i++)
+		if (d->line_idx[i] == l->idx)
+			n = i;
+	if (n < 0 || d->nent[n] < 3) {
+		r = HD_ERR_NOT_FOUND;
+		goto out;
+	}
+	o = d->ent[n][2];
+	if (ent_at(d, o)->type != VPD_VPE_1_ENTITY) {
+		r = HD_ERR_NOT_FOUND;
+		goto out;
+	}
+	memset(&u, 0, sizeof(u));
+	u.h.magic = VPD_ENTITY_MAGIC;
+	u.h.len = sizeof(u.h) + sizeof(u.data);
+	u.h.channel_fd.line_idx = l->idx;
+	u.h.channel_fd.id = gd->graph_id;
+	u.h.channel_fd.gs_ver_id = ent_at(d, o)->sn;
+	u.h.id = gd->graph_id;
+	u.h.entity = *ent_at(d, o);
+	u.h.entity_offs = offsetof(__typeof__(u), data);
+	memcpy(&u.data, ent_data(d, o), sizeof(u.data));
+	/* EINVAL: vpd is between graphs; the crop is in the next one anyway */
+	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_UPDATE_ENTITY_SETTING, &u, sizeof(u)) < 0 && errno != EINVAL)
+		r = HD_ERR_NG;
+	else
 		r = 0;
 out:
 	free(d->buf);
 	free(d);
-	return r ? HD_ERR_NG : HD_OK;
+	return r;
+}
+
+/* the em fd, type and line fd of a unit's entity in a running line */
+int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, struct hd_line_buf *lb)
+{
+	const struct hd_line_member *m;
+	unsigned int groupfd = l->m[l->nr - 1].dev + 1;
+	int minor;
+
+	memset(lb, 0, sizeof(*lb));
+	lb->linefd = groupfd << 24 | (l->idx & 0xff) << 16;
+	switch (u) {
+	case HD_UNIT_VIDEODEC:
+		m = &l->m[0];
+		lb->entity_type = VPD_DEC_ENTITY;
+		lb->entity_fd = 0x20000000 | (m->dev << 20) | m->out;
+		lb->output = 1;
+		return 0;
+	case HD_UNIT_VIDEOPROC:
+		m = &l->m[1];
+		minor = vpe_minor(m->dev, m->out);
+		if (minor < 0)
+			return -1;
+		lb->entity_type = VPD_VPE_1_ENTITY;
+		lb->entity_fd = 0x40000000 | ((m->dev >> 9) << 20) | minor;
+		lb->output = 1;
+		return 0;
+	case HD_UNIT_VIDEOOUT: {
+		const vpd_lcd_sys_info_t *li = nvt_lcd(l->m[l->nr - 1].dev);
+
+		lb->entity_type = VPD_DISP_ENTITY;
+		lb->entity_fd = (((li->word[0] >> 16) & 0xff) << 24) | (((li->word[0] >> 4) & 3) << 20);
+		lb->output = 0;
+		return 0;
+	}
+	default:
+		return -1;
+	}
 }
 
 HD_RESULT hd_chip_graph_release(struct hd_group_desc *gd)

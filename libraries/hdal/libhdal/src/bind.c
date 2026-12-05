@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "hdal_int.h"
 
@@ -431,21 +432,28 @@ static HD_RESULT start_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n, i
 		struct hd_port *po, *pi, *ps;
 		int odev, was;
 
-		if (hd_path_split(paths[i], &pu, &dev, &in, &out) < 0 || pu != u || in == ~0u) {
+		/* u == HD_UNIT_COUNT: paths of any unit (a batch of collected starts) */
+		if (hd_path_split(paths[i], &pu, &dev, &in, &out) < 0 || (pu != u && u != HD_UNIT_COUNT) ||
+		    in == ~0u) {
 			r = HD_ERR_PATH;
 			continue;
 		}
-		po = hd_port_out(u, dev, out);
-		pi = hd_port_in(u, dev, in);
+		po = hd_port_out(pu, dev, out);
+		pi = hd_port_in(pu, dev, in);
 		if (!po || !po->opened) {
 			r = HD_ERR_NOT_OPEN;
 			continue;
 		}
+		/* a videoout input starts only with something bound to it (the vendor's -1) */
+		if (start && pu == HD_UNIT_VIDEOOUT && !pi->bound_from) {
+			r = HD_ERR_NOT_SUPPORT;
+			continue;
+		}
 		/* a videoout path's state is its input's, the others' their output's */
-		ps = u == HD_UNIT_VIDEOOUT ? pi : po;
+		ps = pu == HD_UNIT_VIDEOOUT ? pi : po;
 		was = ps->started;
 		ps->started = start;
-		if (path_group(u, dev, out, in, &odev) == 0 && odev < HD_VIDEOOUT_DEVS) {
+		if (path_group(pu, dev, out, in, &odev) == 0 && odev < HD_VIDEOOUT_DEVS) {
 			touched[odev] = 1;
 			/* starting a running path again applies the current settings */
 			if (start && was)
@@ -463,13 +471,143 @@ static HD_RESULT start_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n, i
 	return r;
 }
 
+/*
+ * Start batching (hd_common_set_max_queue_pathid / _set_start_wait): single
+ * starts (hd_*_start, or a list of one) are collected and carried out
+ * together, with one graph apply per group, once max_queue_pathid of them
+ * are queued or start_wait ms after the first, whichever comes first. A
+ * list of several is carried out at once. With max_queue_pathid 1 (the
+ * default) every start is carried out at once, as the vendor library's.
+ */
+#define COLLECT_MAX	256
+
+static struct {
+	pthread_mutex_t lock;
+	pthread_cond_t cond;
+	pthread_t tid;
+	int thread, quit;
+	HD_PATH_ID path[COLLECT_MAX];
+	unsigned int count;
+	UINT32 wait_ms, nu;
+} collect = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, .wait_ms = 100, .nu = 1 };
+
+/* collect.lock held */
+static HD_RESULT collect_flush(void)
+{
+	HD_RESULT r;
+
+	if (!collect.count)
+		return HD_OK;
+	r = start_stop(HD_UNIT_COUNT, collect.path, collect.count, 1);
+	collect.count = 0;
+	memset(collect.path, 0, sizeof(collect.path));
+	return r;
+}
+
+static void *collect_thread(void *arg)
+{
+	pthread_mutex_lock(&collect.lock);
+	while (!collect.quit) {
+		struct timespec ts;
+
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_nsec += (long)collect.wait_ms * 1000000L;
+		ts.tv_sec += ts.tv_nsec / 1000000000L;
+		ts.tv_nsec %= 1000000000L;
+		pthread_cond_timedwait(&collect.cond, &collect.lock, &ts);
+		collect_flush();
+	}
+	pthread_mutex_unlock(&collect.lock);
+	return arg;
+}
+
 HD_RESULT hd_bind_start(enum hd_unit u, HD_PATH_ID *paths, unsigned int n)
 {
-	return start_stop(u, paths, n, 1);
+	HD_RESULT r = HD_OK;
+
+	if (!paths || !n)
+		return HD_ERR_NULL_PTR;
+	if (n != 1)
+		return start_stop(u, paths, n, 1);
+	pthread_mutex_lock(&collect.lock);
+	collect.path[collect.count++] = paths[0];
+	if (collect.count >= collect.nu || collect.count == COLLECT_MAX) {
+		r = collect_flush();
+	} else if (!collect.thread) {
+		collect.quit = 0;
+		if (pthread_create(&collect.tid, NULL, collect_thread, NULL) == 0)
+			collect.thread = 1;
+		else
+			r = collect_flush();
+	}
+	pthread_mutex_unlock(&collect.lock);
+	return r;
+}
+
+/* carries out what is queued and stops the thread (hd_common_uninit) */
+void hd_bind_collect_stop(void)
+{
+	int join;
+
+	pthread_mutex_lock(&collect.lock);
+	collect_flush();
+	join = collect.thread;
+	collect.quit = 1;
+	collect.thread = 0;
+	pthread_cond_signal(&collect.cond);
+	pthread_mutex_unlock(&collect.lock);
+	if (join)
+		pthread_join(collect.tid, NULL);
+}
+
+HD_RESULT hd_bind_collect_set(UINT32 nu, UINT32 wait_ms)
+{
+	pthread_mutex_lock(&collect.lock);
+	if (nu)
+		collect.nu = nu;
+	if (wait_ms)
+		collect.wait_ms = wait_ms;
+	if (collect.count >= collect.nu)
+		collect_flush();
+	pthread_mutex_unlock(&collect.lock);
+	return HD_OK;
+}
+
+void hd_bind_collect_get(UINT32 *nu, UINT32 *wait_ms)
+{
+	pthread_mutex_lock(&collect.lock);
+	if (nu)
+		*nu = collect.nu;
+	if (wait_ms)
+		*wait_ms = collect.wait_ms;
+	pthread_mutex_unlock(&collect.lock);
+}
+
+/* the queued path ids: *nu in = room, out = how many were copied */
+void hd_bind_collect_list(UINT32 *nu, UINT32 *list)
+{
+	unsigned int i, c;
+
+	pthread_mutex_lock(&collect.lock);
+	c = collect.count;
+	if (!c) {
+		memset(list, 0, *nu * sizeof(*list));
+		*nu = 0;
+	} else {
+		if (*nu > c)
+			*nu = c;
+		for (i = 0; i < *nu; i++)
+			list[i] = collect.path[i];
+	}
+	pthread_mutex_unlock(&collect.lock);
 }
 
 HD_RESULT hd_bind_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n)
 {
+	/* starts still queued happen first, in the order they were asked for */
+	pthread_mutex_lock(&collect.lock);
+	collect_flush();
+	pthread_mutex_unlock(&collect.lock);
 	return start_stop(u, paths, n, 0);
 }
 
@@ -490,6 +628,57 @@ int hd_bind_dec_line(unsigned int dev, unsigned int out, int *line_idx, int *gra
 		}
 	}
 	return -1;
+}
+
+/* the running line a path is on (port: the output; videoout: the input) */
+int hd_bind_running_line(enum hd_unit u, unsigned int dev, unsigned int port, struct hd_line *l, int *graph_id)
+{
+	unsigned int g;
+	int i, k;
+
+	for (g = 0; g < HD_VIDEOOUT_DEVS; g++)
+		for (i = 0; i < groups[g].nr; i++)
+			for (k = 0; k < groups[g].lines[i].nr; k++) {
+				const struct hd_line_member *m = &groups[g].lines[i].m[k];
+
+				if (m->unit == u && m->dev == dev && (u == HD_UNIT_VIDEOOUT ? m->in : m->out) == port) {
+					*l = groups[g].lines[i];
+					*graph_id = groups[g].graph_id;
+					return 0;
+				}
+			}
+	return -1;
+}
+
+/*
+ * A videoproc device's input crop changed: every running line through it
+ * gets its vpe entity's new settings (VPD_UPDATE_ENTITY_SETTING); the
+ * graph is not rebuilt. Not running: nothing to do, the next apply has it.
+ */
+HD_RESULT hd_bind_update_crop(unsigned int dev)
+{
+	HD_RESULT r = HD_OK;
+	unsigned int g;
+	int i;
+
+	hd_bind_lock();
+	for (g = 0; g < HD_VIDEOOUT_DEVS; g++) {
+		struct hd_group_desc d;
+
+		d.end_dev = g;
+		d.graph_id = groups[g].graph_id;
+		d.lines = groups[g].lines;
+		d.nr_lines = groups[g].nr;
+		for (i = 0; i < groups[g].nr; i++) {
+			const struct hd_line *l = &groups[g].lines[i];
+
+			if (l->nr > 1 && l->m[1].unit == HD_UNIT_VIDEOPROC && l->m[1].dev == dev &&
+			    hd_chip_graph_update_vpe(&d, l) != HD_OK)
+				r = HD_ERR_NG;
+		}
+	}
+	hd_bind_unlock();
+	return r;
 }
 
 int hd_bind_is_running(enum hd_unit u, unsigned int dev, unsigned int out)

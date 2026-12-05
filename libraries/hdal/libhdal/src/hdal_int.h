@@ -82,6 +82,12 @@ HD_RESULT hd_bind_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n);
 /* the started line a videodec output belongs to, and its group's graph id */
 int hd_bind_dec_line(unsigned int dev, unsigned int out, int *line_idx, int *graph_id);
 int hd_bind_is_running(enum hd_unit u, unsigned int dev, unsigned int port_out);
+int hd_bind_running_line(enum hd_unit u, unsigned int dev, unsigned int port, struct hd_line *l, int *graph_id);
+HD_RESULT hd_bind_update_crop(unsigned int dev);
+HD_RESULT hd_bind_collect_set(UINT32 nu, UINT32 wait_ms);
+void hd_bind_collect_get(UINT32 *nu, UINT32 *wait_ms);
+void hd_bind_collect_list(UINT32 *nu, UINT32 *list);
+void hd_bind_collect_stop(void);
 void hd_bind_lock(void);
 void hd_bind_unlock(void);
 
@@ -96,6 +102,8 @@ struct hd_dec_cfg {
 	/* user trigger */
 	int usr_fd;
 	unsigned long usr_queue;
+	unsigned char push_busy, pull_busy;
+	UINT32 reserved_ref;		/* HD_VIDEODEC_STATUS.reserved_ref_frame */
 };
 
 struct hd_proc_cfg {
@@ -106,8 +114,10 @@ struct hd_proc_cfg {
 	HD_VIDEOPROC_OUT out[HD_VP_MAX_OUT];
 	int out_set[HD_VP_MAX_OUT];
 	HD_VIDEOPROC_CROP in_crop, in_crop_psr;
-	int usr_fd;
-	unsigned long usr_queue;
+	/* user trigger, per output: vpe and di em fds, result queue */
+	int usr_fd[HD_VP_MAX_OUT], di_fd[HD_VP_MAX_OUT];
+	unsigned long usr_queue[HD_VP_MAX_OUT];
+	unsigned char push_busy[HD_VP_MAX_OUT], pull_busy[HD_VP_MAX_OUT];
 };
 
 struct hd_out_win {
@@ -115,7 +125,10 @@ struct hd_out_win {
 	int win_set;
 	HD_VIDEOOUT_WIN_PSR_ATTR psr;
 	int psr_set;
+	/* user trigger: the display's em fd and a result queue */
 	int usr_fd;
+	unsigned long usr_queue;
+	unsigned char push_busy;
 };
 
 #define HD_VIDEODEC_PORTS	64
@@ -134,6 +147,11 @@ int hd_mem_free_blk(UINTPTR pa, unsigned int ddr);
 void *hd_mem_map(int cached, UINTPTR pa, UINT32 size);
 int hd_mem_unmap(void *va);
 UINT32 hd_frame_size(UINT32 w, UINT32 h, HD_VIDEO_PXLFMT fmt);
+UINT32 hd_dec_side_offset(UINT32 w, UINT32 h);
+UINT32 hd_dec_side_size(UINT32 w, UINT32 h);
+/* NA51103 formats the NA51068 header does not name */
+#define HD_PXLFMT_NVX4		0x610c4420u	/* the decoder's compressed YUV420 */
+#define HD_PXLFMT_MB3		0x510cd420u
 
 /* ---- the chip layer (src/<chiparch>) ---- */
 
@@ -184,12 +202,53 @@ struct hd_chip_bs {
 };
 HD_RESULT hd_chip_send_bs(struct hd_chip_bs *bs, unsigned int n, INT32 wait_ms);
 
-/* user triggers */
+/* user triggers (unbound paths) */
 int hd_chip_usr_fd(unsigned int em_type, unsigned int chip, unsigned int engine, unsigned int minor);
 int hd_chip_usr_queue(unsigned long *handle);
-void hd_chip_usr_close(int fd, unsigned long queue);
-HD_RESULT hd_chip_trigger_decode(unsigned int out, const HD_VIDEODEC_BS *bs, HD_VIDEO_FRAME *frame, INT32 wait_ms);
-HD_RESULT hd_chip_trigger_vpe(unsigned int dev, unsigned int out, const HD_VIDEO_FRAME *in, HD_VIDEO_FRAME *outf, INT32 wait_ms);
-HD_RESULT hd_chip_trigger_lcd(unsigned int dev, unsigned int in, const HD_VIDEO_FRAME *frame, INT32 wait_ms);
+void hd_chip_usr_stop(int fd, int clear);
+void hd_chip_usr_queue_free(unsigned long queue);
+HD_RESULT hd_chip_usr_status(int fd, unsigned long queue, UINT32 *left, UINT32 *done, UINT32 *dti);
+HD_RESULT hd_chip_usr_free(UINTPTR pa, unsigned int ddr);
+int hd_chip_vpe_minor(unsigned int dev, unsigned int out);
+
+struct hd_trig_dec {
+	int fd;
+	unsigned long queue;
+	HD_VIDEO_CODEC codec;
+	UINT32 max_w, max_h;		/* HD_VIDEODEC_PATH_CONFIG */
+	UINT32 sub_ratio, max_ref;
+};
+HD_RESULT hd_chip_dec_push(const struct hd_trig_dec *t, const HD_VIDEODEC_BS *bs, HD_VIDEO_FRAME *f);
+HD_RESULT hd_chip_dec_pull(const struct hd_trig_dec *t, HD_VIDEO_FRAME *f, INT32 wait_ms);
+
+struct hd_trig_vpe {
+	int fd;
+	unsigned long queue;
+	HD_DIM in_dim;			/* HD_VIDEOPROC_PARAM_IN (or the crop's coordinates) */
+	HD_URECT crop;			/* source rectangle; zero: all */
+	HD_URECT dst;			/* HD_VIDEOPROC_PARAM_OUT rect; zero size: the frame's */
+	HD_DIM bg;			/* HD_VIDEOPROC_PARAM_OUT bg */
+	HD_VIDEO_PXLFMT out_fmt;
+	HD_VIDEO_DIR dir;
+};
+HD_RESULT hd_chip_vpe_push(const struct hd_trig_vpe *t, const HD_VIDEO_FRAME *in, HD_VIDEO_FRAME *out);
+HD_RESULT hd_chip_vpe_pull(const struct hd_trig_vpe *t, HD_VIDEO_FRAME *f, INT32 wait_ms);
+
+HD_RESULT hd_chip_lcd_push(unsigned int lcd, int fd, unsigned long queue, const HD_VIDEO_FRAME *f);
+void hd_chip_lcd_dim(unsigned int lcd, UINT32 *w, UINT32 *h);
+
+/* a buffer of an entity of a running line */
+struct hd_line_buf {
+	unsigned int linefd;
+	unsigned int entity_type;
+	unsigned int entity_fd;
+	int output;			/* 1: what the entity writes, 0: what it reads */
+};
+int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, struct hd_line_buf *lb);
+HD_RESULT hd_chip_line_pull(const struct hd_line_buf *lb, HD_VIDEO_FRAME *f, INT32 wait_ms);
+HD_RESULT hd_chip_line_release(const struct hd_line_buf *lb, const HD_VIDEO_FRAME *f);
+
+/* a crop changed on a running line: send the vpe entity's new settings */
+HD_RESULT hd_chip_graph_update_vpe(struct hd_group_desc *g, const struct hd_line *l);
 
 #endif

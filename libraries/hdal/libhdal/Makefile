@@ -59,7 +59,7 @@ TEST_CFLAGS	:= -std=gnu99 $(WARN) -O1 -g -D_GNU_SOURCE -pthread -Iinclude -Isrc 
 		   -DHDAL_HOST_TEST
 TESTS		:= $(patsubst tests/%.c,$(O)/host/%,$(wildcard tests/*_test.c))
 
-$(O)/host/%: tests/%.c $(SRCS) $(HDRS) $(wildcard tests/*.h src/*.h src/$(CHIPARCH)/*.h)
+$(O)/host/%: tests/%.c tests/fake_sys.c $(SRCS) $(HDRS) $(wildcard tests/*.h src/*.h src/$(CHIPARCH)/*.h)
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(TEST_CFLAGS) -o $@ $< $(filter-out src/hd_sys.c,$(SRCS)) tests/fake_sys.c -pthread
 
