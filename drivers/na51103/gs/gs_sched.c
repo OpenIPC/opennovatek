@@ -1005,13 +1005,17 @@ static int ts_has_input(struct gs_enode *e)
  * MODE_NEED_INBUF (the vendor's TICK_WAIT): the tick sources of a buffer
  * node put nothing on a tick until every one of them with this mode (and
  * jobs) has had its first input frame, or a failed one; then each takes
- * its newest frame or repeats its last, on every tick. 1: e may go.
+ * its newest frame or repeats its last, on every tick. A source still
+ * without one GS_TICK_WAIT_MS after the first tick counts as failed (the
+ * vendor's "display waits buffer for 2 sec" and "Set ... failed and
+ * start"): a window without a camera does not hold the others back.
+ * 1: e may go.
  */
 static int tick_gate_open(struct gs_enode *e)
 {
 	struct gs_bnode *b = e->out;
 	unsigned long long now;
-	int i, open = 1;
+	int i, open = 1, late;
 
 	if (!b)
 		return 1;
@@ -1033,14 +1037,25 @@ static int tick_gate_open(struct gs_enode *e)
 	now = gsp_now_ms();
 	if (!b->tick_wait_ms) {
 		b->tick_wait_ms = now;
-		b->tick_wait_logged = now;
 		b->tick_waits++;
-	} else if (now - b->tick_wait_logged >= 2000) {
-		b->tick_wait_logged = now;
-		gsp_log(1, "%s: its tick sources wait for a first input frame (%llu ms)\n",
-			b->name, now - b->tick_wait_ms);
+		return 0;
 	}
-	return 0;
+	late = now - b->tick_wait_ms > GS_TICK_WAIT_MS;
+	if (!late)
+		return 0;
+	gsp_log(1, "%s: its tick sources waited %llu ms for a first input frame\n", b->name,
+		now - b->tick_wait_ms);
+	for (i = 0; i < b->nsrc; i++) {
+		struct gs_enode *m = b->src[i];
+
+		if ((m->flags & EN_FLOW_BY_TICK) && !m->ts_ready) {
+			gsp_log(1, "  %s: set failed and start\n", m->name);
+			m->ts_ready = 1;
+		}
+	}
+	b->tick_wait_ms = 0;
+	b->tick_timeouts++;
+	return 1;
 }
 
 static void sched_enode(struct gs_enode *e)
