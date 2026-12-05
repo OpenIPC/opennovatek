@@ -36,7 +36,7 @@ and `dev_addr` the base bus address (0xa0):
 | Number | Name | Argument | Action |
 |---|---|---|---|
 | 0x40584501 / 0x40784501 | `XM_E2PROM_REQUEST` | `struct xm_e2prom_request` (0x58 / 0x78), written back | bus + geometry -> handle; same pins return the existing handle |
-| 0x40044502 / 0x40084502 | `XM_E2PROM_CANCEL_REQUEST` | `unsigned long` handle | release |
+| 0x40044502 | `XM_E2PROM_CANCEL_REQUEST` | `unsigned long` handle (the AArch64 vendor module keeps the size field 4 but copies 8 bytes) | release |
 | 0xc00c4503 / 0xc0184503 | `XM_E2PROM_READ` | `struct xm_i2c_rw` | reads, cut at the device end |
 | 0x400c4504 / 0x40184504 | `XM_E2PROM_WRITE` | `struct xm_i2c_rw` | page-split writes with ACK polling |
 
