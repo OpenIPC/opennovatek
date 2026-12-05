@@ -10,6 +10,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <plat/efuse_protected.h>
+#include <nvt_efuse.h>
 #include <plat/nvt-sramctl.h>
 #include <plat/top.h>
 #include "vcap_int.h"
@@ -25,7 +26,7 @@ static const char *const clk_names[] = {
 /* the eFuse says whether this SKU has the block (0x1005, VCAP1_AVL) */
 bool vcap_plat_available(struct vcap_host *h)
 {
-	if (efuse_check_available_extend2(EFUSE_ABILITY_VCAP1_AVL, 0, NVT_EFUSE_VERSION) == 1)
+	if (nvt_efuse_available(EFUSE_ABILITY_VCAP1_AVL) == 1)
 		return true;
 	if (!skip_efuse) {
 		vcap_err("%s: the chip has no capture block (eFuse)\n", h->name);
