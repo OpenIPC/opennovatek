@@ -26,6 +26,13 @@ layouts of the vendor's handlers, checked against the codes App uses; in
 AArch64 those of the vendor's AArch64 build, 2.1.31, whose `unsigned long`
 physical addresses widen `struct lcd300_mp` to 272 bytes, the write-back
 structures to 40 / 56 / 48 / 96, and the cursor's `struct fb_cursor` to 104);
+32-bit callers of the AArch64 kernel (CONFIG_COMPAT) use the AArch32 numbers
+and layouts: `/dev/hdal_lcd300_0`'s compat handler converts `struct lcd300_mp`
+(208 bytes) both ways, the framebuffers' `fb_compat_ioctl` converts the
+write-back structures (`SET_WRITEBACK`, `GET/SET_FHD_WB`, `GET/SET_WBADDR_EX`,
+`WB_52`, `WB_53`), the 72-byte `struct fb_cursor` of `SET_IOCURSOR` and copies
+4 bytes for `GET_FBPADDR`; every other command is laid out alike and passed on
+(`struct lcd300_*32` in the header);
 registers: [docs/videoout-lcd310-hdmi.md](../docs/videoout-lcd310-hdmi.md).
 
 ## /dev/hdal_lcd300_0

@@ -83,6 +83,7 @@ int pip_fb_init(struct pip *p);
 void pip_fb_exit(struct pip *p);
 void pip_fb_update(struct pip *p, int n);	/* the fb's var/fix from the plane */
 long pip_ioctl(struct pip *p, int plane, unsigned int cmd, unsigned long arg);
+long pip_compat_ioctl(struct pip *p, int plane, unsigned int cmd, unsigned long arg);
 
 /* flcd300_wb.c: the write-back */
 int pip_wb_set(struct pip *p, const struct lcd300_write_back_xm *x);
