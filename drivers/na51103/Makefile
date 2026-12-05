@@ -7,13 +7,16 @@
 #   make tools           # static user-space exercisers for the devices
 #   make selftest        # the test modules under tests/ (SELFTESTS, after make), for qemu-smoke.sh
 #
-# KERNELDIR is a built Linux 5.10 tree configured for NA51103 in AArch32
-# (na51103_evb_defconfig_release from the NS02501 SDK); with only
-# modules_prepare done, modpost cannot check unresolved symbols.
+#   make KERNELDIR=/path/to/linux-arm64 CROSS_COMPILE=aarch64-openipc-linux-musl-
+#
+# KERNELDIR is a built Linux 5.10 tree configured for NA51103, in AArch32
+# (na51103_evb_defconfig_nor_release) or AArch64
+# (na51103_a64_evb_defconfig_nor_release); ARCH follows CROSS_COMPILE.
+# With only modules_prepare done, modpost cannot check unresolved symbols.
 
 KERNELDIR     ?= /lib/modules/$(shell uname -r)/build
 CROSS_COMPILE ?= arm-linux-gnueabihf-
-ARCH          ?= arm
+ARCH          ?= $(if $(findstring aarch64,$(CROSS_COMPILE)),arm64,arm)
 
 SELFTESTS := em_selftest
 SELFTESTS += vcap_selftest
