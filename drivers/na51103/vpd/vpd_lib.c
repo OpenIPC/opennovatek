@@ -1810,7 +1810,11 @@ unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h)
 	return 0;
 }
 
-/* the Y, Cb and Cr of pixel (x, y) of a picture */
+/*
+ * The Y, Cb and Cr of pixel (x, y) of a picture. A 4:2:0 picture's chroma
+ * pairs are Cr Cb (NV21: HDAL's YUV420 on NA51103, which the display and
+ * the vendor's scaler jobs read so); a 4:2:2 one is U Y V Y.
+ */
 static void clrwin_get(const unsigned char *p, unsigned int fmt, unsigned int w, unsigned int h,
 		       unsigned int x, unsigned int y, unsigned char *yuv)
 {
@@ -1818,8 +1822,8 @@ static void clrwin_get(const unsigned char *p, unsigned int fmt, unsigned int w,
 		const unsigned char *c = p + w * h + (y / 2) * w + (x & ~1u);
 
 		yuv[0] = p[y * w + x];
-		yuv[1] = c[0];
-		yuv[2] = c[1];
+		yuv[1] = c[1];
+		yuv[2] = c[0];
 	} else {
 		const unsigned char *q = p + y * w * 2 + (x & ~1u) * 2;
 
@@ -1836,8 +1840,8 @@ static void clrwin_put(unsigned char *p, unsigned int fmt, unsigned int w, unsig
 		unsigned char *c = p + w * h + (y / 2) * w + (x & ~1u);
 
 		p[y * w + x] = yuv[0];
-		c[0] = yuv[1];
-		c[1] = yuv[2];
+		c[0] = yuv[2];
+		c[1] = yuv[1];
 	} else {
 		unsigned char *q = p + y * w * 2 + (x & ~1u) * 2;
 
