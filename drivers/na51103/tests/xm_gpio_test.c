@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Host tests for the XM GPIO numbering (include/xm/xm_pins.h) shared by
- * open_XmGpio and open_XmDemux.
+ * open_XmGpio and open_XmDemux. The user-ABI headers of the GPIO, GPIO-I2C,
+ * EEPROM and ES8310 devices are included for their NVT_ABI layout pins: an
+ * x86-64 host checks the AArch64 sizes, offsets and ioctl numbers.
  */
 #include "host.h"
 #include <xm/xm_pins.h>
+#include <xm/xm_gpio.h>
+#include <xm/xm_gpioi2c.h>
+#include <xm/xm_e2prom.h>
+#include <xm/xm_es8310.h>
 
 int main(void)
 {
