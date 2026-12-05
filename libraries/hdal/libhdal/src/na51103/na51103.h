@@ -19,6 +19,7 @@ struct na51103 {
 	unsigned char vdec_spec[160];	/* KFLOW_VIDEODEC_HW_SPEC_INFO */
 	int vdec_spec_valid;
 	int vpd_abi;			/* VPD_ABI_V21xx: the vpd's user ABI (abi.c) */
+	int secondary;			/* shares another process's HDAL (hd_common_share_init) */
 };
 
 extern struct na51103 g_nvt;
@@ -36,6 +37,7 @@ void nvt_vout_close(void);
 
 /* the encoder (venc.c) */
 HD_RESULT nvt_venc_ref_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip);
+HD_RESULT nvt_venc_info_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip);
 void nvt_venc_h26x_params(unsigned char *b, const struct hd_enc_cfg *c, UINT32 w, UINT32 h, HD_VIDEO_PXLFMT fmt);
 
 /* platform information of display lcd */

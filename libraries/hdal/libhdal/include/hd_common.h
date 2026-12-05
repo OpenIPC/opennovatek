@@ -252,9 +252,6 @@ typedef enum _HD_COMMON_MEM_PARAM_ID {
 
 /* ---- start-up ---- */
 HD_RESULT hd_common_init(UINT32 sys_config_type);
-HD_RESULT hd_common_sysconfig(UINT32 sys_config_type1, UINT32 sys_config_type2,
-			      UINT32 type1_mask, UINT32 type2_mask);
-HD_RESULT hd_common_get_sysconfig(UINT32 *p_sys_config_type1, UINT32 *p_sys_config_type2);
 HD_RESULT hd_common_uninit(void);
 
 /* ---- memory ---- */
@@ -289,7 +286,89 @@ int hd_common_pcie_recv(HD_COMMON_PCIE_CHIP chip_id, int chan_id, unsigned char 
 int hd_common_pcie_send(HD_COMMON_PCIE_CHIP chip_id, int chan_id, unsigned char *pbuf, unsigned int len);
 HD_RESULT hd_common_pcie_uninit(void);
 
-/* @@NA51103_EXTRA@@ */
+/*
+ * ---- NA51103 ----
+ * What Novatek's NA51103 library has beyond the NA51068 API (no
+ * hd_common_sysconfig / hd_common_get_sysconfig there: hd_common_init's
+ * argument is not used).
+ */
+
+/* the direction of a cache operation */
+typedef enum _HD_COMMON_MEM_DMA_DIR {
+	HD_COMMON_MEM_DMA_BIDIRECTIONAL,	/* clean and invalidate */
+	HD_COMMON_MEM_DMA_TO_DEVICE,		/* clean: the CPU wrote, a device reads */
+	HD_COMMON_MEM_DMA_FROM_DEVICE,		/* invalidate: a device wrote, the CPU reads */
+	ENUM_DUMMY4WORD(HD_COMMON_MEM_DMA_DIR)
+} HD_COMMON_MEM_DMA_DIR;
+HD_RESULT hd_common_mem_cache_sync(void *virt_addr, unsigned int size, HD_COMMON_MEM_DMA_DIR dir);
+
+/*
+ * Processes sharing one HDAL: every process calls hd_common_share_init(1)
+ * before hd_common_init; the first lays out the pools and runs the
+ * graphs, a later one ("secondary") uses the same pools and devices
+ * without setting anything up again (and without releasing the first's
+ * graphs, which hd_common_init otherwise takes for those of a dead
+ * process). hd_common_init / hd_common_uninit register and unregister the
+ * process (add_pid / del_pid); check_pid says whether another process
+ * shares (*p_shared 1), get_checkvpd the share flag.
+ */
+HD_RESULT hd_common_share_init(UINT32 enable);
+HD_RESULT hd_common_add_pid(void);
+HD_RESULT hd_common_del_pid(void);
+HD_RESULT hd_common_check_pid(UINT32 reserved, UINT32 *p_shared);
+HD_RESULT hd_common_get_checkvpd(UINT32 *p_flag);
+
+/* a pool's own block layout: blocks of a few sizes (each larger than the one before) */
+typedef struct _HD_COMMON_MEM_LAYOUT_ATTR {
+	UINT32 size;		/* bytes of a block */
+	UINT32 nr;		/* blocks of this size */
+	UINT32 range;		/* at most size / 3 */
+} HD_COMMON_MEM_LAYOUT_ATTR;
+
+/* a block of a pool in use */
+typedef struct _HD_COMMON_MEM_BUF_INFO {
+	UINTPTR phy_addr;
+	UINT32 buf_size;
+} HD_COMMON_MEM_BUF_INFO;
+
+/* the pools of DDR 0; the common pool: HD_OK, nothing done */
+HD_RESULT hd_common_pool_layout(HD_COMMON_MEM_POOL_TYPE type, INT32 attr_nr,
+				HD_COMMON_MEM_LAYOUT_ATTR *p_attr, UINT32 user_del);
+HD_RESULT hd_common_get_pool_usedbuf_info(HD_COMMON_MEM_POOL_TYPE type, INT32 *p_nr,
+					  HD_COMMON_MEM_BUF_INFO *p_buf);
+/* free bytes of a pool (0 for the common pool, which clear_pool_blk refuses: HD_ERR_SYS) */
+HD_RESULT hd_common_get_pool_size(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DDR_ID ddr, UINT32 *p_size);
+/* give back every block (of every pool / of one pool) the processes hold */
+HD_RESULT hd_common_clear_all_blk(void);
+HD_RESULT hd_common_clear_pool_blk(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DDR_ID ddr);
+
+/* vpd's checks of a user trigger type's buffers (type < 16; in, out: 0 / 1); get: p[0] type, p[1..2] out */
+HD_RESULT hd_common_set_chk_trigger_buf(UINT32 type, UINT32 chk_in, UINT32 chk_out);
+HD_RESULT hd_common_get_chk_trigger_buf(UINT32 *p);
+
+/*
+ * Start batching: single hd_*_start calls are queued and carried out
+ * together when max_queue_pathid are queued or start_wait ms (1..499,
+ * default 100) after the first.
+ */
+HD_RESULT hd_common_set_start_wait(UINT32 ms);
+HD_RESULT hd_common_get_start_wait(UINT32 *p_ms);
+HD_RESULT hd_common_set_max_queue_pathid(UINT32 n);
+HD_RESULT hd_common_get_max_queue_pathid(UINT32 *p_n);
+HD_RESULT hd_common_get_all_queue_pathid(UINT32 *p_nu, UINT32 *p_list);
+
+/*
+ * Extended pool types (what Novatek's libvendor_media registers): a name
+ * for a type outside the HDAL's; hd_common_mem_init gives a pool of such a
+ * type named HD_COMMON_MEM_ENC_INFO_POOL... to the encoder and leaves any
+ * other out. set: HD_ERR_NOT_ALLOW for an HDAL type, HD_ERR_NOT_AVAIL with
+ * ten registered; idx: -1 if never registered; remove: HD_ERR_NOT_FOUND
+ * (a removed type keeps its slot: idx and remove still find it, as the
+ * vendor's).
+ */
+INT32 common_set_extended_pool(INT32 type, CHAR *name);
+INT32 common_get_extended_pool_type_idx(INT32 type);
+INT32 common_remove_extended_pool_type(INT32 type);
 
 #ifdef __cplusplus
 }

@@ -97,6 +97,28 @@ HD_RESULT nvt_venc_ref_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip)
 	return HD_OK;
 }
 
+/* the encoder's info buffers (an extended pool named HD_COMMON_MEM_ENC_INFO_POOL...): one a block */
+HD_RESULT nvt_venc_info_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip)
+{
+	unsigned int k;
+
+	if (venc_fd() < 0)
+		return HD_ERR_NG;
+	for (k = 0; k < p->blk_cnt; k++) {
+		h26x_info_buffer_t b;
+
+		memset(&b, 0, sizeof(b));
+		b.chip_id = chip;
+		b.addr_pa = (unsigned int)(p->start_addr + (UINTPTR)k * p->blk_size);
+		b.size = p->blk_size;
+		if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_INFO_BUFFER_INFO, &b, 0) < 0) {
+			HDAL_ERR("encoder info buffer %u: %s", k, strerror(errno));
+			return HD_ERR_NG;
+		}
+	}
+	return HD_OK;
+}
+
 /* default ROW_RC / AQ: what the encoder starts with (GET_H26X_PARAM) */
 static void h26x_default(int fd, unsigned int id, void *dst, size_t n)
 {

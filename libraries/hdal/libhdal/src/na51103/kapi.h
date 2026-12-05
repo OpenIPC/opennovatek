@@ -238,9 +238,23 @@ typedef struct {
 KAPI_SIZE(vpd_mem_init_t, 6784, 7424);
 
 typedef struct {
-	unsigned int cmd;		/* 1: pid (arg0 add/remove, arg3 pid); 4: share flag */
+	unsigned int cmd;		/* 1: pid (arg0 add/remove, arg3 pid); 4: share flag (arg0) */
 	unsigned int arg[19];
 } vpd_hdal_module_info_t;
+KAPI_SIZE(vpd_hdal_module_info_t, 80, 80);
+#define VPD_HDAL_CMD_PID	1
+#define VPD_HDAL_CMD_SHARE	4
+/* what a GET answers (the vendor library's reading): bit 0 of arg[1]: a pid is registered; arg[11]: the share flag */
+#define VPD_HDAL_INFO_PIDS	1
+#define VPD_HDAL_INFO_SHARE	11
+
+/* VPD_SET/GET_CHK_TRI_BUF_INFO: whether vpd checks a user trigger's in / out buffers (per trigger type) */
+typedef struct {
+	unsigned int type;		/* < 16 */
+	unsigned int chk_in;
+	unsigned int chk_out;
+} vpd_chk_trigger_buf_t;
+KAPI_SIZE(vpd_chk_trigger_buf_t, 12, 12);
 
 typedef struct {
 	int id;
@@ -610,6 +624,8 @@ KAPI_SIZE(vpd_draw_lines_t, 32, 40);
 #define VPD_SET_HDAL_MODULE_INFO _IOWR('V', 83, vpd_hdal_module_info_t)
 #define VPD_GET_HDAL_MODULE_INFO _IOWR('V', 84, vpd_hdal_module_info_t)
 #define VPD_CLEAR_ALL_BLK	_IOWR('V', 85, int)
+#define VPD_SET_CHK_TRI_BUF_INFO _IOWR('V', 88, vpd_chk_trigger_buf_t)
+#define VPD_GET_CHK_TRI_BUF_INFO _IOWR('V', 89, vpd_chk_trigger_buf_t)
 #define VPD_CLEAR_BLK_BY_POOL	_IOC(_IOC_READ | _IOC_WRITE, 'V', 86, 36)
 /*
  * the size field says 16 / 32; the kernel writes 8 entries {id, start, end,
@@ -997,6 +1013,15 @@ KAPI_SIZE(h26x_ref_buffer_t, 20, 24);
 #define KFLOW_VIDEOENC_IOC_GET_HW_SPEC	_IOC(_IOC_READ | _IOC_WRITE, 'e', 102, 288)
 #define KFLOW_VIDEOENC_IOC_GET_H26X_PARAM _IOC(_IOC_READ | _IOC_WRITE, 'e', 104, 168)
 #define H26X_ENC_IOC_SET_BUFFER_INFO	_IOW('e', 140, h26x_ref_buffer_t)
+
+/* H26X_ENC_IOC_SET_INFO_BUFFER_INFO: a block of the encoder's info pool (32-bit words, both widths: not traced on AArch64) */
+typedef struct {
+	unsigned int chip_id;
+	unsigned int addr_pa;
+	unsigned int size;
+} h26x_info_buffer_t;
+KAPI_SIZE(h26x_info_buffer_t, 12, 12);
+#define H26X_ENC_IOC_SET_INFO_BUFFER_INFO _IOW('e', 150, h26x_info_buffer_t)
 
 /*
  * The H.26x parameter set (h26x_param_set): 468 / 480 bytes. The user QP

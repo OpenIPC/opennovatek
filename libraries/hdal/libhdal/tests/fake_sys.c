@@ -54,6 +54,7 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/kflow_gfx")) return fk.no_gfx ? -1 : 27;
 	if (!strcmp(path, "/dev/kflow_osg")) return 28;
 	if (!strcmp(path, "/dev/kflow_vpe")) return 29;
+	if (!strcmp(path, "/dev/dma_util")) return 30;
 	if (!strncmp(path, "/dev/i2c-", 9)) return atoi(path + 9) == fk.vga_bus ? 19 : -1;
 	if (!strncmp(path, "/dev/fb", 7)) {
 		int n = path[7] - '0';
@@ -1018,6 +1019,76 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 
 		memset(arg, 0, 288);
 		memcpy(arg, spec, sizeof(spec));
+		return 0;
+	}
+	case VPD_SET_HDAL_MODULE_INFO: {
+		vpd_hdal_module_info_t *m = arg;
+
+		fk.nr_module_info++;
+		if (m->cmd == VPD_HDAL_CMD_PID)
+			fk.pids += m->arg[0] ? 1 : (fk.pids > 0 ? -1 : 0);
+		else if (m->cmd == VPD_HDAL_CMD_SHARE)
+			fk.share_flag = !!m->arg[0];
+		return 0;
+	}
+	case VPD_GET_HDAL_MODULE_INFO: {
+		vpd_hdal_module_info_t *m = arg;
+
+		memset(m, 0, sizeof(*m));
+		m->arg[VPD_HDAL_INFO_PIDS] = fk.pids > 0;
+		m->arg[VPD_HDAL_INFO_SHARE] = fk.share_flag;
+		return 0;
+	}
+	case USR_MS_POOL_LAYOUT: {
+		ms_fixed_pool_layout_t *l = arg;
+
+		fk.layout = *l;
+		if (l->layout_attr_nr > 0 && l->layout_attr_nr <= 4)
+			memcpy(fk.layout_attr, (void *)(uintptr_t)l->layout_attr,
+			       l->layout_attr_nr * sizeof(ms_layout_attr_t));
+		fk.nr_layout++;
+		return 0;
+	}
+	case USR_MS_GET_POOL_BUF_INFO: {
+		ms_pool_buf_info_t *q = arg;
+		struct { kulong pa; uint32_t size; } *e = (void *)(uintptr_t)q->buf_info;
+		int i;
+
+		snprintf(fk.usedbuf_pool, sizeof(fk.usedbuf_pool), "%s", q->pool_name);
+		/* two blocks in use */
+		for (i = 0; i < 2 && i < q->buf_info_nr; i++) {
+			e[i].pa = 0x12000000 + i * 0x10000;
+			e[i].size = 0x10000;
+		}
+		q->buf_info_nr = 2;
+		return 0;
+	}
+	case VPD_SET_CHK_TRI_BUF_INFO:
+	case VPD_GET_CHK_TRI_BUF_INFO: {
+		vpd_chk_trigger_buf_t *c = arg;
+
+		if (c->type >= 16)
+			return errno = EINVAL, -1;
+		if (cmd == VPD_SET_CHK_TRI_BUF_INFO)
+			fk.chk_trig[c->type] = *c;
+		else
+			*c = fk.chk_trig[c->type];
+		return 0;
+	}
+	case H26X_ENC_IOC_SET_INFO_BUFFER_INFO:
+		if (fk.nr_info < 4)
+			fk.info_bufs[fk.nr_info] = *(h26x_info_buffer_t *)arg;
+		fk.nr_info++;
+		return 0;
+	case _IOW('h', 1, uint32_t[6]): {	/* /dev/dma_util: a copy in the fake HDAL memory */
+		uint32_t *d = arg;
+
+		memcpy(fk.dma, d, sizeof(fk.dma));
+		fk.nr_dma++;
+		if (d[4] % 32 || d[1] < FAKE_MEM_BASE || d[3] < FAKE_MEM_BASE ||
+		    d[1] + d[4] > FAKE_MEM_BASE + FAKE_MEM_SIZE || d[3] + d[4] > FAKE_MEM_BASE + FAKE_MEM_SIZE)
+			return errno = EINVAL, -1;
+		memmove(fake_mem + d[1] - FAKE_MEM_BASE, fake_mem + d[3] - FAKE_MEM_BASE, d[4]);
 		return 0;
 	}
 	case H26X_ENC_IOC_SET_BUFFER_INFO:
