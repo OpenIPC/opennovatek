@@ -522,6 +522,18 @@ static int lcd_ioctl(int fd, unsigned long cmd, void *arg)
 	case 39:
 		memcpy(fk.lcd_chscale, u, sizeof(fk.lcd_chscale));
 		return 0;
+	case 52:	/* LCD310: a write-back job queued */
+		memcpy(fk.wb_job, arg, (cmd >> 16) & 0x3fff);
+		fk.nr_wb_queue++;
+		return 0;
+	case 53:	/* ... and taken: { width, height, 0.., paddr, 0.. } */
+		if (!fk.nr_wb_queue)
+			return errno = ENOENT, -1;
+		memset(arg, 0, (cmd >> 16) & 0x3fff);
+		memcpy(arg, fk.wb_job, 8);
+		memcpy((char *)arg + 24, fk.wb_job + 24, KAPI_LP64 ? 8 : 4);
+		fk.nr_wb_queue--;
+		return 0;
 	default:
 		if (arg && ((cmd >> 30) & 2) && !((cmd >> 30) & 1))
 			memset(arg, 0, (cmd >> 16) & 0x3fff);

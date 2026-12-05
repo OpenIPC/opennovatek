@@ -31,6 +31,11 @@
  *              from videodec, videoproc and videoout (pull_out_buf, from a
  *              thread of its own while the stream goes on), report its
  *              colour bars, release it
+ *   -w N       bound: N times, 3 s apart, write back what display 0 shows
+ *              (HD_VIDEOOUT_PARAM_WRITEBACK_BUF, a 640x352 YUV420 frame),
+ *              report its colour bars and encode it (-e jpeg, default, or
+ *              h264; videoenc push_in_buf, the "zero channel"), printing
+ *              the bitstream base64 between "=== BS begin wb-K" / "end"
  *   -Q N       start batching: max_queue_pathid N, start_wait 200 ms, every
  *              path started on its own (hd_*_start)
  *   -q         quiet
@@ -61,7 +66,8 @@ static struct {
 	HD_VIDEO_CODEC codec;
 	unsigned int w, h, fps, nwin, secs;
 	int init, user, blk, quiet, clear;
-	unsigned int crop_at, pull_every, queue;
+	unsigned int crop_at, pull_every, queue, wb_count;
+	HD_VIDEO_CODEC wb_codec;
 	int empty;
 	unsigned int dev, cvbs;
 	HD_VIDEOOUT_HDMI_ID hdmi;
@@ -190,6 +196,7 @@ static const struct {
 	{ HD_COMMON_MEM_DISP0_IN_POOL, 40960 },	/* 4 windows x 3 frames of 1080p */
 	{ HD_COMMON_MEM_DISP0_FB_POOL, 8160 },
 	{ HD_COMMON_MEM_OSG_POOL, 4096 },
+	{ HD_COMMON_MEM_ENC_REF_POOL, 3072 },	/* -w -e h264: the encoder's reference frames (640x352) */
 	{ HD_COMMON_MEM_DISP1_IN_POOL, 9720 },	/* -d 1: 4 windows x 3 frames of 720x576 YUV422 */
 	{ HD_COMMON_MEM_DISP1_FB_POOL, 1700 },
 	{ HD_COMMON_MEM_USER_BLK, 32768 },
@@ -235,6 +242,8 @@ static int init_pools(void)
 		/* display 1's pools only when it is used */
 		if (!opt.dev && (pools[i].type == HD_COMMON_MEM_DISP1_IN_POOL ||
 				 pools[i].type == HD_COMMON_MEM_DISP1_FB_POOL))
+			continue;
+		if (pools[i].type == HD_COMMON_MEM_ENC_REF_POOL && !(opt.wb_count && opt.wb_codec == HD_CODEC_TYPE_H264))
 			continue;
 		/* the last pool (user blocks) takes what is left of a smaller HDAL memory, 8 MiB at least */
 		if (i == sizeof(pools) / sizeof(pools[0]) - 1 && next + size - hb.base[0] > hb.size[0] &&
@@ -730,12 +739,191 @@ static void *pull_thread(void *arg)
 	return NULL;
 }
 
+/* ---- -w: the display written back and encoded ---- */
+
+#define WB_W	640
+#define WB_H	352
+
+static void b64_dump(const char *name, const unsigned char *p, size_t n)
+{
+	static const char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char line[80];
+	size_t i, k = 0;
+
+	printf("=== BS begin %s %zu\n", name, n);
+	for (i = 0; i < n; i += 3) {
+		unsigned int v = p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+
+		line[k++] = t[(v >> 18) & 63];
+		line[k++] = t[(v >> 12) & 63];
+		line[k++] = i + 1 < n ? t[(v >> 6) & 63] : '=';
+		line[k++] = i + 2 < n ? t[v & 63] : '=';
+		if (k >= 76) {
+			line[k] = 0;
+			puts(line);
+			k = 0;
+		}
+	}
+	if (k) {
+		line[k] = 0;
+		puts(line);
+	}
+	printf("=== BS end %s\n", name);
+	fflush(stdout);
+}
+
+static HD_PATH_ID wb_enc;
+
+static int wb_enc_setup(void)
+{
+	HD_VIDEOENC_PATH_CONFIG cfg;
+	HD_VIDEOENC_IN in;
+	HD_VIDEOENC_OUT2 out;
+	HD_RESULT r;
+
+	if ((r = hd_videoenc_init()) != HD_OK || (r = hd_videoenc_open(HD_VIDEOENC_IN(0, 0), HD_VIDEOENC_OUT(0, 0), &wb_enc)) != HD_OK)
+		FAIL("videoenc init/open", r);
+	memset(&cfg, 0, sizeof(cfg));
+	cfg.max_mem.codec_type = opt.wb_codec;
+	cfg.max_mem.max_dim.w = WB_W;
+	cfg.max_mem.max_dim.h = WB_H;
+	cfg.max_mem.bitrate = 2 * 1024 * 1024;
+	cfg.max_mem.enc_buf_ms = 3000;
+	cfg.data_pool[0].mode = HD_VIDEOENC_POOL_ENABLE;
+	cfg.data_pool[0].ddr_id = DDR_ID0;
+	cfg.data_pool[0].counts = HD_VIDEOENC_SET_COUNT(3, 0);
+	cfg.data_pool[0].max_counts = HD_VIDEOENC_SET_COUNT(3, 0);
+	cfg.data_pool[1].mode = cfg.data_pool[2].mode = cfg.data_pool[3].mode = HD_VIDEOENC_POOL_DISABLE;
+	if ((r = hd_videoenc_set(wb_enc, HD_VIDEOENC_PARAM_PATH_CONFIG, &cfg)) != HD_OK)
+		FAIL("videoenc PATH_CONFIG", r);
+	memset(&in, 0, sizeof(in));
+	in.dim.w = WB_W;
+	in.dim.h = WB_H;
+	in.pxl_fmt = HD_VIDEO_PXLFMT_YUV420;
+	if ((r = hd_videoenc_set(wb_enc, HD_VIDEOENC_PARAM_IN, &in)) != HD_OK)
+		FAIL("videoenc IN", r);
+	memset(&out, 0, sizeof(out));
+	out.codec_type = opt.wb_codec;
+	if (opt.wb_codec == HD_CODEC_TYPE_JPEG) {
+		out.jpeg.image_quality = 80;
+	} else {
+		out.h26x.gop_num = 15;
+		out.h26x.profile = HD_H264E_HIGH_PROFILE;
+		out.h26x.level_idc = HD_H264E_LEVEL_4_1;
+		out.h26x.entropy_mode = HD_H264E_CABAC_CODING;
+	}
+	if ((r = hd_videoenc_set(wb_enc, HD_VIDEOENC_PARAM_OUT_ENC_PARAM, (HD_VIDEOENC_OUT *)&out)) != HD_OK)
+		FAIL("videoenc OUT_ENC_PARAM", r);
+	if (opt.wb_codec != HD_CODEC_TYPE_JPEG) {
+		HD_H26XENC_RATE_CONTROL2 rc;
+		HD_H26XENC_DEBLOCK d = { 1, 0, 0 };	/* qemu-bench's x264 path codes with deblocking off */
+
+		memset(&rc, 0, sizeof(rc));
+		rc.rc_mode = HD_RC_MODE_FIX_QP;
+		rc.fixqp.frame_rate_base = 1;
+		rc.fixqp.frame_rate_incr = 1;
+		rc.fixqp.fix_i_qp = rc.fixqp.fix_p_qp = 24;
+		if ((r = hd_videoenc_set(wb_enc, HD_VIDEOENC_PARAM_OUT_RATE_CONTROL2, &rc)) != HD_OK ||
+		    (r = hd_videoenc_set(wb_enc, HD_VIDEOENC_PARAM_OUT_DEBLOCK, &d)) != HD_OK)
+			FAIL("videoenc rate control / deblock", r);
+	}
+	return 0;
+}
+
+/* one write-back of display 0, its bars, and its encoding */
+static void wb_one(unsigned int k, struct buf *fb, struct buf *bsb)
+{
+	HD_URECT whole = { 0, 0, WB_W, WB_H };
+	HD_VIDEO_FRAME f;
+	HD_VIDEOENC_BS b;
+	HD_RESULT r;
+	char name[16];
+	unsigned int i;
+
+	memset(&f, 0, sizeof(f));
+	f.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+	f.ddr_id = DDR_ID0;
+	f.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+	f.dim.w = WB_W;
+	f.dim.h = WB_H;
+	f.phy_addr[0] = fb->pa;
+	f.blk = fb->blk;
+	r = hd_videoout_get(out_ctrl, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, &f);
+	if (r != HD_OK) {
+		printf("hdal-play: write-back %u: %d\n", k, (int)r);
+		return;
+	}
+	printf("hdal-play: write-back %u: %ux%u at %#lx, bars %d/8\n", k, (unsigned)f.dim.w, (unsigned)f.dim.h,
+	       (unsigned long)f.phy_addr[0], opt.nwin == 1 ? bars_ok(fb->pa, WB_W, WB_H, &whole, 0) : -1);
+	memset(&b, 0, sizeof(b));
+	b.ddr_id = DDR_ID0;
+	b.video_pack[0].phy_addr = bsb->pa;
+	b.video_pack[0].size = bsb->size;
+	b.blk = bsb->blk;
+	f.timestamp = hd_gettime_us();
+	r = hd_videoenc_push_in_buf(wb_enc, &f, &b, 1000);
+	if (r == HD_OK) {
+		memset(&b, 0, sizeof(b));
+		r = hd_videoenc_pull_out_buf(wb_enc, &b, 1000);
+	}
+	if (r != HD_OK) {
+		printf("hdal-play: write-back %u: encode %d\n", k, (int)r);
+		return;
+	}
+	snprintf(name, sizeof(name), "wb-%u", k);
+	{
+		size_t n = 0;
+		unsigned char *out = NULL;
+
+		for (i = 0; i < b.pack_num; i++) {
+			unsigned char *p = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, b.video_pack[i].phy_addr,
+							      b.video_pack[i].size);
+
+			if (!p)
+				continue;
+			out = realloc(out, n + b.video_pack[i].size);
+			memcpy(out + n, p, b.video_pack[i].size);
+			n += b.video_pack[i].size;
+			hd_common_mem_munmap(p, b.video_pack[i].size);
+		}
+		if (out)
+			b64_dump(name, out, n);
+		free(out);
+	}
+	hd_videoenc_release_out_buf(wb_enc, &b);
+}
+
+static volatile int wb_go;
+
+static void *wb_thread(void *arg)
+{
+	struct buf fb, bsb;
+	unsigned int k = 0;
+
+	(void)arg;
+	if (buf_get(&fb, HD_COMMON_MEM_USER_BLK, ALIGN_CEIL(WB_W * WB_H * 3 / 2, 4096)) < 0 ||
+	    buf_get(&bsb, HD_COMMON_MEM_USER_BLK, 1024 * 1024) < 0) {
+		printf("hdal-play: write-back buffers: none\n");
+		return NULL;
+	}
+	while (!stop_flag && k < opt.wb_count) {
+		if (wb_go) {
+			wb_one(k++, &fb, &bsb);
+			wb_go = 0;
+		}
+		usleep(20000);
+	}
+	buf_put(&bsb);
+	buf_put(&fb);
+	return NULL;
+}
+
 /* The bound flow: bitstreams in, the rest runs in the kernel. */
 static int play_bound(void)
 {
 	unsigned long long t0 = now_ms(), next = t0, sent = 0;
-	pthread_t pt;
-	int pull_thr = 0;
+	pthread_t pt, wt;
+	int pull_thr = 0, wb_thr = 0;
 	struct buf bsbuf = { 0 };
 	size_t k = 0;
 	unsigned int i;
@@ -745,6 +933,8 @@ static int play_bound(void)
 		FAIL("bitstream block", -1);
 	if (opt.pull_every && pthread_create(&pt, NULL, pull_thread, NULL) == 0)
 		pull_thr = 1;
+	if (opt.wb_count && wb_enc_setup() == 0 && pthread_create(&wt, NULL, wb_thread, NULL) == 0)
+		wb_thr = 1;
 	while (!stop_flag && (!opt.secs || now_ms() - t0 < opt.secs * 1000ull)) {
 		struct au *a = &aus[k];
 		unsigned long long now = now_ms();
@@ -797,6 +987,15 @@ static int play_bound(void)
 			crop_left_half();
 		if (opt.pull_every && sent % (opt.pull_every * opt.fps) == opt.fps)
 			pull_go = 1;
+		if (opt.wb_count && sent % (3 * opt.fps) == 2 * opt.fps)
+			wb_go = 1;
+	}
+	if (wb_thr) {
+		stop_flag = 1;
+		pthread_join(wt, NULL);
+		stop_flag = 0;
+		hd_videoenc_close(wb_enc);
+		hd_videoenc_uninit();
 	}
 	if (pull_thr) {
 		while (pull_go)
@@ -1046,7 +1245,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -1081,6 +1280,8 @@ int main(int argc, char **argv)
 		case 'C': opt.crop_at = atoi(optarg); break;
 		case 'P': opt.pull_every = atoi(optarg); break;
 		case 'Q': opt.queue = atoi(optarg); break;
+		case 'w': opt.wb_count = atoi(optarg); break;
+		case 'e': opt.wb_codec = !strcmp(optarg, "h264") ? HD_CODEC_TYPE_H264 : HD_CODEC_TYPE_JPEG; break;
 		default: usage();
 		}
 	}

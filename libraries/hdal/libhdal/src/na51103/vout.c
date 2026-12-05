@@ -56,6 +56,19 @@ KAPI_SIZE(lcd300_mp_t, 208, 272);
 #define LCD300_GET_CHSCALE	_IOWR('g', 38, unsigned int[7])
 #define LCD300_SET_CHSCALE	_IOW('g', 39, unsigned int[7])
 
+/* Xiongmai's write-back jobs of LCD310 (its flcd300-pip and the open one) */
+typedef struct {
+	int width, height;		/* the buffer */
+	int ctrl3, reserved;
+	int fmt;			/* 0 YUV 4:2:2 (U Y V Y), 1 YUV 4:2:0 (Y, then CbCr) */
+	int valid;
+	kulong paddr;
+	int wb_lx, wb_ty, wb_rx, wb_by;	/* margins round the picture in the buffer */
+} lcd300_wb_job_t;
+KAPI_SIZE(lcd300_wb_job_t, 44, 48);
+#define LCD300_WB_QUEUE		_IOW('g', 52, lcd300_wb_job_t)
+#define LCD300_WB_TAKE		_IOW('g', 53, lcd300_wb_job_t)	/* (sic) _IOW: the finished job comes out */
+
 /* ---- LCD210 ioctls (magic 'h') ---- */
 typedef struct {
 	int max_w, max_h, max_bpp, gui_pan_display;
@@ -1024,4 +1037,59 @@ HD_RESULT hd_chip_vout_edid(unsigned int dev, HD_VIDEOOUT_EDID_DATA *e)
 	    !((cfg.devnvr_cfg.homology >> e->interface_id) & 1))
 		return HD_ERR_NOT_SUPPORT;
 	return e->interface_id == HD_COMMON_VIDEO_OUT_HDMI ? hdmi_edid(e) : vga_edid(e);
+}
+
+/* ---- write-back ---- */
+
+/*
+ * HD_VIDEOOUT_PARAM_WRITEBACK_BUF (get, display 0): one picture of what
+ * LCD310 shows (the desktop, all planes, scaled to the frame's size) into
+ * the caller's frame (phy_addr[0], dim, pxlfmt YUV420 or YUV422), through
+ * the driver's write-back jobs: queued for the next frame end, taken when
+ * finished. The vendor NA51103 library answers -10 (its write-back is
+ * libvendor_media's, to LCD210); this is the NA51068 headers' "get with the
+ * control path, HD_VIDEO_FRAME", e.g. to encode the display (a "zero
+ * channel").
+ */
+HD_RESULT hd_chip_vout_writeback(unsigned int dev, HD_VIDEO_FRAME *f, INT32 wait_ms)
+{
+	lcd300_wb_job_t j;
+	unsigned int tries;
+
+	if (dev != 0)
+		return HD_ERR_NOT_SUPPORT;
+	if (!f->phy_addr[0] || !f->dim.w || !f->dim.h || (f->dim.w & 1))
+		return HD_ERR_PARAM;
+	if ((UINT32)f->pxlfmt != HD_VIDEO_PXLFMT_YUV420 && (UINT32)f->pxlfmt != HD_VIDEO_PXLFMT_YUV422_ONE)
+		return HD_ERR_PARAM;
+	memset(&j, 0, sizeof(j));
+	j.width = f->dim.w;
+	j.height = f->dim.h;
+	j.fmt = (UINT32)f->pxlfmt == HD_VIDEO_PXLFMT_YUV420;
+	j.valid = 1;
+	j.paddr = f->phy_addr[0];
+	if (lcd_ioctl(0, 0, LCD300_WB_QUEUE, &j) < 0)
+		return HD_ERR_SYS;
+	/* the driver waits up to a second a look; a job taken is not this one only if another was queued */
+	for (tries = 0; tries < (unsigned int)(wait_ms < 0 ? 10 : wait_ms / 1000 + 1); tries++) {
+		memset(&j, 0, sizeof(j));
+		if (lcd_ioctl(0, 0, LCD300_WB_TAKE, &j) < 0) {
+			if (errno == ENOENT)
+				continue;
+			return HD_ERR_SYS;
+		}
+		if (j.paddr != f->phy_addr[0])
+			continue;
+		f->sign = MAKEFOURCC('V', 'F', 'R', 'M');
+		f->timestamp = hd_gettime_us();
+		f->count++;
+		if (!f->loff[0])
+			f->loff[0] = f->dim.w;
+		if (!f->loff[1])
+			f->loff[1] = f->dim.w;
+		if (!f->phy_addr[1])
+			f->phy_addr[1] = f->phy_addr[0] + f->dim.w * f->dim.h;
+		return HD_OK;
+	}
+	return HD_ERR_TIMEDOUT;
 }

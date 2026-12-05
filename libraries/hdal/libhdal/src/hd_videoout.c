@@ -250,9 +250,13 @@ HD_RESULT hd_videoout_get(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
 		return HD_OK;
 	case HD_VIDEOOUT_PARAM_IN:
 		return HD_OK;
+	case HD_VIDEOOUT_PARAM_WRITEBACK_BUF:
+		/* the display's picture into the caller's frame (the vendor's NA51103 library: -10) */
+		if (in != ~0u)
+			return HD_ERR_NG;
+		return hd_chip_vout_writeback(dev, p, 2000);
 	case HD_VIDEOOUT_PARAM_FB_PALETTE_TABLE:
 	case HD_VIDEOOUT_PARAM_CLEAR_WIN:
-	case HD_VIDEOOUT_PARAM_WRITEBACK_BUF:
 	case HD_VIDEOOUT_PARAM_FB_LAYER_ORDER:
 	case HD_VIDEOOUT_PARAM_HDMI_ABILITY:
 	case HD_VIDEOOUT_PARAM_OUT_STAMP_BUF:
