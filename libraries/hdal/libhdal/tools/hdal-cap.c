@@ -13,7 +13,8 @@
  * pulled capture picture against the capture's known content. qemu-bench's
  * VCAP316 model, the input this was written for, fills each picture of
  * hardware channel c, path p, frame n with Y = (x + y) & 0xff, Cb = 0x40 +
- * 8c + 2p, Cr = n & 0xff (x, y: the output picture's own coordinates;
+ * 8c + 2p, Cr = n & 0xff (x, y: the camera's coordinates; a scaled capture
+ * output is that picture through a filter, since novatek-yuv420-nv21;
  * YUV420 is NV21 on NA51068 / NA51103, the Cr of a pair first).
  * Recorded streams are printed base64 for the host to decode and check;
  * live view is checked from screen dumps on the host.
@@ -246,10 +247,10 @@ static int init_display_dev(unsigned int d)
 	if (d) {
 		nvr->plane[2].max_w = w;
 		nvr->plane[2].max_h = h;
-		nvr->plane[2].max_bpp = 16;	/* (open_flcd200 sizes it for ARGB1555) */
+		nvr->plane[2].max_bpp = 8;
 		nvr->plane[2].ddr_id = DDR_ID0;
 		nvr->plane[2].buf_paddr = fb_pool.start_addr + nvr->plane[1].buf_len;
-		nvr->plane[2].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * 2, 4096);
+		nvr->plane[2].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16), 4096);
 	}
 	r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_DEV_CONFIG, &dev);
 	if (r != HD_OK)
@@ -381,13 +382,36 @@ struct frame_chk {
 };
 
 /*
- * Check a picture against the capture pattern: Y = (x + y) & 0xff over a
- * grid of samples, Cb and Cr each one value over the picture. Returns 0 if
- * it is the pattern. HDAL's YUV420 on NA51068 / NA51103 is NV21: the chroma
- * pairs after the luma plane hold Cr at the even byte, Cb at the odd one.
+ * Whether luma v at (x, y) of a w x h picture is the camera's ramp
+ * (x + y) & 0xff of a src_w x src_h camera picture: exact when not scaled;
+ * scaled, the ramp at the pixel's centre within 12 (a filter's phase),
+ * samples near a wrap (255 -> 0, blurred by the filter) not counted.
+ */
+static int luma_ok(unsigned int v, unsigned int x, unsigned int y, unsigned int w, unsigned int h,
+		   unsigned int src_w, unsigned int src_h)
+{
+	double sx = (double)src_w / w, sy = (double)src_h / h, e, d, marg;
+
+	if (src_w == w && src_h == h)
+		return v == ((x + y) & 0xff);
+	e = (x + 0.5) * sx - 0.5 + (y + 0.5) * sy - 0.5;
+	e -= 256.0 * (int)(e / 256.0);
+	marg = 3 + 2 * (sx > sy ? sx : sy);
+	if (e < marg || e > 256 - marg)
+		return 1;
+	d = v > e ? v - e : e - v;
+	return d <= 12;
+}
+
+/*
+ * Check a picture against the capture pattern: Y the camera's ramp (scaled
+ * from src_w x src_h, see luma_ok()) over a grid of samples, Cb and Cr each
+ * one value over the picture. Returns 0 if it is the pattern. HDAL's
+ * YUV420 on NA51068 / NA51103 is NV21: the chroma pairs after the luma
+ * plane hold Cr at the even byte, Cb at the odd one.
  */
 static int check_picture(const unsigned char *p, unsigned int w, unsigned int h, unsigned int stride,
-			 HD_VIDEO_PXLFMT fmt, struct frame_chk *c)
+			 HD_VIDEO_PXLFMT fmt, unsigned int src_w, unsigned int src_h, struct frame_chk *c)
 {
 	unsigned int x, y, cb0, cr0;
 
@@ -399,7 +423,7 @@ static int check_picture(const unsigned char *p, unsigned int w, unsigned int h,
 		cb0 = uv[1];
 		for (y = 0; y < h; y += 7)
 			for (x = 0; x < w; x += 5)
-				if (p[y * stride + x] != ((x + y) & 0xff))
+				if (!luma_ok(p[y * stride + x], x, y, w, h, src_w, src_h))
 					c->bad_y++;
 		for (y = 0; y < h / 2; y += 5)
 			for (x = 0; x + 1 < w; x += 6)
@@ -412,7 +436,8 @@ static int check_picture(const unsigned char *p, unsigned int w, unsigned int h,
 			for (x = 0; x + 1 < w; x += 6) {
 				const unsigned char *q = p + y * stride + x * 2;
 
-				if (q[1] != ((x + y) & 0xff) || q[3] != ((x + 1 + y) & 0xff))
+				if (!luma_ok(q[1], x, y, w, h, src_w, src_h) ||
+				    !luma_ok(q[3], x + 1, y, w, h, src_w, src_h))
 					c->bad_y++;
 				if (q[0] != cb0 || q[2] != cr0)
 					c->bad_c++;
@@ -445,7 +470,9 @@ static int check_frame(unsigned int ch, const char *what, const HD_VIDEO_FRAME *
 	}
 	if (f->pxlfmt == HD_VIDEO_PXLFMT_YUV422_ONE)
 		stride = f->loff[0] ? f->loff[0] : w * 2;
-	bad = check_picture(va, w, h, stride, f->pxlfmt, &c);
+	/* the camera picture the capture took it from: channel 0's left half with -C */
+	bad = check_picture(va, w, h, stride, f->pxlfmt,
+			    opt.crop && !ch ? ALIGN_FLOOR(opt.in_w / 2, 4) : opt.in_w, opt.in_h, &c);
 	hd_common_mem_munmap(va, size);
 	printf("=== CAPCHK %s ch %u %s: %ux%u fmt %#x pa %#lx ts %llu cb %#x (hw ch %u path %u) cr %#x bad y %u c %u\n",
 	       what, ch, bad ? "BAD" : "ok", w, h, (unsigned)f->pxlfmt, (unsigned long)f->phy_addr[0],
