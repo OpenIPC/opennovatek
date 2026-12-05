@@ -409,6 +409,10 @@ static long pull_out_buffer(void __user *arg, int v2132)
 		bs.bs_va = bs.bs2_va = bs.extra_va = 0;
 		memcpy(p->bs, &bs, sizeof(p->bs));
 		p->channel_fd.gs_ver_id = fd;
+		/* the part the caller hands back to VPD_RELEASE_OUT_BUFFER, as the v2.132 one */
+		memset(&p->dout, 0, sizeof(p->dout));
+		p->dout.channel_fd = p->channel_fd;
+		p->dout.bs = bs;
 		if (v2132)
 			ret = pull_to_v2132(arg, p, &bs);
 		else if (copy_to_user(arg, p, sizeof(*p)))
