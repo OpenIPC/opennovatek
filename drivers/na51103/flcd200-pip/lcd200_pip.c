@@ -52,6 +52,7 @@ NVT_ABI_VALUE(LCD200_IOC_SET_MP_INIT, 0x40a86823, 0x40b86823);
 NVT_ABI_VALUE(LCD200_IOC_SET_WBADDR_EX, 0x40406833, 0x40606833);
 NVT_ABI_VALUE(LCD200_IOC_SET_WB_XY_OFT, 0x401c6834, 0x401c6834);
 NVT_ABI_VALUE(LCD200_IOC_GET_WB_XY_OFT_EN, 0x80046835, 0x80046835);
+NVT_ABI_VALUE(LCD200_IOC_SET_BOOTLOGO_STATE, 0x40046832, 0x40046832);
 
 /* ---- module parameters, as the vendor's ---- */
 
@@ -61,6 +62,15 @@ MODULE_PARM_DESC(wb_guard_buf, "dist for remote write idx of wb buffer");
 static int gui_ddr = -1;
 module_param(gui_ddr, int, 0444);
 MODULE_PARM_DESC(gui_ddr, "gui ddr_id");
+
+/* the AArch64 vendor's 2.0.39: accepted, kept, not applied */
+static unsigned int cvbs_start_oft_en;
+module_param(cvbs_start_oft_en, uint, 0644);
+MODULE_PARM_DESC(cvbs_start_oft_en, "Enable start address offset (kept, not applied)");
+
+static int bootlogo_state;
+module_param(bootlogo_state, int, 0644);
+MODULE_PARM_DESC(bootlogo_state, "bootlogo state, 0: no bootlogo, 1: has bootlogo (accepted)");
 static int d1wb;
 module_param(d1wb, int, 0444);
 MODULE_PARM_DESC(d1wb, "mirror of LCD300");
@@ -298,7 +308,9 @@ static int pip_putjob(void *data)
 	int ret = 0;
 
 	spin_lock_irqsave(&pip.jlock, flags);
-	if (!job->in_buf.buf[0].addr_pa || pip.qcount == PIP_JOBQ) {
+	/* the plane address register is 32 bits, whatever width em gives */
+	if (!job->in_buf.buf[0].addr_pa || (u64)job->in_buf.buf[0].addr_pa > U32_MAX ||
+	    pip.qcount == PIP_JOBQ) {
 		ret = -1;
 	} else {
 		pip.q[(pip.qhead + pip.qcount) % PIP_JOBQ] = job;
@@ -1057,9 +1069,16 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 		return 0;
 	}
 	case LCD200_IOC_GET_WB_XY_OFT_EN: {
-		int en = 0;		/* the vendor's default; only its kernel export sets it */
+		int en = READ_ONCE(cvbs_start_oft_en);	/* the vendor's: the parameter */
 
 		return COPY_OUT(en);
+	}
+	case LCD200_IOC_SET_BOOTLOGO_STATE: {
+		int st;
+
+		COPY_IN(st);
+		WRITE_ONCE(bootlogo_state, st);
+		return 0;
 	}
 	}
 	return -ENOTTY;
