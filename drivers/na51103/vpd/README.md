@@ -117,12 +117,11 @@ Sizes are the AHB build's (v2.133, Aug 2023). The NBD build (v2.132, Feb
   everything after that is 16 bytes earlier (`out_bs_length` /
   `out_slice_type` at 728 / 732). These sizes are in the ioctl numbers.
   This module serves both layouts of V22/V23 (`VPD_GET/RELEASE_VG_BUFFER`)
-  and of U10, U11, U12, U14 and U17 at once (a v2.132 structure is
-  expanded to the AHB one, `vpd_usr_from_v2132()`, `vpd_enc_from_v2132()`);
-  U15 and U16 (`TRIGGER_OSG`, `TRIGGER_LCD`) come out the same size in both
-  builds, so `vendor_build` says which layout they are. U18/19 are served
-  in the AHB layout only (their v2.132 numbers fail as unknown ioctls,
-  -ENOTTY, logged once).
+  and of U10, U11, U12, U14, U17, U18 and U19 at once (a v2.132 structure
+  is expanded to the AHB one, `vpd_usr_from_v2132()`, `vpd_enc_from_v2132()`;
+  U18/19 96 bytes, the NBD libhdal's audioout push); U15 and U16
+  (`TRIGGER_OSG`, `TRIGGER_LCD`) come out the same size in both builds, so
+  `vendor_build` says which layout they are.
 - The dataout bitstream description (`vpd_dout_bs_t`) is 168 bytes (no
   `ddr_id`, `bs_pa`, second part; `vpd_bs_to_v2132()`), so
   `vpd_get_copy_dout_t` is 232 and a `VPD_GET_COPY_MULTI_DOUT` entry 456

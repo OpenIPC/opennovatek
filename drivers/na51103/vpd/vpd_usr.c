@@ -18,7 +18,8 @@
 /*
  * The v2.132 build's trigger structures (60-byte usr_buffer_info_t, see
  * vpd_usr_from_v2132()): their ioctl numbers differ by size, except LCD
- * and OSG, which vendor_build selects.
+ * and OSG, which vendor_build selects. The audio triggers are 96 bytes
+ * there (104 in v2.133).
  */
 #define V2132_IOC(cmd, size)	_IOC(_IOC_DIR(cmd), _IOC_TYPE(cmd), _IOC_NR(cmd), size)
 #define USR_PROC_TRIGGER_VPE_V2132	V2132_IOC(USR_PROC_TRIGGER_VPE, 352)
@@ -26,6 +27,8 @@
 #define USR_PROC_TRIGGER_DECODE_V2132	V2132_IOC(USR_PROC_TRIGGER_DECODE, 440)
 #define USR_PROC_TRIGGER_CAPTURE_V2132	V2132_IOC(USR_PROC_TRIGGER_CAPTURE, 216)
 #define USR_PROC_TRIGGER_ADV_ENCODE_V2132 V2132_IOC(USR_PROC_TRIGGER_ADV_ENCODE, VPD_V2132_ENC_SIZE)
+#define USR_PROC_TRIGGER_AU_GRAB_V2132	V2132_IOC(USR_PROC_TRIGGER_AU_GRAB, 96)
+#define USR_PROC_TRIGGER_AU_RENDER_V2132 V2132_IOC(USR_PROC_TRIGGER_AU_RENDER, 96)
 
 static const unsigned short vpe_bufs[] = {
 	offsetof(usr_proc_trigger_vpe_t, in_frame_buffer),
@@ -322,14 +325,15 @@ static long trigger_lcd(void __user *arg)
 	return 0;
 }
 
-static long trigger_au_grab(void __user *arg)
+static long trigger_au_grab(void __user *arg, size_t usize)
 {
 	usr_proc_trigger_au_grab_t t;
 	struct vpd_cb_ctx *c;
 	int err, r;
 
-	if (copy_from_user(&t, arg, sizeof(t)))
-		return -EFAULT;
+	err = usr_get(&t, sizeof(t), arg, usize, one_buf, 1, 0);
+	if (err)
+		return err;
 	c = new_ctx(t.queue_handle, VPD_CB_AU_GRAB, t.p_user_data, 1, &err);
 	if (err)
 		return -2;
@@ -342,14 +346,15 @@ static long trigger_au_grab(void __user *arg)
 	return 0;
 }
 
-static long trigger_au_render(void __user *arg)
+static long trigger_au_render(void __user *arg, size_t usize)
 {
 	usr_proc_trigger_au_render_t t;
 	struct vpd_cb_ctx *c;
 	int err, r;
 
-	if (copy_from_user(&t, arg, sizeof(t)))
-		return -EFAULT;
+	err = usr_get(&t, sizeof(t), arg, usize, one_buf, 1, 0);
+	if (err)
+		return err;
 	if (EM_FD_TYPE(t.fd) != TYPE_AU_RENDER) {
 		printm("VP", "trigger au_render: fd %#x is not an audio render fd\n", t.fd);
 		return -5;
@@ -646,9 +651,11 @@ long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
 	case USR_PROC_TRIGGER_LCD:
 		return trigger_lcd(arg);
 	case USR_PROC_TRIGGER_AU_GRAB:
-		return trigger_au_grab(arg);
+	case USR_PROC_TRIGGER_AU_GRAB_V2132:
+		return trigger_au_grab(arg, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_AU_RENDER:
-		return trigger_au_render(arg);
+	case USR_PROC_TRIGGER_AU_RENDER_V2132:
+		return trigger_au_render(arg, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_DECODE:
 		return trigger_decode(arg, sizeof(usr_proc_trigger_decode_t));
 	case USR_PROC_TRIGGER_ADV_ENCODE:
