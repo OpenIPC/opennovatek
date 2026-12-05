@@ -24,31 +24,39 @@ Same as the vendor module on 4.19 and as `plat/nvt-gpio.h` on 5.10
 
 ## ioctls (magic 'G')
 
+Two numbers: AArch32 / AArch64. The handle is the vendor's request-node
+address, so it is pointer-sized and every handle-carrying structure grows
+in AArch64 (checked in the vendor AArch64 module: REQUEST copies 0x28
+bytes and reads group/num at +0x08/+0x0c, owner at +0x10; CANCEL copies
+8; the value ioctls copy 0x10 with the value at +0x08; lib64/libXmDvr.so
+uses the same numbers).
+
 | Number | Name | Argument | Semantics |
 |---|---|---|---|
-| 0x40204701 | `XM_GPIO_REQUEST` | `struct xm_gpio_request` (in/out) | `XmGpioApi_request(req, 0)`; the struct is written back with `handle` set |
-| 0x40044702 | `XM_GPIO_CANCEL_REQUEST` | `u32 handle` | release; -ENOENT if unknown |
-| 0xc0084703 | `XM_GPIO_DIRECTION_GET` | `struct xm_gpio_value` (in/out) | value = 1 output, 0 input |
-| 0x40084704 | `XM_GPIO_DIRECTION_SET` | `struct xm_gpio_value` | value bits 0..7 direction (0 in, 1 out), bits 8..15 initial level |
-| 0xc0084705 | `XM_GPIO_READ` | `struct xm_gpio_value` (in/out) | value = level 0/1 |
-| 0x40084706 | `XM_GPIO_WRITE` | `struct xm_gpio_value` | drive value (0/nonzero); -EPERM if the pin is an input |
-| 0xc0084707 | `XM_GPIO_GROUP_READ` | `struct xm_gpio_value` | -EOPNOTSUPP (vendor: "gpiolib mode not support") |
-| 0x40084708 | `XM_GPIO_GROUP_WRITE` | `struct xm_gpio_value` | -EOPNOTSUPP |
+| 0x40204701 / 0x40284701 | `XM_GPIO_REQUEST` | `struct xm_gpio_request` (in/out) | `XmGpioApi_request(req, 0)`; the struct is written back with `handle` set |
+| 0x40044702 / 0x40084702 | `XM_GPIO_CANCEL_REQUEST` | `unsigned long handle` | release; -ENOENT if unknown |
+| 0xc0084703 / 0xc0104703 | `XM_GPIO_DIRECTION_GET` | `struct xm_gpio_value` (in/out) | value = 1 output, 0 input |
+| 0x40084704 / 0x40104704 | `XM_GPIO_DIRECTION_SET` | `struct xm_gpio_value` | value bits 0..7 direction (0 in, 1 out), bits 8..15 initial level |
+| 0xc0084705 / 0xc0104705 | `XM_GPIO_READ` | `struct xm_gpio_value` (in/out) | value = level 0/1 |
+| 0x40084706 / 0x40104706 | `XM_GPIO_WRITE` | `struct xm_gpio_value` | drive value (0/nonzero); -EPERM if the pin is an input |
+| 0xc0084707 / 0xc0104707 | `XM_GPIO_GROUP_READ` | `struct xm_gpio_value` | -EOPNOTSUPP (vendor: "gpiolib mode not support") |
+| 0x40084708 / 0x40104708 | `XM_GPIO_GROUP_WRITE` | `struct xm_gpio_value` | -EOPNOTSUPP |
 | 0x40044709 | `XM_GPIO_PRINT` | int (unused) | log all requests |
 | 0x4004470a | `XM_GPIO_CLEAR` | int (unused) | release every request made from user space (`fixed == 0`) |
 
-Other numbers: -ENOTTY. Bad pointers: -EFAULT. Unknown handle: -ENOENT.
+Other numbers: -ENOTTY. Bad pointers: -EFAULT. Unknown handle (or one
+above U32_MAX): -ENOENT.
 
-    struct xm_gpio_request {     /* 0x20 */
-        u32  handle;      0x00  out, nonzero
-        s32  group;       0x04  0..5
-        s32  num;         0x08
-        char owner[16];   0x0c  [15] forced to '\0'
-        u32  demux_ctrl;  0x1c  XM_DEMUX_CTRL_* (libXmDvr: the bits above the pin number)
+    struct xm_gpio_request {     /* 0x20 / 0x28 */
+        unsigned long handle;  0x00         out, nonzero
+        s32  group;            0x04 / 0x08  0..5
+        s32  num;              0x08 / 0x0c
+        char owner[16];        0x0c / 0x10  [15] forced to '\0'
+        u32  demux_ctrl;       0x1c / 0x20  XM_DEMUX_CTRL_* (libXmDvr: the bits above the pin number)
     };
-    struct xm_gpio_value {       /* 0x08 */
-        u32 handle;       0x00
-        u32 value;        0x04
+    struct xm_gpio_value {       /* 0x08 / 0x10 */
+        unsigned long handle;  0x00
+        u32 value;             0x04 / 0x08
     };
 
 libXmDvr treats handle 0 as "not requested" and checks only `ioctl() < 0`.
@@ -80,7 +88,9 @@ interrupts off (open_XmGpioI2c does).
 ## Differences from the vendor module
 
 - Handles are small integers from an IDR (vendor: the kernel address of
-  the request node), so user space no longer sees kernel pointers.
+  the request node), so user space no longer sees kernel pointers. They
+  travel in pointer-sized fields as the vendor's did; the in-kernel API
+  keeps u32 handles.
 - Errors are negative errno codes. In-kernel `read`/`getDirection` return
   -ENOENT for an unknown handle (vendor: the value 2), and the READ and
   DIRECTION_GET ioctls fail instead of returning value 2.

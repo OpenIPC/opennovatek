@@ -406,12 +406,19 @@ int XmGpioApi_destroy(void)
 }
 EXPORT_SYMBOL_GPL(XmGpioApi_destroy);
 
+/* a user handle (pointer-sized, see xm_gpio.h) as the in-kernel u32 one */
+static u32 xm_gpio_user_handle(unsigned long handle)
+{
+	return handle <= U32_MAX ? handle : 0;	/* 0 is never allocated */
+}
+
 static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 			  unsigned long arg)
 {
 	void __user *uarg = (void __user *)arg;
 	struct xm_gpio_request req;
 	struct xm_gpio_value val;
+	unsigned long uhandle;
 	bool created;
 	u32 handle;
 	int ret;
@@ -432,9 +439,9 @@ static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 		return 0;
 
 	case XM_GPIO_CANCEL_REQUEST:
-		if (copy_from_user(&handle, uarg, sizeof(handle)))
+		if (copy_from_user(&uhandle, uarg, sizeof(uhandle)))
 			return -EFAULT;
-		return XmGpioApi_cancelRequest(handle);
+		return XmGpioApi_cancelRequest(xm_gpio_user_handle(uhandle));
 
 	case XM_GPIO_PRINT:
 		xm_gpio_print();
@@ -459,23 +466,24 @@ static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 	default:
 		return -ENOTTY;
 	}
+	handle = xm_gpio_user_handle(val.handle);
 
 	switch (cmd) {
 	case XM_GPIO_DIRECTION_SET:
-		return XmGpioApi_setDirection(val.handle, val.value & 0xff,
+		return XmGpioApi_setDirection(handle, val.value & 0xff,
 					      (val.value >> 8) & 0xff);
 	case XM_GPIO_WRITE:
-		return XmGpioApi_write(val.handle, val.value);
+		return XmGpioApi_write(handle, val.value);
 	case XM_GPIO_GROUP_WRITE:
-		return XmGpioApi_writeGroup(val.handle, val.value);
+		return XmGpioApi_writeGroup(handle, val.value);
 	case XM_GPIO_DIRECTION_GET:
-		ret = XmGpioApi_getDirection(val.handle);
+		ret = XmGpioApi_getDirection(handle);
 		break;
 	case XM_GPIO_READ:
-		ret = XmGpioApi_read(val.handle);
+		ret = XmGpioApi_read(handle);
 		break;
 	default: /* XM_GPIO_GROUP_READ */
-		ret = XmGpioApi_readGroup(val.handle);
+		ret = XmGpioApi_readGroup(handle);
 		break;
 	}
 	if (ret < 0)

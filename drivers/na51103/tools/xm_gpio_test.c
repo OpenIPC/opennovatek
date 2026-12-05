@@ -56,7 +56,9 @@ static int request(int group, int num, const char *owner, unsigned int ctrl,
 
 static int cancel(unsigned int handle)
 {
-	return xioctl(XM_GPIO_CANCEL_REQUEST, &handle, "XM_GPIO_CANCEL_REQUEST");
+	unsigned long h = handle;	/* the argument is pointer-sized */
+
+	return xioctl(XM_GPIO_CANCEL_REQUEST, &h, "XM_GPIO_CANCEL_REQUEST");
 }
 
 static int value_op(unsigned long cmd, unsigned int handle, unsigned int in,
