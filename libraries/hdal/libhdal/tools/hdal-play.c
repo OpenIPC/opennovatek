@@ -31,6 +31,11 @@
  *              from videodec, videoproc and videoout (pull_out_buf, from a
  *              thread of its own while the stream goes on), report its
  *              colour bars, release it
+ *   -x SECS    bound: SECS seconds into playback, CLEAR_WIN of a red picture on
+ *              the last window by apply (HD_ACTIVE_BY_APPLY), then that window's
+ *              line stopped (its graph applied without it): the window turns red
+ *   -z N       bound, with -P: after the stream, N more pulls 1 s apart with
+ *              nothing fed (the lines still running: the shown picture)
  *   -w N       bound: N times, 3 s apart, write back what display 0 shows
  *              (HD_VIDEOOUT_PARAM_WRITEBACK_BUF, a 640x352 YUV420 frame),
  *              report its colour bars and encode it (-e jpeg, default, or
@@ -66,7 +71,7 @@ static struct {
 	HD_VIDEO_CODEC codec;
 	unsigned int w, h, fps, nwin, secs;
 	int init, user, blk, quiet, clear;
-	unsigned int crop_at, pull_every, queue, wb_count;
+	unsigned int crop_at, pull_every, queue, wb_count, paused_pulls, stop_at;
 	HD_VIDEO_CODEC wb_codec;
 	int empty;
 	unsigned int dev, cvbs;
@@ -335,10 +340,10 @@ static int init_display_dev(unsigned int d)
 		/* plane 2 (LCD210): after the GUI */
 		nvr->plane[2].max_w = w;
 		nvr->plane[2].max_h = h;
-		nvr->plane[2].max_bpp = 16;	/* (open_flcd200 sizes it for ARGB1555) */
+		nvr->plane[2].max_bpp = 8;
 		nvr->plane[2].ddr_id = DDR_ID0;
 		nvr->plane[2].buf_paddr = fb_next + nvr->plane[1].buf_len;
-		nvr->plane[2].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * 2, 4096);
+		nvr->plane[2].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16), 4096);
 	}
 	/*
 	 * The planes' memory can only be given while the display's frame
@@ -397,7 +402,7 @@ static void win_rect(unsigned int i, HD_URECT *r)
 	r->y = (i / 2) * r->h;
 }
 
-static int clear_window(unsigned int w);
+static int clear_window(unsigned int w, CLEAR_WINDOW_MODE mode);
 
 static int setup_paths(void)
 {
@@ -513,7 +518,7 @@ static int setup_paths(void)
 		/* the last batch goes within start_wait */
 		usleep(400 * 1000);
 		if (opt.clear && opt.empty >= 0 && opt.empty < (int)opt.nwin)
-			clear_window(opt.empty);
+			clear_window(opt.empty, HD_ACTIVE_IMMEDIATELY);
 		return 0;
 	}
 	if ((r = hd_videodec_start_list(dec_path, opt.nwin)) != HD_OK)
@@ -524,7 +529,7 @@ static int setup_paths(void)
 	if (!opt.user && (r = hd_videoout_start_list(out_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videoout_start_list", r);
 	if (opt.clear && opt.empty >= 0 && opt.empty < (int)opt.nwin)
-		clear_window(opt.empty);
+		clear_window(opt.empty, HD_ACTIVE_IMMEDIATELY);
 	return 0;
 }
 
@@ -535,7 +540,7 @@ static int setup_paths(void)
 static UINTPTR clear_pa;
 static void *clear_va;
 
-static int clear_window(unsigned int w)
+static int clear_window(unsigned int w, CLEAR_WINDOW_MODE mode)
 {
 	HD_VIDEOOUT_CLEAR_WIN cw;
 	HD_RESULT r;
@@ -556,9 +561,9 @@ static int clear_window(unsigned int w)
 	cw.in_fmt = HD_VIDEO_PXLFMT_YUV420;
 	cw.buf = clear_va;
 	win_rect(w, &cw.output_rect);
-	cw.mode = HD_ACTIVE_IMMEDIATELY;
+	cw.mode = mode;
 	r = hd_videoout_set(out_path[w], HD_VIDEOOUT_PARAM_CLEAR_WIN, &cw);
-	LOG("CLEAR_WIN on window %u: %d", w, (int)r);
+	LOG("CLEAR_WIN on window %u (%s): %d", w, mode == HD_ACTIVE_BY_APPLY ? "by apply" : "at once", (int)r);
 	return r == HD_OK ? 0 : -1;
 }
 
@@ -699,6 +704,22 @@ static void pull_check(void)
 		       unit[u], (unsigned)f.dim.w, (unsigned)f.dim.h, (unsigned)f.pxlfmt, (unsigned long)pa, bars,
 		       half, (int)rr);
 	}
+}
+
+/* -x: the last window's line stopped, its window cleared (red) at that apply */
+static void stop_last_window(void)
+{
+	unsigned int w = opt.nwin - 1;
+	HD_RESULT r;
+
+	if (!opt.clear)
+		opt.clear = 2;
+	clear_window(w, HD_ACTIVE_BY_APPLY);
+	r = hd_videoout_stop(out_path[w]);
+	LOG("window %u: videoout stopped: %d", w, (int)r);
+	hd_videoproc_stop(proc_path[w]);
+	hd_videodec_stop(dec_path[w]);
+	opt.empty = (int)w;
 }
 
 /* -C: every window's input cropped to its left half while running */
@@ -986,6 +1007,8 @@ static int play_bound(void)
 			LOG("%llu pictures sent in %llu s", sent, (now_ms() - t0) / 1000);
 		if (opt.crop_at && sent == opt.crop_at * opt.fps)
 			crop_left_half();
+		if (opt.stop_at && sent == opt.stop_at * opt.fps && opt.nwin > 1)
+			stop_last_window();
 		if (opt.pull_every && sent % (opt.pull_every * opt.fps) == opt.fps)
 			pull_go = 1;
 		if (opt.wb_count && sent % (3 * opt.fps) == 2 * opt.fps)
@@ -1004,6 +1027,11 @@ static int play_bound(void)
 		stop_flag = 1;
 		pthread_join(pt, NULL);
 		stop_flag = 0;
+	}
+	for (i = 0; opt.pull_every && i < opt.paused_pulls && !stop_flag; i++) {
+		sleep(1);
+		LOG("paused pull %u (nothing fed for %u s)", i + 1, i + 1);
+		pull_check();
 	}
 	if (opt.blk)
 		buf_put(&bsbuf);
@@ -1246,7 +1274,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -1280,6 +1308,8 @@ int main(int argc, char **argv)
 		case 'd': opt.dev = atoi(optarg) == 1; break;
 		case 'C': opt.crop_at = atoi(optarg); break;
 		case 'P': opt.pull_every = atoi(optarg); break;
+		case 'z': opt.paused_pulls = atoi(optarg); break;
+		case 'x': opt.stop_at = atoi(optarg); break;
 		case 'Q': opt.queue = atoi(optarg); break;
 		case 'w': opt.wb_count = atoi(optarg); break;
 		case 'e': opt.wb_codec = !strcmp(optarg, "h264") ? HD_CODEC_TYPE_H264 : HD_CODEC_TYPE_JPEG; break;

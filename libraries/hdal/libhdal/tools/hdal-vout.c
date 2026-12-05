@@ -7,10 +7,12 @@
  * of each plane, EDID, CLEAR_WIN with and without a running display, and
  * the parameters NA51103 does not have (write-back, HDMI ability, ...).
  *
- *   hdal-vout [-i] [-m]
+ *   hdal-vout [-i] [-m] [-v]
  *
  *   -i   lay the memory pools first (as a board's module_init does)
  *   -m   also change modes: display 1 to PAL and back, display 0 to 720p and back
+ *   -v   also the virtual displays (devices 2..5): open, SYSCAPS, MODE, FB_FMT,
+ *        FB_DIM, CLEAR_WIN, a push and a pull of a frame on device 2
  *
  * Only the public API is used: the same source builds against any HDAL.
  */
@@ -180,7 +182,7 @@ static HD_RESULT dev_config(unsigned int d, HD_PATH_ID c)
 	}
 	n->chip_state = 1;
 	for (p = 0; p < 3; p++) {
-		unsigned int bpp = p == 0 ? (d ? 16 : 12) : p == 1 || d ? 16 : 8;	/* (open_flcd200 sizes LCD210's plane 2 for ARGB1555) */
+		unsigned int bpp = p == 0 ? (d ? 16 : 12) : p == 1 ? 16 : 8;
 		UINT32 len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * bpp / 8, 4096);
 
 		n->plane[p].max_w = p == 2 && !d ? 64 : w;
@@ -223,6 +225,103 @@ static void edid(HD_PATH_ID c, unsigned int d, unsigned int type)
 	  (unsigned)vic[2], (unsigned)vic[3], (unsigned)vic[4], (unsigned)vic[5]);
 }
 
+static void clear_win(HD_PATH_ID c, unsigned int d, void *va, CLEAR_WINDOW_MODE mode);
+
+/* -v: a virtual display (device dev >= 2), call by call */
+static void virtual_display(unsigned int dev, void *cva)
+{
+	HD_PATH_ID c = 0, in = 0;
+	HD_FB_FMT ff;
+	HD_FB_DIM fd;
+	HD_VIDEOOUT_MODE m;
+	HD_VIDEO_FRAME f;
+	HD_COMMON_MEM_VB_BLK blk;
+	char what[48];
+	HD_RESULT r;
+
+	r = hd_videoout_open(0, HD_VIDEOOUT_CTRL(dev), &c);
+	snprintf(what, sizeof(what), "open ctrl %u", dev);
+	R(what, r, " path %#x", (unsigned)c);
+	if (r != HD_OK)
+		return;
+	snprintf(what, sizeof(what), "get SYSCAPS %u", dev);
+	print_caps(what, c);
+	snprintf(what, sizeof(what), "get MODE %u", dev);
+	print_mode(what, c);
+	memset(&m, 0, sizeof(m));
+	m.output_type = HD_COMMON_VIDEO_OUT_HDMI;
+	m.input_dim = HD_VIDEOOUT_IN_1280x720;
+	m.output_mode.hdmi = HD_VIDEOOUT_HDMI_1280X720P60;
+	r = hd_videoout_set(c, HD_VIDEOOUT_PARAM_MODE, &m);
+	snprintf(what, sizeof(what), "set MODE %u 720p", dev);
+	R(what, r, "");
+	memset(&ff, 0, sizeof(ff));
+	ff.fb_id = HD_FB0;
+	ff.fmt = HD_VIDEO_PXLFMT_YUV420;
+	r = hd_videoout_set(c, HD_VIDEOOUT_PARAM_FB_FMT, &ff);
+	snprintf(what, sizeof(what), "set FB_FMT %u.0 YUV420", dev);
+	R(what, r, "");
+	memset(&ff, 0, sizeof(ff));
+	r = hd_videoout_get(c, HD_VIDEOOUT_PARAM_FB_FMT, &ff);
+	snprintf(what, sizeof(what), "get FB_FMT %u.0", dev);
+	R(what, r, " fmt %#x", (unsigned)ff.fmt);
+	memset(&fd, 0, sizeof(fd));
+	fd.fb_id = HD_FB0;
+	fd.input_dim.w = 640;
+	fd.input_dim.h = 352;
+	fd.output_rect.w = 640;
+	fd.output_rect.h = 352;
+	r = hd_videoout_set(c, HD_VIDEOOUT_PARAM_FB_DIM, &fd);
+	snprintf(what, sizeof(what), "set FB_DIM %u.0 640x352", dev);
+	R(what, r, "");
+	memset(&fd, 0, sizeof(fd));
+	r = hd_videoout_get(c, HD_VIDEOOUT_PARAM_FB_DIM, &fd);
+	snprintf(what, sizeof(what), "get FB_DIM %u.0", dev);
+	R(what, r, " in %ux%u out %d,%d %ux%u", (unsigned)fd.input_dim.w, (unsigned)fd.input_dim.h,
+	  (int)fd.output_rect.x, (int)fd.output_rect.y, (unsigned)fd.output_rect.w,
+	  (unsigned)fd.output_rect.h);
+	snprintf(what, sizeof(what), "get MODE %u (after)", dev);
+	print_mode(what, c);
+	clear_win(c, dev, cva, HD_ACTIVE_BY_APPLY);
+	clear_win(c, dev, cva, HD_ACTIVE_IMMEDIATELY);
+	r = hd_videoout_open(HD_VIDEOOUT_IN(dev, 0), HD_VIDEOOUT_OUT(dev, 0), &in);
+	snprintf(what, sizeof(what), "open in %u.0", dev);
+	R(what, r, " path %#x", (unsigned)in);
+	blk = hd_common_mem_get_block(HD_COMMON_MEM_COMMON_POOL, 640 * 352 * 3 / 2, DDR_ID0);
+	memset(&f, 0, sizeof(f));
+	f.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+	f.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+	f.dim.w = 640;
+	f.dim.h = 352;
+	f.ddr_id = DDR_ID0;
+	f.phy_addr[0] = hd_common_mem_blk2pa(blk);
+	f.phy_addr[1] = f.phy_addr[0] + 640 * 352;
+	f.loff[0] = f.loff[1] = 640;
+	f.blk = blk;
+	r = in && blk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_videoout_push_in_buf(in, &f, NULL, 500) : -1;
+	snprintf(what, sizeof(what), "push_in_buf %u.0", dev);
+	R(what, r, "");
+	memset(&f, 0, sizeof(f));
+	r = in ? hd_videoout_pull_out_buf(in, &f, 500) : -1;
+	snprintf(what, sizeof(what), "pull_out_buf %u.0", dev);
+	R(what, r, " pa %s", f.phy_addr[0] ? "set" : "0");
+	if (r == HD_OK) {
+		r = hd_videoout_release_out_buf(in, &f);
+		snprintf(what, sizeof(what), "release_out_buf %u.0", dev);
+		R(what, r, "");
+	}
+	if (blk != HD_COMMON_MEM_VB_INVALID_BLK)
+		hd_common_mem_release_block(blk);
+	if (in) {
+		r = hd_videoout_close(in);
+		snprintf(what, sizeof(what), "close in %u.0", dev);
+		R(what, r, "");
+	}
+	r = hd_videoout_close(c);
+	snprintf(what, sizeof(what), "close ctrl %u", dev);
+	R(what, r, "");
+}
+
 static void clear_win(HD_PATH_ID c, unsigned int d, void *va, CLEAR_WINDOW_MODE mode)
 {
 	HD_VIDEOOUT_CLEAR_WIN cw;
@@ -248,18 +347,20 @@ int main(int argc, char **argv)
 {
 	HD_PATH_ID ctrl[2], in1;
 	HD_RESULT r;
-	int c, init = 0, modes = 0;
+	int c, init = 0, modes = 0, virt = 0;
 	unsigned int d;
 	UINTPTR cpa = 0;
 	void *cva = NULL;
 
-	while ((c = getopt(argc, argv, "im")) != -1) {
+	while ((c = getopt(argc, argv, "imv")) != -1) {
 		if (c == 'i')
 			init = 1;
 		else if (c == 'm')
 			modes = 1;
+		else if (c == 'v')
+			virt = 1;
 		else {
-			printf("usage: hdal-vout [-i] [-m]\n");
+			printf("usage: hdal-vout [-i] [-m] [-v]\n");
 			return 2;
 		}
 	}
@@ -491,6 +592,9 @@ int main(int argc, char **argv)
 		r = hd_videoout_set(ctrl[0], HD_VIDEOOUT_PARAM_MODE, &m);
 		R("set MODE 0 (LVDS)", r, "");
 	}
+	if (virt && cva)
+		for (d = 2; d < 6; d++)
+			virtual_display(d, cva);
 	if (cva)
 		hd_common_mem_free(cpa, cva);
 	for (d = 0; d < 2; d++)
