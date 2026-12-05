@@ -11,6 +11,7 @@
 #include "hdal_int.h"
 
 static struct hd_out_win *wins;
+static struct hd_out_win ctrl_slot[HD_VIDEOOUT_DEVS];	/* user-trigger slot of the control paths */
 
 struct hd_out_win *hd_out_win(unsigned int dev, unsigned int in)
 {
@@ -58,14 +59,44 @@ HD_RESULT hd_videoout_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *p_path_
 	HD_RESULT r = hd_bind_open(HD_UNIT_VIDEOOUT, in_id, out_id, p_path_id);
 	unsigned int dev, in;
 
-	if (r == HD_OK && out_path(*p_path_id, &dev, &in) == 0 && in != ~0u)
-		memset(hd_out_win(dev, in), 0, sizeof(*wins));
+	if (r == HD_OK && out_path(*p_path_id, &dev, &in) == 0 && in == ~0u && dev < HD_VIDEOOUT_DEVS &&
+	    !ctrl_slot[dev].usr_queue && hd_sys_access(dev ? "/dev/fb3" : "/dev/fb0") == 0) {
+		/* the control path has a slot of its own, once the display exists (as the vendor's) */
+		hd_chip_usr_queue(&ctrl_slot[dev].usr_queue);
+		if (dev < 2)
+			ctrl_slot[dev].usr_fd = hd_chip_usr_fd(dev ? 0x62 : 0x60, 0, 0, 0);
+	}
+	if (r == HD_OK && out_path(*p_path_id, &dev, &in) == 0 && in != ~0u) {
+		struct hd_out_win *w = hd_out_win(dev, in);
+
+		memset(w, 0, sizeof(*w));
+		/* user triggers: a result queue, and the display's em fd (LCD 0: 0x60, LCD 1: 0x62) */
+		hd_chip_usr_queue(&w->usr_queue);
+		if (dev < 2)
+			w->usr_fd = hd_chip_usr_fd(dev ? 0x62 : 0x60, 0, 0, 0);
+	}
 	return r;
 }
 
 HD_RESULT hd_videoout_close(HD_PATH_ID path_id)
 {
-	return hd_bind_close(path_id);
+	HD_RESULT r = hd_bind_close(path_id);
+	unsigned int dev, in;
+
+	if (r == HD_OK && out_path(path_id, &dev, &in) == 0 && in == ~0u && dev < HD_VIDEOOUT_DEVS) {
+		hd_chip_usr_stop(ctrl_slot[dev].usr_fd, 0);
+		hd_chip_usr_queue_free(ctrl_slot[dev].usr_queue);
+		memset(&ctrl_slot[dev], 0, sizeof(ctrl_slot[dev]));
+	}
+	if (r == HD_OK && out_path(path_id, &dev, &in) == 0 && in != ~0u) {
+		struct hd_out_win *w = hd_out_win(dev, in);
+
+		hd_chip_usr_stop(w->usr_fd, 0);
+		hd_chip_usr_queue_free(w->usr_queue);
+		w->usr_fd = 0;
+		w->usr_queue = 0;
+	}
+	return r;
 }
 
 HD_RESULT hd_videoout_bind(HD_OUT_ID out_id, HD_IN_ID dest_in_id)
@@ -200,23 +231,98 @@ HD_RESULT hd_videoout_get(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
 	}
 }
 
+static int out_running(unsigned int dev, unsigned int in, struct hd_line *l, int *gid)
+{
+	int r;
+
+	hd_bind_lock();
+	r = hd_bind_running_line(HD_UNIT_VIDEOOUT, dev, in, l, gid) == 0;
+	hd_bind_unlock();
+	return r;
+}
+
+/*
+ * Unbound: shows one picture on the display (a user trigger replacing what
+ * the display reads; the window rectangle plays no part). The frame must be
+ * the display input's size and format. Asynchronous; nothing to pull.
+ */
 HD_RESULT hd_videoout_push_in_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *in, HD_VIDEO_FRAME *outf, INT32 wait_ms)
 {
 	unsigned int dev, port;
+	struct hd_port *pi;
+	struct hd_out_win *w;
+	UINT32 lw, lh;
+	HD_RESULT r;
 
-	if (!in)
-		return HD_ERR_NULL_PTR;
+	if (!wins)
+		return HD_ERR_UNINIT;
 	if (out_path(path_id, &dev, &port) < 0 || port == ~0u)
 		return HD_ERR_PATH;
-	return hd_chip_trigger_lcd(dev, port, in, wait_ms);
+	if (!in)
+		return HD_ERR_PARAM;
+	if (dev >= 2)
+		return HD_ERR_NOT_SUPPORT;	/* virtual displays (osg): not done */
+	hd_chip_lcd_dim(dev, &lw, &lh);
+	if (in->dim.w != lw || in->dim.h != lh)
+		return HD_ERR_NOT_SUPPORT;
+	pi = hd_port_in(HD_UNIT_VIDEOOUT, dev, port);
+	if (!pi || !pi->opened)
+		return HD_ERR_NG;
+	w = hd_out_win(dev, port);
+	if (!w->usr_fd)
+		return HD_ERR_NOT_OPEN;
+	if (w->push_busy || pi->bound_from || wait_ms > 10000 || !in->phy_addr[0])
+		return HD_ERR_NOT_SUPPORT;
+	w->push_busy = 1;
+	in->reserved[2] = 0;
+	in->reserved[0] = path_id;
+	r = hd_chip_lcd_push(dev, w->usr_fd, w->usr_queue, in);
+	w->push_busy = 0;
+	return r;
 }
 
+/* bound and running: the next picture the display reads, held until release_out_buf */
 HD_RESULT hd_videoout_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32 wait_ms)
 {
-	return HD_ERR_NOT_SUPPORT;
+	unsigned int dev, port;
+	struct hd_line l;
+	struct hd_line_buf lb;
+	int gid;
+
+	if (!wins)
+		return HD_ERR_UNINIT;
+	if (out_path(path_id, &dev, &port) < 0 || port == ~0u)
+		return HD_ERR_PATH;
+	if (!f)
+		return HD_ERR_PARAM;
+	if (!out_running(dev, port, &l, &gid))
+		return HD_ERR_NOT_SUPPORT;	/* the vendor's "need bind" */
+	if (hd_chip_line_buf(&l, gid, HD_UNIT_VIDEOOUT, &lb) < 0)
+		return HD_ERR_NG;
+	return hd_chip_line_pull(&lb, f, wait_ms);
 }
 
 HD_RESULT hd_videoout_release_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f)
 {
-	return HD_ERR_NOT_SUPPORT;
+	unsigned int dev, port;
+	struct hd_line l;
+	struct hd_line_buf lb;
+	int gid;
+	HD_RESULT r;
+
+	if (!wins)
+		return HD_ERR_UNINIT;
+	if (out_path(path_id, &dev, &port) < 0 || port == ~0u)
+		return HD_ERR_PATH;
+	if (!f)
+		return HD_ERR_PARAM;
+	if (out_running(dev, port, &l, &gid)) {
+		if (hd_chip_line_buf(&l, gid, HD_UNIT_VIDEOOUT, &lb) < 0)
+			return HD_ERR_NG;
+		r = hd_chip_line_release(&lb, f);
+		if (r == HD_OK)
+			f->phy_addr[0] = 0;
+		return r;
+	}
+	return hd_chip_usr_free(f->phy_addr[0], f->ddr_id) == HD_OK ? HD_OK : HD_ERR_NG;
 }

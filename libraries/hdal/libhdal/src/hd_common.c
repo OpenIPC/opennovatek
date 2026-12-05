@@ -37,7 +37,6 @@ static struct mapping maps[HD_COMMON_MEM_MAX_MMAP_NUM];
 static pthread_mutex_t map_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* start_list batching and trigger buffer checks (kept for the API) */
-static UINT32 start_wait_ms = 100, max_queue_pathid = 1;
 
 int hd_common_ready(void)
 {
@@ -93,6 +92,7 @@ HD_RESULT hd_common_uninit(void)
 		return HD_ERR_UNINIT;
 	}
 	if (--init_count == 0) {
+		hd_bind_collect_stop();
 		hdal_pid(0);
 		hd_chip_uninit();
 		hd_sys_close(nvtmem_fd);
@@ -384,6 +384,11 @@ HD_RESULT hd_common_dmacopy(HD_COMMON_MEM_DDR_ID src_ddr, UINTPTR src_pa,
 
 #define A(x, a)	(((x) + (a) - 1) & ~((a) - 1))
 
+static UINT32 dec_mb_size(UINT32 w, UINT32 h)
+{
+	return (A(h, 64) * A(w, 64)) >> 4;
+}
+
 UINT32 hd_frame_size(UINT32 w, UINT32 h, HD_VIDEO_PXLFMT fmt)
 {
 	switch ((UINT32)fmt) {
@@ -410,38 +415,63 @@ UINT32 hd_frame_size(UINT32 w, UINT32 h, HD_VIDEO_PXLFMT fmt)
 		return A(h, 2) * ((w + 31) >> 5) * 48;
 	case HD_VIDEO_PXLFMT_YUV420_NVX3:
 		return A(h, 2) * ((((w + 31) >> 5) * 3 + 1) / 2) * 24;
+	case HD_PXLFMT_NVX4:
+		return hd_dec_side_offset(w, h) + hd_dec_side_size(w, h) + dec_mb_size(w, h);
 	default:
 		return 0;
 	}
 }
 
+/* the decoder's side information and macroblock information after a frame */
+UINT32 hd_dec_side_size(UINT32 w, UINT32 h)
+{
+	return A(((((h + 63) >> 3) & ~7u) * A(((w + 63) >> 2) & ~15u, 128)) * 3 / 2, 4096);
+}
+
+UINT32 hd_dec_side_offset(UINT32 w, UINT32 h)
+{
+	return A(A(w, 64) * A(h, 64) * 3 / 2, 4096);
+}
+
+/*
+ * Bytes a frame needs. A decoder output (sign 264D/265D, or the NVX4
+ * format) is the picture plus its side and macroblock information; the
+ * vendor library counts those twice for it, and so does this one, so that
+ * buffers sized by either fit both.
+ */
 UINT32 hd_common_mem_calc_buf_size(void *p_hd_data)
 {
 	const HD_VIDEO_FRAME *f = p_hd_data;
-	UINT32 size;
+	UINT32 size, w, h;
 
 	if (!f)
 		return 0;
-	if (f->sign == MAKEFOURCC('J', 'P', 'G', 'D'))
-		size = A(f->dim.h, 16) * A(f->dim.w, 64) * 3 / 2;
+	w = f->dim.w;
+	h = f->dim.h;
+	if (f->sign == MAKEFOURCC('2', '6', '5', 'D') || f->sign == MAKEFOURCC('2', '6', '4', 'D') ||
+	    (UINT32)f->pxlfmt == HD_PXLFMT_NVX4)
+		size = hd_frame_size(w, h, HD_PXLFMT_NVX4) + hd_dec_side_size(w, h) +
+		       dec_mb_size(w, h);
+	else if (f->sign == MAKEFOURCC('J', 'P', 'G', 'D'))
+		size = A(h, 16) * A(w, 64) * 3 / 2;
 	else if (f->pxlfmt)
-		return A(hd_frame_size(f->dim.w, f->dim.h, f->pxlfmt), 16);
+		return A(hd_frame_size(w, h, f->pxlfmt), 16);
 	else
-		size = A(f->dim.h, 2) * A(f->dim.w, 8) * 2;
+		size = A(h, 2) * A(w, 8) * 2;
 	if (f->ddr_id == 2)	/* the vendor adds a w x h plane in this case */
-		size += f->dim.w * f->dim.h;
+		size += w * h;
 	return A(size, 16);
 }
 
 /* ---- NA51103 helpers ---- */
 
+/* start batching (bind.c); out of range: -1, as the vendor's */
 HD_RESULT hd_common_set_start_wait(UINT32 ms);
 HD_RESULT hd_common_set_start_wait(UINT32 ms)
 {
 	if (ms < 1 || ms > 499)
-		return HD_ERR_NG;
-	start_wait_ms = ms;
-	return HD_OK;
+		return HD_ERR_NOT_SUPPORT;
+	return hd_bind_collect_set(0, ms);
 }
 
 HD_RESULT hd_common_get_start_wait(UINT32 *ms);
@@ -449,7 +479,7 @@ HD_RESULT hd_common_get_start_wait(UINT32 *ms)
 {
 	if (!ms)
 		return HD_ERR_NULL_PTR;
-	*ms = start_wait_ms;
+	hd_bind_collect_get(NULL, ms);
 	return HD_OK;
 }
 
@@ -457,9 +487,8 @@ HD_RESULT hd_common_set_max_queue_pathid(UINT32 n);
 HD_RESULT hd_common_set_max_queue_pathid(UINT32 n)
 {
 	if (n < 1 || n > 255)
-		return HD_ERR_NG;
-	max_queue_pathid = n;
-	return HD_OK;
+		return HD_ERR_NOT_SUPPORT;
+	return hd_bind_collect_set(n, 0);
 }
 
 HD_RESULT hd_common_get_max_queue_pathid(UINT32 *n);
@@ -467,7 +496,16 @@ HD_RESULT hd_common_get_max_queue_pathid(UINT32 *n)
 {
 	if (!n)
 		return HD_ERR_NULL_PTR;
-	*n = max_queue_pathid;
+	hd_bind_collect_get(n, NULL);
+	return HD_OK;
+}
+
+HD_RESULT hd_common_get_all_queue_pathid(UINT32 *nu, UINT32 *list);
+HD_RESULT hd_common_get_all_queue_pathid(UINT32 *nu, UINT32 *list)
+{
+	if (!nu || !list || !*nu)
+		return HD_ERR_FAIL;
+	hd_bind_collect_list(nu, list);
 	return HD_OK;
 }
 

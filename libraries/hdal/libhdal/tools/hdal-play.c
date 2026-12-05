@@ -21,6 +21,13 @@
  *              hd_videodec_push_in_buf instead of hd_videodec_send_list
  *   -E N       window N gets no stream (it must stay black)
  *   -K         ... and gets a black still picture with HD_VIDEOOUT_PARAM_CLEAR_WIN
+ *   -C SECS    bound: SECS seconds into playback, crop every window's input to
+ *              its left half while the lines run (HD_VIDEOPROC_PARAM_IN_CROP)
+ *   -P SECS    bound: every SECS seconds pull the current picture of window 0
+ *              from videodec, videoproc and videoout (pull_out_buf), report
+ *              its colour bars, release it
+ *   -Q N       start batching: max_queue_pathid N, start_wait 200 ms, every
+ *              path started on its own (hd_*_start)
  *   -q         quiet
  */
 #include <errno.h>
@@ -38,6 +45,10 @@
 
 #include "hdal.h"
 
+/* NA51103 additions to hd_common (start batching), not in the NA51068 headers */
+HD_RESULT hd_common_set_max_queue_pathid(UINT32 n);
+HD_RESULT hd_common_set_start_wait(UINT32 ms);
+
 #define MAX_WIN		4
 
 static struct {
@@ -45,6 +56,7 @@ static struct {
 	HD_VIDEO_CODEC codec;
 	unsigned int w, h, fps, nwin, secs;
 	int init, user, blk, quiet, clear;
+	unsigned int crop_at, pull_every, queue;
 	int empty;
 	HD_VIDEOOUT_HDMI_ID hdmi;
 	HD_VIDEOOUT_INPUT_DIM in_dim;
@@ -409,6 +421,17 @@ static int setup_paths(void)
 		if ((r = hd_videoout_set(out_path[i], HD_VIDEOOUT_PARAM_IN_WIN_ATTR, &win)) != HD_OK)
 			FAIL("hd_videoout_set(IN_WIN_ATTR)", r);
 
+		if (opt.crop_at) {
+			/* the whole picture; changed while running (same mode: the kernel is told at once) */
+			HD_VIDEOPROC_CROP crop;
+
+			memset(&crop, 0, sizeof(crop));
+			crop.mode = HD_CROP_ON;
+			crop.win.coord.w = crop.win.rect.w = opt.w;
+			crop.win.coord.h = crop.win.rect.h = opt.h;
+			if ((r = hd_videoproc_set(proc_path[i], HD_VIDEOPROC_PARAM_IN_CROP, &crop)) != HD_OK)
+				FAIL("hd_videoproc_set(IN_CROP)", r);
+		}
 		if (!opt.user) {
 			if ((r = hd_videodec_bind(HD_VIDEODEC_OUT(0, i), HD_VIDEOPROC_IN(i, 0))) != HD_OK)
 				FAIL("hd_videodec_bind", r);
@@ -416,11 +439,31 @@ static int setup_paths(void)
 				FAIL("hd_videoproc_bind", r);
 		}
 	}
+	if (opt.queue) {
+		/* one start at a time, batched by the library: one graph apply for all */
+		if ((r = hd_common_set_max_queue_pathid(opt.queue)) != HD_OK ||
+		    (r = hd_common_set_start_wait(200)) != HD_OK)
+			FAIL("hd_common_set_max_queue_pathid/start_wait", r);
+		for (i = 0; i < opt.nwin; i++) {
+			if ((r = hd_videodec_start(dec_path[i])) != HD_OK)
+				FAIL("hd_videodec_start", r);
+			if ((r = hd_videoproc_start(proc_path[i])) != HD_OK)
+				FAIL("hd_videoproc_start", r);
+			if (!opt.user && (r = hd_videoout_start(out_path[i])) != HD_OK)
+				FAIL("hd_videoout_start", r);
+		}
+		/* the last batch goes within start_wait */
+		usleep(400 * 1000);
+		if (opt.clear && opt.empty >= 0 && opt.empty < (int)opt.nwin)
+			clear_window(opt.empty);
+		return 0;
+	}
 	if ((r = hd_videodec_start_list(dec_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videodec_start_list", r);
 	if ((r = hd_videoproc_start_list(proc_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videoproc_start_list", r);
-	if ((r = hd_videoout_start_list(out_path, opt.nwin)) != HD_OK)
+	/* a videoout input starts only with something bound to it */
+	if (!opt.user && (r = hd_videoout_start_list(out_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videoout_start_list", r);
 	if (opt.clear && opt.empty >= 0 && opt.empty < (int)opt.nwin)
 		clear_window(opt.empty);
@@ -459,7 +502,8 @@ static void teardown_paths(void)
 
 	hd_videodec_stop_list(dec_path, opt.nwin);
 	hd_videoproc_stop_list(proc_path, opt.nwin);
-	hd_videoout_stop_list(out_path, opt.nwin);
+	if (!opt.user)
+		hd_videoout_stop_list(out_path, opt.nwin);
 	for (i = 0; i < opt.nwin; i++) {
 		if (!opt.user) {
 			hd_videodec_unbind(HD_VIDEODEC_OUT(0, i));
@@ -512,16 +556,93 @@ static unsigned long long now_ms(void)
 	return ts.tv_sec * 1000ull + ts.tv_nsec / 1000000;
 }
 
-static void frame_init(HD_VIDEO_FRAME *f, struct buf *b, unsigned int w, unsigned int h, HD_VIDEO_PXLFMT fmt)
+/*
+ * The fake camera's colour bars in a YUV420 (Y plane, then interleaved
+ * CbCr) picture at pa: the bars sampled across rectangle r of a w-wide
+ * frame whose luma plane has h lines; how many of the 8 have their colour.
+ */
+static int bars_ok(UINTPTR pa, unsigned int w, unsigned int h, const HD_URECT *r)
 {
-	memset(f, 0, sizeof(*f));
-	f->sign = MAKEFOURCC('V', 'F', 'R', 'M');
-	f->ddr_id = DDR_ID0;
-	f->pxlfmt = fmt;
-	f->dim.w = w;
-	f->dim.h = h;
-	f->phy_addr[0] = b->pa;
-	f->blk = b->blk;
+	static const unsigned char want[8][3] = {
+		{ 255, 255, 255 }, { 255, 255, 0 }, { 0, 255, 255 }, { 0, 255, 0 },
+		{ 255, 0, 255 }, { 255, 0, 0 }, { 0, 0, 255 }, { 0, 0, 0 },
+	};
+	UINT32 size = w * h * 3 / 2;
+	unsigned char *p = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, pa, size);
+	unsigned int k, good = 0;
+
+	if (!p)
+		return -1;
+	for (k = 0; k < 8; k++) {
+		unsigned int x = r->x + r->w * (2 * k + 1) / 16, y = r->y + r->h / 2;
+		int Y = p[y * w + x], U = p[w * h + (y / 2) * w + (x & ~1u)] - 128,
+		    V = p[w * h + (y / 2) * w + (x & ~1u) + 1] - 128;
+		int c[3], i, ok = 1;
+
+		Y = (Y - 16) * 298;
+		c[0] = (Y + 409 * V + 128) >> 8;
+		c[1] = (Y - 100 * U - 208 * V + 128) >> 8;
+		c[2] = (Y + 516 * U + 128) >> 8;
+		for (i = 0; i < 3; i++)
+			if (c[i] - want[k][i] > 60 || want[k][i] - c[i] > 60)
+				ok = 0;
+		good += ok;
+	}
+	hd_common_mem_munmap(p, size);
+	return good;
+}
+
+/* -P: window 0's current picture from each unit of its running line */
+static void pull_check(void)
+{
+	static const char *const unit[] = { "videodec", "videoproc", "videoout" };
+	unsigned int u;
+
+	for (u = 0; u < 3; u++) {
+		HD_VIDEO_FRAME f;
+		HD_URECT rc = { 0, 0, opt.w, opt.h };
+		HD_RESULT r, rr;
+		int bars;
+
+		memset(&f, 0, sizeof(f));
+		r = u == 0 ? hd_videodec_pull_out_buf(dec_path[0], &f, 1000) :
+		    u == 1 ? hd_videoproc_pull_out_buf(proc_path[0], &f, 1000) :
+			     hd_videoout_pull_out_buf(out_path[0], &f, 1000);
+		if (r != HD_OK) {
+			printf("hdal-play: pull %s: %d\n", unit[u], (int)r);
+			continue;
+		}
+		if (u)
+			win_rect(0, &rc);
+		/* a decoded picture's buffer has the decoder's (64-aligned) height */
+		bars = (UINT32)f.pxlfmt != HD_VIDEO_PXLFMT_YUV420 ? -2 :
+		       bars_ok(f.phy_addr[0], f.dim.w, u ? f.dim.h : ALIGN_CEIL(opt.h, 64), &rc);
+		rr = u == 0 ? hd_videodec_release_out_buf(dec_path[0], &f) :
+		     u == 1 ? hd_videoproc_release_out_buf(proc_path[0], &f) :
+			      hd_videoout_release_out_buf(out_path[0], &f);
+		printf("hdal-play: pull %s: %ux%u fmt %#x at %#lx, bars %d/8, release %d\n", unit[u],
+		       (unsigned)f.dim.w, (unsigned)f.dim.h, (unsigned)f.pxlfmt, (unsigned long)f.phy_addr[0],
+		       bars, (int)rr);
+	}
+}
+
+/* -C: every window's input cropped to its left half while running */
+static void crop_left_half(void)
+{
+	HD_VIDEOPROC_CROP crop;
+	unsigned int i;
+	HD_RESULT r;
+
+	for (i = 0; i < opt.nwin; i++) {
+		memset(&crop, 0, sizeof(crop));
+		crop.mode = HD_CROP_ON;
+		crop.win.coord.w = opt.w;
+		crop.win.coord.h = opt.h;
+		crop.win.rect.w = opt.w / 2;
+		crop.win.rect.h = opt.h;
+		r = hd_videoproc_set(proc_path[i], HD_VIDEOPROC_PARAM_IN_CROP, &crop);
+		LOG("window %u: input cropped to the left half while running: %d", i, (int)r);
+	}
 }
 
 /* The bound flow: bitstreams in, the rest runs in the kernel. */
@@ -583,6 +704,10 @@ static int play_bound(void)
 		k = (k + 1) % n_aus;
 		if (!opt.quiet && sent % (opt.fps * 10) == 0)
 			LOG("%llu pictures sent in %llu s", sent, (now_ms() - t0) / 1000);
+		if (opt.crop_at && sent == opt.crop_at * opt.fps)
+			crop_left_half();
+		if (opt.pull_every && sent % (opt.pull_every * opt.fps) == opt.fps)
+			pull_check();
 	}
 	if (opt.blk)
 		buf_put(&bsbuf);
@@ -590,30 +715,101 @@ static int play_bound(void)
 	return 0;
 }
 
-/* User-trigger flow: decode into our frame, scale into our frame, show it. */
-static int play_user(void)
+/*
+ * User-trigger flow (nothing bound). Per picture: the decoder decodes into a
+ * pool block (videodec push_in_buf, then pull_out_buf for the result);
+ * every window's videoproc path scales that picture into its rectangle of
+ * one full-screen frame (videoproc OUT: rect = the window, bg = the plane;
+ * push_in_buf on all paths, then pull_out_buf on each); the frame is shown
+ * with videoout push_in_buf. Buffers go back with release_out_buf, which
+ * returns them to their pool; a shown frame is released when its slot comes
+ * round again (NSCREEN pictures later), long after the display moved on.
+ */
+#define NSCREEN	3
+
+static UINT32 dec_sign(void)
 {
-	unsigned long long t0 = now_ms(), next = t0, shown = 0;
-	UINT32 dsize = ALIGN_CEIL(ALIGN_CEIL(opt.w, 64) * ALIGN_CEIL(opt.h, 64) * 3 / 2, 4096);
-	struct buf bsb, decb, scb[MAX_WIN];
-	size_t k = 0;
-	unsigned int i;
+	return opt.codec == HD_CODEC_TYPE_H265 ? MAKEFOURCC('2', '6', '5', 'D') :
+	       opt.codec == HD_CODEC_TYPE_JPEG ? MAKEFOURCC('J', 'P', 'G', 'D') : MAKEFOURCC('2', '6', '4', 'D');
+}
+
+/* the videoproc input: the decoded picture's buffer size, cropped to the picture */
+static int user_proc_in(const HD_VIDEO_FRAME *dec)
+{
+	unsigned int i, bw = dec->reserved[0], bh = dec->reserved[1];
+	HD_VIDEOPROC_IN pin;
+	HD_VIDEOPROC_CROP crop;
 	HD_RESULT r;
 
-	if (buf_get(&bsb, HD_COMMON_MEM_USER_BLK, ALIGN_CEIL(opt.w * opt.h * 3 / 2, 4096)) < 0 ||
-	    buf_get(&decb, HD_COMMON_MEM_USER_BLK, dsize) < 0)
-		FAIL("user blocks", -1);
-	for (i = 0; i < opt.nwin; i++) {
-		HD_URECT rc;
-
-		win_rect(i, &rc);
-		if (buf_get(&scb[i], HD_COMMON_MEM_USER_BLK, ALIGN_CEIL(rc.w * rc.h * 2, 4096)) < 0)
-			FAIL("scaler block", -1);
+	if (!bw || !bh) {
+		bw = dec->dim.w;
+		bh = dec->dim.h;
 	}
+	LOG("decoded: %ux%u (buffer %ux%u) fmt %#x at %#lx", (unsigned)dec->dim.w, (unsigned)dec->dim.h, bw, bh,
+	    (unsigned)dec->pxlfmt, (unsigned long)dec->phy_addr[0]);
+	for (i = 0; i < opt.nwin; i++) {
+		memset(&pin, 0, sizeof(pin));
+		pin.dim.w = bw;
+		pin.dim.h = bh;
+		pin.pxlfmt = dec->pxlfmt;
+		pin.dir = HD_VIDEO_DIR_NONE;
+		if ((r = hd_videoproc_set(proc_path[i], HD_VIDEOPROC_PARAM_IN, &pin)) != HD_OK)
+			FAIL("hd_videoproc_set(IN)", r);
+		memset(&crop, 0, sizeof(crop));
+		crop.mode = HD_CROP_ON;
+		crop.win.coord.w = bw;
+		crop.win.coord.h = bh;
+		crop.win.rect.w = dec->dim.w;
+		crop.win.rect.h = dec->dim.h;
+		if ((r = hd_videoproc_set(proc_path[i], HD_VIDEOPROC_PARAM_IN_CROP, &crop)) != HD_OK)
+			FAIL("hd_videoproc_set(IN_CROP)", r);
+	}
+	return 0;
+}
+
+static void user_status(void)
+{
+	HD_VIDEODEC_STATUS st;
+	HD_RESULT r;
+
+	memset(&st, 0, sizeof(st));
+	r = hd_videodec_get(dec_path[0], HD_VIDEODEC_PARAM_STATUS, &st);
+	LOG("videodec status: %d left %u done %u reserved_ref %u", (int)r, (unsigned)st.left_frames,
+	    (unsigned)st.done_frames, (unsigned)st.reserved_ref_frame);
+}
+
+static int play_user(void)
+{
+	unsigned long long t0 = now_ms(), next = t0, shown = 0, errors = 0;
+	UINT32 sw = out_caps.input_dim.w, sh = out_caps.input_dim.h;
+	HD_VIDEO_FRAME scr[NSCREEN], dec, tmp;
+	UINT32 dsize, ssize;
+	struct buf bsb;
+	int have_in = 0;
+	size_t k = 0;
+	unsigned int i, cur = 0;
+	HD_RESULT r;
+
+	memset(scr, 0, sizeof(scr));
+	memset(&tmp, 0, sizeof(tmp));
+	tmp.sign = dec_sign();
+	tmp.dim.w = ALIGN_CEIL(opt.w, 64);
+	tmp.dim.h = ALIGN_CEIL(opt.h, 64);
+	dsize = hd_common_mem_calc_buf_size(&tmp);
+	tmp.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+	tmp.pxlfmt = plane_fmt.fmt;
+	tmp.dim.w = sw;
+	tmp.dim.h = sh;
+	ssize = hd_common_mem_calc_buf_size(&tmp);
+	LOG("user triggers: decoded picture %u bytes, screen %ux%u %u bytes", (unsigned)dsize, (unsigned)sw,
+	    (unsigned)sh, (unsigned)ssize);
+	if (!dsize || !ssize || buf_get(&bsb, HD_COMMON_MEM_USER_BLK, ALIGN_CEIL(opt.w * opt.h * 3 / 2, 4096)) < 0)
+		FAIL("bitstream block", -1);
 	while (!stop_flag && (!opt.secs || now_ms() - t0 < opt.secs * 1000ull)) {
 		struct au *a = &aus[k];
 		HD_VIDEODEC_BS in;
-		HD_VIDEO_FRAME dec, sc;
+		HD_VIDEO_FRAME *s = &scr[cur];
+		HD_COMMON_MEM_VB_BLK blk;
 		unsigned long long now = now_ms();
 
 		if (now < next) {
@@ -621,6 +817,7 @@ static int play_user(void)
 			continue;
 		}
 		next += 1000 / opt.fps;
+		k = (k + 1) % n_aus;
 		memcpy(bsb.va, bs + a->off, a->len);
 		hd_common_mem_flush_cache(bsb.va, a->len);
 		memset(&in, 0, sizeof(in));
@@ -630,37 +827,115 @@ static int play_user(void)
 		in.phy_addr = bsb.pa;
 		in.size = a->len;
 		in.blk = bsb.blk;
-		frame_init(&dec, &decb, ALIGN_CEIL(opt.w, 16), ALIGN_CEIL(opt.h, 16), HD_VIDEO_PXLFMT_YUV420);
-		r = hd_videodec_push_in_buf(dec_path[0], &in, &dec, 1000);
-		k = (k + 1) % n_aus;
-		if (r != HD_OK) {
-			printf("hdal-play: decode picture %zu: %d\n", k, (int)r);
+		in.timestamp = hd_gettime_us();
+
+		/* decode */
+		blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, dsize, DDR_ID0);
+		if (blk == HD_COMMON_MEM_VB_INVALID_BLK) {
+			printf("hdal-play: no block for picture %zu\n", k);
+			errors++;
 			continue;
 		}
-		for (i = 0; i < opt.nwin; i++) {
-			HD_URECT rc;
-
-			win_rect(i, &rc);
-			frame_init(&sc, &scb[i], rc.w, rc.h, plane_fmt.fmt);
-			r = hd_videoproc_push_in_buf(proc_path[i], &dec, &sc, 1000);
-			if (r != HD_OK) {
-				printf("hdal-play: scale %u: %d\n", i, (int)r);
-				continue;
-			}
-			r = hd_videoout_push_in_buf(out_path[i], &sc, NULL, 1000);
-			if (r != HD_OK)
-				printf("hdal-play: show %u: %d\n", i, (int)r);
+		memset(&dec, 0, sizeof(dec));
+		dec.sign = dec_sign();
+		dec.ddr_id = DDR_ID0;
+		dec.dim.w = ALIGN_CEIL(opt.w, 64);
+		dec.dim.h = ALIGN_CEIL(opt.h, 64);
+		dec.phy_addr[0] = hd_common_mem_blk2pa(blk);
+		dec.blk = blk;
+		r = hd_videodec_push_in_buf(dec_path[0], &in, &dec, 1000);
+		if (r == HD_OK)
+			r = hd_videodec_pull_out_buf(dec_path[0], &dec, 1000);
+		if (r != HD_OK) {
+			printf("hdal-play: decode picture %zu: %d\n", k, (int)r);
+			hd_common_mem_release_block(blk);
+			errors++;
+			continue;
 		}
+		if (!have_in) {
+			if (user_proc_in(&dec) < 0)
+				return -1;
+			have_in = 1;
+		}
+
+		/* scale into this picture's screen frame */
+		if (s->phy_addr[0]) {
+			/* NSCREEN pictures ago: the display has long moved on */
+			r = hd_videoproc_release_out_buf(proc_path[0], s);
+			if (r != HD_OK) {
+				if (shown == NSCREEN)
+					LOG("videoproc release_out_buf: %d, releasing the block", (int)r);
+				hd_common_mem_release_block(s->blk);
+			}
+		}
+		blk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, ssize, DDR_ID0);
+		memset(s, 0, sizeof(*s));
+		if (blk != HD_COMMON_MEM_VB_INVALID_BLK) {
+			s->sign = MAKEFOURCC('V', 'F', 'R', 'M');
+			s->ddr_id = DDR_ID0;
+			s->pxlfmt = plane_fmt.fmt;
+			s->dim.w = sw;
+			s->dim.h = sh;
+			s->phy_addr[0] = hd_common_mem_blk2pa(blk);
+			s->blk = blk;
+			/* one job at a time: a frame being written is not given to another job */
+			for (i = 0; i < opt.nwin; i++) {
+				if ((int)i == opt.empty)
+					continue;
+				tmp = *s;
+				r = hd_videoproc_push_in_buf(proc_path[i], &dec, &tmp, 1000);
+				if (r != HD_OK) {
+					printf("hdal-play: scale %u: %d\n", i, (int)r);
+					errors++;
+					continue;
+				}
+				memset(&tmp, 0, sizeof(tmp));
+				r = hd_videoproc_pull_out_buf(proc_path[i], &tmp, 1000);
+				if (r != HD_OK || tmp.phy_addr[0] != s->phy_addr[0]) {
+					printf("hdal-play: scale %u result: %d (%#lx)\n", i, (int)r,
+					       (unsigned long)tmp.phy_addr[0]);
+					errors++;
+				}
+			}
+		} else {
+			printf("hdal-play: no screen block\n");
+			errors++;
+		}
+		/*
+		 * release_out_buf gives an unbound decoder's frame back to ms with
+		 * the trigger's tag; a get_block block (tag 0x20) is not freed by
+		 * it on these kernels (vendor library and modules alike), so the
+		 * block is released as such when that fails.
+		 */
+		r = hd_videodec_release_out_buf(dec_path[0], &dec);
+		if (r != HD_OK) {
+			if (!shown)
+				LOG("videodec release_out_buf: %d, releasing the block", (int)r);
+			hd_common_mem_release_block(dec.blk);
+		}
+		if (!s->phy_addr[0])
+			continue;
+
+		/* show */
+		tmp = *s;
+		r = hd_videoout_push_in_buf(out_path[0], &tmp, NULL, 1000);
+		if (r != HD_OK) {
+			printf("hdal-play: show: %d\n", (int)r);
+			errors++;
+		}
+		cur = (cur + 1) % NSCREEN;
 		shown++;
-		if (!opt.quiet && shown % (opt.fps * 10) == 0)
-			LOG("%llu pictures shown in %llu s", shown, (now_ms() - t0) / 1000);
+		if (shown == 1 || (!opt.quiet && shown % (opt.fps * 10) == 0)) {
+			LOG("%llu pictures shown in %llu s, %llu errors", shown, (now_ms() - t0) / 1000, errors);
+			user_status();
+		}
 	}
-	for (i = 0; i < opt.nwin; i++)
-		buf_put(&scb[i]);
-	buf_put(&decb);
+	for (i = 0; i < NSCREEN; i++)
+		if (scr[i].phy_addr[0] && hd_videoproc_release_out_buf(proc_path[0], &scr[i]) != HD_OK)
+			hd_common_mem_release_block(scr[i].blk);
 	buf_put(&bsb);
-	LOG("done: %llu pictures", shown);
-	return 0;
+	LOG("done: %llu pictures, %llu errors", shown, errors);
+	return errors ? -1 : 0;
 }
 
 static void usage(void)
@@ -675,7 +950,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:t:ubqE:K")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:t:ubqE:KC:P:Q:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -703,6 +978,9 @@ int main(int argc, char **argv)
 		case 'q': opt.quiet = 1; break;
 		case 'E': opt.empty = atoi(optarg); break;
 		case 'K': opt.clear = 1; break;
+		case 'C': opt.crop_at = atoi(optarg); break;
+		case 'P': opt.pull_every = atoi(optarg); break;
+		case 'Q': opt.queue = atoi(optarg); break;
 		default: usage();
 		}
 	}

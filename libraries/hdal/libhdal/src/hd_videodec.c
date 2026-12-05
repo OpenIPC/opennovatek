@@ -12,6 +12,9 @@
 static struct hd_dec_cfg dec_cfg[HD_VIDEODEC_PORTS];
 static int dec_inited;
 
+static HD_RESULT dec_trigger(HD_PATH_ID path_id, unsigned int out, HD_VIDEODEC_BS *in, HD_VIDEO_FRAME *f);
+static void trig_of(const struct hd_dec_cfg *c, struct hd_trig_dec *t);
+
 struct hd_dec_cfg *hd_dec_cfg(unsigned int out)
 {
 	return &dec_cfg[out < HD_VIDEODEC_PORTS ? out : 0];
@@ -69,7 +72,9 @@ HD_RESULT hd_videodec_close(HD_PATH_ID path)
 
 	r = hd_bind_close(path);
 	if (r == HD_OK && dec_path(path, &out) == 0 && out != ~0u) {
-		hd_chip_usr_close(dec_cfg[out].usr_fd, dec_cfg[out].usr_queue);
+		/* its jobs stopped and their buffers given back, then the queue */
+		hd_chip_usr_stop(dec_cfg[out].usr_fd, 1);
+		hd_chip_usr_queue_free(dec_cfg[out].usr_queue);
 		memset(&dec_cfg[out], 0, sizeof(dec_cfg[out]));
 	}
 	return r;
@@ -161,6 +166,10 @@ HD_RESULT hd_videodec_set(HD_PATH_ID path_id, HD_VIDEODEC_PARAM_ID id, VOID *p)
 	}
 	case HD_VIDEODEC_PARAM_IN_DESC:
 		return HD_OK;	/* the decoder finds SPS/PPS in the stream */
+	case HD_VIDEODEC_PARAM_STATUS:
+		/* reference frames kept back (stored; not passed to the kernel yet) */
+		c->reserved_ref = ((HD_VIDEODEC_STATUS *)p)->reserved_ref_frame;
+		return HD_OK;
 	default:
 		return HD_ERR_NOT_SUPPORT;
 	}
@@ -203,9 +212,22 @@ HD_RESULT hd_videodec_get(HD_PATH_ID path_id, HD_VIDEODEC_PARAM_ID id, VOID *p)
 	case HD_VIDEODEC_PARAM_IN:
 		((HD_VIDEODEC_IN *)p)->codec_type = c->codec;
 		return HD_OK;
-	case HD_VIDEODEC_PARAM_STATUS:
-		memset(p, 0, sizeof(HD_VIDEODEC_STATUS));
+	case HD_VIDEODEC_PARAM_STATUS: {
+		HD_VIDEODEC_STATUS *st = p;
+		UINT32 left = 0, done = 0, dti = 0;
+
+		memset(st, 0, sizeof(*st));
+		st->reserved_ref_frame = c->reserved_ref;
+		/* unbound: the jobs of the path's queue; bound: not counted here */
+		if (!hd_bind_is_running(HD_UNIT_VIDEODEC, 0, out)) {
+			if (hd_chip_usr_status(c->usr_fd, c->usr_queue, &left, &done, &dti) != HD_OK)
+				return HD_ERR_NG;
+			st->left_frames = left;
+			st->done_frames = done;
+			st->reserved[0] = dti;
+		}
 		return HD_OK;
+	}
 	default:
 		return HD_ERR_NOT_SUPPORT;
 	}
@@ -303,17 +325,107 @@ HD_RESULT hd_videodec_push_in_buf(HD_PATH_ID path_id, HD_VIDEODEC_BS *in, HD_VID
 		hd_mem_unmap(va);
 		return r;
 	}
-	if (!out_frame)
-		return HD_ERR_NULL_PTR;
-	return hd_chip_trigger_decode(out, in, out_frame, wait_ms);
+	return dec_trigger(path_id, out, in, out_frame);
 }
 
+/* an unbound decoder's job: one picture into the caller's frame, result to the queue */
+static HD_RESULT dec_trigger(HD_PATH_ID path_id, unsigned int out, HD_VIDEODEC_BS *in, HD_VIDEO_FRAME *f)
+{
+	struct hd_dec_cfg *c = &dec_cfg[out];
+	struct hd_trig_dec t;
+	HD_RESULT r;
+
+	if (!f)
+		return HD_ERR_PARAM;
+	if (!c->usr_fd)
+		return HD_ERR_NOT_OPEN;
+	if (!c->set)
+		return HD_ERR_NG;
+	if (c->push_busy)
+		return HD_ERR_STATE;
+	c->push_busy = 1;
+	f->reserved[0] = path_id;
+	trig_of(c, &t);
+	r = hd_chip_dec_push(&t, in, f);
+	c->push_busy = 0;
+	return r;
+}
+
+static void trig_of(const struct hd_dec_cfg *c, struct hd_trig_dec *t)
+{
+	t->fd = c->usr_fd;
+	t->queue = c->usr_queue;
+	t->codec = c->codec;
+	t->max_w = c->path.max_mem.dim.w;
+	t->max_h = c->path.max_mem.dim.h;
+	t->sub_ratio = c->sub_ratio;
+	t->max_ref = c->path.max_mem.max_ref_num;
+}
+
+/*
+ * The next decoded picture: unbound, the result of a push (the frame is the
+ * one given to push); on a running line, the decoder's next output, held
+ * until release_out_buf.
+ */
 HD_RESULT hd_videodec_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32 wait_ms)
 {
-	return HD_ERR_NOT_SUPPORT;
+	unsigned int out;
+	struct hd_dec_cfg *c;
+	struct hd_trig_dec t;
+	struct hd_line l;
+	struct hd_line_buf lb;
+	int gid, bound;
+	HD_RESULT r;
+
+	if (dec_path(path_id, &out) < 0 || out == ~0u)
+		return HD_ERR_PATH;
+	if (!f)
+		return HD_ERR_PARAM;
+	c = &dec_cfg[out];
+	if (!c->usr_fd)
+		return HD_ERR_NOT_OPEN;
+	hd_bind_lock();
+	bound = hd_bind_running_line(HD_UNIT_VIDEODEC, 0, out, &l, &gid) == 0;
+	hd_bind_unlock();
+	if (c->pull_busy)
+		return HD_ERR_STATE;
+	c->pull_busy = 1;
+	if (bound) {
+		r = hd_chip_line_buf(&l, gid, HD_UNIT_VIDEODEC, &lb) < 0 ? HD_ERR_NG :
+		    hd_chip_line_pull(&lb, f, wait_ms);
+	} else {
+		trig_of(c, &t);
+		r = hd_chip_dec_pull(&t, f, wait_ms);
+	}
+	c->pull_busy = 0;
+	return r;
 }
 
+/* bound: the held picture goes back to the line; unbound: the frame's buffer to ms */
 HD_RESULT hd_videodec_release_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f)
 {
-	return HD_ERR_NOT_SUPPORT;
+	unsigned int out;
+	struct hd_line l;
+	struct hd_line_buf lb;
+	int gid, bound;
+	HD_RESULT r;
+
+	if (dec_path(path_id, &out) < 0 || out == ~0u)
+		return HD_ERR_PATH;
+	if (!f)
+		return HD_ERR_PARAM;
+	if (!dec_cfg[out].usr_fd)
+		return HD_ERR_NOT_OPEN;
+	hd_bind_lock();
+	bound = hd_bind_running_line(HD_UNIT_VIDEODEC, 0, out, &l, &gid) == 0;
+	hd_bind_unlock();
+	if (bound) {
+		if (hd_chip_line_buf(&l, gid, HD_UNIT_VIDEODEC, &lb) < 0)
+			return HD_ERR_NG;
+		r = hd_chip_line_release(&lb, f);
+		if (r == HD_OK)
+			f->phy_addr[0] = 0;
+		return r;
+	}
+	return hd_chip_usr_free(f->phy_addr[0], f->ddr_id) == HD_OK ? HD_OK : HD_ERR_NG;
 }

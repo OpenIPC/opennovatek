@@ -111,9 +111,11 @@ typedef struct {
 } ms_pool_buf_info_t;
 KAPI_SIZE(ms_pool_buf_info_t, 40, 48);
 
+#define MS_ALLOC_TAG_USER		0x4	/* what a user trigger's buffer is freed with */
 #define MS_ALLOC_TAG_HDAL		0x20
 #define USR_MS_ALLOC_BUFFER		_IOWR('M', 1, ms_alloc_info_t)
 #define USR_MS_FREE_BUFFER		_IOWR('M', 2, ms_alloc_info_t)
+#define USR_MS_GET_BUFFER_SZ		_IOWR('M', 3, ms_query_size_t)	/* free_size: the buffer's size */
 #define USR_MS_POOL_LAYOUT		_IOWR('M', 4, ms_fixed_pool_layout_t)
 #define USR_MS_GET_POOL_BUF_INFO	_IOWR('M', 5, ms_pool_buf_info_t)
 #define USR_MS_GET_POOL_SIZE		_IOWR('M', 6, ms_query_size_t)
@@ -302,11 +304,16 @@ typedef struct {
 } KAPI_PACKED vpd_graph_t;
 KAPI_SIZE(vpd_graph_t, 72, 80);
 
+/*
+ * VPD_UPDATE_ENTITY_SETTING: the channel (line index +8, graph id +12, the
+ * entity's em fd +20 where the vendor library puts it) then the graph id
+ * again (+28); vpd finds the entity by line index and graph id.
+ */
 typedef struct {
 	unsigned int magic;
 	int len;
-	int id;
 	vpd_channel_fd_t channel_fd;
+	int id;
 	vpd_entity_t entity;
 	unsigned int entity_offs;
 } KAPI_PACKED vpd_update_entity_t;

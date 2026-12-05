@@ -17,6 +17,15 @@ struct fake_kernel {
 	vpd_mem_init_t mem;
 	int mem_init;
 	char last_pool[32];
+	/* user triggers and pulled buffers: the last argument of each, raw */
+	unsigned char trig_dec[440], trig_vpe[352], trig_lcd[192], vg_get[248], vg_rel[248];
+	unsigned char update[1024];
+	int nr_trig_dec, nr_trig_vpe, nr_trig_lcd, nr_update, nr_recv, nr_status, nr_vg_get, nr_vg_rel;
+	int next_fd;
+	unsigned char recv_dec[88], recv_vpe[32];	/* what the RECVs answer (queue/wait kept) */
+	unsigned char vg_reply[248];
+	unsigned int status_left, status_done;
+	int mem_state;			/* VPD_GET_MEM_INIT_STATE */
 };
 
 extern struct fake_kernel fk;
