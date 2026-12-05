@@ -55,6 +55,10 @@ firmware does not ship one), so the AArch64 numbers are the structures'
 natural LP64 layout (pointers 8 bytes), not checked against a vendor
 build.
 
+32-bit callers on the AArch64 kernel (compat_ioctl): REG_READ / REG_WRITE
+/ SET_PORT_MAP are translated from the AArch32 layouts above; GET_VERSION,
+SET_PORT_POWER and RESET pass through.
+
 ## Differences from the vendor module
 
 - Register sequences run under a mutex, so raw register ioctls cannot

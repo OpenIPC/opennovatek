@@ -26,6 +26,7 @@
 #include <xm/xm_gpioi2c.h>
 #include <xm/xm_lt8612c.h>
 #include <xm/xm_pins.h>
+#include <nvt_compat.h>
 
 #include "lt8619c_seq.h"
 
@@ -376,6 +377,7 @@ static long xm_lt8612c_ioctl(struct file *file, unsigned int cmd,
 static const struct file_operations xm_lt8612c_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = xm_lt8612c_ioctl,
+	NVT_COMPAT_PTR_IOCTL
 	.llseek = no_llseek,
 };
 

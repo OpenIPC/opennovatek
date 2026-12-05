@@ -29,6 +29,7 @@
 
 #include <plat/nvt-gpio.h>
 
+#include <xm/xm_compat.h>
 #include <xm/xm_demux.h>
 #include <xm/xm_gpio.h>
 #include <xm/xm_pins.h>
@@ -412,6 +413,50 @@ static u32 xm_gpio_user_handle(unsigned long handle)
 	return handle <= U32_MAX ? handle : 0;	/* 0 is never allocated */
 }
 
+/*
+ * The ioctls on kernel copies, shared by the native and the compat entry
+ * (which differ only in the layouts of the arguments, not in _IOC_NR).
+ */
+
+/* XM_GPIO_REQUEST: *req in, written back by the caller on success */
+static int xm_gpio_ioc_request(struct xm_gpio_request *req, bool *created)
+{
+	return xm_gpio_do_request(req, 0, created);
+}
+
+/* the handle/value ioctls (nr 3..8); *out: val->value is to be copied back */
+static int xm_gpio_ioc_value(unsigned int nr, struct xm_gpio_value *val,
+			     bool *out)
+{
+	u32 handle = xm_gpio_user_handle(val->handle);
+	int ret;
+
+	*out = false;
+	switch (nr) {
+	case _IOC_NR(XM_GPIO_DIRECTION_SET):
+		return XmGpioApi_setDirection(handle, val->value & 0xff,
+					      (val->value >> 8) & 0xff);
+	case _IOC_NR(XM_GPIO_WRITE):
+		return XmGpioApi_write(handle, val->value);
+	case _IOC_NR(XM_GPIO_GROUP_WRITE):
+		return XmGpioApi_writeGroup(handle, val->value);
+	case _IOC_NR(XM_GPIO_DIRECTION_GET):
+		ret = XmGpioApi_getDirection(handle);
+		break;
+	case _IOC_NR(XM_GPIO_READ):
+		ret = XmGpioApi_read(handle);
+		break;
+	default: /* XM_GPIO_GROUP_READ */
+		ret = XmGpioApi_readGroup(handle);
+		break;
+	}
+	if (ret < 0)
+		return ret;
+	val->value = ret;
+	*out = true;
+	return 0;
+}
+
 static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 			  unsigned long arg)
 {
@@ -419,15 +464,14 @@ static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 	struct xm_gpio_request req;
 	struct xm_gpio_value val;
 	unsigned long uhandle;
-	bool created;
-	u32 handle;
+	bool created, out;
 	int ret;
 
 	switch (cmd) {
 	case XM_GPIO_REQUEST:
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
-		ret = xm_gpio_do_request(&req, 0, &created);
+		ret = xm_gpio_ioc_request(&req, &created);
 		if (ret)
 			return ret;
 		if (copy_to_user(uarg, &req, sizeof(req))) {
@@ -450,10 +494,7 @@ static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 	case XM_GPIO_CLEAR:
 		xm_gpio_drop(true);
 		return 0;
-	}
 
-	/* the rest take a handle/value pair */
-	switch (cmd) {
 	case XM_GPIO_DIRECTION_GET:
 	case XM_GPIO_DIRECTION_SET:
 	case XM_GPIO_READ:
@@ -462,39 +503,86 @@ static long xm_gpio_ioctl(struct file *file, unsigned int cmd,
 	case XM_GPIO_GROUP_WRITE:
 		if (copy_from_user(&val, uarg, sizeof(val)))
 			return -EFAULT;
-		break;
-	default:
-		return -ENOTTY;
+		ret = xm_gpio_ioc_value(_IOC_NR(cmd), &val, &out);
+		if (ret || !out)
+			return ret;
+		return copy_to_user(uarg, &val, sizeof(val)) ? -EFAULT : 0;
 	}
-	handle = xm_gpio_user_handle(val.handle);
+	return -ENOTTY;
+}
+
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: the AArch32 numbers and layouts (handles are 32 bits
+ * there). PRINT and CLEAR have the same number in both widths.
+ */
+static long xm_gpio_compat_ioctl(struct file *file, unsigned int cmd,
+				 unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	struct xm_gpio_request32 req32;
+	struct xm_gpio_value32 val32;
+	struct xm_gpio_request req;
+	struct xm_gpio_value val;
+	bool created, out;
+	u32 handle;
+	int ret;
 
 	switch (cmd) {
-	case XM_GPIO_DIRECTION_SET:
-		return XmGpioApi_setDirection(handle, val.value & 0xff,
-					      (val.value >> 8) & 0xff);
-	case XM_GPIO_WRITE:
-		return XmGpioApi_write(handle, val.value);
-	case XM_GPIO_GROUP_WRITE:
-		return XmGpioApi_writeGroup(handle, val.value);
-	case XM_GPIO_DIRECTION_GET:
-		ret = XmGpioApi_getDirection(handle);
-		break;
-	case XM_GPIO_READ:
-		ret = XmGpioApi_read(handle);
-		break;
-	default: /* XM_GPIO_GROUP_READ */
-		ret = XmGpioApi_readGroup(handle);
-		break;
+	case XM_IOC32(XM_GPIO_REQUEST, struct xm_gpio_request32):
+		if (copy_from_user(&req32, uarg, sizeof(req32)))
+			return -EFAULT;
+		xm_gpio_request_from32(&req, &req32);
+		ret = xm_gpio_ioc_request(&req, &created);
+		if (ret)
+			return ret;
+		xm_gpio_request_to32(&req32, &req);
+		if (copy_to_user(uarg, &req32, sizeof(req32))) {
+			if (created)
+				XmGpioApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
+
+	case XM_IOC32(XM_GPIO_CANCEL_REQUEST, u32):
+		if (copy_from_user(&handle, uarg, sizeof(handle)))
+			return -EFAULT;
+		return XmGpioApi_cancelRequest(handle);
+
+	case XM_GPIO_PRINT:
+	case XM_GPIO_CLEAR:
+		return xm_gpio_ioctl(file, cmd, (unsigned long)uarg);
+
+	case XM_IOC32(XM_GPIO_DIRECTION_GET, struct xm_gpio_value32):
+	case XM_IOC32(XM_GPIO_DIRECTION_SET, struct xm_gpio_value32):
+	case XM_IOC32(XM_GPIO_READ, struct xm_gpio_value32):
+	case XM_IOC32(XM_GPIO_WRITE, struct xm_gpio_value32):
+	case XM_IOC32(XM_GPIO_GROUP_READ, struct xm_gpio_value32):
+	case XM_IOC32(XM_GPIO_GROUP_WRITE, struct xm_gpio_value32):
+		if (copy_from_user(&val32, uarg, sizeof(val32)))
+			return -EFAULT;
+		val.handle = val32.handle;
+		val.value = val32.value;
+		ret = xm_gpio_ioc_value(_IOC_NR(cmd), &val, &out);
+		if (ret || !out)
+			return ret;
+		val32.value = val.value;
+		return copy_to_user(uarg, &val32, sizeof(val32)) ? -EFAULT : 0;
 	}
-	if (ret < 0)
-		return ret;
-	val.value = ret;
-	return copy_to_user(uarg, &val, sizeof(val)) ? -EFAULT : 0;
+	return -ENOTTY;
 }
+
+NVT_COMPAT_SIZE(struct xm_gpio_request32, 0x20);
+NVT_COMPAT_SIZE(struct xm_gpio_value32, 0x08);
+static_assert(XM_IOC32(XM_GPIO_REQUEST, struct xm_gpio_request32) == 0x40204701);
+static_assert(XM_IOC32(XM_GPIO_CANCEL_REQUEST, u32) == 0x40044702);
+static_assert(XM_IOC32(XM_GPIO_READ, struct xm_gpio_value32) == 0xc0084705);
+#endif
 
 static const struct file_operations xm_gpio_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= xm_gpio_ioctl,
+	NVT_COMPAT_IOCTL(xm_gpio_compat_ioctl)
 	.llseek		= noop_llseek,
 };
 

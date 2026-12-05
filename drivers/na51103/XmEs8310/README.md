@@ -40,6 +40,10 @@ against 0x40084801 / 0xc0084800 (size field 8) but still copies the
 Others return `-ENOTTY` (the vendor returned -1). I2C errors are returned
 (`-ENXIO`/`-EIO`); the vendor ignored them and returned 0.
 
+32-bit callers on the AArch64 kernel (compat_ioctl): 0xc00c4800 /
+0x400c4801 (the AArch32 numbers) map to the register ioctls, INIT passes
+through; the structure is the same.
+
 ## Module parameters
 
 | Name | Default | Meaning |
