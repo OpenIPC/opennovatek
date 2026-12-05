@@ -49,11 +49,12 @@ static void test_layout(void)
 	CHECK_EQ(offsetof(h26x_param_set, enc_feature), 24);
 	CHECK_EQ(offsetof(h26x_param_set, vui), 68);
 	CHECK_EQ(offsetof(h26x_param_set, deblock), 88);
-	CHECK_EQ(offsetof(h26x_param_set, usr_qp), 172);
-	CHECK_EQ(offsetof(h26x_param_set, slice_split), 180);
-	CHECK_EQ(offsetof(h26x_param_set, gdr), 188);
-	CHECK_EQ(offsetof(h26x_param_set, row_rc), 360);
-	CHECK_EQ(offsetof(h26x_param_set, aq), 372);
+	/* AArch32 / AArch64 (LP64 host): usr_qp holds a long from here on */
+	CHECK_EQ(offsetof(h26x_param_set, usr_qp), NVT_ABI(172, 176));
+	CHECK_EQ(offsetof(h26x_param_set, slice_split), NVT_ABI(180, 192));
+	CHECK_EQ(offsetof(h26x_param_set, gdr), NVT_ABI(188, 200));
+	CHECK_EQ(offsetof(h26x_param_set, row_rc), NVT_ABI(360, 372));
+	CHECK_EQ(offsetof(h26x_param_set, aq), NVT_ABI(372, 384));
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +
 		 offsetof(struct venc_rc_common, init_i_qp), 108);
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +
