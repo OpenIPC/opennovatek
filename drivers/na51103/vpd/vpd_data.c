@@ -107,7 +107,7 @@ static long do_poll(void __user *arg)
 
 /* ---- VPD_GET_COPY_MULTI_DOUT ---- */
 
-static int copy_part(unsigned int user, unsigned int kva, unsigned int len, unsigned int pa)
+static int copy_part(unsigned long user, unsigned long kva, unsigned int len, unsigned long pa)
 {
 	if (!len)
 		return 0;

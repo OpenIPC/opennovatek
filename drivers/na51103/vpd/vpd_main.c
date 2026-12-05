@@ -103,10 +103,10 @@ module_param(check_vpe_push_in_buf, int, 0444);
 MODULE_PARM_DESC(check_vpe_push_in_buf, "check_vpe_push_in_buf");
 
 /* not the vendor's: which of its two builds (and libhdal ABIs) this module stands in for */
-static char *vendor_build = "v2.133";
+static char *vendor_build = NVT_ABI("v2.133", "v2.136");
 module_param(vendor_build, charp, 0444);
 MODULE_PARM_DESC(vendor_build,
-		 "vendor vpd build whose user ABI to serve: v2.133 (Aug 2023, AHB80N04R-MH-V3, default) or v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3)");
+		 "vendor vpd build whose user ABI to serve: AArch32 v2.133 (Aug 2023, AHB80N04R-MH-V3, default) or v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3); AArch64 v2.136 (NBD80N36RA-KL-V3, the only one)");
 
 #define VPD_GMLIB_MAJOR	1
 #define VPD_GMLIB_MINOR	14
@@ -463,7 +463,7 @@ static int sig_take(vpd_sig_info_t *out)
 	return got;
 }
 
-static int notify_hdal_proc(int arg)
+static int notify_hdal_proc(unsigned long arg)
 {
 	vpd_sig_info_t s;
 
@@ -474,7 +474,7 @@ static int notify_hdal_proc(int arg)
 	return vpd_send_sig(&s) < 0 ? 0 : 1;
 }
 
-static int notify_hdal_flow(int flow)
+static int notify_hdal_flow(unsigned long flow)
 {
 	vpd_sig_info_t s;
 
@@ -484,7 +484,7 @@ static int notify_hdal_flow(int flow)
 	return vpd_send_sig(&s) < 0 ? 0 : 1;
 }
 
-static int notify_gmlib_flow(int arg)
+static int notify_gmlib_flow(unsigned long arg)
 {
 	vpd_sig_info_t s;
 
@@ -589,7 +589,7 @@ static long usr_va_info(void __user *arg)
 	if (vma && vma->vm_start <= u.va)
 		u.cached = pgprot_val(vma->vm_page_prot) == pgprot_val(pgprot_noncached(vma->vm_page_prot)) ? 0 : 1;
 	mmap_read_unlock(current->mm);
-	if (u.pa == (unsigned int)-1) {
+	if (u.pa == VOS_ADDR_INVALID) {
 		u.pa = 0;
 		return copy_to_user(arg, &u, sizeof(u)) ? -EFAULT : -1;
 	}
@@ -605,7 +605,7 @@ static long flush(void __user *arg)
 		return -EFAULT;
 	dir = f.dir == VPD_FLUSH_DIR_DMA_TO_DEVICE ? VOS_DMA_TO_DEVICE :
 	      f.dir == VPD_FLUSH_DIR_DMA_FROM_DEVICE ? VOS_DMA_FROM_DEVICE : VOS_DMA_BIDIRECTIONAL;
-	vpd_dbg("flush va %#x size %u dir %d\n", f.addr_va, f.size, dir);
+	vpd_dbg("flush va %#lx size %u dir %d\n", f.addr_va, f.size, dir);
 	vos_cpu_dcache_sync(f.addr_va, f.size, dir);
 	return 0;
 }
@@ -704,7 +704,7 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 	void __user *arg = (void __user *)uarg;
 	vpd_gmlib_dbg_t dbg;
 	vpd_sig_info_t sig;
-	unsigned int ts[2];
+	unsigned long ts[2];	/* VPD_GET_TIMESTAMP2: two longs */
 	int v;
 
 	if (_IOC_TYPE(cmd) == USR_PROC_VOS_IOC_MAGIC)
@@ -1062,7 +1062,8 @@ static int __init vpd_init(void)
 	int ret;
 
 	if (vpd_set_vendor_build(vendor_build)) {
-		pr_err("open_vpd: vendor_build=%s: v2.133 or v2.132\n", vendor_build);
+		pr_err("open_vpd: vendor_build=%s: %s\n", vendor_build,
+		       NVT_ABI("v2.133 or v2.132", "v2.136"));
 		return -EINVAL;
 	}
 	pr_info("open_vpd (gmlib->ioctl v%s, vendor build %s)\n", VPD_GMLIB_IOCTL_VERSION,

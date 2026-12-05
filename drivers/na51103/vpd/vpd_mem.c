@@ -95,8 +95,13 @@ static int create_pool(const vpd_pool_size_info_t *p)
 		vpd_pool_option(types[i], quiet, &info[i].option, &info[i].flag);
 		info[i].priv_date = types[i];
 	}
+	/* the pools' physical addresses are 32 bits in gs and ms (DRAM is the first GiB) */
+	if (p->start_addr > U32_MAX) {
+		vpd_err("pool %s at %#lx: beyond 4 GiB\n", slot[0]->name, p->start_addr);
+		return -EINVAL;
+	}
 	if (gs_create_hybrid_buffer_pool(info, n, p->start_addr) < 0) {
-		vpd_err("gs_create_hybrid_buffer_pool %s (%u KiB at %#x) failed\n",
+		vpd_err("gs_create_hybrid_buffer_pool %s (%u KiB at %#lx) failed\n",
 			slot[0]->name, p->size >> 10, p->start_addr);
 		return -EIO;
 	}
