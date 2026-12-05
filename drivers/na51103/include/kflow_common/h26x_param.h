@@ -194,6 +194,9 @@ typedef struct {
 	unsigned int param_ver;
 } h26x_param_set;
 
-/* sizes and offsets pinned (both widths) in kflow_videoenc/kflow_videoenc_h26x.h */
+/*
+ * sizes and offsets pinned (both widths) in usr_proc/usr_main.c,
+ * vpd/vpd_abi.c and kflow_videoenc (kflow_videoenc_h26x.h on group E's branch)
+ */
 
 #endif /* _KFLOW_COMMON_H26X_PARAM_H_ */

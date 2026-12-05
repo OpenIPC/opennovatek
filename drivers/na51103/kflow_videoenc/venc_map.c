@@ -23,10 +23,8 @@
 #define VENC_ASSERT(c, m)	static_assert(c, m)
 #endif
 
-/* AArch64: usr_qp's address is a long, the set is 12 bytes longer (include/kflow_common/h26x_param.h) */
-VENC_ASSERT(sizeof(h26x_param_set) == NVT_ABI(468, 480), "h26x_param_set is 468 / 480 bytes");
+/* kflow_videoenc_h26x.h pins the set's size and offsets for both widths */
 VENC_ASSERT(offsetof(h26x_param_set, rate_control) == 92, "rate control at 92");
-VENC_ASSERT(offsetof(h26x_param_set, param_ver) == NVT_ABI(464, 476), "param_ver at 464 / 476");
 VENC_ASSERT(sizeof(struct venc_rc_cbr) <= sizeof(((VG_H26XENC_RATE_CONTROL *)0)->rc_param),
 	    "CBR fits");
 VENC_ASSERT(sizeof(struct venc_rc_evbr) == 76, "EVBR fills the 76 bytes");

@@ -13,7 +13,6 @@
 #include <linux/string.h>
 #include <nvt_abi.h>
 #include "em_int.h"
-#include <nvt_abi.h>
 
 /* the em_set_param() data sizes of the vendor's type table, the spec sizes it fills */
 static_assert(sizeof(struct video_data_cap_t) == 0x4c, "cap data");

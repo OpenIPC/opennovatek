@@ -19,7 +19,6 @@
 #include <linux/uaccess.h>
 #include <nvt_abi.h>
 #include "usr_int.h"
-#include <nvt_abi.h>
 
 int user_trigger_log_level;
 

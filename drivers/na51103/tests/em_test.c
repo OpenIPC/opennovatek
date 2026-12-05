@@ -452,6 +452,7 @@ static void test_type_layouts(void)
 {
 	CHECK_EQ(sizeof(struct video_data_cap_t), 0x4c);
 	CHECK_EQ(sizeof(struct video_data_decode_t), 0x30);
+	/* the parameter set inside is 12 bytes longer in LP64 (vendor64 em: 0x240) */
 	CHECK_EQ(sizeof(struct video_data_h26x_enc_t), NVT_ABI(0x234, 0x240));
 	CHECK_EQ(offsetof(struct video_data_h26x_enc_t, hdal_params), 0x60);
 	CHECK_EQ(offsetof(struct video_data_h26x_enc_t, hdal_params.param_ver), NVT_ABI(0x230, 0x23c));
