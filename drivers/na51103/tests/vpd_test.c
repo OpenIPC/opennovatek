@@ -364,8 +364,7 @@ static void test_em_others(void)
 	CHECK_EQ(vpd_build_em_data(ent(h_vpe), &d), -1);
 	CHECK_EQ(d.err, 2);
 
-	/* h26x_param_set: 117 words, 120 in AArch64 (the LP64 host) */
-	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + NVT_ABI(117, 120));
+	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + sizeof(h26x_param_set) / 4);
 	CHECK_EQ(d.w[0], 7);
 	CHECK_EQ(d.w[4], (1280u << 16) | 720);
 	CHECK_EQ(d.w[5], 0);			/* h264: bit 0 clear */

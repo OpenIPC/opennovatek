@@ -10,6 +10,7 @@
 
 #include <kflow_common/usr.h>
 #include <kflow_common/em.h>
+#include <nvt_abi.h>
 
 /* the ms cache object sizes (the vendor's in AArch32) */
 #if NVT_ABI_64

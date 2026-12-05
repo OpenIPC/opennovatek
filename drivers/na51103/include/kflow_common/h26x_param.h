@@ -7,6 +7,10 @@
  * checked against the offsets usr_proc.ko writes. It follows the NA51068
  * HDAL SDK h26x_param_set except for the rate control block, which is
  * 80 bytes here (64 in the SDK); its extra 16 bytes are kept opaque.
+ * The user QP map's address is pointer-sized: the aarch64 build of the
+ * same release (kflow_videoenc.ko 0x01001900) compares 476 bytes of the
+ * set and reads param_ver at 476, the QP map enable at 176 and its
+ * address as 8 bytes at 184, so the set is 480 bytes in AArch64.
  * Plain C types so the header also builds on the host.
  */
 #ifndef _KFLOW_COMMON_H26X_PARAM_H_
@@ -189,5 +193,10 @@ typedef struct {
 	VG_H26XENC_MOTION_AQ motion_aq;
 	unsigned int param_ver;
 } h26x_param_set;
+
+/*
+ * sizes and offsets pinned (both widths) in usr_proc/usr_main.c,
+ * vpd/vpd_abi.c and kflow_videoenc (kflow_videoenc_h26x.h on group E's branch)
+ */
 
 #endif /* _KFLOW_COMMON_H26X_PARAM_H_ */

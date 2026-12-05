@@ -15,6 +15,7 @@
 #define VPD_ABI_ASSERT(c, m) _Static_assert(c, m)
 #endif
 #include <kflow_common/vpd.h>
+#include <nvt_abi.h>
 
 #define SIZE(t, n) VPD_ABI_ASSERT(sizeof(t) == (n), #t " is " #n " bytes")
 #define OFFS(t, f, n) VPD_ABI_ASSERT(offsetof(t, f) == (n), #t "." #f " at " #n)
