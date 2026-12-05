@@ -543,11 +543,11 @@ static int clear_window(unsigned int w)
 
 	if (!clear_va && hd_common_mem_alloc((CHAR *)"clearwin", &clear_pa, &clear_va, 320 * 180 * 3 / 2, DDR_ID0) != HD_OK)
 		FAIL("hd_common_mem_alloc(clear window picture)", -1);
-	/* black, or (-k) red: Y 81, Cb 90, Cr 240 */
+	/* black, or (-k) red: Y 81, Cb 90, Cr 240 (NV21: Cr at the even byte) */
 	memset(clear_va, opt.clear == 2 ? 81 : 16, 320 * 180);
 	for (i = 0; i < 320 * 180 / 2; i += 2) {
-		((unsigned char *)clear_va)[320 * 180 + i] = opt.clear == 2 ? 90 : 128;
-		((unsigned char *)clear_va)[320 * 180 + i + 1] = opt.clear == 2 ? 240 : 128;
+		((unsigned char *)clear_va)[320 * 180 + i] = opt.clear == 2 ? 240 : 128;
+		((unsigned char *)clear_va)[320 * 180 + i + 1] = opt.clear == 2 ? 90 : 128;
 	}
 	hd_common_mem_flush_cache(clear_va, 320 * 180 * 3 / 2);
 	memset(&cw, 0, sizeof(cw));
@@ -625,8 +625,9 @@ static unsigned long long now_ms(void)
 }
 
 /*
- * The fake camera's colour bars in a YUV420 (Y plane, then interleaved
- * CbCr) picture at pa: the bars sampled across rectangle r of a w-wide
+ * The fake camera's colour bars in a YUV420 (Y plane, then the chroma
+ * pairs; NV21 on NA51068 / NA51103: Cr at the even byte, Cb at the odd
+ * one) picture at pa: the bars sampled across rectangle r of a w-wide
  * frame whose luma plane has h lines; how many of the 8 have their colour
  * (left_half: the left half of the picture across r, each bar twice).
  */
@@ -644,8 +645,8 @@ static int bars_ok(UINTPTR pa, unsigned int w, unsigned int h, const HD_URECT *r
 		return -1;
 	for (k = 0; k < 8; k++) {
 		unsigned int x = r->x + r->w * (2 * k + 1) / 16, y = r->y + r->h / 2;
-		int Y = p[y * w + x], U = p[w * h + (y / 2) * w + (x & ~1u)] - 128,
-		    V = p[w * h + (y / 2) * w + (x & ~1u) + 1] - 128;
+		int Y = p[y * w + x], V = p[w * h + (y / 2) * w + (x & ~1u)] - 128,
+		    U = p[w * h + (y / 2) * w + (x & ~1u) + 1] - 128;
 		int c[3], i, ok = 1;
 		unsigned int b = left_half ? k / 2 : k;
 

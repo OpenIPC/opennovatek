@@ -13,7 +13,8 @@
  * pulled capture picture against the capture's known content. qemu-bench's
  * VCAP316 model, the input this was written for, fills each picture of
  * hardware channel c, path p, frame n with Y = (x + y) & 0xff, Cb = 0x40 +
- * 8c + 2p, Cr = n & 0xff (x, y: the output picture's own coordinates).
+ * 8c + 2p, Cr = n & 0xff (x, y: the output picture's own coordinates;
+ * YUV420 is NV21 on NA51068 / NA51103, the Cr of a pair first).
  * Recorded streams are printed base64 for the host to decode and check;
  * live view is checked from screen dumps on the host.
  *
@@ -382,7 +383,8 @@ struct frame_chk {
 /*
  * Check a picture against the capture pattern: Y = (x + y) & 0xff over a
  * grid of samples, Cb and Cr each one value over the picture. Returns 0 if
- * it is the pattern.
+ * it is the pattern. HDAL's YUV420 on NA51068 / NA51103 is NV21: the chroma
+ * pairs after the luma plane hold Cr at the even byte, Cb at the odd one.
  */
 static int check_picture(const unsigned char *p, unsigned int w, unsigned int h, unsigned int stride,
 			 HD_VIDEO_PXLFMT fmt, struct frame_chk *c)
@@ -393,15 +395,15 @@ static int check_picture(const unsigned char *p, unsigned int w, unsigned int h,
 	if (fmt == HD_VIDEO_PXLFMT_YUV420) {
 		const unsigned char *uv = p + stride * h;
 
-		cb0 = uv[0];
-		cr0 = uv[1];
+		cr0 = uv[0];
+		cb0 = uv[1];
 		for (y = 0; y < h; y += 7)
 			for (x = 0; x < w; x += 5)
 				if (p[y * stride + x] != ((x + y) & 0xff))
 					c->bad_y++;
 		for (y = 0; y < h / 2; y += 5)
 			for (x = 0; x + 1 < w; x += 6)
-				if (uv[y * stride + x] != cb0 || uv[y * stride + x + 1] != cr0)
+				if (uv[y * stride + x] != cr0 || uv[y * stride + x + 1] != cb0)
 					c->bad_c++;
 	} else {	/* YUV422 UYVY */
 		cb0 = p[0];
