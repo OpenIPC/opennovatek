@@ -557,8 +557,8 @@ static void test_hw(void)
 {
 	u32 buf[256], desc[1 + 2 * H264D_BSDMA_MAX], tbl[80], blk[27];
 	struct h264d_ref refs[2] = {
-		{ 0, 0, 0x10000000, 0x10100000, 0x10200000, 0 },
-		{ 2, 2, 0x11000000, 0x11100000, 0x11200000, 1 },
+		{ 0, 0, 0x10000000, 0x10100000, 0x10200000, 0, 3 },
+		{ 2, -2, 0x11000000, 0x11100000, 0x11200000, 1, 1 },
 	};
 	struct h264d_pic_cfg cfg = { 0 };
 	struct h26xd_ll ll;
@@ -589,6 +589,9 @@ static void test_hw(void)
 	h264d_build_rpic_dpb(tbl, refs, 2);
 	CHECK(tbl[2] == 0x10000000 >> 3 && tbl[7] == (0x80000000u | 0x11000000 >> 3));
 	CHECK(tbl[5 * 15 + 2] == tbl[7]);	/* padded with the last */
+	/* word 0 the number, word 1 top POC in 15:0, bottom POC in 31:16 (the vendor's) */
+	CHECK(tbl[0] == 3 && tbl[1] == 0);
+	CHECK(tbl[5] == 1 && tbl[6] == (2 | 0xfffeu << 16));
 
 	x = h264d_build_rpic_list(blk, l0, 2, NULL, 0);
 	CHECK(((u8 *)blk)[0] == 1 && ((u8 *)blk)[1] == 0 && ((u8 *)blk)[31] == 0);
