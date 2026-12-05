@@ -596,6 +596,19 @@ static void test_hw(void)
 
 	CHECK(h264d_sub_layout(2, 0, 120, 68, &code, &stride, &height));
 	CHECK(code == 1 && stride == 960 && height == 544);
+	/* the half copy is half both ways: [11:8] and [15:12] (0x1101) */
+	CHECK_EQ(H264D_SUB_CTRL_WORD(code), 0x1101);
+	/* the NBD 1+5 split's 1280x720: 640x360, UV right after Y */
+	CHECK(h264d_sub_layout(2, 0, 80, 45, &code, &stride, &height));
+	CHECK(stride == 640 && height == 360);
+	{
+		u32 word, fmt, st, lines;
+
+		/* H.265's 0x29D0 the same way: 1280x720, CTB 64 -> 640x384 lines */
+		CHECK(h265d_sub_layout(2, 1280, 720, 64, &word, &fmt, &st, &lines));
+		CHECK_EQ(word, 0x1101);
+		CHECK_EQ(st, 640);
+	}
 	CHECK(!h264d_sub_layout(8, 0, 120, 68, &code, &stride, &height));
 
 	h26xd_ll_init(&ll, buf, 0x01000000, 256, 0);

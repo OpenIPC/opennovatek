@@ -37,7 +37,14 @@
 /* tiles the H.265 hardware takes (columns, rows) */
 #define H26XD_CHIP_H265_TILE_COLS	20
 #define H26XD_CHIP_H265_TILE_ROWS	22
-/* 0x1894 from the h264d_sub_layout() code */
-#define H264D_SUB_CTRL_WORD(code)	(1 | (code) << 8)
+/*
+ * 0x1894 from the h264d_sub_layout() code: on, the width's code in
+ * [11:8] and the height's in [15:12] (the vendor's
+ * __h264dec_add_extra_write writes two fields there; the copy is reduced
+ * both ways, so both carry the code; with [15:12] left 0 a model or
+ * engine reading it as a shift writes the copy at the full height, its
+ * UV not where sub_bg_dim says).
+ */
+#define H264D_SUB_CTRL_WORD(code)	(1 | (code) << 8 | (code) << 12)
 
 #endif
