@@ -264,6 +264,7 @@ void hd_chip_vout_plane_dim(unsigned int dev, UINT32 *w, UINT32 *h);
 HD_RESULT hd_chip_vout_get_dev_config(unsigned int dev, HD_VIDEOOUT_DEV_CONFIG *cfg);
 HD_RESULT hd_chip_vout_edid(unsigned int dev, HD_VIDEOOUT_EDID_DATA *e);
 int hd_chip_vout_exists(unsigned int dev);
+HD_RESULT hd_chip_vout_writeback(unsigned int dev, HD_VIDEO_FRAME *f, INT32 wait_ms);
 
 /* graphs: build and apply the description of one group (an end device) */
 struct hd_group_desc {

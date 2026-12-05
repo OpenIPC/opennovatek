@@ -308,8 +308,26 @@ int main(void)
 		HD_VIDEO_FRAME f;
 		HD_VIDEOOUT_HDMI_ABILITY ab;
 
-		CHECK_EQ(hd_videoout_get(c0, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, &f), HD_ERR_NG);
 		CHECK_EQ(hd_videoout_set(c0, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, &f), HD_ERR_NG);
+		/* write-back (get): one picture of LCD310 into the caller's frame */
+		memset(&f, 0, sizeof(f));
+		CHECK_EQ(hd_videoout_get(c0, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, &f), HD_ERR_PARAM);
+		f.phy_addr[0] = 0x13000000;
+		f.dim.w = 640;
+		f.dim.h = 360;
+		f.pxlfmt = HD_VIDEO_PXLFMT_RGB565;
+		CHECK_EQ(hd_videoout_get(c0, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, &f), HD_ERR_PARAM);
+		f.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+		CHECK_EQ(hd_videoout_get(c0, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, &f), HD_OK);
+		CHECK_EQ(w32(fk.wb_job, 0), 640);
+		CHECK_EQ(w32(fk.wb_job, 4), 360);
+		CHECK_EQ(w32(fk.wb_job, 16), 1);	/* 4:2:0 */
+		CHECK_EQ(w32(fk.wb_job, 20), 1);	/* valid */
+		CHECK_EQ(w32(fk.wb_job, 24), 0x13000000);
+		CHECK_EQ(f.phy_addr[1], 0x13000000 + 640 * 360);
+		CHECK_EQ(f.sign, MAKEFOURCC('V', 'F', 'R', 'M'));
+		CHECK_EQ(fk.nr_wb_queue, 0);
+		CHECK_EQ(hd_videoout_get(c1, HD_VIDEOOUT_PARAM_WRITEBACK_BUF, &f), HD_ERR_NOT_SUPPORT);
 		CHECK_EQ(hd_videoout_get(c0, HD_VIDEOOUT_PARAM_HDMI_ABILITY, &ab), HD_ERR_NG);
 		CHECK_EQ(hd_videoout_open(HD_VIDEOOUT_IN(1, 0), HD_VIDEOOUT_OUT(1, 0), &in), HD_OK);
 		CHECK_EQ(hd_videoout_bind(HD_VIDEOOUT_OUT(1, 0), HD_VIDEOENC_IN(0, 0)), HD_ERR_NG);

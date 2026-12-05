@@ -42,6 +42,8 @@ struct fake_kernel {
 	unsigned int hdmi_edid_len;
 	unsigned char hdmi_edid[256], hdmi_svd[32];
 	int no_hdmi, vga_bus, nr_i2c_read;
+	unsigned char wb_job[48];		/* the last LCD310 write-back job */
+	int nr_wb_queue;
 	unsigned char *graph;		/* the last VPD_SET_GRAPH description */
 	int graph_len, nr_set_graph, nr_apply, apply_mask, nr_ioctls;
 	vpd_multi_din_t din[64];
