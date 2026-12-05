@@ -382,6 +382,16 @@ int kai_knet_push(struct kai_knet *k, kai_u32 job_id)
 		return -EINVAL;
 	spin_lock_irqsave(&k->lock, flags);
 	starting = !k->g.running;
+	if (starting && k->result_ready && job_id < k->g.max_jobs &&
+	    k->g.job[job_id].state == KAI_JS_DONE) {
+		/*
+		 * A job of the run that is over and not pulled yet: libvendor_ai
+		 * (02.05) pushes every job of a run, not only the heads, and
+		 * the run can end before its last pushes. Nothing new.
+		 */
+		spin_unlock_irqrestore(&k->lock, flags);
+		return 0;
+	}
 	if (starting && k->result_ready) {
 		/* the last run was never pulled: this push starts the next anyway */
 		k->result_ready = 0;
