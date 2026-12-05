@@ -175,15 +175,17 @@ Registered with `em_register_buffer_ops` at load (cleared at unload):
 ## /dev/gs
 
 Misc device `gs`, dynamic minor. Structures in `gs_ioctl.h` (this build's
-sizes; the SDK's are smaller).
+sizes; the SDK's are smaller). Values are AArch32 / AArch64 where they
+differ (vendor gs.ko v3.69 / v3.84).
 
 | ioctl | arg | |
 |---|---|---|
 | `0xC0184701` GET_LEFT_FRAMES | `gs_left_frames_t` (24) | in fd, path fd; out left (upstream), done (downstream), head buffers; a count set to 0xffffffff is not queried |
 | `0xC0104702` GET_NOT_CALL_EM_STOP | `gs_no_stop_t` (16) | fd in, enable out |
 | `0xC0104703` SET_NOT_CALL_EM_STOP | `gs_no_stop_t` | fd, enable in |
-| `0xC0284704` USR_INIT_FRAME | `gs_preset_frame_t` (40) | stores the preset frame (shown in `gs/init_frame`) |
+| `0xC0284704` / `0xC0304704` USR_INIT_FRAME | `gs_preset_frame_t` (40 / 48: `addr_va` is a long) | stores the preset frame (shown in `gs/init_frame`) |
 | `0xC0084705` QUERY_TICK_TIME | `gs_tick_time_t` (8) | out: tick time (ms) of display 0's clock (fd 0x60000000), waiting up to 1 s while that clock has not ticked |
+| `0xC0084706` / `0xC0104706` GET_STATUS_LIST | `gs_status_list_t` (8 / 16) | `nr` (<= 256) 24-byte `gs_status_t` at `list`: per entity fd and path fd, out left and done frames, the no-em-stop flag and the head buffer count (the AArch64 vendor build v3.84 adds it; served in both widths) |
 
 Failures and unknown commands return -EFAULT (-14), as the vendor's.
 
