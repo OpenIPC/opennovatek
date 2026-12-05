@@ -40,7 +40,10 @@
  *              (default: the capture output size; the same size and format
  *              need no scaler)
  *   -F FMT     capture output: 420 (YUV420, default) or 422 (YUV422)
- *   -o MODE    display 1080 (HDMI 1920x1080, default), 1024 (1024x768)
+ *   -o MODE    display 1080 (HDMI 1920x1080, default), 1024 (1024x768);
+ *              with -d 1: ntsc (CVBS, default), pal
+ *   -d DEV     live view on display DEV: 0 (LCD310, default) or 1 (LCD210,
+ *              CVBS); -i sets up display 0 first, then 1
  *   -P SECS    bound: every SECS seconds print "=== shot pT" (T: seconds
  *              since the start; for a harness's screendump), pull the
  *              capture picture of every channel (hd_videocap_pull_out_buf),
@@ -84,6 +87,7 @@ static struct {
 	HD_VIDEOOUT_HDMI_ID hdmi;
 	HD_VIDEOOUT_INPUT_DIM in_dim;
 	unsigned int disp_w, disp_h;
+	unsigned int dev, cvbs;
 } opt = {
 	.mode = M_LV, .nch = 4, .in_w = 1280, .in_h = 720, .fps = 25, .secs = 30, .count = 30,
 	.kbps = 1000, .user_pics = 5, .fmt = HD_VIDEO_PXLFMT_YUV420, .enc = HD_CODEC_TYPE_H264,
@@ -129,6 +133,9 @@ static const struct {
 	{ HD_COMMON_MEM_ENC_OUT_POOL, 8192, 1 },	/* bitstreams */
 	{ HD_COMMON_MEM_ENC_REF_POOL, 6144, 2 },	/* the H.26x encoder's reference frames */
 	{ HD_COMMON_MEM_OSG_POOL, 4096, 1 },
+	{ HD_COMMON_MEM_DISP1_IN_POOL, 3648, 1 },	/* -d 1: 3 frames of 720x576 YUV422 */
+	{ HD_COMMON_MEM_DISP1_FB_POOL, 1700, 1 },
+	{ HD_COMMON_MEM_DISP1_CAP_OUT_POOL, 4096, 1 },
 	{ HD_COMMON_MEM_USER_BLK, 16384, 1 },
 };
 
@@ -145,7 +152,7 @@ static int init_pools(void)
 	struct nvtmem_hdal_base hb;
 	UINTPTR next;
 	HD_RESULT r;
-	unsigned int i;
+	unsigned int i, j;
 	int fd;
 
 	memset(&hb, 0, sizeof(hb));
@@ -160,13 +167,19 @@ static int init_pools(void)
 	LOG("DDR0 HDAL memory %#lx + %#lx", (unsigned long)hb.base[0], (unsigned long)hb.size[0]);
 	next = hb.base[0];
 	memset(&cfg, 0, sizeof(cfg));
-	for (i = 0; i < sizeof(pools) / sizeof(pools[0]); i++) {
-		cfg.pool_info[i].type = pools[i].type;
-		cfg.pool_info[i].blk_size = ALIGN_CEIL(pools[i].kb * KB, 4096);
-		cfg.pool_info[i].blk_cnt = pools[i].cnt;
-		cfg.pool_info[i].ddr_id = DDR_ID0;
-		cfg.pool_info[i].start_addr = next;
-		next += cfg.pool_info[i].blk_size * pools[i].cnt;
+	for (i = j = 0; i < sizeof(pools) / sizeof(pools[0]); i++) {
+		/* display 1's pools only when it is used */
+		if (!opt.dev && (pools[i].type == HD_COMMON_MEM_DISP1_IN_POOL ||
+				 pools[i].type == HD_COMMON_MEM_DISP1_FB_POOL ||
+				 pools[i].type == HD_COMMON_MEM_DISP1_CAP_OUT_POOL))
+			continue;
+		cfg.pool_info[j].type = pools[i].type;
+		cfg.pool_info[j].blk_size = ALIGN_CEIL(pools[i].kb * KB, 4096);
+		cfg.pool_info[j].blk_cnt = pools[i].cnt;
+		cfg.pool_info[j].ddr_id = DDR_ID0;
+		cfg.pool_info[j].start_addr = next;
+		next += cfg.pool_info[j].blk_size * pools[i].cnt;
+		j++;
 	}
 	if (next - hb.base[0] > hb.size[0]) {
 		printf("hdal-cap: pools need %#lx bytes, HDAL memory is %#lx\n",
@@ -179,7 +192,8 @@ static int init_pools(void)
 	return 0;
 }
 
-static int init_display(void)
+/* one display: 0 HDMI (YUV420 video plane), 1 CVBS (LCD210: YUV422 720x480 / 720x576) */
+static int init_display_dev(unsigned int d)
 {
 	HD_PATH_ID ctrl;
 	HD_COMMON_MEM_POOL_INFO in_pool, fb_pool;
@@ -188,45 +202,60 @@ static int init_display(void)
 	HD_FB_FMT fb_fmt;
 	HD_FB_ENABLE fb_en;
 	HD_RESULT r;
+	unsigned int w = d ? 720 : opt.disp_w, h = d ? (opt.cvbs ? 576 : 480) : opt.disp_h, bpp = d ? 16 : 12;
 	int i;
 
-	r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &ctrl);
+	r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_CTRL(d), &ctrl);
 	if (r != HD_OK)
 		FAIL("hd_videoout_open(ctrl)", r);
 	memset(&in_pool, 0, sizeof(in_pool));
-	in_pool.type = HD_COMMON_MEM_DISP0_IN_POOL;
+	in_pool.type = d ? HD_COMMON_MEM_DISP1_IN_POOL : HD_COMMON_MEM_DISP0_IN_POOL;
 	in_pool.ddr_id = DDR_ID0;
 	if ((r = hd_common_mem_get(HD_COMMON_MEM_PARAM_POOL_CONFIG, &in_pool)) != HD_OK)
-		FAIL("hd_common_mem_get(DISP0_IN)", r);
+		FAIL("hd_common_mem_get(DISP_IN)", r);
 	memset(&fb_pool, 0, sizeof(fb_pool));
-	fb_pool.type = HD_COMMON_MEM_DISP0_FB_POOL;
+	fb_pool.type = d ? HD_COMMON_MEM_DISP1_FB_POOL : HD_COMMON_MEM_DISP0_FB_POOL;
 	fb_pool.ddr_id = DDR_ID0;
 	if ((r = hd_common_mem_get(HD_COMMON_MEM_PARAM_POOL_CONFIG, &fb_pool)) != HD_OK)
-		FAIL("hd_common_mem_get(DISP0_FB)", r);
+		FAIL("hd_common_mem_get(DISP_FB)", r);
 	memset(&dev, 0, sizeof(dev));
-	nvr->mode.output_type = HD_COMMON_VIDEO_OUT_HDMI;
-	nvr->mode.input_dim = opt.in_dim;
-	nvr->mode.output_mode.hdmi = opt.hdmi;
-	nvr->homology = HD_COMMON_VIDEO_OUT_VGA;
+	if (d) {
+		nvr->mode.output_type = HD_COMMON_VIDEO_OUT_CVBS;
+		nvr->mode.input_dim = opt.cvbs ? HD_VIDEOOUT_IN_720x576 : HD_VIDEOOUT_IN_720x480;
+		nvr->mode.output_mode.cvbs = opt.cvbs ? HD_VIDEOOUT_CVBS_PAL : HD_VIDEOOUT_CVBS_NTSC;
+	} else {
+		nvr->mode.output_type = HD_COMMON_VIDEO_OUT_HDMI;
+		nvr->mode.input_dim = opt.in_dim;
+		nvr->mode.output_mode.hdmi = opt.hdmi;
+		nvr->homology = HD_COMMON_VIDEO_OUT_VGA;
+	}
 	nvr->chip_state = 1;
-	nvr->plane[0].max_w = opt.disp_w;
-	nvr->plane[0].max_h = opt.disp_h;
-	nvr->plane[0].max_bpp = 12;
+	nvr->plane[0].max_w = w;
+	nvr->plane[0].max_h = h;
+	nvr->plane[0].max_bpp = bpp;
 	nvr->plane[0].ddr_id = DDR_ID0;
 	nvr->plane[0].buf_paddr = in_pool.start_addr;
-	nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(opt.disp_w, 16) * ALIGN_CEIL(opt.disp_h, 16) * 12 / 8, 4096);
-	nvr->plane[1].max_w = opt.disp_w;
-	nvr->plane[1].max_h = opt.disp_h;
+	nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * bpp / 8, 4096);
+	nvr->plane[1].max_w = w;
+	nvr->plane[1].max_h = h;
 	nvr->plane[1].max_bpp = 16;
 	nvr->plane[1].ddr_id = DDR_ID0;
 	nvr->plane[1].buf_paddr = fb_pool.start_addr;
-	nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(opt.disp_w, 16) * ALIGN_CEIL(opt.disp_h, 16) * 2, 4096);
+	nvr->plane[1].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * 2, 4096);
+	if (d) {
+		nvr->plane[2].max_w = w;
+		nvr->plane[2].max_h = h;
+		nvr->plane[2].max_bpp = 16;	/* (open_flcd200 sizes it for ARGB1555) */
+		nvr->plane[2].ddr_id = DDR_ID0;
+		nvr->plane[2].buf_paddr = fb_pool.start_addr + nvr->plane[1].buf_len;
+		nvr->plane[2].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * 2, 4096);
+	}
 	r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_DEV_CONFIG, &dev);
 	if (r != HD_OK)
-		LOG("DEV_CONFIG refused (%d): display already set up, keeping it", (int)r);
+		LOG("display %u: DEV_CONFIG refused (%d): display already set up, keeping it", d, (int)r);
 	for (i = 0; i < 2; i++) {
 		fb_fmt.fb_id = i;
-		fb_fmt.fmt = i == 0 ? HD_VIDEO_PXLFMT_YUV420 : HD_VIDEO_PXLFMT_ARGB1555;
+		fb_fmt.fmt = i ? HD_VIDEO_PXLFMT_ARGB1555 : d ? HD_VIDEO_PXLFMT_YUV422_ONE : HD_VIDEO_PXLFMT_YUV420;
 		if ((r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &fb_fmt)) != HD_OK)
 			FAIL("hd_videoout_set(FB_FMT)", r);
 		fb_en.fb_id = i;
@@ -236,8 +265,15 @@ static int init_display(void)
 	}
 	if ((r = hd_videoout_close(ctrl)) != HD_OK)
 		FAIL("hd_videoout_close(ctrl)", r);
-	LOG("display %ux%u", opt.disp_w, opt.disp_h);
+	LOG("display %u: %ux%u", d, w, h);
 	return 0;
+}
+
+static int init_display(void)
+{
+	if (init_display_dev(0) < 0)
+		return -1;
+	return opt.dev ? init_display_dev(opt.dev) : 0;
 }
 
 /*
@@ -532,7 +568,7 @@ static int open_lv(void)
 	unsigned int i;
 	HD_RESULT r;
 
-	if ((r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_0_CTRL, &out_ctrl)) != HD_OK)
+	if ((r = hd_videoout_open(0, (HD_OUT_ID)HD_VIDEOOUT_CTRL(opt.dev), &out_ctrl)) != HD_OK)
 		FAIL("hd_videoout_open(ctrl)", r);
 	if ((r = hd_videoout_get(out_ctrl, HD_VIDEOOUT_PARAM_SYSCAPS, &out_caps)) != HD_OK)
 		FAIL("hd_videoout_get(SYSCAPS)", r);
@@ -550,7 +586,7 @@ static int open_lv(void)
 		win_rect(i, &rect);
 		if ((r = hd_videoproc_open(HD_VIDEOPROC_IN(i, 0), HD_VIDEOPROC_OUT(i, 0), &proc_path[i])) != HD_OK)
 			FAIL("hd_videoproc_open", r);
-		if ((r = hd_videoout_open(HD_VIDEOOUT_IN(0, i), HD_VIDEOOUT_OUT(0, 0), &out_path[i])) != HD_OK)
+		if ((r = hd_videoout_open(HD_VIDEOOUT_IN(opt.dev, i), HD_VIDEOOUT_OUT(opt.dev, 0), &out_path[i])) != HD_OK)
 			FAIL("hd_videoout_open", r);
 		if (set_cap(cap_path[i], opt.cap_w ? opt.cap_w : rect.w, opt.cap_h ? opt.cap_h : rect.h, 4) < 0)
 			return -1;
@@ -578,7 +614,7 @@ static int open_lv(void)
 			FAIL("hd_videoout_set(IN_WIN_ATTR)", r);
 		if ((r = hd_videocap_bind(HD_VIDEOCAP_OUT(i, opt.path), HD_VIDEOPROC_IN(i, 0))) != HD_OK)
 			FAIL("hd_videocap_bind", r);
-		if ((r = hd_videoproc_bind(HD_VIDEOPROC_OUT(i, 0), HD_VIDEOOUT_IN(0, i))) != HD_OK)
+		if ((r = hd_videoproc_bind(HD_VIDEOPROC_OUT(i, 0), HD_VIDEOOUT_IN(opt.dev, i))) != HD_OK)
 			FAIL("hd_videoproc_bind", r);
 	}
 	return 0;
@@ -934,7 +970,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, rec, lv;
 
-	while ((c = getopt(argc, argv, "Z:im:n:p:S:r:W:E:F:o:P:Ce:N:b:B:k:t:R")) != -1) {
+	while ((c = getopt(argc, argv, "Z:im:n:p:S:r:W:E:F:o:d:P:Ce:N:b:B:k:t:R")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'm':
@@ -949,7 +985,10 @@ int main(int argc, char **argv)
 		case 'W': if (parse_dim(optarg, &opt.cap_w, &opt.cap_h) < 0) { usage(); return 2; } break;
 		case 'E': if (parse_dim(optarg, &opt.enc_w, &opt.enc_h) < 0) { usage(); return 2; } break;
 		case 'F': opt.fmt = atoi(optarg) == 422 ? HD_VIDEO_PXLFMT_YUV422_ONE : HD_VIDEO_PXLFMT_YUV420; break;
+		case 'd': opt.dev = atoi(optarg) == 1; break;
 		case 'o':
+			if (!strcmp(optarg, "pal"))
+				opt.cvbs = 1;
 			if (atoi(optarg) == 1024) {
 				opt.hdmi = HD_VIDEOOUT_HDMI_1024X768P60;
 				opt.in_dim = HD_VIDEOOUT_IN_1024x768;

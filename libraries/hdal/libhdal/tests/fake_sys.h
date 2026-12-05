@@ -22,7 +22,26 @@ struct fake_kernel {
 	unsigned char raw[6144];	/* the last trigger / VG / pull / release argument as it came */
 	unsigned long raw_cmd;
 	unsigned int version;		/* 0: the right one */
-	int mp_done;			/* the frame buffers exist */
+	int mp_done;			/* unused (the displays: below) */
+	/*
+	 * The displays: LCD310 is set up (its frame buffers exist) unless
+	 * lcd0_absent; LCD210 once lcd1_up (a SET_MP_INIT on /dev/hdal_lcd200_0
+	 * sets it). The last arguments of the display ioctls, and what the
+	 * driver answers.
+	 */
+	int lcd0_absent, lcd1_up;
+	unsigned char lcd200_mp[184], lcd300_mp[272];
+	unsigned int lcd_indim_otype[2][2];	/* per display: what GET_INDIM_OTYPE answers, SET stores */
+	unsigned int lcd_infmt[2][3], lcd_plane_state[2][3], lcd_blend[2][3], lcd_ckey[2][5];
+	unsigned int lcd_chipstate, lcd_dispdev[2], lcd_chscale[7], lcd200_info[5];
+	int nr_lcd_ioctl[2], nr_lcd_set_infmt[2];
+	/* vpd: clear-window state (GET_CLEAR_STATE answers it; 0 = 1), lines */
+	int clear_state, nr_clear_state, nr_clear_win, draw_lines, nr_draw_line;
+	vpd_clr_win_t clear_win;
+	/* EDID: the HDMI driver's table (len, bytes) and VICs; the TV encoder's VGA I2C bus */
+	unsigned int hdmi_edid_len;
+	unsigned char hdmi_edid[256], hdmi_svd[32];
+	int no_hdmi, vga_bus, nr_i2c_read;
 	unsigned char *graph;		/* the last VPD_SET_GRAPH description */
 	int graph_len, nr_set_graph, nr_apply, apply_mask, nr_ioctls;
 	vpd_multi_din_t din[64];

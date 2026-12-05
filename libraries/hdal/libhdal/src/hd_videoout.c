@@ -99,14 +99,15 @@ HD_RESULT hd_videoout_close(HD_PATH_ID path_id)
 	return r;
 }
 
+/* a display is the end of a line: nothing binds from it (NA51103 has no write-back output) */
 HD_RESULT hd_videoout_bind(HD_OUT_ID out_id, HD_IN_ID dest_in_id)
 {
-	return HD_ERR_NOT_SUPPORT;	/* writeback outputs: not done */
+	return HD_ERR_NG;
 }
 
 HD_RESULT hd_videoout_unbind(HD_OUT_ID out_id)
 {
-	return HD_ERR_NOT_SUPPORT;
+	return HD_ERR_NG;
 }
 
 HD_RESULT hd_videoout_start_list(HD_PATH_ID *path_id, UINT num)
@@ -139,12 +140,14 @@ HD_RESULT hd_videoout_set(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
 		return HD_ERR_UNINIT;
 	if (out_path(path_id, &dev, &in) < 0)
 		return HD_ERR_PATH;
-	switch (id) {
-	case HD_VIDEOOUT_PARAM_DEV_CONFIG:
+	if (id == HD_VIDEOOUT_PARAM_DEV_CONFIG)
 		return hd_chip_vout_set_dev_config(dev, p);
+	if (!hd_chip_vout_exists(dev))
+		return HD_ERR_NG;	/* the display is not set up yet (as the vendor) */
+	switch (id) {
 	case HD_VIDEOOUT_PARAM_MODE:
 		if (in != ~0u)
-			return HD_ERR_NG;
+			return HD_ERR_NOT_SUPPORT;
 		return hd_chip_vout_set_mode(dev, p);
 	case HD_VIDEOOUT_PARAM_FB_FMT:
 		return hd_chip_vout_fb_fmt(dev, p, 1);
@@ -182,6 +185,15 @@ HD_RESULT hd_videoout_set(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
 	case HD_VIDEOOUT_PARAM_IN:
 	case HD_VIDEOOUT_PARAM_FB_PALETTE_TABLE:
 		return HD_OK;	/* accepted with no effect, as the vendor's */
+	case HD_VIDEOOUT_PARAM_DEVCOUNT:
+	case HD_VIDEOOUT_PARAM_SYSCAPS:
+	case HD_VIDEOOUT_PARAM_WRITEBACK_BUF:
+	case HD_VIDEOOUT_PARAM_FB_LAYER_ORDER:
+	case HD_VIDEOOUT_PARAM_HDMI_ABILITY:
+	case HD_VIDEOOUT_PARAM_OUT_STAMP_BUF:
+	case HD_VIDEOOUT_PARAM_FUNC_CONFIG:
+	case HD_VIDEOOUT_PARAM_EDID_DATA:
+		return HD_ERR_NG;	/* none on NA51103 (the vendor's answer) */
 	default:
 		return HD_ERR_NOT_SUPPORT;
 	}
@@ -201,16 +213,28 @@ HD_RESULT hd_videoout_get(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
 		return HD_ERR_UNINIT;
 	if (out_path(path_id, &dev, &in) < 0)
 		return HD_ERR_PATH;
+	if (id == HD_VIDEOOUT_PARAM_DEV_CONFIG)
+		return hd_chip_vout_get_dev_config(dev, p);
 	switch (id) {
 	case HD_VIDEOOUT_PARAM_SYSCAPS:
 		if (in != ~0u)
 			return HD_ERR_NG;
 		return hd_chip_vout_syscaps(dev, p);
 	case HD_VIDEOOUT_PARAM_MODE:
+		if (in != ~0u)
+			return HD_ERR_NOT_SUPPORT;
 		return hd_chip_vout_get_mode(dev, p);
+	case HD_VIDEOOUT_PARAM_FB_DIM:
+		return hd_chip_vout_fb_dim(dev, p, 0);
+	case HD_VIDEOOUT_PARAM_EDID_DATA:
+		if (in != ~0u)
+			return HD_ERR_NG;
+		return hd_chip_vout_edid(dev, p);
 	case HD_VIDEOOUT_PARAM_FB_FMT:
 		return hd_chip_vout_fb_fmt(dev, p, 0);
 	case HD_VIDEOOUT_PARAM_FB_ENABLE:
+		if (!hd_chip_vout_exists(dev))
+			return HD_ERR_NG;	/* (the vendor checks here, not for the other gets) */
 		return hd_chip_vout_fb_enable(dev, p, 0);
 	case HD_VIDEOOUT_PARAM_FB_ATTR:
 		return hd_chip_vout_fb_attr(dev, p, 0);
@@ -226,6 +250,14 @@ HD_RESULT hd_videoout_get(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
 		return HD_OK;
 	case HD_VIDEOOUT_PARAM_IN:
 		return HD_OK;
+	case HD_VIDEOOUT_PARAM_FB_PALETTE_TABLE:
+	case HD_VIDEOOUT_PARAM_CLEAR_WIN:
+	case HD_VIDEOOUT_PARAM_WRITEBACK_BUF:
+	case HD_VIDEOOUT_PARAM_FB_LAYER_ORDER:
+	case HD_VIDEOOUT_PARAM_HDMI_ABILITY:
+	case HD_VIDEOOUT_PARAM_OUT_STAMP_BUF:
+	case HD_VIDEOOUT_PARAM_FUNC_CONFIG:
+		return HD_ERR_NG;	/* none on NA51103 (the vendor's answer) */
 	default:
 		return HD_ERR_NOT_SUPPORT;
 	}

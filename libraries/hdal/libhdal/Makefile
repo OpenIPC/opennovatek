@@ -68,7 +68,7 @@ test: $(TESTS)
 	@set -e; for t in $(TESTS); do for b in v2.132 v2.132-xm v2.133; do echo "== $$t ($$b)"; FAKE_VPD_BUILD=$$b $$t; done; done
 
 # Test programs (public API only), statically linked against libhdal.a.
-tools: $(O)/hdal-play $(O)/hdal-enc $(O)/hdal-cap
+tools: $(O)/hdal-play $(O)/hdal-enc $(O)/hdal-cap $(O)/hdal-vout
 
 $(O)/hdal-%: tools/hdal-%.c $(O)/libhdal.a $(HDRS)
 	$(CC) -std=gnu99 -O2 $(WARN) -Iinclude -o $@ $< $(O)/libhdal.a -static -pthread

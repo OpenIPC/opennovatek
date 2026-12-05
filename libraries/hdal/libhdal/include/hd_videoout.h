@@ -3,9 +3,10 @@
  * Open HDAL: video output unit (the NVR display controllers: LCD310 for
  * HDMI/VGA, LCD210 for CVBS on NA51103) and its frame-buffer planes.
  *
- * Device 0 is the main display, 1 the second, 2 the CVBS output. A videoout
- * input path is one window of the video plane: the pictures bound or pushed
- * to it are shown in the rectangle set with HD_VIDEOOUT_PARAM_IN_WIN_ATTR.
+ * Device 0 is the main display (NA51103: LCD310, HDMI / VGA), 1 the second
+ * (NA51103: LCD210, CVBS / VGA); 2..5 are virtual displays. A videoout input
+ * path is one window of the video plane: the pictures bound or pushed to it
+ * are shown in the rectangle set with HD_VIDEOOUT_PARAM_IN_WIN_ATTR.
  * The GUI and cursor planes are Linux frame buffers (HD_FB0..).
  */
 #ifndef _HD_VIDEOOUT_H_
@@ -368,6 +369,20 @@ typedef struct {
 	UINT32 len;
 } HD_VIDEOOUT_HDMI_ABILITY;
 
+/*
+ * HD_VIDEOOUT_PARAM_EDID_DATA (get, control path): the monitor's EDID and,
+ * HDMI only, the video ids (CEA VICs) it lists. The caller gives the buffers
+ * and their room; the counts come back. interface_id: the output asked
+ * (NA51103: HD_COMMON_VIDEO_OUT_HDMI or HD_COMMON_VIDEO_OUT_VGA).
+ */
+typedef struct {
+	UINT32 *p_video_id;
+	UINT32 video_id_len;
+	UINT8 *p_edid_data;
+	UINT32 edid_data_len;
+	UINT32 interface_id;
+} HD_VIDEOOUT_EDID_DATA;
+
 typedef enum _HD_VIDEOOUT_PARAM_ID {
 	HD_VIDEOOUT_PARAM_DEVCOUNT = 0,		/* HD_DEVCOUNT */
 	HD_VIDEOOUT_PARAM_SYSCAPS,		/* HD_VIDEOOUT_SYSCAPS */
@@ -392,6 +407,7 @@ typedef enum _HD_VIDEOOUT_PARAM_ID {
 	HD_VIDEOOUT_PARAM_FB_DIM,		/* HD_FB_DIM */
 	HD_VIDEOOUT_PARAM_OUT_PALETTE_TABLE,
 	HD_VIDEOOUT_PARAM_FUNC_CONFIG,		/* HD_VIDEOOUT_FUNC_CONFIG */
+	HD_VIDEOOUT_PARAM_EDID_DATA,		/* HD_VIDEOOUT_EDID_DATA (NA51103: 23) */
 	HD_VIDEOOUT_PARAM_MAX,
 	ENUM_DUMMY4WORD(HD_VIDEOOUT_PARAM_ID)
 } HD_VIDEOOUT_PARAM_ID;

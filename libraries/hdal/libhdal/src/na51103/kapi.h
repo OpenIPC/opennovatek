@@ -568,6 +568,27 @@ typedef struct {
 KAPI_SIZE(vpd_clr_win_t, 80, 88);
 
 #define VPD_CLEAR_WINDOW	_IOW('V', 40, vpd_clr_win_t)
+
+/* VPD_GET_CLEAR_STATE: is a display ready for a clear window (no clear pending) */
+typedef struct {
+	int lcd_vch;
+	int clrwin_stat;		/* out: 1 ready */
+	int reserved[4];
+} vpd_get_clr_win_t;
+KAPI_SIZE(vpd_get_clr_win_t, 24, 24);
+#define VPD_GET_CLEAR_STATE	_IOW('V', 42, vpd_get_clr_win_t)
+
+/* VPD_DRAW_LINE / VPD_GET_DRAW_LINE: a display's lines (24 bytes each) */
+typedef struct {
+	kulong lines;			/* user pointer to line_nu entries */
+	unsigned int line_nu;		/* set: the count; get: the room in, the count out */
+	unsigned int lcd_id;
+	unsigned int reserved[5];
+} KAPI_PACKED vpd_draw_lines_t;
+KAPI_SIZE(vpd_draw_lines_t, 32, 40);
+#define VPD_LINE_SIZE		24
+#define VPD_DRAW_LINE		_IOW('V', 43, vpd_draw_lines_t)
+#define VPD_GET_DRAW_LINE	_IOW('V', 44, vpd_draw_lines_t)
 #define VPD_SET_GRAPH		_IOWR('V', 1, vpd_graph_t)
 #define VPD_APPLY		_IOW('V', 2, int)
 #define VPD_PUT_COPY_MULTI_DIN	_IOWR('V', 5, vpd_put_copy_multi_bs_t)

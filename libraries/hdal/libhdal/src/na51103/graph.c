@@ -1285,17 +1285,20 @@ int nvt_graph_apply_empty(int id)
  * this library paints them black itself (our choice), so a window that gets
  * no pictures shows black. The frames are the disp<lcd>_in pool's: every
  * frame-sized slot of the pool gets Y = 16 (bg_w x bg_h at its start) and
- * CbCr = 128 interleaved after it. Done before a group's graph is first
- * applied; YUV420 planes only.
+ * CbCr = 128 interleaved after it (YUV420), or U Y V Y = 128 16 128 16
+ * (YUV422, LCD210). Done before a group's graph is first applied.
  */
 static void clear_disp_pool(unsigned int lcd, unsigned int w, unsigned int h, unsigned int fmt)
 {
+	static const unsigned char uyvy_black[4] = { 128, 16, 128, 16 };
 	vpd_pool_size_info_t q;
-	size_t frame = (size_t)w * h * 3 / 2, n, k;
+	size_t frame, n, k, i;
 	unsigned char *p;
 
-	if (fmt != 0x10 || !w || !h)
+	/* the plane's format: YUV420 (LCD310) or YUV422, U Y V Y (LCD210) */
+	if ((fmt != 0x10 && fmt != 0x20) || !w || !h)
 		return;
+	frame = fmt == 0x10 ? (size_t)w * h * 3 / 2 : (size_t)w * h * 2;
 	memset(&q, 0, sizeof(q));
 	q.type = VPD_POOL_DISP_IN(lcd);
 	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0 || !q.size || !q.start_addr)
@@ -1305,6 +1308,11 @@ static void clear_disp_pool(unsigned int lcd, unsigned int w, unsigned int h, un
 		return;
 	n = q.size / frame;
 	for (k = 0; k < n; k++) {
+		if (fmt == 0x20) {
+			for (i = 0; i < frame; i += 4)
+				memcpy(p + k * frame + i, uyvy_black, 4);
+			continue;
+		}
 		memset(p + k * frame, 16, (size_t)w * h);
 		memset(p + k * frame + (size_t)w * h, 128, (size_t)w * h / 2);
 	}

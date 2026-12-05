@@ -184,7 +184,7 @@ struct hd_enc_cfg {
 
 #define HD_VIDEODEC_PORTS	64
 #define HD_VIDEOPROC_DEVS	512
-#define HD_VIDEOOUT_DEVS	3
+#define HD_VIDEOOUT_DEVS	6	/* LCD310, LCD210, virtual displays 2..5 (as the vendor) */
 #define HD_VIDEOOUT_PORTS	64
 #define HD_VIDEOENC_DEVS	4
 #define HD_VIDEOENC_PORTS	128
@@ -261,6 +261,9 @@ HD_RESULT hd_chip_vout_fb_attr(unsigned int dev, HD_FB_ATTR *attr, int set);
 HD_RESULT hd_chip_vout_fb_dim(unsigned int dev, HD_FB_DIM *dim, int set);
 HD_RESULT hd_chip_vout_clear_win(unsigned int dev, const HD_VIDEOOUT_CLEAR_WIN *cw);
 void hd_chip_vout_plane_dim(unsigned int dev, UINT32 *w, UINT32 *h);
+HD_RESULT hd_chip_vout_get_dev_config(unsigned int dev, HD_VIDEOOUT_DEV_CONFIG *cfg);
+HD_RESULT hd_chip_vout_edid(unsigned int dev, HD_VIDEOOUT_EDID_DATA *e);
+int hd_chip_vout_exists(unsigned int dev);
 
 /* graphs: build and apply the description of one group (an end device) */
 struct hd_group_desc {

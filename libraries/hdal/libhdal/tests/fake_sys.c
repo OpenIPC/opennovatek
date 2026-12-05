@@ -47,7 +47,15 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/hdal_lcd300_0")) return 13;
 	if (!strcmp(path, "/dev/videoenc")) return 14;
 	if (!strcmp(path, "/dev/vcap0")) return 15;
-	if (!strncmp(path, "/dev/fb", 7)) return fk.mp_done ? 20 + (path[7] - '0') : -1;
+	if (!strcmp(path, "/dev/hdal_lcd200_0")) return 16;
+	if (!strcmp(path, "/dev/hdmi20")) return fk.no_hdmi ? -1 : 17;
+	if (!strcmp(path, "/dev/tve100")) return 18;
+	if (!strncmp(path, "/dev/i2c-", 9)) return atoi(path + 9) == fk.vga_bus ? 19 : -1;
+	if (!strncmp(path, "/dev/fb", 7)) {
+		int n = path[7] - '0';
+
+		return (n < 3 ? !fk.lcd0_absent : fk.lcd1_up) ? 20 + n : -1;
+	}
 	if (!strcmp(path, "/sys/module/vpd/version")) return sysfs(FD_SYS_VPD_VERSION) ? FD_SYS_VPD_VERSION : -1;
 	if (!strcmp(path, "/sys/module/open_vpd/parameters/vendor_build"))
 		return sysfs(FD_SYS_OPEN_BUILD) ? FD_SYS_OPEN_BUILD : -1;
@@ -81,6 +89,17 @@ static void platform_info(vpd_sys_info_t *si)
 	l.fb0_win.height = l.desk_res.height = l.output_type.height = 1080;
 	l.lcd_fmt = 0x10;
 	memcpy(b + offsetof(vpd_sys_info_t, lcd_info), &l, sizeof(l));
+	if (fk.lcd1_up) {
+		/* LCD210: CVBS, the plane 720x480 (NTSC) or 720x576 (PAL), YUV422, 30 fps */
+		unsigned int h = fk.lcd_indim_otype[1][0] == 1 ? 576 : 480;
+
+		memset(&l, 0, sizeof(l));
+		l.word[0] = 0x00620f01;
+		l.fb0_win.width = l.desk_res.width = l.output_type.width = 720;
+		l.fb0_win.height = l.desk_res.height = l.output_type.height = h;
+		l.lcd_fmt = 0x20;
+		memcpy(b + offsetof(vpd_sys_info_t, lcd_info) + sizeof(l), &l, sizeof(l));
+	}
 	b[KAPI_LP64 ? 0x2066 + 72 : 0x2066] = 1;	/* one chip */
 	/* the capture channels: unused (vcapch -1), then channel n = VI n, 4 paths, 25 fps, 1280x720 */
 	for (i = 0; i < 128; i++) {
@@ -420,6 +439,120 @@ static int v2132_number(unsigned long cmd)
 }
 #endif
 
+/* the display drivers: /dev/hdal_lcd300_0 (13), /dev/hdal_lcd200_0 (16), /dev/fb0..5 (20..25) */
+static int lcd_ioctl(int fd, unsigned long cmd, void *arg)
+{
+	unsigned int l = fd == 16 || fd >= 23, fb = fd >= 20 ? (fd - 20) % 3 : 0, *u = arg;
+	unsigned int magic = (cmd >> 8) & 0xff, nr = cmd & 0xff;
+
+	if (magic != (l ? 'h' : 'g'))
+		return errno = ENOTTY, -1;
+	fk.nr_lcd_ioctl[l]++;
+	switch (nr) {
+	case 4:	/* GET_INDIM_OTYPE */
+		u[0] = fk.lcd_indim_otype[l][0];
+		u[1] = fk.lcd_indim_otype[l][1];
+		return 0;
+	case 5:
+		fk.lcd_indim_otype[l][0] = u[0];
+		fk.lcd_indim_otype[l][1] = u[1];
+		return 0;
+	case 12:
+		memcpy(fk.lcd_ckey[l], u, sizeof(fk.lcd_ckey[l]));
+		return 0;
+	case 14:
+		*u = fk.lcd_infmt[l][fb];
+		return 0;
+	case 15:
+		fk.lcd_infmt[l][fb] = *u;
+		fk.nr_lcd_set_infmt[l]++;
+		return 0;
+	case 20:
+		if (l)
+			*u = fk.lcd_plane_state[1][fb];
+		else
+			memcpy(u, fk.lcd_plane_state[0], sizeof(fk.lcd_plane_state[0]));
+		return 0;
+	case 21:
+		if (l)
+			fk.lcd_plane_state[1][fb] = *u;
+		else
+			memcpy(fk.lcd_plane_state[0], u, sizeof(fk.lcd_plane_state[0]));
+		return 0;
+	case 28:
+		memcpy(u, fk.lcd_blend[l], l ? 8 : 12);
+		return 0;
+	case 29:
+		memcpy(fk.lcd_blend[l], u, l ? 8 : 12);
+		return 0;
+	case 31:
+		memcpy(u, fk.lcd200_info, sizeof(fk.lcd200_info));
+		return 0;
+	case 32:
+		fk.lcd_dispdev[l] = *u;
+		return 0;
+	case 33:
+		fk.lcd_chipstate = *u;
+		return 0;
+	case 35:	/* SET_MP_INIT */
+		if (l) {
+			memcpy(fk.lcd200_mp, arg, (cmd >> 16) & 0x3fff);
+			fk.lcd1_up = 1;
+			memcpy(fk.lcd_indim_otype[1], arg, 8);
+		} else {
+			memcpy(fk.lcd300_mp, arg, (cmd >> 16) & 0x3fff);
+			fk.lcd0_absent = 0;
+			memcpy(fk.lcd_indim_otype[0], arg, 8);
+		}
+		return 0;
+	case 37:	/* LCD310 GET_MP; LCD210 GET_MP_INIT_DONE */
+		if (l)
+			*u = fk.lcd1_up;
+		else
+			memcpy(arg, fk.lcd300_mp, (cmd >> 16) & 0x3fff);
+		return 0;
+	case 38:	/* LCD310 GET_MP_INIT_DONE / GET_CHSCALE; LCD210 GET_MP (all of it) */
+		if (l)
+			memcpy(arg, fk.lcd200_mp, KAPI_LP64 ? 184 : 168);
+		else if (((cmd >> 16) & 0x3fff) == 4)
+			*u = !fk.lcd0_absent;
+		else
+			memcpy(u + 1, fk.lcd_chscale + 1, 24);
+		return 0;
+	case 39:
+		memcpy(fk.lcd_chscale, u, sizeof(fk.lcd_chscale));
+		return 0;
+	default:
+		if (arg && ((cmd >> 30) & 2) && !((cmd >> 30) & 1))
+			memset(arg, 0, (cmd >> 16) & 0x3fff);
+		return 0;
+	}
+}
+
+/* /dev/hdmi20 (17), /dev/tve100 (18), the VGA monitor's I2C bus (19) */
+static int edid_ioctl(int fd, unsigned long cmd, void *arg)
+{
+	unsigned char *b = arg;
+
+	if (fd == 17 && (cmd & 0xff) == 1) {
+		memset(b, 0, 0x1408);
+		memcpy(b + 0x1204, &fk.hdmi_edid_len, 4);
+		memcpy(b + 0x1208, fk.hdmi_edid, fk.hdmi_edid_len);
+		return 0;
+	}
+	if (fd == 17 && (cmd & 0xff) == 2) {
+		memcpy(b, fk.hdmi_svd, 32);
+		return 0;
+	}
+	if (fd == 18 && cmd == 0xc0047404) {
+		*(int *)arg = fk.vga_bus;
+		return 0;
+	}
+	if (fd == 19 && cmd == 0x0706)
+		return (uintptr_t)arg == 0x50 ? 0 : -1;
+	return errno = ENOTTY, -1;
+}
+
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 {
 	fk.nr_ioctls++;
@@ -435,7 +568,29 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return -1;
 	}
 #endif
+	if ((fd >= 20 && fd <= 25) || fd == 13 || fd == 16)
+		return lcd_ioctl(fd, cmd, arg);
+	if (fd == 17 || fd == 18 || fd == 19)
+		return edid_ioctl(fd, cmd, arg);
 	switch (cmd) {
+	case VPD_GET_CLEAR_STATE: {
+		vpd_get_clr_win_t *g = arg;
+
+		fk.nr_clear_state++;
+		g->clrwin_stat = fk.clear_state ? fk.clear_state : 1;
+		return 0;
+	}
+	case VPD_CLEAR_WINDOW:
+		fk.nr_clear_win++;
+		memcpy(&fk.clear_win, arg, sizeof(fk.clear_win));
+		return 0;
+	case VPD_GET_DRAW_LINE:
+		((vpd_draw_lines_t *)arg)->line_nu = fk.draw_lines;
+		return 0;
+	case VPD_DRAW_LINE:
+		fk.nr_draw_line++;
+		fk.draw_lines = ((vpd_draw_lines_t *)arg)->line_nu;
+		return 0;
 	case VPD_GET_PLATFORM_VERSION:
 		memset(arg, 0, sizeof(vpd_version_t));
 		((vpd_version_t *)arg)->version = fk.version ? fk.version : VPD_GMLIB_VERSION;
@@ -710,6 +865,13 @@ ssize_t hd_sys_read(int fd, void *buf, size_t len)
 {
 	const char *s = fd == FD_SYS_VPD_VERSION || fd == FD_SYS_OPEN_BUILD ? sysfs(fd) : NULL;
 	size_t n;
+
+	if (fd == 19) {	/* a VGA monitor's EDID: 128 bytes */
+		fk.nr_i2c_read++;
+		for (n = 0; n < len && n < 128; n++)
+			((unsigned char *)buf)[n] = (unsigned char)(n ^ 0x5a);
+		return n;
+	}
 
 	if (!s)
 		return 0;
