@@ -60,7 +60,7 @@ KAPI_SIZE(lcd300_mp_t, 208, 272);
 typedef struct {
 	int width, height;		/* the buffer */
 	int ctrl3, reserved;
-	int fmt;			/* 0 YUV 4:2:2 (U Y V Y), 1 YUV 4:2:0 (Y, then CbCr) */
+	int fmt;			/* 0 YUV 4:2:2 (U Y V Y), 1 YUV 4:2:0 (Y, then CrCb) */
 	int valid;
 	kulong paddr;
 	int wb_lx, wb_ty, wb_rx, wb_by;	/* margins round the picture in the buffer */

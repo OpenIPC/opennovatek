@@ -170,8 +170,13 @@ playback (audiodec -> audioout), live sound (audiocap -> audioout).
   the vendor library's graph and push trigger are the same bytes, and its
   bitstreams the same files. qemu-bench's encoder model codes H.264 only
   with deblocking off (DEBLOCK dis_ilf_idc 1: the driver's "on" header
-  says idc 2) and H.265 only in one slice, and swaps Cb / Cr of its x264 /
-  x265 path. On the boards' own vendor modules (4.19) bound JPEG works;
+  says idc 2) and (at e47d30b) H.265 only in one slice. HDAL's YUV420 is
+  NV21 on NA51068 / NA51103 (the Cr of a pair first; the tools read and
+  write it so); qemu-bench models it so since novatek-yuv420-nv21, and
+  there the encoded chroma matches the source as is, H.26x and JPEG (the
+  open kdrv_venc sets FUNC_CFG bit 17, kdrv_jpg its uv swap, as the
+  vendor's drivers do); the older NV12 model gave H.26x Cb / Cr swapped.
+  On the boards' own vendor modules (4.19) bound JPEG works;
   the H.26x graph stalls (VPD_POLL never returns) and the encode trigger
   fails with EFAULT, and the vendor library itself cannot encode there
   (that kflow_videoenc does not answer GET_HW_SPEC_INFO).
