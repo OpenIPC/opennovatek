@@ -22,16 +22,19 @@ LCD310 #0 as user space sees it. Load after `open_flcd300-drv.ko`, with
 - the outputs: the HDMI and VGA codecs through `open_lcd_codec`.
 
 ABI: [`include/videoout/lcd300.h`](../include/videoout/lcd300.h) (numbers and
-layouts of the vendor's handlers, checked against the codes App uses);
+layouts of the vendor's handlers, checked against the codes App uses; in
+AArch64 those of the vendor's AArch64 build, 2.1.31, whose `unsigned long`
+physical addresses widen `struct lcd300_mp` to 272 bytes, the write-back
+structures to 40 / 56 / 48 / 96, and the cursor's `struct fb_cursor` to 104);
 registers: [docs/videoout-lcd310-hdmi.md](../docs/videoout-lcd310-hdmi.md).
 
 ## /dev/hdal_lcd300_0
 
 | ioctl | number | |
 |---|---|---|
-| `LCD300_IOC_SET_MP_INIT` | `0x40D06723` | `struct lcd300_mp` (208 bytes): desktop (`indim`), output (`otype`), per plane the memory (`buf_paddr`, `buf_len`, the caller's) and its size; sets the mode, the planes, the encoders; any failure `-EFAULT` as the vendor's |
+| `LCD300_IOC_SET_MP_INIT` | `0x40D06723` (AArch64 `0x41106723`) | `struct lcd300_mp` (208 / 272 bytes): desktop (`indim`), output (`otype`), per plane the memory (`buf_paddr`, `buf_len`, the caller's) and its size; sets the mode, the planes, the encoders; any failure `-EFAULT` as the vendor's |
 | `LCD300_IOC_SET_MP_UNINIT` | `0x40046724` | outputs off |
-| `LCD300_IOC_GET_MP` | `0x80D06725` | the last MP_INIT |
+| `LCD300_IOC_GET_MP` | `0x80D06725` (AArch64 `0x81106725`) | the last MP_INIT |
 | `LCD300_IOC_GET_MP_INIT_DONE` | `0x80046726` | `int` |
 | `LCD300_IOC_SET_CLK` | `0xC0046736` | `int` kHz: the pixel clock; the rate set comes back |
 | `LCD300_IOC_GET_CLK` | `0x80046737` | `int` kHz |
@@ -41,9 +44,10 @@ Unknown commands return 0, as the vendor's.
 ## /dev/fbN ioctls
 
 Implemented: `GET_EDID` (the monitor's modes as `lcd300_otype`s, from
-`open_nvt_hdmi20`), `GET_FBPADDR`, `GET/SET_INDIM_OTYPE`, `SET_IOCURSOR`
-(the hardware cursor, as the vendor's: the argument is a pointer to a
-32-bit `struct fb_cursor`, `struct lcd300_fb_cursor32`; `FB_CUR_SETPOS`
+`open_nvt_hdmi20`), `GET_FBPADDR` (an `unsigned long`, 8 bytes in AArch64,
+under the 4-byte number, as the vendor's), `GET/SET_INDIM_OTYPE`, `SET_IOCURSOR`
+(the hardware cursor, as the vendor's: the argument is a pointer to the
+kernel's `struct fb_cursor`, `struct lcd300_fb_cursor`, 72 / 104 bytes; `FB_CUR_SETPOS`
 places it, `SETCMAP` sets up to 15 colours, `SETIMAGE` / `SETSHAPE` load
 a 64x64 4-bit image and mask, `enable` shows it -- Sofia moves and shows
 it this way; NA51068 scales the place by the output scaler's ratio, as
@@ -51,7 +55,10 @@ its vendor), `SET_COLOR_KEY`, `GET/SET_INFMT`,
 `GET/SET_ALPHA_ARGB1555`, `GET/SET_PLANE_STATE`, `GET/SET_LAYER_MAPPING`,
 `GET/SET_BLENDING`, `GET_INFO`, `SET_DISPDEV` (HDMI and/or VGA),
 `GET/SET_CHSCALE` (a plane's source size and window), `SET_VGADAC_STATE`,
-`GET_DEVICE_CAPABILITY` (the HDMI EDID table).
+`GET_DEVICE_CAPABILITY` (the HDMI EDID table), `SET_SCALEOUT` (`0x4014673D`,
+the AArch64 vendor's 2.1.31, which the 64-bit App calls: the desktop in an
+x, y, w, h window of the screen for `lcd_idx` 0; kept, not applied -- the
+output shows the whole desktop).
 The write-back (`flcd300_wb.c`, [docs](../docs/videoout-lcd310-hdmi.md#write-back)):
 `SET_FHD_WB` / `GET_FHD_WB` (one 4:2:2 buffer; the AHB80N04R-MH-V3 App
 sets it at start for its SD output), `SET_WRITEBACK` (XM's 52 bytes, 4:2:2

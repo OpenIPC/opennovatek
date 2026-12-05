@@ -103,6 +103,7 @@ static int wbj_put(struct pip *p, const struct lcd300_wb_job *j)
 	wb = wbj_setting(j);
 	lcd310_get_info(p->lcd, &info);
 	if (j->fmt < 0 || j->fmt > 1 || j->wb_lx < 0 || j->wb_ty < 0 || j->wb_rx < 0 ||
+	    j->paddr > U32_MAX ||
 	    j->wb_by < 0 || j->width <= 0 || j->height <= 0 ||
 	    l3_wb_regs(&wb, info.idim_xres ? : 1920, info.idim_yres ? : 1080, WB_NA51068, &r))
 		return -EINVAL;
@@ -213,7 +214,8 @@ int pip_wb_set(struct pip *p, const struct lcd300_write_back_xm *x)
 	};
 	int ret;
 
-	if (wb.enable && (x->fmt < 0 || x->fmt > 1 || x->wb_lx < 0 || x->wb_ty < 0 ||
+	if (wb.enable && (x->fmt < 0 || x->fmt > 1 || x->wb_paddr > U32_MAX ||
+			  x->wb_lx < 0 || x->wb_ty < 0 ||
 			  x->wb_rx < 0 || x->wb_by < 0 || x->wb_width <= 0 ||
 			  x->wb_height <= 0))
 		return -EINVAL;		/* the compressed (SCE) format is not written */
@@ -244,7 +246,7 @@ int pip_wb_set_ring(struct pip *p, const struct lcd300_wbaddr_ex *x)
 	    x->wb_width <= 0 || x->wb_height <= 0)
 		return -EINVAL;
 	for (i = 0; i < x->num_of_piece; i++)
-		if (!x->wb_ba[i] || (x->wb_ba[i] & 7))
+		if (!x->wb_ba[i] || (x->wb_ba[i] & 7) || x->wb_ba[i] > U32_MAX)
 			return -EINVAL;
 	wb.enable = 1;
 	wb.fmt = L3_WB_YUV422;
@@ -391,7 +393,7 @@ void pip_wb_proc(struct pip *p, struct seq_file *m)
 		   p->wb.w - (p->wb.lx & ~1u) - (p->wb.rx & ~1u), p->wb.h - p->wb.ty - p->wb.by,
 		   p->wb.lx, p->wb.ty, p->wb.w, p->wb.h, p->wb.pa);
 	if (p->wb_shm)
-		seq_printf(m, ", ring of %u (shared 0x%08x), %u frames",
+		seq_printf(m, ", ring of %u (shared 0x%08lx), %u frames",
 			   p->wbx.num_of_piece, p->wbx.share_mem_ba, p->wb_frames);
 	seq_puts(m, "\n");
 }
