@@ -6,6 +6,7 @@
  * library sends, for the tests to check.
  */
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -119,50 +120,53 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		w[2] = 0x40000000;
 		return 0;
 	}
-	case _IOWR('V', 73, int[6]): {	/* VPD_ALLOC_USR_PROC_FD: type << 24 | chip << 20 | minor */
+	case VPD_ALLOC_USR_PROC_FD: {	/* type << 24 | chip << 20 | minor */
 		int *f = arg;
 
 		f[4] = f[0] << 24 | f[1] << 20 | f[3];
 		return 0;
 	}
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 4, 8):	/* USR_PROC_CREATE_CB_QUEUE */
+	case USR_PROC_CREATE_CB_QUEUE:
 		*(kulong *)arg = 0x8d9e0000 + 0x100 * fk.next_fd++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 7, KAPI_LP64 ? 48 : 40): {	/* QUERY_STATUS */
-		uint32_t *w = arg;
+	case USR_PROC_QUERY_STATUS: {
+		usr_proc_queue_status_t *q = arg;
 
 		fk.nr_status++;
-		w[KAPI_LP64 ? 8 : 7] = fk.status_left;
-		w[KAPI_LP64 ? 9 : 8] = fk.status_done;
+		q->left_frames = fk.status_left;
+		q->done_frames = fk.status_done;
 		return 0;
 	}
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 11, 440):
-		memcpy(fk.trig_dec, arg, 440);
+	case USR_PROC_TRIGGER_DECODE:
+		memcpy(&fk.trig_dec, arg, sizeof(fk.trig_dec));
 		fk.nr_trig_dec++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 10, 352):
-		memcpy(fk.trig_vpe, arg, 352);
+	case USR_PROC_TRIGGER_VPE:
+		memcpy(&fk.trig_vpe, arg, sizeof(fk.trig_vpe));
 		fk.nr_trig_vpe++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 16, 192):
-		memcpy(fk.trig_lcd, arg, 192);
+	case USR_PROC_TRIGGER_LCD:
+		memcpy(&fk.trig_lcd, arg, sizeof(fk.trig_lcd));
 		fk.nr_trig_lcd++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 32, 88):
-		memcpy((char *)arg + 8, fk.recv_dec + 8, 80);
+	case USR_PROC_RECV_DATA_DEC:	/* the answer, the queue and wait kept */
+		memcpy(&((usr_recv_dec_t *)arg)->fd, &fk.recv_dec.fd, sizeof(fk.recv_dec) - offsetof(usr_recv_dec_t, fd));
 		fk.nr_recv++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 31, 32):
-		memcpy((char *)arg + 8, fk.recv_vpe + 8, 24);
+	case USR_PROC_RECV_DATA_VPE:
+		memcpy(&((usr_recv_vpe_t *)arg)->fd, &fk.recv_vpe.fd, sizeof(fk.recv_vpe) - offsetof(usr_recv_vpe_t, fd));
 		fk.nr_recv++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 22, 248):
-		memcpy(fk.vg_get, arg, 248);
-		memcpy((char *)arg + 12, fk.vg_reply + 12, 228);	/* buffer, frame info, enc info */
+	case VPD_GET_VG_BUFFER: {	/* buffer, frame info, enc info */
+		vpd_vg_buffer_t *v = arg;
+
+		memcpy(&fk.vg_get, arg, sizeof(fk.vg_get));
+		memcpy(&v->buf, &fk.vg_reply.buf, offsetof(vpd_vg_buffer_t, post_handling) - offsetof(vpd_vg_buffer_t, buf));
 		fk.nr_vg_get++;
 		return 1;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 23, 248):
-		memcpy(fk.vg_rel, arg, 248);
+	}
+	case VPD_RELEASE_VG_BUFFER:
+		memcpy(&fk.vg_rel, arg, sizeof(fk.vg_rel));
 		fk.nr_vg_rel++;
 		return 0;
 	case VPD_GET_POOL_INFO:			/* every pool exists */
@@ -176,39 +180,40 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		memcpy(arg, spec, sizeof(spec));
 		return 0;
 	}
-	case _IOW('e', 140, uint32_t[5]):
+	case H26X_ENC_IOC_SET_BUFFER_INFO:
 		if (fk.nr_ref < 8)
-			memcpy(fk.ref_bufs[fk.nr_ref], arg, 20);
+			memcpy(&fk.ref_bufs[fk.nr_ref], arg, sizeof(fk.ref_bufs[0]));
 		fk.nr_ref++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 17, 744):
-		memcpy(fk.trig_enc, arg, 744);
+	case USR_PROC_TRIGGER_ADV_ENCODE:
+		memcpy(&fk.trig_enc, arg, sizeof(fk.trig_enc));
 		fk.nr_trig_enc++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 33, 152):
-		memcpy((char *)arg + 8, fk.recv_enc + 8, 144);
+	case USR_PROC_RECV_DATA_ADV_ENC:
+		memcpy(&((usr_recv_enc_t *)arg)->fd, &fk.recv_enc.fd, sizeof(fk.recv_enc) - offsetof(usr_recv_enc_t, fd));
 		fk.nr_recv++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248):	/* v2.132 pull: 456 bytes */
-		memcpy(fk.pull_in, arg, 456);
-		memcpy((char *)arg + 48, fk.pull + 48, 456 - 48);
+	case VPD_PULL_OUT_BUFFER:	/* the number says a VG buffer; the pull structure is passed */
+		memcpy(&fk.pull_in, arg, sizeof(fk.pull_in));
+		memcpy(((vpd_pull_t *)arg)->bs, fk.pull.bs, sizeof(fk.pull) - offsetof(vpd_pull_t, bs));
 		fk.nr_pull++;
 		return 0;
-	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248):	/* v2.132 release: 232 */
-		memcpy(fk.release, arg, 232);
+	case VPD_RELEASE_OUT_BUFFER:	/* its dout part */
+		memcpy(&fk.release, arg, sizeof(fk.release));
 		fk.nr_release++;
 		return 0;
-	case _IOWR('V', 3, uint32_t[3]): {			/* VPD_POLL */
-		uint32_t *h = arg, i;
-		unsigned char *o = (unsigned char *)(uintptr_t)h[2];
+	case VPD_POLL: {
+		vpd_poll_t *h = arg;
+		vpd_poll_obj_t *o = (vpd_poll_obj_t *)(uintptr_t)h->poll_objs;
+		uint32_t i;
 
 		fk.nr_poll++;
-		for (i = 0; i < h[1] && i < 4; i++) {
-			memcpy(fk.poll_objs + 56 * i, o + 56 * i, 56);
-			if (fk.poll_ready && ((uint32_t *)(o + 56 * i))[6] == 1) {
-				((uint32_t *)(o + 56 * i))[7] = 1;
-				((uint32_t *)(o + 56 * i))[8] = 1234;
-				((uint32_t *)(o + 56 * i))[10] = 1;
+		for (i = 0; i < h->nr_poll && i < 4; i++) {
+			fk.poll_objs[i] = o[i];
+			if (fk.poll_ready && o[i].event == 1) {
+				o[i].r_event = 1;
+				o[i].r_bs_len = 1234;
+				o[i].r_keyframe = 1;
 			}
 		}
 		if (!fk.poll_ready) {
@@ -217,16 +222,16 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		}
 		return 0;
 	}
-	case _IOWR('V', 4, uint32_t[2]): {			/* VPD_GET_COPY_MULTI_DOUT */
-		uint32_t *h = arg;
+	case VPD_GET_COPY_MULTI_DOUT: {
+		vpd_get_copy_multi_bs_t *h = arg;
 
 		fk.nr_getcp++;
 		if (fk.dout)
-			memcpy((void *)(uintptr_t)h[1], fk.dout, h[0] * 456);
-		return h[0];
+			memcpy((void *)(uintptr_t)h->multi_bs, fk.dout, h->nr_bs * sizeof(vpd_multi_dout_t));
+		return h->nr_bs;
 	}
-	case _IOW('V', 20, vpd_channel_fd_t):
-		memcpy(fk.keyframe, arg, 20);
+	case VPD_REQUEST_KEYFRAME:
+		memcpy(&fk.keyframe, arg, sizeof(fk.keyframe));
 		fk.nr_keyframe++;
 		return 0;
 	case VPD_UPDATE_ENTITY_SETTING: {

@@ -18,21 +18,29 @@ struct fake_kernel {
 	int mem_init;
 	char last_pool[32];
 	/* user triggers and pulled buffers: the last argument of each, raw */
-	unsigned char trig_dec[440], trig_vpe[352], trig_lcd[192], vg_get[248], vg_rel[248];
+	usr_trigger_decode_t trig_dec;
+	usr_trigger_vpe_t trig_vpe;
+	usr_trigger_lcd_t trig_lcd;
+	vpd_vg_buffer_t vg_get, vg_rel;
 	unsigned char update[1024];
 	int nr_trig_dec, nr_trig_vpe, nr_trig_lcd, nr_update, nr_recv, nr_status, nr_vg_get, nr_vg_rel;
 	int next_fd;
-	unsigned char recv_dec[88], recv_vpe[32];	/* what the RECVs answer (queue/wait kept) */
-	unsigned char vg_reply[248];
+	usr_recv_dec_t recv_dec;	/* what the RECVs answer (queue/wait kept) */
+	usr_recv_vpe_t recv_vpe;
+	vpd_vg_buffer_t vg_reply;
 	unsigned int status_left, status_done;
 	int mem_state;			/* VPD_GET_MEM_INIT_STATE */
 	/* the encoder */
-	unsigned char trig_enc[744], recv_enc[152], pull[456], pull_in[456], release[232], poll_objs[56 * 4];
-	unsigned char *dout;		/* GET_COPY_MULTI_DOUT: entries as the test wants them answered */
+	usr_trigger_enc_t trig_enc;
+	usr_recv_enc_t recv_enc;
+	vpd_pull_t pull, pull_in;
+	vpd_dout_t release;
+	vpd_poll_obj_t poll_objs[4];
+	vpd_multi_dout_t *dout;		/* GET_COPY_MULTI_DOUT: entries as the test wants them answered */
 	int nr_trig_enc, nr_pull, nr_release, nr_poll, nr_getcp, nr_keyframe, poll_ready;
-	unsigned int ref_bufs[8][5];	/* H26X_ENC_IOC_SET_BUFFER_INFO */
+	h26x_ref_buffer_t ref_bufs[8];	/* H26X_ENC_IOC_SET_BUFFER_INFO */
 	int nr_ref;
-	unsigned char keyframe[20];
+	vpd_channel_fd_t keyframe;
 };
 
 extern struct fake_kernel fk;

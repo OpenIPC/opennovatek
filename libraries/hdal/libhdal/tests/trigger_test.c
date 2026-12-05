@@ -5,7 +5,10 @@
  * buffers pulled from a running line, start batching. The expected words
  * are what the vendor NA51103 library sent for the same calls (tools/
  * hdal-play -u, 640x360 H.264 into 4 windows of a 1920x1080 display),
- * except the handles the kernel gives out.
+ * except the handles the kernel gives out. They are checked by field (the
+ * fields' offsets are pinned in kapi.h for both widths: on an LP64 host the
+ * AArch64 v2.136 layouts), the scaler trigger also word for word against
+ * the vendor's AArch32 one.
  */
 #include <string.h>
 #include <unistd.h>
@@ -23,11 +26,6 @@ static uint32_t W(const unsigned char *b, unsigned int off)
 
 	memcpy(&v, b + off, 4);
 	return v;
-}
-
-static void put(unsigned char *b, unsigned int off, uint32_t v)
-{
-	memcpy(b + off, &v, 4);
 }
 
 static HD_PATH_ID dec, proc, out, ctrl;
@@ -99,7 +97,8 @@ static void test_decode(void)
 	HD_VIDEODEC_BS bs;
 	HD_VIDEO_FRAME f;
 	HD_VIDEODEC_STATUS st;
-	const unsigned char *d = fk.trig_dec;
+	const usr_trigger_decode_t *d = &fk.trig_dec;
+	usr_recv_dec_t *r = &fk.recv_dec;
 
 	memset(&bs, 0, sizeof(bs));
 	bs.sign = MAKEFOURCC('V', 'S', 'T', 'M');
@@ -117,36 +116,36 @@ static void test_decode(void)
 	f.blk = 0x19b40000;
 	CHECK_EQ(hd_videodec_push_in_buf(dec, &bs, &f, 1000), HD_OK);
 	CHECK_EQ(fk.nr_trig_dec, 1);
-	CHECK_EQ(W(d, 0), 0x20000000);
-	CHECK_EQ(W(d, 8), 0x19aeb000);
-	CHECK_EQ(W(d, 16), 0x7c33);
-	CHECK(!strcmp((const char *)d + 32, "disp_dec_out"));
-	CHECK_EQ(W(d, 68), 0x19b40000);
-	CHECK_EQ(W(d, 76), 0x6b800);
-	CHECK_EQ(W(d, 364), 0x10);
-	CHECK_EQ(W(d, 368), 640);
-	CHECK_EQ(W(d, 372), 384);
-	CHECK_EQ(W(d, 388), 1);			/* H.264 */
-	CHECK_EQ(W(d, 396), 0x2d2aa25);
-	CHECK_EQ(W(d, 404), 2);			/* sub-yuv ratio */
-	CHECK_EQ(W(d, 408), 0x23000101);	/* path id */
-	CHECK_EQ(W(d, 416), 1);
-	CHECK(W(d, 428) != 0);			/* the path's queue */
-	CHECK_EQ(W(d, 432), 0x19b40000);	/* blk */
+	CHECK_EQ(d->fd, 0x20000000);
+	CHECK_EQ(d->in_bs.addr_pa, 0x19aeb000);
+	CHECK_EQ(d->in_bs.size, 0x7c33);
+	CHECK(!strcmp(d->in_bs.pool_name, "disp_dec_out"));
+	CHECK_EQ(d->out.addr_pa, 0x19b40000);
+	CHECK_EQ(d->out.size, 0x6b800);
+	CHECK_EQ(d->info.type, 0x10);
+	CHECK_EQ(d->info.w, 640);
+	CHECK_EQ(d->info.h, 384);
+	CHECK_EQ(d->info.src_fmt, 1);		/* H.264 */
+	CHECK_EQ(d->info.timestamp, 0x2d2aa25);
+	CHECK_EQ(d->info.sub_yuv_ratio, 2);
+	CHECK_EQ(d->info.pathid, 0x23000101);
+	CHECK_EQ(d->info.max_ref_num, 1);
+	CHECK(d->queue_handle != 0);		/* the path's queue */
+	CHECK_EQ(d->p_user_data, 0x19b40000);	/* blk */
 	CHECK_EQ(f.reserved[0], 0x23000101);
 
 	/* the result, as the vendor's kernel answered it */
-	memset(fk.recv_dec, 0, sizeof(fk.recv_dec));
-	put(fk.recv_dec, 8, 0x20000000);
-	put(fk.recv_dec, 12, 1);
-	put(fk.recv_dec, 16, 640);
-	put(fk.recv_dec, 20, 360);
-	put(fk.recv_dec, 32, 640);
-	put(fk.recv_dec, 36, 384);
-	put(fk.recv_dec, 48, 0x10);
-	put(fk.recv_dec, 56, 0x19b40000);
-	put(fk.recv_dec, 72, 0x19b40000);
-	put(fk.recv_dec, 76, 0x2d2aa25);
+	memset(r, 0, sizeof(*r));
+	r->fd = 0x20000000;
+	r->status = 1;
+	r->w = 640;
+	r->h = 360;
+	r->bg_w = 640;
+	r->bg_h = 384;
+	r->buf_type = 0x10;
+	r->addr_pa = 0x19b40000;
+	r->p_user_data = 0x19b40000;
+	r->timestamp = 0x2d2aa25;
 	memset(&f, 0, sizeof(f));
 	CHECK_EQ(hd_videodec_pull_out_buf(dec, &f, 1000), HD_OK);
 	CHECK_EQ(f.sign, MAKEFOURCC('2', '6', '4', 'D'));
@@ -159,7 +158,7 @@ static void test_decode(void)
 	CHECK_EQ(f.phy_addr[1], 0x19b40000 + 640 * 384);
 	CHECK_EQ(f.timestamp, 0x2d2aa25);
 	CHECK_EQ(f.blk, 0x19b40000);
-	put(fk.recv_dec, 12, -2);
+	r->status = -2;
 	CHECK_EQ(hd_videodec_pull_out_buf(dec, &f, 1000), HD_ERR_FAIL);
 
 	fk.status_left = 3;
@@ -186,6 +185,8 @@ static void test_vpe(void)
 		0, 0, 0, 0, 0, 0, 0, 0,
 		0x19bab800, 0, 1, 0, 0, 0x5a000, 0x5000, 0xfefefefe,
 	};
+	const usr_trigger_vpe_t *v = &fk.trig_vpe;
+	usr_recv_vpe_t *r = &fk.recv_vpe;
 	HD_VIDEO_FRAME in, o;
 	unsigned int i;
 
@@ -204,16 +205,39 @@ static void test_vpe(void)
 	o.blk = 0x19bab800;
 	CHECK_EQ(hd_videoproc_push_in_buf(proc, &in, &o, 1000), HD_OK);
 	CHECK_EQ(fk.nr_trig_vpe, 1);
-	for (i = 0; i < 88; i++)
-		if (i != 316 / 4)		/* the queue handle */
-			CHECK_EQ(W(fk.trig_vpe, i * 4), want[i]);
-	CHECK(W(fk.trig_vpe, 316) != 0);
+	if (!KAPI_LP64)
+		for (i = 0; i < 88; i++)
+			if (i != 316 / 4)	/* the queue handle */
+				CHECK_EQ(W((const unsigned char *)v, i * 4), want[i]);
+	CHECK_EQ(v->fd, 0x40000000);
+	CHECK_EQ(v->in.addr_pa, 0x19b40000);
+	CHECK_EQ(v->in.size, 0x54600);
+	CHECK_EQ(v->out.addr_pa, 0x19bab800);
+	CHECK_EQ(v->out.size, 0x2f7600);
+	CHECK_EQ(v->in_info.type, 0x10);
+	CHECK_EQ(v->in_info.w, 640);
+	CHECK_EQ(v->in_info.h, 384);
+	CHECK_EQ(v->in_info.pathid, 0x24000101);
+	CHECK_EQ(v->out_info.type, 0x10);
+	CHECK_EQ(v->out_info.w, 1920);
+	CHECK_EQ(v->out_info.h, 1080);
+	CHECK_EQ(v->src_rect.w, 640);
+	CHECK_EQ(v->src_rect.h, 360);
+	CHECK_EQ(v->dst_rect.w, 960);
+	CHECK_EQ(v->dst_rect.h, 540);
+	CHECK(v->queue_handle != 0);
+	CHECK_EQ(v->p_user_data, 0x19bab800);
+	CHECK_EQ(v->p_next, 0);
+	CHECK_EQ(v->vpe_num, 1);
+	CHECK_EQ(v->side_info_ofs, 0x5a000);
+	CHECK_EQ(v->side_info_size, 0x5000);
+	CHECK_EQ(v->tail, VPD_NULL);
 
-	memset(fk.recv_vpe, 0, sizeof(fk.recv_vpe));
-	put(fk.recv_vpe, 8, 0x40000000);
-	put(fk.recv_vpe, 16, 0x19bab800);
-	put(fk.recv_vpe, 20, 1);
-	put(fk.recv_vpe, 24, 0x19bab800);
+	memset(r, 0, sizeof(*r));
+	r->fd = 0x40000000;
+	r->addr_pa = 0x19bab800;
+	r->status = 1;
+	r->p_user_data = 0x19bab800;
 	memset(&o, 0, sizeof(o));
 	CHECK_EQ(hd_videoproc_pull_out_buf(proc, &o, 1000), HD_OK);
 	CHECK_EQ(o.phy_addr[0], 0x19bab800);
@@ -229,7 +253,7 @@ static void test_vpe(void)
 static void test_lcd(void)
 {
 	HD_VIDEO_FRAME f;
-	const unsigned char *l = fk.trig_lcd;
+	const usr_trigger_lcd_t *l = &fk.trig_lcd;
 
 	memset(&f, 0, sizeof(f));
 	f.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
@@ -242,24 +266,24 @@ static void test_lcd(void)
 	f.dim.h = 1080;
 	CHECK_EQ(hd_videoout_push_in_buf(out, &f, NULL, 1000), HD_OK);
 	CHECK_EQ(fk.nr_trig_lcd, 1);
-	CHECK_EQ(W(l, 0), 0x60000000);
-	CHECK_EQ(W(l, 8), 0x19bab800);
-	CHECK_EQ(W(l, 16), 0x2f7600);
-	CHECK_EQ(W(l, 64), 0x10);
-	CHECK_EQ(W(l, 68), 1920);
-	CHECK_EQ(W(l, 72), 1080);
-	CHECK_EQ(W(l, 108), 0x21000101);
-	CHECK_EQ(W(l, 128), 0);
-	CHECK_EQ(W(l, 132), 30);
-	CHECK_EQ(W(l, 136), 0x10);
-	CHECK_EQ(W(l, 144), 1920);
-	CHECK_EQ(W(l, 148), 1080);
-	CHECK_EQ(W(l, 152), 1920);
-	CHECK_EQ(W(l, 156), 1080);
-	CHECK_EQ(W(l, 172), 1);
-	CHECK_EQ(W(l, 176), 0);
-	CHECK(W(l, 180) != 0);
-	CHECK_EQ(W(l, 184), 0x7b);
+	CHECK_EQ(l->fd, 0x60000000);
+	CHECK_EQ(l->in.addr_pa, 0x19bab800);
+	CHECK_EQ(l->in.size, 0x2f7600);
+	CHECK_EQ(l->info.type, 0x10);
+	CHECK_EQ(l->info.w, 1920);
+	CHECK_EQ(l->info.h, 1080);
+	CHECK_EQ(l->info.pathid, 0x21000101);
+	CHECK_EQ(l->lcd_ch, 0);
+	CHECK_EQ(l->src_fps, 30);
+	CHECK_EQ(l->src_fmt, 0x10);
+	CHECK_EQ(l->src_w, 1920);
+	CHECK_EQ(l->src_h, 1080);
+	CHECK_EQ(l->bg_w, 1920);
+	CHECK_EQ(l->bg_h, 1080);
+	CHECK_EQ(l->feature, 1);
+	CHECK_EQ(l->is_cb_put_queue, 0);
+	CHECK(l->queue_handle != 0);
+	CHECK_EQ(l->p_user_data, 0x7b);
 	/* unbound: nothing to pull */
 	CHECK_EQ(hd_videoout_pull_out_buf(out, &f, 100), HD_ERR_NOT_SUPPORT);
 }
@@ -318,34 +342,31 @@ static void test_bound(void)
 		CHECK_EQ(W(data, 0x34), 640);		/* crop_bg_dim */
 	}
 
-	if (KAPI_LP64)
-		goto stop;
 	/* the scaler's next output on the running line */
-	memset(fk.vg_reply, 0, sizeof(fk.vg_reply));
-	put(fk.vg_reply, 16, 0x1a000000);		/* buffer pa */
-	put(fk.vg_reply, 72, 0x10);			/* type */
-	put(fk.vg_reply, 76, 1920);
-	put(fk.vg_reply, 80, 1079);
+	memset(&fk.vg_reply, 0, sizeof(fk.vg_reply));
+	fk.vg_reply.buf.addr_pa = 0x1a000000;
+	fk.vg_reply.info.type = 0x10;
+	fk.vg_reply.info.w = 1920;
+	fk.vg_reply.info.h = 1079;
 	memset(&f, 0, sizeof(f));
 	CHECK_EQ(hd_videoproc_pull_out_buf(proc, &f, 500), HD_OK);
 	CHECK_EQ(fk.nr_vg_get, 1);
-	CHECK_EQ(W(fk.vg_get, 4), 3);			/* vpe */
-	CHECK_EQ(W(fk.vg_get, 8), 0x40000000);
-	CHECK_EQ(W(fk.vg_get, 240), 1);			/* its output */
-	CHECK_EQ(W(fk.vg_get, 244), 500);
+	CHECK_EQ(fk.vg_get.entity_type, 3);		/* vpe */
+	CHECK_EQ(fk.vg_get.entity_fd, 0x40000000);
+	CHECK_EQ(fk.vg_get.post_handling, 1);		/* its output */
+	CHECK_EQ(fk.vg_get.timeout_ms, 500);
 	CHECK_EQ(f.phy_addr[0], 0x1a000000);
 	CHECK_EQ(f.dim.h, 1080);			/* aligned up */
 	CHECK_EQ(f.pxlfmt, HD_VIDEO_PXLFMT_YUV420);
 	CHECK_EQ(hd_videoproc_release_out_buf(proc, &f), HD_OK);
 	CHECK_EQ(fk.nr_vg_rel, 1);
-	CHECK_EQ(W(fk.vg_rel, 4), 3);
-	CHECK_EQ(W(fk.vg_rel, 16), 0x1a000000);
-	CHECK_EQ(W(fk.vg_get, 0) >> 24, 1);		/* line fd: group 1 */
+	CHECK_EQ(fk.vg_rel.entity_type, 3);
+	CHECK_EQ(fk.vg_rel.buf.addr_pa, 0x1a000000);
+	CHECK_EQ(fk.vg_get.bind_fd >> 24, 1);		/* line fd: group 1 */
 	CHECK_EQ(hd_videoout_pull_out_buf(out, &f, 500), HD_OK);
-	CHECK_EQ(W(fk.vg_get, 4), 7);			/* the display's input */
-	CHECK_EQ(W(fk.vg_get, 8), 0x60000000);
-	CHECK_EQ(W(fk.vg_get, 240), 0);
-stop:
+	CHECK_EQ(fk.vg_get.entity_type, 7);		/* the display's input */
+	CHECK_EQ(fk.vg_get.entity_fd, 0x60000000);
+	CHECK_EQ(fk.vg_get.post_handling, 0);
 	CHECK_EQ(hd_videodec_stop(dec), HD_OK);
 	CHECK_EQ(hd_videoproc_stop(proc), HD_OK);
 	CHECK_EQ(hd_videoout_stop(out), HD_OK);
@@ -359,14 +380,12 @@ int main(void)
 	fk.mem_state = 1;	/* the pools exist: addresses are checked against the HDAL memory */
 	test_sizes();
 	open_paths();
-	if (!KAPI_LP64) {	/* the trigger structures are known for AArch32 kernels only */
-		test_decode();
-		test_vpe();
-		test_lcd();
-	}
+	test_decode();
+	test_vpe();
+	test_lcd();
 	test_bound();
 	CHECK_EQ(hd_common_uninit(), HD_OK);
-	printf("trigger_test: %s (%d failures)%s\n", test_failures ? "FAILED" : "ok", test_failures,
-	       KAPI_LP64 ? " (LP64: triggers refused, layouts not checked)" : "");
+	printf("trigger_test: %s (%d failures, %s layouts)\n", test_failures ? "FAILED" : "ok", test_failures,
+	       KAPI_LP64 ? "AArch64 v2.136" : "AArch32 v2.132");
 	return test_failures != 0;
 }

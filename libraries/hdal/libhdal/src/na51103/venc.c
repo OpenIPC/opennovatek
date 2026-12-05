@@ -13,10 +13,11 @@
  * VPD_RELEASE_OUT_BUFFER. Unbound: USR_PROC_TRIGGER_ADV_ENCODE encodes one
  * picture into a bitstream buffer, USR_PROC_RECV_DATA_ADV_ENC returns it.
  *
- * Structure layouts: vpd v2.132, the boards' vendor library's (a buffer
- * description is 60 bytes, a dataout bitstream description 168), AArch32.
- * The H.26x settings travel as an h26x_param_set (468 bytes, version
- * 0x20200120): built here for the graph's encoder entity and the trigger.
+ * Structure layouts (kapi.h): AArch32 vpd v2.132, the boards' vendor
+ * library's (a buffer description is 60 bytes, a dataout bitstream
+ * description 168); AArch64 vpd v2.136 (88 and 200). The H.26x settings
+ * travel as an h26x_param_set (468 / 480 bytes, version 0x20200120): built
+ * here for the graph's encoder entity and the trigger.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -27,12 +28,6 @@
 #include "na51103.h"
 
 /* ---- /dev/videoenc ---- */
-
-#define KFLOW_VIDEOENC_IOC_FD_OPEN	_IOWR('e', 100, uint32_t[2])
-#define KFLOW_VIDEOENC_IOC_FD_CLOSE	_IOWR('e', 101, uint32_t[2])
-#define KFLOW_VIDEOENC_IOC_GET_HW_SPEC	_IOC(_IOC_READ | _IOC_WRITE, 'e', 102, 288)
-#define KFLOW_VIDEOENC_IOC_GET_H26X_PARAM _IOC(_IOC_READ | _IOC_WRITE, 'e', 104, 168)
-#define H26X_ENC_IOC_SET_BUFFER_INFO	_IOW('e', 140, uint32_t[5])
 
 /* the rotation part of an HD_VIDEO_DIR (the low bits are the mirrors) */
 #define ROT_MASK		0x01ff0000u
@@ -86,10 +81,15 @@ HD_RESULT nvt_venc_ref_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip)
 	if (venc_fd() < 0)
 		return HD_ERR_NG;
 	for (k = 0; k < p->blk_cnt; k++) {
-		uint32_t b[5] = { ++venc.ref_id, chip, (uint32_t)(p->start_addr + (UINTPTR)k * p->blk_size),
-				  p->blk_size, p->ddr_id };
+		h26x_ref_buffer_t b;
 
-		if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_BUFFER_INFO, b, 0) < 0) {
+		memset(&b, 0, sizeof(b));
+		b.buf_id = ++venc.ref_id;
+		b.chip_id = chip;
+		b.addr_pa = p->start_addr + (UINTPTR)k * p->blk_size;
+		b.size = p->blk_size;
+		b.ddr_no = p->ddr_id;
+		if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_BUFFER_INFO, &b, 0) < 0) {
 			HDAL_ERR("encoder reference buffer %u: %s", k, strerror(errno));
 			return HD_ERR_NG;
 		}
@@ -209,7 +209,8 @@ HD_RESULT hd_chip_venc_check_in(const struct hd_enc_cfg *c)
 /* ---- the H.26x parameter set ---- */
 
 #define H26X_PARAM_VER		0x20200120
-#define P_SIZE			468
+/* an offset in the set from slice_split on (AArch64: 12 bytes further) */
+#define T(o)			((o) + H26X_SET_TAIL)
 
 static void put32(unsigned char *b, unsigned int off, uint32_t v)
 {
@@ -282,7 +283,7 @@ static void put_rc(unsigned char *b, const HD_H26XENC_RATE_CONTROL2 *rc)
 }
 
 /*
- * The h26x_param_set of a path into b (P_SIZE bytes, already filled with
+ * The h26x_param_set of a path into b (H26X_SET_SIZE bytes, already filled with
  * 0xfe for a graph entity, 0 for a trigger): what the application set,
  * each block with its update_mask bit; w, h, fmt the source. The graph's
  * entity needs IN, OUT and the rate control; a trigger sends what is set.
@@ -346,25 +347,27 @@ void nvt_venc_h26x_params(unsigned char *b, const struct hd_enc_cfg *c, UINT32 w
 	}
 	if (c->set & HD_ENC_SET_USR_QP) {
 		mask |= 0x20;
-		put32(b, 172, c->usr_qp.enable);
-		put32(b, 176, (uint32_t)c->usr_qp.qp_map_addr);
+		kulong a = c->usr_qp.qp_map_addr;
+
+		put32(b, H26X_SET_USR_QP, c->usr_qp.enable);
+		memcpy(b + H26X_SET_QP_MAP, &a, sizeof(a));
 	}
 	if (c->set & HD_ENC_SET_SLICE) {
 		mask |= 0x40;
-		put32(b, 180, c->slice.enable);
-		put32(b, 184, c->slice.slice_row_num);
+		put32(b, T(180), c->slice.enable);
+		put32(b, T(184), c->slice.slice_row_num);
 	}
 	if (c->set & HD_ENC_SET_GDR) {
 		mask |= 0x200;
-		put32(b, 188, c->gdr.enable);
-		put32(b, 192, c->gdr.period);
-		put32(b, 196, c->gdr.number);
+		put32(b, T(188), c->gdr.enable);
+		put32(b, T(192), c->gdr.period);
+		put32(b, T(196), c->gdr.number);
 	}
 	if (c->set & HD_ENC_SET_ROI) {
 		mask |= 0x400;
 		for (i = 0; i < HD_H26XENC_ROI_WIN_COUNT; i++) {
 			const HD_H26XENC_ROI_WIN *r = &c->roi.st_roi[i];
-			unsigned int o = 200 + 16 * i;
+			unsigned int o = T(200) + 16 * i;
 
 			put32(b, o, r->enable);
 			put16(b, o + 4, r->rect.x);
@@ -379,28 +382,28 @@ void nvt_venc_h26x_params(unsigned char *b, const struct hd_enc_cfg *c, UINT32 w
 		const HD_H26XENC_ROW_RC *r = &c->row_rc;
 
 		mask |= 0x800;
-		put32(b, 360, r->enable);
-		b[364] = r->i_qp_range;
-		b[365] = r->i_qp_step;
-		b[366] = r->p_qp_range;
-		b[367] = r->p_qp_step;
-		b[368] = r->min_i_qp;
-		b[369] = r->max_i_qp;
-		b[370] = r->min_p_qp;
-		b[371] = r->max_p_qp;
+		put32(b, T(360), r->enable);
+		b[T(364)] = r->i_qp_range;
+		b[T(365)] = r->i_qp_step;
+		b[T(366)] = r->p_qp_range;
+		b[T(367)] = r->p_qp_step;
+		b[T(368)] = r->min_i_qp;
+		b[T(369)] = r->max_i_qp;
+		b[T(370)] = r->min_p_qp;
+		b[T(371)] = r->max_p_qp;
 	}
 	if (c->set & HD_ENC_SET_AQ) {
 		const HD_H26XENC_AQ *a = &c->aq;
 
 		mask |= 0x1000;
-		put32(b, 372, a->enable);
-		b[376] = a->i_str;
-		b[377] = a->p_str;
-		b[378] = (unsigned char)a->max_delta_qp;
-		b[379] = (unsigned char)a->min_delta_qp;
-		b[380] = a->depth;
+		put32(b, T(372), a->enable);
+		b[T(376)] = a->i_str;
+		b[T(377)] = a->p_str;
+		b[T(378)] = (unsigned char)a->max_delta_qp;
+		b[T(379)] = (unsigned char)a->min_delta_qp;
+		b[T(380)] = a->depth;
 		for (i = 0; i < HD_H26XENC_AQ_MAP_TABLE_NUM; i++)
-			put16(b, 382 + 2 * i, (uint16_t)a->thd_table[i]);
+			put16(b, T(382) + 2 * i, (uint16_t)a->thd_table[i]);
 	}
 	put32(b, 4, mask);
 }
@@ -468,66 +471,37 @@ static unsigned int slice_nal(HD_VIDEO_CODEC codec, HD_FRAME_TYPE t)
 	return codec == HD_CODEC_TYPE_H265 ? H265_NALU_TYPE_IDR : H264_NALU_TYPE_IDR;
 }
 
-/* v2.132 dataout bitstream description: 42 words */
-enum {
-	K_LEN = 3, K_NEWBS = 4, K_CODEC = 5, K_TYPE = 6, K_TS = 10, K_SLICE_OFS = 12, K_SPS = 16, K_PPS = 17,
-	K_VPS = 18, K_BS = 19, K_SVC = 20, K_MB = 21, K_CU = 26, K_PSNR = 34, K_QP = 37, K_EVBR = 38,
-	K_MOTION = 39, K_WORDS = 42
-};
-
-/* what the bitstream words say, common to pull and recv */
-static void bs_info(HD_VIDEOENC_BS *b, HD_VIDEO_CODEC codec, const uint32_t *k)
+/* what a dataout bitstream description says, common to pull and recv */
+static void bs_info(HD_VIDEOENC_BS *b, HD_VIDEO_CODEC codec, const vpd_dout_bs_t *k)
 {
 	b->sign = MAKEFOURCC('V', 'S', 'T', 'M');
 	b->vcodec_format = codec;
-	b->timestamp = (UINT64)k[K_TS + 1] << 32 | k[K_TS];
-	b->frame_type = frame_type(k[K_TYPE]);
-	b->svc_layer_type = k[K_SVC];
-	b->qp = k[K_QP];
-	b->evbr_state = k[K_EVBR];
-	b->motion_ratio = k[K_MOTION];
-	b->psnr_info.y_mse = k[K_PSNR];
-	b->psnr_info.u_mse = k[K_PSNR + 1];
-	b->psnr_info.v_mse = k[K_PSNR + 2];
+	b->timestamp = (UINT64)k->timestamp[1] << 32 | k->timestamp[0];
+	b->frame_type = frame_type(k->bitstream_type);
+	b->svc_layer_type = k->svc_layer_type;
+	b->qp = k->qp;
+	b->evbr_state = k->evbr_state;
+	b->motion_ratio = k->motion_ratio;
+	b->psnr_info.y_mse = k->psnr[0];
+	b->psnr_info.u_mse = k->psnr[1];
+	b->psnr_info.v_mse = k->psnr[2];
 	if (codec == HD_CODEC_TYPE_H265)
-		memcpy(&b->blk_info, &k[K_CU], 8 * 4);
+		memcpy(&b->blk_info, k->cu, sizeof(k->cu));
 	else if (codec == HD_CODEC_TYPE_H264)
-		memcpy(&b->blk_info, &k[K_MB], 5 * 4);
+		memcpy(&b->blk_info, k->mb, sizeof(k->mb));
 }
 
 /* ---- bound: the dataout of a running line ---- */
 
-#define VPD_POLL		_IOWR('V', 3, uint32_t[3])
-#define VPD_GET_COPY_MULTI_DOUT	_IOWR('V', 4, uint32_t[2])
-#define VPD_REQUEST_KEYFRAME	_IOW('V', 20, vpd_channel_fd_t)
-/* v2.132: the numbers say 248 bytes; pull passes 456, release 232 (open_vpd README) */
-#define VPD_PULL_OUT_BUFFER	_IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248)
-#define VPD_RELEASE_OUT_BUFFER	_IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248)
-#define PULL_SIZE		456
-#define DOUT_SIZE		232
-#define MULTI_DOUT_SIZE		456
-#define DOUT_IN_MULTI		224	/* the kernel's part of a GET_COPY_MULTI_DOUT entry */
 #define PULL_HANDLE_SIGN	MAKEFOURCC('P', 'U', 'B', 'S')
 
-/* VPD_POLL object (56 bytes) */
-typedef struct {
-	vpd_channel_fd_t channel_fd;
-	uint32_t fd;
-	uint32_t event;
-	uint32_t r_event, r_bs_len, r_extra_len, r_keyframe;
-	uint32_t r_ts[2];
-	uint32_t reserved;
-} vpd_poll_obj_t;
-_Static_assert(KAPI_LP64 || sizeof(vpd_poll_obj_t) == 56, "vpd_poll_obj_t");
-
-static int lp64_refuse(void)
-{
-	if (KAPI_LP64) {
-		HDAL_ERR("encoder bitstreams: the 64-bit kernel structures are not supported yet");
-		return 1;
-	}
-	return 0;
-}
+/* what release_out_buf gives back: the kernel's description of the pulled bitstream */
+struct pull_handle {
+	uint32_t sign;
+	vpd_dout_t dout;
+	/* the release number says a VG buffer's size: room for what a kernel may read past the dout */
+	unsigned char room[sizeof(vpd_vg_buffer_t) - sizeof(vpd_dout_t) + 8];
+};
 
 static HD_RESULT kerr(int r, int err)
 {
@@ -541,12 +515,10 @@ static HD_RESULT kerr(int r, int err)
 HD_RESULT hd_chip_venc_poll(const struct hd_enc_line *l, HD_VIDEOENC_POLL_LIST *p, unsigned int n, INT32 wait_ms)
 {
 	vpd_poll_obj_t *o;
-	uint32_t h[3];
+	vpd_poll_t h;
 	unsigned int i, usable = 0;
 	int r;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	o = calloc(n ? n : 1, sizeof(*o));
 	if (!o)
 		return HD_ERR_NOMEM;
@@ -562,10 +534,11 @@ HD_RESULT hd_chip_venc_poll(const struct hd_enc_line *l, HD_VIDEOENC_POLL_LIST *
 		free(o);
 		return HD_ERR_SYS;
 	}
-	h[0] = wait_ms;
-	h[1] = n;
-	h[2] = (uint32_t)(uintptr_t)o;
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_POLL, h, 0);
+	memset(&h, 0, sizeof(h));
+	h.timeout_ms = wait_ms;
+	h.nr_poll = n;
+	h.poll_objs = (kulong)(uintptr_t)o;
+	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_POLL, &h, 0);
 	if (r < 0) {
 		HD_RESULT e = kerr(r, errno);
 
@@ -588,41 +561,39 @@ HD_RESULT hd_chip_venc_poll(const struct hd_enc_line *l, HD_VIDEOENC_POLL_LIST *
 
 HD_RESULT hd_chip_venc_recv(const struct hd_enc_line *l, HD_VIDEOENC_RECV_LIST *rl, unsigned int n)
 {
-	unsigned char *m;
-	uint32_t h[2];
+	vpd_multi_dout_t *m;
+	vpd_get_copy_multi_bs_t h;
 	unsigned int i, used = 0, same = 1;
 	int r, first = 0;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
-	m = calloc(n ? n : 1, MULTI_DOUT_SIZE);
+	m = calloc(n ? n : 1, sizeof(*m));
 	if (!m)
 		return HD_ERR_NOMEM;
 	for (i = 0; i < n; i++) {
-		unsigned char *d = m + i * MULTI_DOUT_SIZE + DOUT_IN_MULTI;
+		vpd_dout_t *d = &m[i].dout;
 
 		if (l[i].graph_id < 0)
 			continue;
-		put32(d, 0, l[i].line_idx);
-		put32(d, 4, l[i].graph_id);
-		put32(d, 188, rl[i].user_bs.user_buf_size);
-		put32(d, 192, (uint32_t)(uintptr_t)rl[i].user_bs.p_user_buf);
-		put32(d, 208, (uint32_t)-1);
+		d->channel_fd.line_idx = l[i].line_idx;
+		d->channel_fd.id = l[i].graph_id;
+		d->bs_buf_len = rl[i].user_bs.user_buf_size;
+		d->bs_buf = (kulong)(uintptr_t)rl[i].user_bs.p_user_buf;
+		d->retval = -1;
 	}
-	h[0] = n;
-	h[1] = (uint32_t)(uintptr_t)m;
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_COPY_MULTI_DOUT, h, 0);
+	memset(&h, 0, sizeof(h));
+	h.nr_bs = n;
+	h.multi_bs = (kulong)(uintptr_t)m;
+	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_COPY_MULTI_DOUT, &h, 0);
 	if (r < 0) {
 		free(m);
 		return HD_ERR_NG;
 	}
 	/* every entry failed the same way: the call fails (the vendor's) */
 	for (i = 0; i < n; i++) {
-		int32_t ret;
+		int32_t ret = m[i].dout.retval;
 
 		if (l[i].graph_id < 0)
 			continue;
-		memcpy(&ret, m + i * MULTI_DOUT_SIZE + DOUT_IN_MULTI + 208, 4);
 		if (used++ && ret != first)
 			same = 0;
 		if (used == 1)
@@ -633,30 +604,28 @@ HD_RESULT hd_chip_venc_recv(const struct hd_enc_line *l, HD_VIDEOENC_RECV_LIST *
 		return HD_ERR_NG;
 	}
 	for (i = 0; i < n; i++) {
-		const unsigned char *d = m + i * MULTI_DOUT_SIZE + DOUT_IN_MULTI;
+		const vpd_dout_t *d = &m[i].dout;
+		const vpd_dout_bs_t *k = &d->bs;
 		HD_VIDEOENC_USER_BS *u = &rl[i].user_bs;
-		uint32_t k[K_WORDS], j;
+		uint32_t j;
 		HD_VIDEOENC_BS b;
 		HD_VIDEO_CODEC codec;
-		int32_t ret;
 
 		if (l[i].graph_id < 0) {
 			rl[i].retval = -1;
 			continue;
 		}
-		memcpy(&ret, d + 208, 4);
-		memcpy(k, d + 20, sizeof(k));
-		rl[i].retval = ret;
-		if (ret < 0) {
-			u->user_buf_size = k[K_LEN];	/* -2: the size needed */
+		rl[i].retval = d->retval;
+		if (d->retval < 0) {
+			u->user_buf_size = k->bs_len;	/* -2: the size needed */
 			continue;
 		}
 		/* the codec the path encodes (the kernel's word says only H.264 or not) */
 		codec = l[i].codec;
 		memset(&b, 0, sizeof(b));
 		bs_info(&b, codec, k);
-		if (fill_packs(b.video_pack, &b.pack_num, codec, (UINTPTR)u->p_user_buf, k[K_LEN], k[K_SPS], k[K_PPS],
-			       k[K_VPS], k[K_BS], slice_nal(codec, b.frame_type)) != HD_OK) {
+		if (fill_packs(b.video_pack, &b.pack_num, codec, (UINTPTR)u->p_user_buf, k->bs_len, k->sps_offset,
+			       k->pps_offset, k->vps_offset, k->bs_offset, slice_nal(codec, b.frame_type)) != HD_OK) {
 			rl[i].retval = -1;
 			continue;
 		}
@@ -674,11 +643,11 @@ HD_RESULT hd_chip_venc_recv(const struct hd_enc_line *l, HD_VIDEOENC_RECV_LIST *
 		}
 		u->psnr_info = b.psnr_info;
 		u->blk_info = b.blk_info;
-		u->newbs_flag = k[K_NEWBS] & 0xd8;
+		u->newbs_flag = k->new_bs & 0xd8;
 		u->qp = b.qp;
-		u->evbr_state = k[K_EVBR] != 0;
+		u->evbr_state = k->evbr_state != 0;
 		for (j = 0; j < 4; j++)
-			u->slice_offset[j] = (UINT16)k[K_SLICE_OFS + j];
+			u->slice_offset[j] = (UINT16)k->slice_offset[j];
 		u->motion_ratio = b.motion_ratio;
 	}
 	free(m);
@@ -687,40 +656,36 @@ HD_RESULT hd_chip_venc_recv(const struct hd_enc_line *l, HD_VIDEOENC_RECV_LIST *
 
 HD_RESULT hd_chip_venc_pull(const struct hd_enc_line *l, HD_VIDEOENC_BS *b, INT32 wait_ms)
 {
-	unsigned char p[PULL_SIZE], *hnd;
-	uint32_t k[K_WORDS], pa, len, ddr;
+	vpd_pull_t p;
+	vpd_dout_bs_t k;
+	struct pull_handle *hnd;
 	HD_RESULT ret;
 	int r;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
-	memset(p, 0, sizeof(p));
-	put32(p, 0, l->line_idx);
-	put32(p, 4, l->graph_id);
-	put32(p, 220, (uint32_t)wait_ms);
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_PULL_OUT_BUFFER, p, sizeof(p));
+	memset(&p, 0, sizeof(p));
+	p.channel_fd.line_idx = l->line_idx;
+	p.channel_fd.id = l->graph_id;
+	p.timeout_ms = wait_ms;
+	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_PULL_OUT_BUFFER, &p, sizeof(p));
 	if (r < 0)
 		return errno == EINTR ? HD_ERR_TIMEDOUT : HD_ERR_NG;
-	memset(k, 0, sizeof(k));
-	memcpy(k, p + 48, 160);
-	memcpy(&ddr, p + 208, 4);
-	memcpy(&pa, p + 212, 4);
-	memcpy(&len, p + 216, 4);
-	/* the handle release_out_buf gives back: the kernel's description (room for 248 bytes) */
-	hnd = calloc(1, 8 + 248);
+	/* the description up to motion_ratio (its addresses zero) */
+	memset(&k, 0, sizeof(k));
+	memcpy(&k, p.bs, sizeof(p.bs));
+	hnd = calloc(1, sizeof(*hnd));
 	if (!hnd)
 		return HD_ERR_NOMEM;
-	put32(hnd, 0, PULL_HANDLE_SIGN);
-	memcpy(hnd + 8, p + 224, DOUT_SIZE);
+	hnd->sign = PULL_HANDLE_SIGN;
+	hnd->dout = p.dout;
 	memset(b, 0, sizeof(*b));
-	bs_info(b, l->codec, k);
-	b->ddr_id = ddr;
+	bs_info(b, l->codec, &k);
+	b->ddr_id = p.ddr_id;
 	b->p_next = (HD_METADATA *)hnd;
-	ret = fill_packs(b->video_pack, &b->pack_num, l->codec, pa, len, k[K_SPS], k[K_PPS], k[K_VPS], k[K_BS],
-			 slice_nal(l->codec, b->frame_type));
+	ret = fill_packs(b->video_pack, &b->pack_num, l->codec, p.bs_pa, p.bs_len, k.sps_offset, k.pps_offset,
+			 k.vps_offset, k.bs_offset, slice_nal(l->codec, b->frame_type));
 	if (ret != HD_OK || !b->video_pack[0].phy_addr) {
 		/* not usable: finished at once */
-		hd_sys_ioctl(g_nvt.vpd_fd, VPD_RELEASE_OUT_BUFFER, hnd + 8, DOUT_SIZE);
+		hd_sys_ioctl(g_nvt.vpd_fd, VPD_RELEASE_OUT_BUFFER, &hnd->dout, sizeof(hnd->dout));
 		free(hnd);
 		b->p_next = NULL;
 		return HD_ERR_NG;
@@ -730,17 +695,13 @@ HD_RESULT hd_chip_venc_pull(const struct hd_enc_line *l, HD_VIDEOENC_BS *b, INT3
 
 HD_RESULT hd_chip_venc_release(HD_VIDEOENC_BS *b)
 {
-	unsigned char *hnd = (unsigned char *)b->p_next;
-	uint32_t sign;
+	struct pull_handle *hnd = (struct pull_handle *)b->p_next;
 
-	if (!hnd)
+	if (!hnd || hnd->sign != PULL_HANDLE_SIGN)
 		return HD_ERR_NOT_AVAIL;
-	memcpy(&sign, hnd, 4);
-	if (sign != PULL_HANDLE_SIGN)
-		return HD_ERR_NOT_AVAIL;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_RELEASE_OUT_BUFFER, hnd + 8, DOUT_SIZE) < 0)
+	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_RELEASE_OUT_BUFFER, &hnd->dout, sizeof(hnd->dout)) < 0)
 		return HD_ERR_NG;
-	put32(hnd, 0, 0);
+	hnd->sign = 0;
 	free(hnd);
 	b->p_next = NULL;
 	return HD_OK;
@@ -758,11 +719,6 @@ HD_RESULT hd_chip_venc_keyframe(const struct hd_enc_line *l)
 
 /* ---- unbound: user triggers ---- */
 
-#define USR_PROC_TRIGGER_ADV_ENCODE	_IOC(_IOC_READ | _IOC_WRITE, 'U', 17, 744)
-#define USR_PROC_RECV_DATA_ADV_ENC	_IOC(_IOC_READ | _IOC_WRITE, 'U', 33, 152)
-#define USR_PROC_QUERY_STATUS		_IOC(_IOC_READ | _IOC_WRITE, 'U', 7, 40)
-#define ENC_TRIGGER_SIZE		744
-#define ENC_UNION			260	/* JPEG block or h26x_param_set */
 #define ENC_BS_POOL			"enc_cap_out_ddr0"
 
 HD_RESULT hd_chip_venc_status(const struct hd_enc_cfg *c, UINT32 *left, UINT32 *done)
@@ -773,25 +729,16 @@ HD_RESULT hd_chip_venc_status(const struct hd_enc_cfg *c, UINT32 *left, UINT32 *
 	return hd_chip_usr_status(c->h26x_fd, c->queue, left, done, &dti);
 }
 
-/* a buffer description (60 bytes, v2.132) */
-static void put_buf(unsigned char *t, unsigned int o, unsigned int ddr, UINTPTR pa, UINT32 size)
-{
-	put32(t, o, ddr);
-	put32(t, o + 4, (uint32_t)pa);
-	put32(t, o + 12, size);
-}
-
 HD_RESULT hd_chip_venc_push(struct hd_enc_cfg *c, const HD_VIDEO_FRAME *f, HD_VIDEOENC_BS *bs)
 {
-	unsigned char t[ENC_TRIGGER_SIZE] __attribute__((aligned(8)));
+	usr_trigger_enc_t t;
+	unsigned char *u = t.param;
 	HD_VIDEO_CODEC codec = c->out.codec_type;
 	UINT32 w = f->dim.w, h = f->dim.h, rot = (UINT32)c->in.dir & ROT_MASK, out_size, in_size;
 	unsigned int out_ddr = 0, enc_type;
 	UINTPTR out_pa, user = 0;
 	int own = 0;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	enc_type = codec <= HD_CODEC_TYPE_H265 ? (unsigned int)codec : HD_CODEC_TYPE_H264;
 	if (rot == HD_VIDEO_DIR_ROTATE_90 || rot == HD_VIDEO_DIR_ROTATE_270) {
 		w = f->dim.h;
@@ -812,26 +759,30 @@ HD_RESULT hd_chip_venc_push(struct hd_enc_cfg *c, const HD_VIDEO_FRAME *f, HD_VI
 			return HD_ERR_NOMEM;
 		own = 1;
 	}
-	memset(t, 0, sizeof(t));
-	put32(t, 0, enc_type ? c->h26x_fd : c->jpeg_fd);
-	put_buf(t, 4, f->ddr_id, f->phy_addr[0], in_size);
-	put_buf(t, 64, out_ddr, out_pa, out_size);
+	memset(&t, 0, sizeof(t));
+	t.fd = enc_type ? c->h26x_fd : c->jpeg_fd;
+	t.in.ddr_id = f->ddr_id;
+	t.in.addr_pa = f->phy_addr[0];
+	t.in.size = in_size;
+	t.out.ddr_id = out_ddr;
+	t.out.addr_pa = out_pa;
+	t.out.size = out_size;
 	/* the picture: vpd type, size, time stamp, path */
-	put32(t, 124, nvt_buf_type(f->pxlfmt));
-	put32(t, 128, w);
-	put32(t, 132, h);
-	memcpy(t + 156, &f->timestamp, 8);
-	put32(t, 168, f->reserved[0]);
-	put32(t, 248, enc_type);
-	put32(t, 252, 30);		/* source frame rate */
-	put32(t, 256, 0x00010001);	/* fps ratio 1/1 */
+	t.info.type = nvt_buf_type(f->pxlfmt);
+	t.info.w = w;
+	t.info.h = h;
+	t.info.timestamp = f->timestamp;
+	t.info.pathid = f->reserved[0];
+	t.enc_type = enc_type;
+	t.src_frame_rate = 30;
+	t.fps_ratio = 0x00010001;	/* 1/1 */
 	if (enc_type) {
 		if (c->changes != c->seen_changes) {
 			c->param_ver++;
 			c->seen_changes = c->changes;
 		}
-		nvt_venc_h26x_params(t + ENC_UNION, c, w, h, f->pxlfmt);
-		put32(t, ENC_UNION + 464, c->param_ver);
+		nvt_venc_h26x_params(u, c, w, h, f->pxlfmt);
+		put32(u, H26X_SET_PARAM_VER, c->param_ver);
 	} else {
 		UINT32 qw = c->in.dim.w, qh = c->in.dim.h;
 
@@ -839,21 +790,21 @@ HD_RESULT hd_chip_venc_push(struct hd_enc_cfg *c, const HD_VIDEO_FRAME *f, HD_VI
 			qw = c->in.dim.h;
 			qh = c->in.dim.w;
 		}
-		put32(t, ENC_UNION, c->out.jpeg.image_quality);
-		put32(t, ENC_UNION + 4, qw);
-		put32(t, ENC_UNION + 8, qh);
-		put32(t, ENC_UNION + 12, rotate_of(c->in.dir));
-		put32(t, ENC_UNION + 16, c->jpeg_rc.bitrate);
-		put32(t, ENC_UNION + 20, c->jpeg_rc.frame_rate_base);
-		put32(t, ENC_UNION + 24, c->jpeg_rc.frame_rate_incr);
-		put32(t, ENC_UNION + 28, c->jpeg_rc.vbr_mode == 2 ? c->out.jpeg.image_quality : c->jpeg_rc.quality);
-		put32(t, ENC_UNION + 32, c->jpeg_rc.min_quality);
-		put32(t, ENC_UNION + 36, c->jpeg_rc.max_quality);
-		put32(t, ENC_UNION + 40, c->jpeg_rc.vbr_mode);
+		put32(u, 0, c->out.jpeg.image_quality);
+		put32(u, 4, qw);
+		put32(u, 8, qh);
+		put32(u, 12, rotate_of(c->in.dir));
+		put32(u, 16, c->jpeg_rc.bitrate);
+		put32(u, 20, c->jpeg_rc.frame_rate_base);
+		put32(u, 24, c->jpeg_rc.frame_rate_incr);
+		put32(u, 28, c->jpeg_rc.vbr_mode == 2 ? c->out.jpeg.image_quality : c->jpeg_rc.quality);
+		put32(u, 32, c->jpeg_rc.min_quality);
+		put32(u, 36, c->jpeg_rc.max_quality);
+		put32(u, 40, c->jpeg_rc.vbr_mode);
 	}
-	put32(t, 736, (uint32_t)c->queue);
-	put32(t, 740, (uint32_t)user);
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_TRIGGER_ADV_ENCODE, t, 0) < 0) {
+	t.queue_handle = c->queue;
+	t.p_user_data = user;
+	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_TRIGGER_ADV_ENCODE, &t, 0) < 0) {
 		if (errno == ENOENT)
 			HDAL_ERR("the input frame %#lx is still in use: pull its bitstream first",
 				 (unsigned long)f->phy_addr[0]);
@@ -866,46 +817,41 @@ HD_RESULT hd_chip_venc_push(struct hd_enc_cfg *c, const HD_VIDEO_FRAME *f, HD_VI
 
 HD_RESULT hd_chip_venc_user_pull(struct hd_enc_cfg *c, HD_VIDEOENC_BS *b, INT32 wait_ms)
 {
-	unsigned char r[152] __attribute__((aligned(8)));
-	uint32_t st, pa, info, ddr, len, user, qp, evbr, type, sps, pps, vps, bso, svc, motion;
+	usr_recv_enc_t r;
 	HD_VIDEO_CODEC codec = c->out.codec_type;
+	UINTPTR pa;
 	HD_RESULT ret;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	if (!c->queue)
 		return HD_ERR_NG;
-	memset(r, 0, sizeof(r));
-	put32(r, 0, (uint32_t)c->queue);
-	put32(r, 4, (uint32_t)wait_ms);
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_ADV_ENC, r, 0) < 0)
+	memset(&r, 0, sizeof(r));
+	r.queue_handle = c->queue;
+	r.wait_ms = wait_ms;
+	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_ADV_ENC, &r, 0) < 0)
 		return errno == 15 ? HD_ERR_TIMEDOUT : HD_ERR_SYS;
-#define W(o)	({ uint32_t v_; memcpy(&v_, r + (o), 4); v_; })
-	st = W(12); pa = W(16); info = W(20); ddr = W(24); len = W(28); user = W(32); qp = W(36); evbr = W(40);
-	type = W(48); sps = W(52); pps = W(56); vps = W(60); bso = W(64); svc = W(68); motion = W(136);
-	if (st != 1)
+	if (r.status != 1)
 		return HD_ERR_NG;
 	memset(b, 0, sizeof(*b));
 	b->sign = MAKEFOURCC('V', 'S', 'T', 'M');
 	b->vcodec_format = codec;
-	b->ddr_id = ddr;
-	b->blk = user;
-	b->qp = qp;
-	b->evbr_state = evbr;
-	b->frame_type = frame_type(type);
-	b->svc_layer_type = svc;
-	b->motion_ratio = motion;
-	memcpy(&b->psnr_info, r + 124, 12);
-	memcpy(&b->timestamp, r + 140, 8);
+	b->ddr_id = r.ddr_id;
+	b->blk = r.p_user_data;
+	b->qp = r.qp;
+	b->evbr_state = r.evbr_state;
+	b->frame_type = frame_type(r.slice_type);
+	b->svc_layer_type = r.svc_layer_type;
+	b->motion_ratio = r.motion_ratio;
+	memcpy(&b->psnr_info, r.psnr, sizeof(r.psnr));
+	b->timestamp = r.timestamp;
 	if (codec == HD_CODEC_TYPE_H265)
-		memcpy(&b->blk_info, r + 92, 32);
+		memcpy(&b->blk_info, r.cu, sizeof(r.cu));
 	else if (codec == HD_CODEC_TYPE_H264)
-		memcpy(&b->blk_info, r + 72, 20);
-#undef W
+		memcpy(&b->blk_info, r.mb, sizeof(r.mb));
+	pa = r.addr_pa;
 	if (codec == HD_CODEC_TYPE_JPEG)
-		pa += info;		/* the JPEG data's offset in the buffer */
-	ret = fill_packs(b->video_pack, &b->pack_num, codec, pa, len, sps, pps, vps, bso,
-			 slice_nal(codec, b->frame_type));
+		pa += r.bs_info;	/* the JPEG data's offset in the buffer */
+	ret = fill_packs(b->video_pack, &b->pack_num, codec, pa, r.bs_len, r.sps_offset, r.pps_offset,
+			 r.vps_offset, r.bs_offset, slice_nal(codec, b->frame_type));
 	if (ret != HD_OK)
 		return ret;
 	return HD_OK;
