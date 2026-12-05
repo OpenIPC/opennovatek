@@ -577,7 +577,8 @@ static void test_dout(void)
 		vb.post_handling = 1;
 		vb.timeout_ms = 1000;
 		r = ioctl(fd, VPD_GET_VG_BUFFER, &vb);
-		printf("get vg buffer: %d pa %#x size %u ddr %d %ux%u\n", r, vb.buffer_info.addr_pa,
+		printf("get vg buffer: %d pa %#lx size %u ddr %d %ux%u\n", r,
+		       (unsigned long)vb.buffer_info.addr_pa,
 		       vb.buffer_info.size, vb.buffer_info.ddr_id, vb.frame_info.dim.w,
 		       vb.frame_info.dim.h);
 		CHECK(r == 1 && vb.buffer_info.addr_pa && vb.frame_info.dim.w == 320);
@@ -587,7 +588,8 @@ static void test_dout(void)
 		pu.channel_fd.id = id;
 		pu.timeout_ms = 1000;
 		r = ioctl(fd, VPD_PULL_OUT_BUFFER, &pu);
-		printf("pull out: %d pa %#x len %u ddr %u\n", r, pu.bs_pa, pu.bs_len, pu.ddr_id);
+		printf("pull out: %d pa %#lx len %u ddr %u\n", r, (unsigned long)pu.bs_pa, pu.bs_len,
+		       pu.ddr_id);
 		CHECK(r == 0 && pu.bs_pa && pu.bs_len == fsize);
 		pu.dout.channel_fd.id = id;
 		CHECK(ioctl(fd, VPD_RELEASE_OUT_BUFFER, &pu.dout) == 0);
@@ -706,7 +708,8 @@ static void test_trig(void)
 	er.queue_handle = qi.queue_handle;
 	er.wait_ms = 1000;
 	r = ioctl(fd, USR_PROC_RECV_DATA_ADV_ENC, &er);
-	printf("recv encode: %d fd %#x status %d user %#x\n", r, er.fd, er.status, er.p_user_data);
+	printf("recv encode: %d fd %#x status %d user %#lx\n", r, er.fd, er.status,
+	       (unsigned long)er.p_user_data);
 	CHECK(r == 0 && er.p_user_data == 0x1234 && er.fd == jfd);
 
 	memset(&td, 0, sizeof(td));
@@ -728,7 +731,8 @@ static void test_trig(void)
 	dr.queue_handle = qi.queue_handle;
 	dr.wait_ms = 1000;
 	r = ioctl(fd, USR_PROC_RECV_DATA_DEC, &dr);
-	printf("recv decode: %d fd %#x status %d user %#x\n", r, dr.fd, dr.status, dr.p_user_data);
+	printf("recv decode: %d fd %#x status %d user %#lx\n", r, dr.fd, dr.status,
+	       (unsigned long)dr.p_user_data);
 	CHECK(r == 0 && dr.p_user_data == 0x5678 && dr.fd == dfd);
 	CHECK(ioctl(fd, USR_PROC_DESTROY_CB_QUEUE, &qi) == 0);
 	CHECK(mem_uninit_wait() == 0);
