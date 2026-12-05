@@ -181,10 +181,17 @@ library".
   measured. NUE2's output colour order (B, G, R to outputs 0, 1, 2) and
   its scaling are taken from the models (their mean coefficients) and
   NA51089's model, not measured.
-- The App raised no "HumanDetect" alarm (NetIP alarm subscription) in any
-  scene, still or alternating, with motion detection on or off: what it
-  wants for one is not known; its detectors' work is visible only as
-  above.
+- The App raised no "HumanDetect" alarm (NetIP alarm subscription) under
+  emulation. What raises one (from the App's code): its alarm thread
+  (every 200 ms) sets a channel's HumanDetect when
+  `Detect.HumanDetectionDVR` is enabled there (the default) and the
+  channel has motion (the capture's motion detection, the same status
+  as the MotionDetect alarm) while the person detector reports a person
+  inside the channel's region grid. qemu-bench's capture model on the
+  branch the App ran on reports motion only for its test square, and the
+  App raised no motion alarm either; the newer capture model that sees
+  the scene change did not get the App to its detectors in the time the
+  runs had.
 - The App hands NUE2 its pictures as NV21 (YUV mode 1), and NV21 is this
   platform's YUV420 (the NT9832x SDK's `vendor_common.h`:
   `HD_VIDEO_PXLFMT_YUV420` is NV21 there; the SDK's own NUE2 code sets
