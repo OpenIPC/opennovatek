@@ -112,7 +112,7 @@ static int with_handle(int fd, char **argv, int argc, int write)
 		perror("XM_E2PROM_REQUEST");
 		return 1;
 	}
-	printf("handle %u (bus %u)\n", req.handle, req.i2c.handle);
+	printf("handle %lu (bus %lu)\n", req.handle, req.i2c.handle);
 
 	memset(&msg, 0, sizeof(msg));
 	msg.addr_bytes = 1;
