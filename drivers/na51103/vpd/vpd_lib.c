@@ -64,8 +64,8 @@ static int entity_ok(const void *g, unsigned int len, unsigned int offs)
 	const vpd_entity_t *e;
 	int size;
 
-	if (offs < sizeof(vpd_graph_t) || offs & 3 ||
-	    offs > len - VPD_ENTITY_HEAD_LEN - sizeof(vpd_entity_t))
+	if (offs < sizeof(vpd_graph_t) || offs & 3 || offs > len ||
+	    len - offs < VPD_ENTITY_HEAD_LEN + sizeof(vpd_entity_t))
 		return 0;
 	if (rd32(g, offs) != VPD_ENTITY_MAGIC_NUM)
 		return 0;
@@ -73,7 +73,7 @@ static int entity_ok(const void *g, unsigned int len, unsigned int offs)
 	size = vpd_entity_data_size(e->type);
 	if (size < 0 || e->type == VPD_NONE_ENTITY_TYPE)
 		return 0;
-	return offs + VPD_ENTITY_HEAD_LEN + sizeof(vpd_entity_t) + size <= len;
+	return len - offs - VPD_ENTITY_HEAD_LEN - sizeof(vpd_entity_t) >= (unsigned int)size;
 }
 
 int vpd_graph_check(const void *graph, unsigned int len, int max_entities)
