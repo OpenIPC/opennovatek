@@ -81,7 +81,8 @@ struct xm_e2prom_buf {
 #define XM_E2PROM_MAGIC			'E'
 /* _IOW although the structure is written back with the handle (vendor ABI) */
 #define XM_E2PROM_REQUEST		_IOW(XM_E2PROM_MAGIC, 1, struct xm_e2prom_request)	/* 0x40584501 / 0x40784501 */
-#define XM_E2PROM_CANCEL_REQUEST	_IOW(XM_E2PROM_MAGIC, 2, unsigned long)		/* 0x40044502 / 0x40084502 */
+/* the argument is a pointer-sized handle, the size field 4 in both builds */
+#define XM_E2PROM_CANCEL_REQUEST	_IOW(XM_E2PROM_MAGIC, 2, __u32)			/* 0x40044502 */
 #define XM_E2PROM_READ			_IOWR(XM_E2PROM_MAGIC, 3, struct xm_i2c_rw)	/* 0xc00c4503 / 0xc0184503 */
 #define XM_E2PROM_WRITE			_IOW(XM_E2PROM_MAGIC, 4, struct xm_i2c_rw)	/* 0x400c4504 / 0x40184504 */
 
@@ -104,7 +105,7 @@ NVT_ABI_SIZE(struct xm_e2prom_page256, 0x10c, 0x10c);
 NVT_ABI_SIZE(struct xm_e2prom_buf, 0x14, 0x18);
 NVT_ABI_OFFSET(struct xm_e2prom_buf, len, 0x0c, 0x10);
 NVT_ABI_VALUE(XM_E2PROM_REQUEST, 0x40584501, 0x40784501);
-NVT_ABI_VALUE(XM_E2PROM_CANCEL_REQUEST, 0x40044502, 0x40084502);
+NVT_ABI_VALUE(XM_E2PROM_CANCEL_REQUEST, 0x40044502, 0x40044502);
 NVT_ABI_VALUE(XM_E2PROM_READ, 0xc00c4503, 0xc0184503);
 NVT_ABI_VALUE(XM_E2PROM_WRITE, 0x400c4504, 0x40184504);
 
