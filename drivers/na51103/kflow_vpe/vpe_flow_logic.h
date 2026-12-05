@@ -43,7 +43,12 @@
 #define VPE_PROP_SUB_YUV	0x500
 #define VPE_PROP_YUV_RANGE	0x512
 #define VPE_PROP_SUB_BG_DIM	0x513
-#define VPE_PROP_SUB_YUV_FRAC	0x517	/* num << 16 | den: the sub picture is num/den smaller */
+/*
+ * hi << 16 | lo: the decoder's reduced copy is hi/lo of the picture
+ * (kflow_videodec writes ratio | 1 << 16 for 1/2, 1/3, 1/4: as the
+ * vendor's h26xdec_vg_callback); kept as sub_ratio = hi * 256 / lo.
+ */
+#define VPE_PROP_SUB_YUV_FRAC	0x517
 
 #define VPE_HI(v)		((unsigned int)(v) >> 16)
 #define VPE_LO(v)		((unsigned int)(v) & 0xffff)
@@ -212,7 +217,7 @@ struct vpe_flow_job {
 	unsigned int flip, rot;		/* vpd enums */
 	int yuv_range;			/* -1: not given */
 	unsigned int sub_yuv, sub_bg_w, sub_bg_h;
-	unsigned int sub_ratio;		/* 256 = 1:1 */
+	unsigned int sub_ratio;		/* the reduced copy's size against the picture, 256 = 1:1 */
 };
 
 /* reads the job's properties; returns 0, or -1 (msg says why) */
@@ -301,9 +306,14 @@ static inline enum vpe_drv_drt vpe_range_to_drt(int range)
 	}
 }
 
+/*
+ * A picture coordinate in the decoder's reduced copy: v * ratio / 256, as
+ * the vendor's kflow_vpe (vpe_sca_data_transform_process: the sub_ratio
+ * halfword times each value, >> 8).
+ */
 static inline unsigned short vpe_scale_dim(unsigned int v, unsigned int ratio, unsigned int align)
 {
-	v = v * 256 / ratio;
+	v = v * ratio / 256;
 	return (unsigned short)(v & ~(align - 1));
 }
 
@@ -315,8 +325,8 @@ static inline unsigned short vpe_scale_dim(unsigned int v, unsigned int ratio, u
  * Orders the four points around the leftmost one (by the slope from it,
  * y down) and returns the lines between consecutive points, a*x + b*y + c
  * with a = y0 - y1, b = x1 - x0, c = x0*y1 - y0*x1. div: the points are
- * divided by div/256 first (a mask set on the full picture applied to
- * the decoder's reduced copy). Returns -1 for points that do not make a
+ * scaled by div/256 first (a mask set on the full picture applied to
+ * the decoder's reduced copy, div its sub_ratio). Returns -1 for points that do not make a
  * convex quadrilateral.
  */
 static inline int vpe_mask_lines(const mask_win_t *w, unsigned int div,
@@ -330,8 +340,8 @@ static inline int vpe_mask_lines(const mask_win_t *w, unsigned int div,
 		if (w->point[i].x < -16384 || w->point[i].x > 16384 ||
 		    w->point[i].y < -16384 || w->point[i].y > 16384)
 			return -1;
-		x[i] = w->point[i].x * 256 / (int)div;
-		y[i] = w->point[i].y * 256 / (int)div;
+		x[i] = w->point[i].x * (int)div / 256;
+		y[i] = w->point[i].y * (int)div / 256;
 		if (x[i] < x[l0])
 			l0 = i;
 	}
