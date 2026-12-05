@@ -44,7 +44,7 @@ int hd_chip_usr_fd(unsigned int em_type, unsigned int chip, unsigned int engine,
 	f.chip = chip;
 	f.engine = engine;
 	f.minor = minor;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_ALLOC_USR_PROC_FD, &f, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_ALLOC_USR_PROC_FD, &f, 0) < 0)
 		return 0;
 	return f.fd;
 }
@@ -54,7 +54,7 @@ int hd_chip_usr_queue(unsigned long *handle)
 	usr_proc_queue_info_t q;
 
 	memset(&q, 0, sizeof(q));
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_CREATE_CB_QUEUE, &q, 0) < 0) {
+	if (hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_CREATE_CB_QUEUE, &q, 0) < 0) {
 		*handle = 0;
 		return -1;
 	}
@@ -71,7 +71,7 @@ void hd_chip_usr_stop(int fd, int clear)
 	memset(&s, 0, sizeof(s));
 	s.usr_proc_fd.fd = fd;
 	s.mode = clear ? USR_PROC_STOP_FD_BUF_CLEAR : USR_PROC_STOP_FD;
-	hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_STOP_TRIGGER, &s, 0);
+	hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_STOP_TRIGGER, &s, 0);
 }
 
 void hd_chip_usr_queue_free(unsigned long queue)
@@ -81,7 +81,7 @@ void hd_chip_usr_queue_free(unsigned long queue)
 	if (!queue)
 		return;
 	q.queue_handle = queue;
-	hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_DESTROY_CB_QUEUE, &q, 0);
+	hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_DESTROY_CB_QUEUE, &q, 0);
 }
 
 HD_RESULT hd_chip_usr_status(int fd, unsigned long queue, UINT32 *left, UINT32 *done, UINT32 *dti)
@@ -91,7 +91,7 @@ HD_RESULT hd_chip_usr_status(int fd, unsigned long queue, UINT32 *left, UINT32 *
 	memset(&s, 0, sizeof(s));
 	s.usr_proc_fd.fd = fd;
 	s.queue_handle = queue;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_QUERY_STATUS, &s, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_QUERY_STATUS, &s, 0) < 0)
 		return HD_ERR_NG;
 	*left = s.left_frames;
 	*done = s.done_frames;
@@ -118,7 +118,7 @@ static UINT32 ms_buffer_size(UINTPTR pa, unsigned int ddr)
 	memset(&q, 0, sizeof(q));
 	q.addr_pa = pa;
 	q.ddr_id = ddr;
-	if (hd_sys_ioctl(fd, USR_MS_GET_BUFFER_SZ, &q, 0) < 0)
+	if (hd_chip_ioctl(fd, USR_MS_GET_BUFFER_SZ, &q, 0) < 0)
 		return 0;
 	return q.free_size;
 }
@@ -135,7 +135,7 @@ HD_RESULT hd_chip_usr_free(UINTPTR pa, unsigned int ddr)
 	a.info.ddr_id = ddr;
 	a.info.addr_pa = pa;
 	a.info.alloc_tag = MS_ALLOC_TAG_USER;
-	return hd_sys_ioctl(fd, USR_MS_FREE_BUFFER, &a, 0) < 0 ? HD_ERR_NG : HD_OK;
+	return hd_chip_ioctl(fd, USR_MS_FREE_BUFFER, &a, 0) < 0 ? HD_ERR_NG : HD_OK;
 }
 
 /* ---- decoder ---- */
@@ -231,7 +231,7 @@ HD_RESULT hd_chip_dec_pull(const struct hd_trig_dec *t, HD_VIDEO_FRAME *f, INT32
 	memset(&r, 0, sizeof(r));
 	r.queue_handle = t->queue;
 	r.wait_ms = wait_ms;
-	ret = hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_DEC, &r, 0);
+	ret = hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_DEC, &r, 0);
 	if (ret < 0)
 		return recv_result(ret, errno, 0);
 	if (!pa_ok(r.addr_pa, r.ddr_id))
@@ -381,7 +381,7 @@ HD_RESULT hd_chip_vpe_pull(const struct hd_trig_vpe *t, HD_VIDEO_FRAME *f, INT32
 	memset(&r, 0, sizeof(r));
 	r.queue_handle = t->queue;
 	r.wait_ms = wait_ms;
-	ret = hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_VPE, &r, 0);
+	ret = hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_VPE, &r, 0);
 	if (ret < 0)
 		return errno == 15 ? HD_ERR_TIMEDOUT : HD_ERR_SYS;
 	if (!pa_ok(r.addr_pa, r.ddr_id))

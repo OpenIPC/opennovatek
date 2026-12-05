@@ -6,6 +6,15 @@
 #include <stddef.h>
 
 #include "kapi.h"
+#include <hdal_chip.h>
+
+/* an em entity fd of the chip's encoding (hdal_chip.h) */
+#define EM_FD(type, chip, engine, minor) \
+	(((uint32_t)(type) << 24) | ((uint32_t)(chip) << EM_CHIP_SHIFT) | \
+	 ((uint32_t)(engine) << EM_ENGINE_SHIFT) | (uint32_t)(minor))
+#define EM_FD_CHIP(fd)		(((uint32_t)(fd) >> EM_CHIP_SHIFT) & 0xfu)
+#define EM_FD_ENGINE(fd)	(((uint32_t)(fd) >> EM_ENGINE_SHIFT) & EM_ENGINE_MASK)
+#define EM_FD_MINOR(fd)		((uint32_t)(fd) & EM_MINOR_MASK)
 
 struct na51103 {
 	int vpd_fd, ms_fd, logvg_fd, vdodec_fd;

@@ -41,7 +41,7 @@ UINT64 hd_chip_time_us(void)
 {
 	uint64_t us = 0;
 
-	if (g_nvt.vpd_fd >= 0 && hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_JIFFIES_U64, &us, 0) == 0)
+	if (g_nvt.vpd_fd >= 0 && hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_JIFFIES_U64, &us, 0) == 0)
 		return us;
 	return 0;
 }
@@ -53,9 +53,9 @@ int nvt_env_update(void)
 	int tries;
 
 	for (tries = 0; tries < 31; tries++) {
-		if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_ENV_UPDATE, &dummy, 0) == 0 &&
-		    hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_PLATFORM_INFO, &g_nvt.info, 0) == 0 &&
-		    hd_sys_ioctl(g_nvt.vpd_fd, VPD_UPDATE_PLATFORM_INFO, &g_nvt.info, 0) == 0)
+		if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_ENV_UPDATE, &dummy, 0) == 0 &&
+		    hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_PLATFORM_INFO, &g_nvt.info, 0) == 0 &&
+		    hd_chip_ioctl(g_nvt.vpd_fd, VPD_UPDATE_PLATFORM_INFO, &g_nvt.info, 0) == 0)
 			return 0;
 		if (errno == EINVAL) {
 			HDAL_ERR("vpd is stopping (EINVAL)");
@@ -72,10 +72,10 @@ static void ddr_info_refresh(void)
 	int state = 0;
 	unsigned int i;
 
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_MEM_INIT_STATE, &state, 0) < 0 || state <= 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_MEM_INIT_STATE, &state, 0) < 0 || state <= 0)
 		return;
 	memset(buf, 0, sizeof(buf));
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_HDAL_DDR_INFO, buf, sizeof(buf)) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_HDAL_DDR_INFO, buf, sizeof(buf)) < 0)
 		return;
 	/* 8 entries {id, start, end, size}, in the kernel's word size */
 	for (i = 0; i < 8; i++) {
@@ -113,7 +113,7 @@ static void release_stale_graphs(void)
 		ids[i] = -1;
 	memset(&q, 0, sizeof(q));
 	q.g_array = (kulong)(uintptr_t)ids;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_QUERY_GRAPH, &q, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_QUERY_GRAPH, &q, 0) < 0)
 		return;
 	for (i = 0; i < ARRAY_SIZE(ids); i++) {
 		if (ids[i] >= 0) {
@@ -141,9 +141,9 @@ HD_RESULT hd_chip_init(int secondary)
 	if (g_nvt.logvg_fd >= 0) {
 		/* what /proc/hdal/version shows: the HDAL API generation and ours */
 		v = 0x303001;
-		hd_sys_ioctl(g_nvt.logvg_fd, LOGVG_SET_HDAL_VERSION, &v, 4);
+		hd_chip_ioctl(g_nvt.logvg_fd, LOGVG_SET_HDAL_VERSION, &v, 4);
 		v = 0x030334;
-		hd_sys_ioctl(g_nvt.logvg_fd, LOGVG_SET_IMPL_VERSION, &v, 4);
+		hd_chip_ioctl(g_nvt.logvg_fd, LOGVG_SET_IMPL_VERSION, &v, 4);
 		hd_sys_close(g_nvt.logvg_fd);
 		g_nvt.logvg_fd = -1;
 	}
@@ -154,16 +154,16 @@ HD_RESULT hd_chip_init(int secondary)
 	}
 	nvt_vpd_abi_detect();
 	memset(&dbg, 0, sizeof(dbg));
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_GMLIB_DBG_MODE, &dbg, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_GMLIB_DBG_MODE, &dbg, 0) < 0)
 		goto fail;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_SYS_SPEC_INFO, &g_nvt.spec, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_SYS_SPEC_INFO, &g_nvt.spec, 0) < 0)
 		goto fail;
-	if (secondary ? hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_PLATFORM_INFO, &g_nvt.info, 0) < 0 :
+	if (secondary ? hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_PLATFORM_INFO, &g_nvt.info, 0) < 0 :
 	    nvt_env_update() < 0)
 		goto fail;
 	ddr_info_refresh();
 	memset(&ver, 0, sizeof(ver));
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_PLATFORM_VERSION, &ver, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_PLATFORM_VERSION, &ver, 0) < 0)
 		goto fail;
 	if (ver.version != VPD_GMLIB_VERSION) {
 		HDAL_ERR("vpd speaks gmlib %u.%u, this library %u.%u", ver.version >> 8, ver.version & 0xff,
@@ -310,13 +310,13 @@ HD_RESULT hd_chip_mem_init(const HD_COMMON_MEM_INIT_CONFIG *cfg)
 	unsigned int i, n = 0, k;
 	int state = 0, fd;
 
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_MEM_INIT_STATE, &state, 0) == 0 && state > 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_MEM_INIT_STATE, &state, 0) == 0 && state > 0)
 		return HD_OK;	/* another process laid the pools */
 	fd = hd_sys_open("/dev/nvtmem0", O_RDWR);
 	if (fd < 0)
 		return HD_ERR_SYS;
 	memset(&hb, 0, sizeof(hb));
-	if (hd_sys_ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE, &hb, 0) < 0) {
+	if (hd_chip_ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE, &hb, 0) < 0) {
 		hd_sys_close(fd);
 		return HD_ERR_DRV;
 	}
@@ -354,7 +354,7 @@ HD_RESULT hd_chip_mem_init(const HD_COMMON_MEM_INIT_CONFIG *cfg)
 				vdodec_buffer_info_t b = { 0, p->start_addr + (UINTPTR)k * p->blk_size,
 							   p->blk_size, ddr };
 
-				if (vdodec() < 0 || hd_sys_ioctl(g_nvt.vdodec_fd, VDODEC_IOCTL_SET_H265D_CABAC_BUF, &b, 0) < 0) {
+				if (vdodec() < 0 || hd_chip_ioctl(g_nvt.vdodec_fd, VDODEC_IOCTL_SET_H265D_CABAC_BUF, &b, 0) < 0) {
 					r = HD_ERR_NG;
 					break;
 				}
@@ -408,9 +408,26 @@ HD_RESULT hd_chip_mem_init(const HD_COMMON_MEM_INIT_CONFIG *cfg)
 	}
 	if (r != HD_OK)
 		return r;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_SET_MEM_INIT, &mi, 0) != 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_SET_MEM_INIT, &mi, 0) != 0)
 		return HD_ERR_NG;
 	g_nvt.ddr_valid = 0;
+	return HD_OK;
+}
+
+/*
+ * hd_common_mem_uninit: NA51103's vendor library leaves the pools for the
+ * next process; NA51068's takes them down (VPD_SET_MEM_UNINIT), unless the
+ * process shares another's HDAL
+ */
+HD_RESULT hd_chip_mem_uninit(void)
+{
+#if HDAL_MEM_UNINIT_CLEARS
+	if (g_nvt.vpd_fd < 0 || g_nvt.secondary)
+		return HD_OK;
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_SET_MEM_UNINIT, NULL, 0) < 0)
+		return HD_ERR_NG;
+	g_nvt.ddr_valid = 0;
+#endif
 	return HD_OK;
 }
 
@@ -422,7 +439,7 @@ static int pools_laid(void)
 {
 	int state = 0;
 
-	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_MEM_INIT_STATE, &state, 0) == 0 && state > 0;
+	return hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_MEM_INIT_STATE, &state, 0) == 0 && state > 0;
 }
 
 HD_RESULT hd_chip_pool_info(HD_COMMON_MEM_POOL_INFO *p)
@@ -435,7 +452,7 @@ HD_RESULT hd_chip_pool_info(HD_COMMON_MEM_POOL_INFO *p)
 	q.ddr_id = p->ddr_id;
 	q.type = vpd_pool_type(p->type);
 	/* no such pool: the vendor vpd refuses, open_vpd answers size 0 */
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0 || !q.size)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0 || !q.size)
 		return HD_ERR_NG;
 	p->blk_size = q.blk_size;
 	p->blk_cnt = q.blk_cnt;
@@ -454,5 +471,5 @@ int nvt_pool_exists(unsigned int vpd_type, unsigned int ddr)
 	memset(&q, 0, sizeof(q));
 	q.ddr_id = ddr;
 	q.type = vpd_type;
-	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) == 0 && q.size;
+	return hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) == 0 && q.size;
 }

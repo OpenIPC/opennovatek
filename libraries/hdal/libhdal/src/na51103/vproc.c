@@ -28,7 +28,7 @@ int nvt_vpe_entity(unsigned int dev, unsigned int out)
 {
 	int minor = hd_chip_vpe_minor(dev, out);
 
-	return minor < 0 ? 0 : (int)(0x40000000u | (dev >> 9) << 20 | (unsigned int)minor);
+	return minor < 0 ? 0 : (int)EM_FD(0x40, dev >> 9, 0, (unsigned int)minor);
 }
 
 /*
@@ -53,11 +53,11 @@ HD_RESULT hd_chip_vpe_pattern_img(int set, unsigned int k, HD_VIDEOPROC_PATTERN_
 		m.buf_size = hd_frame_size(p->image.dim.w, p->image.dim.h, p->image.pxlfmt);
 		m.width = (uint16_t)p->image.dim.w;
 		m.height = (uint16_t)p->image.dim.h;
-		if (hd_sys_ioctl(vpe_fd, VPE_IOC_SET_PATTERN_IMAGE, &m, sizeof(m)) < 0)
+		if (hd_chip_ioctl(vpe_fd, VPE_IOC_SET_PATTERN_IMAGE, &m, sizeof(m)) < 0)
 			HDAL_ERR("pattern image %u: %s", k, strerror(errno));
 		return HD_OK;
 	}
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_GET_PATTERN_IMAGE, &m, sizeof(m)) < 0)
+	if (hd_chip_ioctl(vpe_fd, VPE_IOC_GET_PATTERN_IMAGE, &m, sizeof(m)) < 0)
 		return HD_ERR_NG;
 	p->index = m.index;
 	p->image.pxlfmt = m.type ? nvt_pxlfmt(m.type) : 0;
@@ -76,7 +76,7 @@ static int vpe_min_out(HD_VIDEO_PXLFMT in, HD_VIDEO_PXLFMT out, int rotated, UIN
 	hw.feature = rotated ? 1 : 0;
 	hw.src_fmt = nvt_buf_type(in);
 	hw.dst_fmt = nvt_buf_type(out);
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_GET_HW_SPEC_INFO, &hw, sizeof(hw)) < 0)
+	if (hd_chip_ioctl(vpe_fd, VPE_IOC_GET_HW_SPEC_INFO, &hw, sizeof(hw)) < 0)
 		return -1;
 	*w = hw.dst_min_w;
 	*h = hw.dst_min_h;
@@ -143,7 +143,7 @@ HD_RESULT hd_chip_vpe_pattern_sel_set(unsigned int dev, unsigned int out, const 
 			m.crop_h = (uint16_t)img_h;
 		}
 	}
-	return hd_sys_ioctl(vpe_fd, VPE_IOC_SET_PATTERN_SEL, &m, sizeof(m)) < 0 ? HD_ERR_DRV : HD_OK;
+	return hd_chip_ioctl(vpe_fd, VPE_IOC_SET_PATTERN_SEL, &m, sizeof(m)) < 0 ? HD_ERR_DRV : HD_OK;
 }
 
 /* the selection the vpe has: index 0 when off, else the pattern's index + 1 */
@@ -156,7 +156,7 @@ HD_RESULT hd_chip_vpe_pattern_sel_get(unsigned int dev, unsigned int out, HD_VID
 	memset(&m, 0, sizeof(m));
 	m.fd = nvt_vpe_entity(dev, out);
 	m.index = s->index - 1;
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_GET_PATTERN_SEL, &m, sizeof(m)) < 0)
+	if (hd_chip_ioctl(vpe_fd, VPE_IOC_GET_PATTERN_SEL, &m, sizeof(m)) < 0)
 		return HD_ERR_DRV;
 	s->index = m.index == VPE_PATTERN_SEL_OFF ? 0 : m.index + 1;
 	s->rect.x = m.x;
@@ -188,7 +188,7 @@ HD_RESULT hd_chip_vpe_sca_buf(int set, unsigned int dev, unsigned int out, HD_VI
 	memset(&m, 0, sizeof(m));
 	if (!set) {
 		m.fd = nvt_vpe_entity(dev, out);
-		if (hd_sys_ioctl(vpe_fd, VPE_IOC_GET_SCA_WK_BUF, &m, sizeof(m)) < 0)
+		if (hd_chip_ioctl(vpe_fd, VPE_IOC_GET_SCA_WK_BUF, &m, sizeof(m)) < 0)
 			return HD_ERR_NG;
 		b->ddr_id = m.ddr_id;
 		b->pbuf_addr = m.pbuf_addr;
@@ -200,11 +200,11 @@ HD_RESULT hd_chip_vpe_sca_buf(int set, unsigned int dev, unsigned int out, HD_VI
 	m.pbuf_size = b->pbuf_size;
 	if (out != ~0u) {
 		m.fd = nvt_vpe_entity(dev, out);
-		return hd_sys_ioctl(vpe_fd, VPE_IOC_SET_SCA_WK_BUF, &m, sizeof(m)) < 0 ? HD_ERR_NG : HD_OK;
+		return hd_chip_ioctl(vpe_fd, VPE_IOC_SET_SCA_WK_BUF, &m, sizeof(m)) < 0 ? HD_ERR_NG : HD_OK;
 	}
 	for (i = 0; i < 255; i++) {
-		m.fd = (int32_t)(0x40000000u | (dev >> 9) << 20 | i);
-		if (hd_sys_ioctl(vpe_fd, VPE_IOC_SET_SCA_WK_BUF, &m, sizeof(m)) < 0)
+		m.fd = (int32_t)EM_FD(0x40, dev >> 9, 0, i);
+		if (hd_chip_ioctl(vpe_fd, VPE_IOC_SET_SCA_WK_BUF, &m, sizeof(m)) < 0)
 			r = HD_ERR_NG;
 	}
 	return r;
@@ -217,5 +217,5 @@ HD_RESULT hd_chip_vpe_uv_swap_off(unsigned int dev, unsigned int out)
 
 	if (nvt_vpe_dev() < 0 || !m.fd)
 		return HD_ERR_NOT_AVAIL;
-	return hd_sys_ioctl(vpe_fd, VPE_IOC_SET_SCA_UV_SWAP, &m, sizeof(m)) < 0 ? HD_ERR_NG : HD_OK;
+	return hd_chip_ioctl(vpe_fd, VPE_IOC_SET_SCA_UV_SWAP, &m, sizeof(m)) < 0 ? HD_ERR_NG : HD_OK;
 }

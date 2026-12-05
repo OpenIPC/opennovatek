@@ -64,6 +64,9 @@
  *              later off, "=== shot patoff"
  *   -Y         share the HDAL with later processes (hd_common_share_init(1)
  *              before hd_common_init; see tools/hdal-common.c -c)
+ *   -F 422     display 0's video plane YUV422 (U Y V Y) instead of YUV420
+ *              (NA51068's vendor modules keep their plane format 4:2:2 in
+ *              what vpd tells the library)
  *   -q         quiet
  */
 #include <errno.h>
@@ -80,6 +83,7 @@
 #include <unistd.h>
 
 #include "hdal.h"
+#include "hdal-base.h"
 
 
 #define MAX_WIN		4
@@ -93,7 +97,7 @@ static struct {
 	int probe;
 	HD_VIDEO_CODEC wb_codec;
 	int empty;
-	unsigned int dev, cvbs;
+	unsigned int dev, cvbs, p422;
 	HD_VIDEOOUT_HDMI_ID hdmi;
 	HD_VIDEOOUT_INPUT_DIM in_dim;
 	unsigned int disp_w, disp_h;
@@ -226,18 +230,6 @@ static const struct {
 	{ HD_COMMON_MEM_USER_BLK, 32768 },
 };
 
-/*
- * The HDAL memory of each DDR (device tree "hdal-memory"), from the nvtmem
- * driver of the vendor kernel, as a board's module_init reads it to place
- * the pools: NVTMEM_GET_DTS_HDAL_BASE, {ddr_id[8], base[8], size[8]}, the
- * fields pointer/long sized.
- */
-struct nvtmem_hdal_base {
-	uintptr_t ddr_id[8];
-	uintptr_t base[8];
-	unsigned long size[8];
-};
-#define NVTMEM_GET_DTS_HDAL_BASE	_IOR('M', 8, struct nvtmem_hdal_base)
 
 static int init_pools(void)
 {
@@ -250,7 +242,7 @@ static int init_pools(void)
 
 	memset(&hb, 0, sizeof(hb));
 	fd = open("/dev/nvtmem0", O_RDWR);
-	if (fd < 0 || ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE, &hb) < 0) {
+	if (fd < 0 || hdal_base_ioctl(fd, &hb) < 0) {
 		printf("hdal-play: no HDAL memory base (/dev/nvtmem0): %s\n", strerror(errno));
 		if (fd >= 0)
 			close(fd);
@@ -343,10 +335,10 @@ static int init_display_dev(unsigned int d)
 	/* plane 0: the video plane, in the DISP_IN pool */
 	nvr->plane[0].max_w = w;
 	nvr->plane[0].max_h = h;
-	nvr->plane[0].max_bpp = d ? 16 : 12;
+	nvr->plane[0].max_bpp = d || opt.p422 ? 16 : 12;
 	nvr->plane[0].ddr_id = DDR_ID0;
 	nvr->plane[0].buf_paddr = in_pool.start_addr;
-	nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * (d ? 16 : 12) / 8, 4096);
+	nvr->plane[0].buf_len = ALIGN_CEIL(ALIGN_CEIL(w, 16) * ALIGN_CEIL(h, 16) * (d || opt.p422 ? 16 : 12) / 8, 4096);
 	/* plane 1: the GUI (ARGB1555), in the DISP_FB pool; left disabled */
 	fb_next = fb_pool.start_addr;
 	nvr->plane[1].max_w = w;
@@ -374,7 +366,7 @@ static int init_display_dev(unsigned int d)
 		LOG("display %u: DEV_CONFIG refused (%d): display already set up, keeping it", d, (int)r);
 	for (i = 0; i < 2; i++) {
 		fb_fmt.fb_id = i;
-		fb_fmt.fmt = i ? HD_VIDEO_PXLFMT_ARGB1555 : d ? HD_VIDEO_PXLFMT_YUV422_ONE : HD_VIDEO_PXLFMT_YUV420;
+		fb_fmt.fmt = i ? HD_VIDEO_PXLFMT_ARGB1555 : d || opt.p422 ? HD_VIDEO_PXLFMT_YUV422_ONE : HD_VIDEO_PXLFMT_YUV420;
 		r = hd_videoout_set(ctrl, HD_VIDEOOUT_PARAM_FB_FMT, &fb_fmt);
 		if (r != HD_OK)
 			FAIL("hd_videoout_set(FB_FMT)", r);
@@ -476,7 +468,8 @@ static int setup_paths(void)
 		if ((r = hd_videodec_set(dec_path[i], HD_VIDEODEC_PARAM_PATH_CONFIG, &dcfg)) != HD_OK)
 			FAIL("hd_videodec_set(PATH_CONFIG)", r);
 		din.codec_type = opt.codec;
-		if ((r = hd_videodec_set(dec_path[i], HD_VIDEODEC_PARAM_IN, &din)) != HD_OK)
+		/* the codec is PATH_CONFIG's too: NA51068's vendor library has no IN (HD_ERR_NG) */
+		if ((r = hd_videodec_set(dec_path[i], HD_VIDEODEC_PARAM_IN, &din)) != HD_OK && r != HD_ERR_NG)
 			FAIL("hd_videodec_set(IN)", r);
 
 		memset(&pcfg, 0, sizeof(pcfg));
@@ -1627,7 +1620,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:YGA:")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:YGA:F:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -1655,6 +1648,7 @@ int main(int argc, char **argv)
 		case 'u': opt.user = 1; break;
 		case 'b': opt.blk = 1; break;
 		case 'q': opt.quiet = 1; break;
+		case 'F': opt.p422 = atoi(optarg) == 422; break;
 		case 'Y': opt.share = 1; break;
 		case 'G': opt.probe = 1; break;
 		case 'A': opt.pat_at = atoi(optarg); break;
@@ -1697,6 +1691,15 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	if (opt.init && (init_pools() < 0 || init_display() < 0)) {
+		ret = 1;
+		goto out;
+	}
+	/*
+	 * the videoout unit again: a library that reads the display state only
+	 * at init (NA51068's vendor library) then knows the plane format set
+	 */
+	if (opt.init && ((r = hd_videoout_uninit()) != HD_OK || (r = hd_videoout_init()) != HD_OK)) {
+		printf("hdal-play: videoout re-init failed: %d\n", (int)r);
 		ret = 1;
 		goto out;
 	}

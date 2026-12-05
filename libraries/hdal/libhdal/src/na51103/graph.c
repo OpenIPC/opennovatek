@@ -120,7 +120,7 @@ static void vdec_align(HD_VIDEO_CODEC codec, unsigned int *aw, unsigned int *ah,
 		int fd = hd_sys_open("/dev/vdodec_ioctl", O_RDWR);
 
 		if (fd >= 0) {
-			if (hd_sys_ioctl(fd, _IOC(_IOC_READ | _IOC_WRITE, 'd', 102, 160), g_nvt.vdec_spec, 0) == 0)
+			if (hd_chip_ioctl(fd, _IOC(_IOC_READ | _IOC_WRITE, 'd', 102, 160), g_nvt.vdec_spec, 0) == 0)
 				g_nvt.vdec_spec_valid = 1;
 			hd_sys_close(fd);
 		}
@@ -353,7 +353,7 @@ static unsigned int add_decoder(struct desc *d, const struct hd_line_member *m)
 	struct hd_dec_cfg *c = hd_dec_cfg(m->out);
 	const HD_VIDEODEC_MAXMEM *mm = &c->path.max_mem;
 	HD_VIDEO_CODEC codec = mm->codec_type;
-	int sn = 0x20000000 | (m->dev << 20) | m->out;
+	int sn = EM_FD(0x20, m->dev, 0, m->out);
 	unsigned int o, k, w = HD_ALIGN_UP(mm->dim.w, 16), h = HD_ALIGN_UP(mm->dim.h, 16), fps = dec_fps(c);
 	unsigned int aw, ah, xw, xh, mw, mh, sw, sh, ratio = c->sub_ratio ? c->sub_ratio : 2, num = 1, den;
 	unsigned int main_t = nvt_buf_type(dec_main_fmt(codec)), sub_t = nvt_buf_type(HD_VIDEO_PXLFMT_YUV420);
@@ -423,7 +423,7 @@ static unsigned int add_decoder(struct desc *d, const struct hd_line_member *m)
 	de->dst_bg_dim.w = w;
 	de->dst_bg_dim.h = h;
 	de->dst_fmt = main_t;
-	de->yuv_width_threshold = 0;
+	de->yuv_width_threshold = VDEC_YUV_WIDTH_THLD;
 	de->sub_yuv_ratio = ent_at(d, o)->pool[1].enable ? ratio : 0;
 	de->max_ref_num = mm->max_ref_num;
 	de->codec_type = codec;
@@ -437,7 +437,7 @@ static unsigned int add_decoder(struct desc *d, const struct hd_line_member *m)
 /* a capture path's em fd: the channel's (path 0) plus the path */
 static unsigned int cap_sn(const struct hd_cap_info *ci, unsigned int out)
 {
-	return 0x10000000 | ci->chip << 20 | (ci->fd & 0xff000) | ((ci->fd & 0xfff) + out);
+	return EM_FD(0x10, ci->chip, EM_FD_ENGINE(ci->fd), EM_FD_MINOR(ci->fd) + out);
 }
 
 static unsigned int disp_fps(unsigned int lcd)
@@ -657,7 +657,7 @@ static unsigned int add_di(struct desc *d, const struct hd_line_member *cap, con
 	}
 	w = HD_ALIGN_DOWN(w, 16);
 	h = HD_ALIGN_DOWN(h, 16);
-	sn = 0x42000000 | (proc->dev >> 9) << 20 | (proc->dev & 0x1ff);
+	sn = EM_FD(0x42, proc->dev >> 9, 0, proc->dev & 0x1ff);
 	if ((o = ent_find(d, VPD_DI_ENTITY, sn)))
 		return o;
 	csn = cap_sn(&ci, cap->out);
@@ -813,7 +813,7 @@ static unsigned int add_vpe(struct desc *d, const struct hd_line_member *m, cons
 	}
 	if (minor < 0)
 		return 0;
-	sn = 0x40000000 | ((m->dev >> 9) << 20) | minor;
+	sn = EM_FD(0x40, m->dev >> 9, 0, minor);
 	if ((o = ent_find(d, VPD_VPE_1_ENTITY, sn)))
 		return o;
 	o = ent_add(d, VPD_VPE_1_ENTITY, sn, path_of(HD_UNIT_VIDEOPROC, m->dev, m->in, m->out), sizeof(*v));
@@ -889,7 +889,7 @@ static unsigned int add_vpe(struct desc *d, const struct hd_line_member *m, cons
 	v->flip_mode = (po->dir & HD_VIDEO_DIR_MIRRORX ? 1 : 0) | (po->dir & HD_VIDEO_DIR_MIRRORY ? 2 : 0);
 	v->rotate_mode = 0;
 	v->is_combined_job = 0;
-	v->sub_ratio_thld = 0x20003;	/* the vendor's default */
+	v->sub_ratio_thld = VPE_SUB_RATIO_THLD;	/* the vendor's default */
 	return o;
 }
 
@@ -943,7 +943,7 @@ static unsigned int add_display(struct desc *d, unsigned int lcd, const struct h
 	unsigned int type_byte = (li->word[0] >> 16) & 0xff, chip = (li->word[0] >> 4) & 3;
 	unsigned int o, w = li->fb0_win.width, h = li->fb0_win.height;
 	unsigned int fps = nvt_lcd_fps(lcd) > 30 ? 30 : nvt_lcd_fps(lcd);
-	int sn = (type_byte << 24) | (chip << 20);
+	int sn = EM_FD(type_byte, chip, 0, 0);
 	vpd_disp_entity_t *de;
 	vpd_pool_t *p;
 
@@ -1053,7 +1053,7 @@ static unsigned int add_vpe_enc(struct desc *d, const struct hd_line_member *m, 
 	fmt = nvt_buf_type(pf);
 	ow = HD_ALIGN_UP(ow, 16);
 	oh = HD_ALIGN_UP(oh, 2);
-	sn = 0x40000000 | ((m->dev >> 9) << 20) | minor;
+	sn = EM_FD(0x40, m->dev >> 9, 0, minor);
 	if ((o = ent_find(d, VPD_VPE_1_ENTITY, sn)))
 		return o;
 	if (!nvt_pool_exists(VPD_POOL_ENC_SCL_OUT, 0)) {
@@ -1161,7 +1161,7 @@ static unsigned int add_venc(struct desc *d, const struct hd_line_member *m, uns
 		return 0;
 	}
 	type = codec == HD_CODEC_TYPE_JPEG ? VPD_MJPEG_ENTITY : VPD_H26X_ENTITY;
-	sn = (codec == HD_CODEC_TYPE_JPEG ? 0x33000000 : 0x31000000) | (m->dev << 20) | m->in;
+	sn = EM_FD(codec == HD_CODEC_TYPE_JPEG ? 0x33 : 0x31, m->dev, 0, m->in);
 	if ((o = ent_find(d, type, sn)))
 		return o;
 	enc_dims(c, &w, &h, &bw, &bh);
@@ -1304,7 +1304,7 @@ static unsigned int add_au_grab(struct desc *d, const struct hd_line_member *m, 
 	unsigned int tracks = c->in.mode == HD_AUDIO_SOUND_MODE_STEREO ? 2 : 1;
 	unsigned int bytes = c->in.sample_bit / 8, chans = c->hw.tdm ? c->hw.chnum : 1;
 	unsigned int ch_size = c->in.frame_sample * tracks * bytes, o, k;
-	int sn = 0x81000000 | c->hw.chip << 20 | c->hw.dev << 12;
+	int sn = EM_FD(0x81, c->hw.chip, c->hw.dev, 0);
 	vpd_au_grab_entity_t *g;
 
 	o = ent_find(d, VPD_AU_GRAB_ENTITY, sn);
@@ -1402,7 +1402,7 @@ static unsigned int add_au_render(struct desc *d, const struct hd_line_member *s
 {
 	struct hd_aout_cfg *c = hd_aout_cfg(m->dev);
 	struct hd_adec_cfg *dc = hd_adec_cfg(src->out);
-	int sn = 0x80000000 | c->hw.chip << 20 | c->hw.dev << 12;
+	int sn = EM_FD(0x80, c->hw.chip, c->hw.dev, 0);
 	vpd_au_render_entity_t *r;
 	unsigned int o;
 
@@ -1569,13 +1569,13 @@ static int set_and_apply(unsigned char *buf, int *id)
 	int mask;
 
 	g->len = HD_ALIGN_UP(g->len, 8);
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_SET_GRAPH, buf, g->len) < 0) {
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_SET_GRAPH, buf, g->len) < 0) {
 		HDAL_ERR("VPD_SET_GRAPH: %s", strerror(errno));
 		return -1;
 	}
 	*id = g->id;
 	mask = 1 << (g->id & 0xffff);
-	if ((g->id & 0xffff) > VPD_MAX_GRAPH_ID || hd_sys_ioctl(g_nvt.vpd_fd, VPD_APPLY, &mask, 0) < 0) {
+	if ((g->id & 0xffff) > VPD_MAX_GRAPH_ID || hd_chip_ioctl(g_nvt.vpd_fd, VPD_APPLY, &mask, 0) < 0) {
 		HDAL_ERR("VPD_APPLY of graph %d: %s", g->id, strerror(errno));
 		return -1;
 	}
@@ -1625,7 +1625,7 @@ static void clear_disp_pool(unsigned int lcd, unsigned int w, unsigned int h, un
 	frame = fmt == 0x10 ? (size_t)w * h * 3 / 2 : (size_t)w * h * 2;
 	memset(&q, 0, sizeof(q));
 	q.type = VPD_POOL_DISP_IN(lcd);
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0 || !q.size || !q.start_addr)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0 || !q.size || !q.start_addr)
 		return;
 	p = hd_mem_map(0, q.start_addr, q.size);
 	if (!p)
@@ -1810,7 +1810,7 @@ HD_RESULT hd_chip_graph_update_vpe(struct hd_group_desc *gd, const struct hd_lin
 	u.h.entity_offs = offsetof(__typeof__(u), data);
 	memcpy(&u.data, ent_data(d, o), sizeof(u.data));
 	/* EINVAL: vpd is between graphs; the crop is in the next one anyway */
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_UPDATE_ENTITY_SETTING, &u, sizeof(u)) < 0 && errno != EINVAL)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_UPDATE_ENTITY_SETTING, &u, sizeof(u)) < 0 && errno != EINVAL)
 		r = HD_ERR_NG;
 	else
 		r = 0;
@@ -1843,7 +1843,7 @@ int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, stru
 		return 0;
 	case HD_UNIT_VIDEODEC:
 		lb->entity_type = VPD_DEC_ENTITY;
-		lb->entity_fd = 0x20000000 | (m->dev << 20) | m->out;
+		lb->entity_fd = EM_FD(0x20, m->dev, 0, m->out);
 		lb->output = 1;
 		return 0;
 	case HD_UNIT_VIDEOPROC:
@@ -1851,14 +1851,14 @@ int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, stru
 		if (minor < 0)
 			return -1;
 		lb->entity_type = VPD_VPE_1_ENTITY;
-		lb->entity_fd = 0x40000000 | ((m->dev >> 9) << 20) | minor;
+		lb->entity_fd = EM_FD(0x40, m->dev >> 9, 0, minor);
 		lb->output = 1;
 		return 0;
 	case HD_UNIT_VIDEOOUT: {
 		const vpd_lcd_sys_info_t *li = nvt_lcd(m->dev);
 
 		lb->entity_type = VPD_DISP_ENTITY;
-		lb->entity_fd = (((li->word[0] >> 16) & 0xff) << 24) | (((li->word[0] >> 4) & 3) << 20);
+		lb->entity_fd = EM_FD((li->word[0] >> 16) & 0xff, (li->word[0] >> 4) & 3, 0, 0);
 		lb->output = 0;
 		return 0;
 	}

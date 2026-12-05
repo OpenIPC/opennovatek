@@ -79,7 +79,7 @@ HD_RESULT hd_chip_osg_windows(unsigned int chip, unsigned int minor, const struc
 	a.fd = osg_chan_fd(chip, minor);
 	a.num = n ? (int)n : 1;
 	a.p_win = (kulong)(uintptr_t)w;
-	if (!a.fd || hd_sys_ioctl(osg_fd, IOCTL_OSG_SET_MULTI_WINDOW, &a, 0) < 0) {
+	if (!a.fd || hd_chip_ioctl(osg_fd, IOCTL_OSG_SET_MULTI_WINDOW, &a, 0) < 0) {
 		HDAL_ERR("osg %u/%u: %u windows refused: %s", chip, minor, n, strerror(errno));
 		r = HD_ERR_SYS;
 	}
@@ -118,7 +118,7 @@ HD_RESULT hd_chip_osg_masks(unsigned int chip, unsigned int minor, const struct 
 	a.fd = osg_chan_fd(chip, minor);
 	a.num = n ? (int)n : 1;
 	a.p_win = (kulong)(uintptr_t)w;
-	if (!a.fd || hd_sys_ioctl(osg_fd, IOCTL_OSG_SET_MULTI_MASK, &a, 0) < 0) {
+	if (!a.fd || hd_chip_ioctl(osg_fd, IOCTL_OSG_SET_MULTI_MASK, &a, 0) < 0) {
 		HDAL_ERR("osg %u/%u: %u masks refused: %s", chip, minor, n, strerror(errno));
 		r = HD_ERR_SYS;
 	}
@@ -141,7 +141,7 @@ HD_RESULT hd_chip_osg_palette(int mask, int set, HD_PALETTE_TBL *t)
 	if (osg_dev() < 0)
 		return HD_ERR_SYS;
 	memset(&k, 0, sizeof(k));
-	if (hd_sys_ioctl(osg_fd, mask ? IOCTL_OSG_GET_MASK_PALETTE : IOCTL_OSG_GET_GRAPH_PALETTE, &k, 0) < 0)
+	if (hd_chip_ioctl(osg_fd, mask ? IOCTL_OSG_GET_MASK_PALETTE : IOCTL_OSG_GET_GRAPH_PALETTE, &k, 0) < 0)
 		return HD_ERR_SYS;
 	n = t->table_size;
 	for (i = 0; i < n; i++) {
@@ -155,7 +155,7 @@ HD_RESULT hd_chip_osg_palette(int mask, int set, HD_PALETTE_TBL *t)
 					(UINT32)(k.v[i][2] & 0xff) << 8 | (UINT32)(k.v[i][3] & 0xff);
 		}
 	}
-	if (set && hd_sys_ioctl(osg_fd, mask ? IOCTL_OSG_SET_MASK_PALETTE : IOCTL_OSG_SET_GRAPH_PALETTE, &k, 0) < 0)
+	if (set && hd_chip_ioctl(osg_fd, mask ? IOCTL_OSG_SET_MASK_PALETTE : IOCTL_OSG_SET_GRAPH_PALETTE, &k, 0) < 0)
 		return HD_ERR_SYS;
 	return HD_OK;
 }
@@ -237,18 +237,18 @@ HD_RESULT hd_chip_vpe_mask_set(unsigned int dev, unsigned int out, const HD_VIDE
 		w.point[k][0] = m->point[k].x;
 		w.point[k][1] = m->point[k].y;
 	}
-	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
+	if (hd_chip_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
 		r = HD_ERR_NG;
 	memset(&p, 0, sizeof(p));
 	p.fd = fd;
 	p.mask_idx = (int32_t)m->mask_idx;
 	p.mosaic_en = (int32_t)m->mosaic_en;
 	p.alpha = (int32_t)m->alpha;
-	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
+	if (hd_chip_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
 		r = HD_ERR_NG;
 	z.fd = fd;
 	z.blk_w = z.blk_h = 8;
-	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_MOSAIC_SIZE, &z, sizeof(z)) < 0)
+	if (hd_chip_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_MOSAIC_SIZE, &z, sizeof(z)) < 0)
 		r = HD_ERR_NG;
 	return r;
 }
@@ -266,12 +266,12 @@ HD_RESULT hd_chip_vpe_mask_get(unsigned int dev, unsigned int out, HD_VIDEOPROC_
 	memset(&w, 0, sizeof(w));
 	w.fd = fd;
 	w.mask_idx = (int32_t)m->mask_idx;
-	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_GET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
+	if (hd_chip_ioctl(nvt_vpe_dev(), VPE_IOC_GET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
 		return HD_ERR_NG;
 	memset(&p, 0, sizeof(p));
 	p.fd = fd;
 	p.mask_idx = (int32_t)m->mask_idx;
-	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_GET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
+	if (hd_chip_ioctl(nvt_vpe_dev(), VPE_IOC_GET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
 		return HD_ERR_NG;
 	m->index = (UINT32)w.enable;
 	m->mask_area = (UINT32)w.mask_area;

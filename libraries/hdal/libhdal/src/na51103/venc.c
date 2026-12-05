@@ -56,7 +56,7 @@ HD_RESULT hd_chip_venc_init(void)
 		return HD_ERR_SYS;
 	}
 	memset(venc.spec, 0, sizeof(venc.spec));
-	venc.spec_valid = hd_sys_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_GET_HW_SPEC, venc.spec, 0) == 0 &&
+	venc.spec_valid = hd_chip_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_GET_HW_SPEC, venc.spec, 0) == 0 &&
 			  venc.spec[2] && venc.spec[3];
 	if (!venc.spec_valid)
 		HDAL_LOG("the encoder does not tell its limits (GET_HW_SPEC_INFO): not checked");
@@ -89,7 +89,7 @@ HD_RESULT nvt_venc_ref_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip)
 		b.addr_pa = p->start_addr + (UINTPTR)k * p->blk_size;
 		b.size = p->blk_size;
 		b.ddr_no = p->ddr_id;
-		if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_BUFFER_INFO, &b, 0) < 0) {
+		if (hd_chip_ioctl(venc.fd, H26X_ENC_IOC_SET_BUFFER_INFO, &b, 0) < 0) {
 			HDAL_ERR("encoder reference buffer %u: %s", k, strerror(errno));
 			return HD_ERR_NG;
 		}
@@ -111,7 +111,7 @@ HD_RESULT nvt_venc_info_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip
 		b.chip_id = chip;
 		b.addr_pa = (unsigned int)(p->start_addr + (UINTPTR)k * p->blk_size);
 		b.size = p->blk_size;
-		if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_INFO_BUFFER_INFO, &b, 0) < 0) {
+		if (hd_chip_ioctl(venc.fd, H26X_ENC_IOC_SET_INFO_BUFFER_INFO, &b, 0) < 0) {
 			HDAL_ERR("encoder info buffer %u: %s", k, strerror(errno));
 			return HD_ERR_NG;
 		}
@@ -127,7 +127,7 @@ static void h26x_default(int fd, unsigned int id, void *dst, size_t n)
 	memset(a, 0, sizeof(a));
 	a[0] = fd;
 	a[1] = id;
-	if (venc_fd() >= 0 && hd_sys_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_GET_H26X_PARAM, a, 0) == 0)
+	if (venc_fd() >= 0 && hd_chip_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_GET_H26X_PARAM, a, 0) == 0)
 		memcpy(dst, &a[2], n);
 }
 
@@ -141,7 +141,7 @@ HD_RESULT hd_chip_venc_open(unsigned int dev, unsigned int port, struct hd_enc_c
 		goto fail;
 	fds[0] = c->h26x_fd;
 	fds[1] = c->jpeg_fd;
-	if (venc_fd() < 0 || hd_sys_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_FD_OPEN, fds, 0) < 0) {
+	if (venc_fd() < 0 || hd_chip_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_FD_OPEN, fds, 0) < 0) {
 		HDAL_ERR("/dev/videoenc FD_OPEN: %s", strerror(errno));
 		goto fail;
 	}
@@ -163,7 +163,7 @@ void hd_chip_venc_close(struct hd_enc_cfg *c)
 	hd_chip_usr_stop(c->jpeg_fd, 0);
 	hd_chip_usr_stop(c->h26x_fd, 0);
 	if (venc.fd >= 0 && (fds[0] || fds[1]))
-		hd_sys_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_FD_CLOSE, fds, 0);
+		hd_chip_ioctl(venc.fd, KFLOW_VIDEOENC_IOC_FD_CLOSE, fds, 0);
 	hd_chip_usr_queue_free(c->queue);
 	hd_chip_usr_queue_free(c->osg_queue);
 	c->h26x_fd = c->jpeg_fd = 0;
@@ -560,7 +560,7 @@ HD_RESULT hd_chip_venc_poll(const struct hd_enc_line *l, HD_VIDEOENC_POLL_LIST *
 	h.timeout_ms = wait_ms;
 	h.nr_poll = n;
 	h.poll_objs = (kulong)(uintptr_t)o;
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_POLL, &h, 0);
+	r = hd_chip_ioctl(g_nvt.vpd_fd, VPD_POLL, &h, 0);
 	if (r < 0) {
 		HD_RESULT e = kerr(r, errno);
 
@@ -746,7 +746,7 @@ HD_RESULT hd_chip_venc_keyframe(const struct hd_enc_line *l)
 	memset(&ch, 0, sizeof(ch));
 	ch.line_idx = l->line_idx;
 	ch.id = l->graph_id;
-	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_REQUEST_KEYFRAME, &ch, 0) < 0 ? HD_ERR_NG : HD_OK;
+	return hd_chip_ioctl(g_nvt.vpd_fd, VPD_REQUEST_KEYFRAME, &ch, 0) < 0 ? HD_ERR_NG : HD_OK;
 }
 
 /* ---- unbound: user triggers ---- */
@@ -859,7 +859,7 @@ HD_RESULT hd_chip_venc_user_pull(struct hd_enc_cfg *c, HD_VIDEOENC_BS *b, INT32 
 	memset(&r, 0, sizeof(r));
 	r.queue_handle = c->queue;
 	r.wait_ms = wait_ms;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_ADV_ENC, &r, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_ADV_ENC, &r, 0) < 0)
 		return errno == 15 ? HD_ERR_TIMEDOUT : HD_ERR_SYS;
 	if (r.status != 1)
 		return HD_ERR_NG;
@@ -943,9 +943,9 @@ HD_RESULT hd_chip_venc_osd(const struct hd_enc_cfg *c, unsigned int idx, int ena
 	}
 	if (c->out.codec_type == HD_CODEC_TYPE_JPEG) {
 		w.fd = (uint32_t)c->jpeg_fd;
-		return venc_fd() >= 0 && hd_sys_ioctl(venc.fd, JPEG_ENC_IOC_SET_OSG_WIN, &w, 0) == 0 ? HD_OK : HD_ERR_SYS;
+		return venc_fd() >= 0 && hd_chip_ioctl(venc.fd, JPEG_ENC_IOC_SET_OSG_WIN, &w, 0) == 0 ? HD_OK : HD_ERR_SYS;
 	}
-	return venc_fd() >= 0 && hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_OSG_WIN, &w, 0) == 0 ? HD_OK : HD_ERR_SYS;
+	return venc_fd() >= 0 && hd_chip_ioctl(venc.fd, H26X_ENC_IOC_SET_OSG_WIN, &w, 0) == 0 ? HD_OK : HD_ERR_SYS;
 }
 
 /*
@@ -967,7 +967,7 @@ HD_RESULT hd_chip_venc_mask(const struct hd_enc_cfg *c, unsigned int idx, int en
 		venc_mosaic_t b = { (uint32_t)c->h26x_fd, (uint8_t)(enable ? z->mosaic_blk_w : 8),
 				    (uint8_t)(enable ? z->mosaic_blk_h : 8) };
 
-		if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_MASK_MOSAIC, &b, 0) < 0)
+		if (hd_chip_ioctl(venc.fd, H26X_ENC_IOC_SET_MASK_MOSAIC, &b, 0) < 0)
 			r = HD_ERR_SYS;
 	}
 	memset(&w, 0, sizeof(w));
@@ -986,7 +986,7 @@ HD_RESULT hd_chip_venc_mask(const struct hd_enc_cfg *c, unsigned int idx, int en
 		}
 		w.pal_sel = z ? 0 : (uint8_t)(m->color & 7);
 	}
-	if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_MASK_WIN, &w, 0) < 0)
+	if (hd_chip_ioctl(venc.fd, H26X_ENC_IOC_SET_MASK_WIN, &w, 0) < 0)
 		r = HD_ERR_SYS;
 	return r;
 }
@@ -1004,7 +1004,7 @@ HD_RESULT hd_chip_venc_mask_pal(const struct hd_enc_cfg *c, HD_OSG_PALETTE_TBL *
 		memcpy(p.pal_cb, t->pal_cb, 8);
 		memcpy(p.pal_cr, t->pal_cr, 8);
 	}
-	if (hd_sys_ioctl(venc.fd, set ? H26X_ENC_IOC_SET_MASK_PAL : H26X_ENC_IOC_GET_MASK_PAL, &p, 0) < 0)
+	if (hd_chip_ioctl(venc.fd, set ? H26X_ENC_IOC_SET_MASK_PAL : H26X_ENC_IOC_GET_MASK_PAL, &p, 0) < 0)
 		return HD_ERR_SYS;
 	if (!set) {
 		memcpy(t->pal_y, p.pal_y, 8);

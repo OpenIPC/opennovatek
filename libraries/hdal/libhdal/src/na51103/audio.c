@@ -97,7 +97,7 @@ HD_RESULT hd_chip_au_init(void)
 		return HD_ERR_SYS;
 	}
 	memset(&au.spec, 0, sizeof(au.spec));
-	if (hd_sys_ioctl(au.fd, KFLOW_AUDIOIO_IOC_HW_SPEC_INFO, &au.spec, 0) < 0) {
+	if (hd_chip_ioctl(au.fd, KFLOW_AUDIOIO_IOC_HW_SPEC_INFO, &au.spec, 0) < 0) {
 		HDAL_ERR("KFLOW_AUDIOIO_IOC_HW_SPEC_INFO: %s", strerror(errno));
 		hd_sys_close(au.fd);
 		au.fd = -1;
@@ -134,7 +134,7 @@ HD_RESULT hd_chip_au_open(int tx, const struct hd_au_hw *hw, int *fd, unsigned l
 		return HD_ERR_SYS;
 	}
 	f = *fd;
-	if (hd_sys_ioctl(au.fd, KFLOW_AUDIOIO_IOC_FD_OPEN, &f, 0) < 0) {
+	if (hd_chip_ioctl(au.fd, KFLOW_AUDIOIO_IOC_FD_OPEN, &f, 0) < 0) {
 		HDAL_ERR("KFLOW_AUDIOIO_IOC_FD_OPEN %#x: %s", (unsigned int)*fd, strerror(errno));
 		hd_chip_usr_queue_free(*queue);
 		*queue = 0;
@@ -148,7 +148,7 @@ void hd_chip_au_close(int fd, unsigned long queue)
 	uint32_t f = fd;
 
 	if (fd)
-		hd_sys_ioctl(au.fd, KFLOW_AUDIOIO_IOC_FD_CLOSE, &f, 0);
+		hd_chip_ioctl(au.fd, KFLOW_AUDIOIO_IOC_FD_CLOSE, &f, 0);
 	hd_chip_usr_queue_free(queue);
 }
 
@@ -160,7 +160,7 @@ HD_RESULT hd_chip_au_get_basic(int tx, const struct hd_au_hw *hw, UINT32 *rate, 
 	b.is_tx = !!tx;
 	b.chip = hw->chip;
 	b.dev = hw->dev;
-	if (au.fd < 0 || hd_sys_ioctl(au.fd, KFLOW_AUDIOIO_IOC_GET_BASIC, &b, 0) < 0)
+	if (au.fd < 0 || hd_chip_ioctl(au.fd, KFLOW_AUDIOIO_IOC_GET_BASIC, &b, 0) < 0)
 		return HD_ERR_SYS;
 	*rate = b.sample_rate;
 	*bits = b.sample_size;
@@ -182,7 +182,7 @@ HD_RESULT hd_chip_au_set_basic(int tx, const struct hd_au_hw *hw, UINT32 rate, U
 	b.channel_type = mode;
 	b.minor = minor;
 	b.target_rate = target_rate;
-	if (au.fd < 0 || hd_sys_ioctl(au.fd, KFLOW_AUDIOIO_IOC_SET_BASIC, &b, 0) < 0) {
+	if (au.fd < 0 || hd_chip_ioctl(au.fd, KFLOW_AUDIOIO_IOC_SET_BASIC, &b, 0) < 0) {
 		HDAL_ERR("KFLOW_AUDIOIO_IOC_SET_BASIC_PARAM: %s", strerror(errno));
 		return HD_ERR_SYS;
 	}
@@ -197,7 +197,7 @@ HD_RESULT hd_chip_au_volume(const struct hd_au_hw *hw, UINT32 volume)
 	v.chip = hw->chip;
 	v.dev = hw->dev;
 	v.volume = volume;
-	if (au.fd < 0 || hd_sys_ioctl(au.fd, KFLOW_AUDIOIO_IOC_SET_VOLUME, &v, 0) < 0) {
+	if (au.fd < 0 || hd_chip_ioctl(au.fd, KFLOW_AUDIOIO_IOC_SET_VOLUME, &v, 0) < 0) {
 		HDAL_ERR("KFLOW_AUDIOIO_IOC_SET_VOLUME: %s", strerror(errno));
 		return HD_ERR_SYS;
 	}
@@ -214,7 +214,7 @@ HD_RESULT hd_chip_au_livesound(const struct hd_au_hw *rx, unsigned int rx_ch, co
 	l.tx_chip = tx->chip;
 	l.tx_dev = tx->dev;
 	l.enable = !!on;
-	if (au.fd < 0 || hd_sys_ioctl(au.fd, KFLOW_AUDIOIO_IOC_LIVESOUND, &l, 0) < 0) {
+	if (au.fd < 0 || hd_chip_ioctl(au.fd, KFLOW_AUDIOIO_IOC_LIVESOUND, &l, 0) < 0) {
 		HDAL_ERR("KFLOW_AUDIOIO_IOC_LIVESOUND (%s): %s", on ? "on" : "off", strerror(errno));
 		return HD_ERR_NG;
 	}
@@ -262,7 +262,7 @@ int hd_chip_au_render_done(unsigned long queue, INT32 wait_ms)
 	memset(&r, 0, sizeof(r));
 	r.queue_handle = queue;
 	r.wait_ms = wait_ms;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_AU_RENDER, &r, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_AU_RENDER, &r, 0) < 0)
 		return errno == 15 || errno == ETIMEDOUT ? 0 : -1;
 	return 1;
 }
@@ -320,7 +320,7 @@ HD_RESULT hd_chip_au_grab(int fd, unsigned long queue, const struct hd_au_hw *hw
 	memset(&r, 0, sizeof(r));
 	r.queue_handle = queue;
 	r.wait_ms = wait_ms < 0 ? 10000 : wait_ms;
-	ret = hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_AU_GRAB, &r, 0);
+	ret = hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_AU_GRAB, &r, 0);
 	if (ret < 0 || r.status != 1) {
 		int err = errno;
 
@@ -386,7 +386,7 @@ HD_RESULT hd_chip_aenc_poll(const struct hd_aenc_line *l, HD_AUDIOENC_POLL_LIST 
 	h.timeout_ms = wait_ms;
 	h.nr_poll = n;
 	h.poll_objs = (kulong)(uintptr_t)o;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_POLL, &h, 0) < 0) {
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_POLL, &h, 0) < 0) {
 		int err = errno;
 
 		free(o);

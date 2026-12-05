@@ -39,8 +39,8 @@ HD_RESULT hd_chip_cap_open(void)
 	memset(limit, 0, sizeof(limit));
 	memset(ability, 0, sizeof(ability));
 	limit[0] = ability[0] = VCAP_IOC_VERSION;
-	if (hd_sys_ioctl(vcap_fd, VCAP_IOC_HW_LIMIT, limit, 0) < 0 ||
-	    hd_sys_ioctl(vcap_fd, VCAP_IOC_HW_ABILITY, ability, 0) < 0) {
+	if (hd_chip_ioctl(vcap_fd, VCAP_IOC_HW_LIMIT, limit, 0) < 0 ||
+	    hd_chip_ioctl(vcap_fd, VCAP_IOC_HW_ABILITY, ability, 0) < 0) {
 		HDAL_ERR("vcap HW_LIMIT / HW_ABILITY: %s", strerror(errno));
 		return HD_ERR_NG;
 	}
@@ -82,7 +82,7 @@ static int vi_fmt(uint32_t f, uint32_t *k)
 
 static HD_RESULT vcap_ioctl(unsigned long cmd, void *arg)
 {
-	if (vcap_dev() < 0 || hd_sys_ioctl(vcap_fd, cmd, arg, 0) < 0)
+	if (vcap_dev() < 0 || hd_chip_ioctl(vcap_fd, cmd, arg, 0) < 0)
 		return HD_ERR_SYS;
 	return HD_OK;
 }
@@ -390,7 +390,7 @@ HD_RESULT hd_chip_cap_pull(const struct hd_trig_cap *t, HD_VIDEO_FRAME *f, INT32
 	k.queue_handle = t->queue;
 	k.wait_ms = wait_ms;
 	k.fd = t->fd;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_CAPTURE, &k, 0) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, USR_PROC_RECV_DATA_CAPTURE, &k, 0) < 0)
 		return errno == 15 ? HD_ERR_TIMEDOUT : HD_ERR_SYS;
 	if (k.status != 1)
 		return k.status == 0 ? HD_ERR_TIMEDOUT : HD_ERR_FAIL;
@@ -414,7 +414,7 @@ static int cap_ids(unsigned int dev, vcap_ioc_vg_fd_t *a, struct hd_cap_info *ci
 		return -1;
 	memset(a, 0, sizeof(*a));
 	a->version = VCAP_IOC_VERSION;
-	a->fd = 0x10000000 | ci->chip << 20 | (ci->fd & 0xff000) | (ci->fd & 0xfff);	/* path 0's entity */
+	a->fd = EM_FD(0x10, ci->chip, EM_FD_ENGINE(ci->fd), EM_FD_MINOR(ci->fd));	/* path 0's entity */
 	return vcap_ioctl(VCAP_IOC_VG_FD_CONVERT, a) == HD_OK ? 0 : -1;
 }
 

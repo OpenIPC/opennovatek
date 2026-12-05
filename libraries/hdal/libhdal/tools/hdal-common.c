@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 #include "hdal.h"
+#include "hdal-base.h"
 
 #define KB		1024u
 #define PA_FILE		"/tmp/hdal-common.pa"
@@ -46,12 +47,6 @@ static struct {
 
 #define R(name, fmt, ...)	printf("R %s " fmt "\n", name, ##__VA_ARGS__)
 
-struct nvtmem_hdal_base {
-	uintptr_t ddr_id[8];
-	uintptr_t base[8];
-	unsigned long size[8];
-};
-#define NVTMEM_GET_DTS_HDAL_BASE	_IOR('M', 8, struct nvtmem_hdal_base)
 
 static const struct {
 	HD_COMMON_MEM_POOL_TYPE type;
@@ -74,7 +69,7 @@ static int lay_pools(void)
 
 	memset(&hb, 0, sizeof(hb));
 	fd = open("/dev/nvtmem0", O_RDWR);
-	if (fd < 0 || ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE, &hb) < 0) {
+	if (fd < 0 || hdal_base_ioctl(fd, &hb) < 0) {
 		printf("hdal-common: no HDAL memory base: %s\n", strerror(errno));
 		return -1;
 	}

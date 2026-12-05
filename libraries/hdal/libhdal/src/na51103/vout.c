@@ -143,7 +143,7 @@ static int mp_init_done(unsigned int l)
 	fd = hd_sys_open(mp_dev[l], O_RDWR);
 	if (fd < 0)
 		return 0;
-	if (hd_sys_ioctl(fd, l ? LCD200_GET_MP_INIT_DONE : LCD300_GET_MP_INIT_DONE, &done, 0) < 0)
+	if (hd_chip_ioctl(fd, l ? LCD200_GET_MP_INIT_DONE : LCD300_GET_MP_INIT_DONE, &done, 0) < 0)
 		done = 0;
 	hd_sys_close(fd);
 	lcd[l].mp_done = done;
@@ -185,7 +185,7 @@ static int lcd_ioctl(unsigned int l, unsigned int fb, unsigned long cmd, void *a
 		return -1;
 	if (lcd[l].fb_fd[fb] < 0 && fb_wait(l) < 0)
 		return -1;
-	return hd_sys_ioctl(lcd[l].fb_fd[fb], cmd, arg, 0);
+	return hd_chip_ioctl(lcd[l].fb_fd[fb], cmd, arg, 0);
 }
 
 /* does the display exist (its first frame buffer), as the vendor checks before most parameters */
@@ -209,7 +209,7 @@ static void module_init_done(void)
 	if (g_nvt.module_init_done)
 		return;
 	g_nvt.module_init_done = 1;
-	hd_sys_ioctl(g_nvt.vpd_fd, _IOWR('V', 77, int), &one, 0);
+	hd_chip_ioctl(g_nvt.vpd_fd, _IOWR('V', 77, int), &one, 0);
 }
 
 /* ---- HDAL modes <-> display input size / output timing ---- */
@@ -335,6 +335,13 @@ static int lcd_mode(unsigned int l, const HD_VIDEOOUT_MODE *m, unsigned int *ind
 		if (t[i].type != (unsigned int)m->output_type || t[i].mode != (unsigned int)m->output_mode.hdmi)
 			continue;
 		*otype = t[i].otype;
+		if (!l) {
+			int o = LCD300_OTYPE_TO_CHIP(*otype);
+
+			if (o < 0)
+				continue;	/* not on this chip */
+			*otype = (unsigned int)o;
+		}
 		if (!in)
 			*indim = t[i].indim;
 		else if (l)
@@ -359,6 +366,7 @@ static int lcd_get_mode(unsigned int l, HD_VIDEOOUT_MODE *m)
 		m->output_type = type;
 		m->output_mode.hdmi = v[1] < ARRAY_SIZE(lcd200_otype_mode) ? lcd200_otype_mode[v[1]] : 3;
 	} else {
+		v[1] = LCD300_OTYPE_FROM_CHIP(v[1]);
 		m->input_dim = v[0] < sizeof(lcd300_to_indim) ? lcd300_to_indim[v[0]] : HD_VIDEOOUT_IN_AUTO;
 		type = lcd300_otype_type(v[1]);
 		m->output_type = type;
@@ -443,7 +451,7 @@ static HD_RESULT lcd300_dev_config(HD_VIDEOOUT_DEVNVR_CONFIG *c)
 	}
 	mp.reserved[0] = c->homology;
 	mp.reserved[1] = c->chip_state;
-	if (hd_sys_ioctl(fd, LCD300_SET_MP_INIT, &mp, 0) < 0) {
+	if (hd_chip_ioctl(fd, LCD300_SET_MP_INIT, &mp, 0) < 0) {
 		hd_sys_close(fd);
 		return HD_ERR_SYS;
 	}
@@ -475,7 +483,7 @@ static HD_RESULT lcd200_dev_config(HD_VIDEOOUT_DEVNVR_CONFIG *c)
 		mp.plane[p].buf_paddr = c->plane[p].buf_paddr;
 		mp.plane[p].buf_len = c->plane[p].buf_len;
 	}
-	if (hd_sys_ioctl(fd, LCD200_SET_MP_INIT, &mp, 0) < 0) {
+	if (hd_chip_ioctl(fd, LCD200_SET_MP_INIT, &mp, 0) < 0) {
 		hd_sys_close(fd);
 		return HD_ERR_SYS;
 	}
@@ -541,7 +549,7 @@ HD_RESULT hd_chip_vout_get_dev_config(unsigned int dev, HD_VIDEOOUT_DEV_CONFIG *
 	if (fd < 0)
 		return HD_ERR_SYS;
 	memset(&u, 0, sizeof(u));
-	r = hd_sys_ioctl(fd, dev ? LCD200_GET_MP : LCD300_GET_MP, &u, sizeof(u));
+	r = hd_chip_ioctl(fd, dev ? LCD200_GET_MP : LCD300_GET_MP, &u, sizeof(u));
 	hd_sys_close(fd);
 	if (r < 0)
 		return HD_ERR_SYS;
@@ -560,6 +568,7 @@ HD_RESULT hd_chip_vout_get_dev_config(unsigned int dev, HD_VIDEOOUT_DEV_CONFIG *
 		c->plane[p].rle_buf_paddr = u.m3.plane[p].rle_buf_paddr;
 		c->plane[p].rle_buf_len = u.m3.plane[p].rle_buf_len;
 	}
+	u.m3.otype = LCD300_OTYPE_FROM_CHIP(u.m3.otype);
 	if (u.m3.otype >= ARRAY_SIZE(ot) || !ot[u.m3.otype].type)
 		return HD_ERR_SYS;
 	c->mode.output_type = ot[u.m3.otype].type;
@@ -598,11 +607,11 @@ static HD_RESULT clear_draw_lines(unsigned int dev)
 	d.lines = (kulong)(uintptr_t)line;
 	d.line_nu = 1;
 	d.lcd_id = dev;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_DRAW_LINE, &d, 0) < 0 || !d.line_nu)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_DRAW_LINE, &d, 0) < 0 || !d.line_nu)
 		return HD_OK;
 	memset(&d, 0, sizeof(d));
 	d.lcd_id = dev;
-	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_DRAW_LINE, &d, 0) < 0 ? HD_ERR_NG : HD_OK;
+	return hd_chip_ioctl(g_nvt.vpd_fd, VPD_DRAW_LINE, &d, 0) < 0 ? HD_ERR_NG : HD_OK;
 }
 
 /*
@@ -619,7 +628,7 @@ static HD_RESULT wait_clear_done(unsigned int dev)
 		memset(&g, 0, sizeof(g));
 		g.lcd_vch = dev;
 		g.clrwin_stat = -1;
-		if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_CLEAR_STATE, &g, 0) < 0)
+		if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_CLEAR_STATE, &g, 0) < 0)
 			return HD_ERR_NG;
 		if (i == 5)
 			return HD_ERR_NG;	/* (the vendor's wait says -15, its MODE -10) */
@@ -872,7 +881,7 @@ HD_RESULT hd_chip_vout_clear_win(unsigned int dev, const HD_VIDEOOUT_CLEAR_WIN *
 		return HD_ERR_NULL_PTR;
 	memset(&q, 0, sizeof(q));
 	q.va = (kulong)(uintptr_t)cw->buf;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_USR_VA_INFO, &q, 0) < 0 || hd_chip_ddr_of_pa(q.pa, &ddr) < 0)
+	if (hd_chip_ioctl(g_nvt.vpd_fd, VPD_GET_USR_VA_INFO, &q, 0) < 0 || hd_chip_ddr_of_pa(q.pa, &ddr) < 0)
 		return HD_ERR_PARAM;	/* the picture must be in HDAL memory */
 	nvt_env_update();
 	li = nvt_lcd(dev);
@@ -894,7 +903,7 @@ HD_RESULT hd_chip_vout_clear_win(unsigned int dev, const HD_VIDEOOUT_CLEAR_WIN *
 	c.out_w = cw->output_rect.w;
 	c.out_h = cw->output_rect.h;
 	c.mode = cw->mode;
-	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_CLEAR_WINDOW, &c, 0) < 0 ? HD_ERR_NG : HD_OK;
+	return hd_chip_ioctl(g_nvt.vpd_fd, VPD_CLEAR_WINDOW, &c, 0) < 0 ? HD_ERR_NG : HD_OK;
 }
 
 void hd_chip_vout_plane_dim(unsigned int dev, UINT32 *w, UINT32 *h)
@@ -955,7 +964,7 @@ static HD_RESULT hdmi_edid(HD_VIDEOOUT_EDID_DATA *e)
 	}
 	if (fd < 0)
 		return HD_ERR_TIMEDOUT;
-	if (hd_sys_ioctl(fd, HDMI_IOC_GET_EDID, info, sizeof(info)) < 0)
+	if (hd_chip_ioctl(fd, HDMI_IOC_GET_EDID, info, sizeof(info)) < 0)
 		goto out;
 	memcpy(&len, info + HDMI_EDID_LEN_OFF, sizeof(len));
 	if (len > e->edid_data_len || len > sizeof(info) - HDMI_EDID_LEN_OFF - 4)
@@ -964,7 +973,7 @@ static HD_RESULT hdmi_edid(HD_VIDEOOUT_EDID_DATA *e)
 		memcpy(e->p_edid_data, info + HDMI_EDID_LEN_OFF + 4, len);
 	e->edid_data_len = len;
 	memset(vic, 0, sizeof(vic));
-	if (hd_sys_ioctl(fd, HDMI_IOC_GET_SVD, vic, 0) < 0 || e->video_id_len < 32)
+	if (hd_chip_ioctl(fd, HDMI_IOC_GET_SVD, vic, 0) < 0 || e->video_id_len < 32)
 		goto out;
 	for (n = 0, i = 0; i < 32 && vic[i]; i++)
 		e->p_video_id[n++] = vic[i];
@@ -985,7 +994,7 @@ static HD_RESULT vga_edid(HD_VIDEOOUT_EDID_DATA *e)
 	fd = hd_sys_open("/dev/tve100", O_RDWR);
 	if (fd < 0)
 		return HD_ERR_SYS;
-	if (hd_sys_ioctl(fd, TVE_IOC_GET_VGA_I2C, &bus, 0) < 0) {
+	if (hd_chip_ioctl(fd, TVE_IOC_GET_VGA_I2C, &bus, 0) < 0) {
 		hd_sys_close(fd);
 		return HD_ERR_SYS;
 	}
@@ -996,7 +1005,7 @@ static HD_RESULT vga_edid(HD_VIDEOOUT_EDID_DATA *e)
 	fd = hd_sys_open(path, O_RDWR);
 	if (fd < 0)
 		return HD_ERR_FAIL;
-	if (hd_sys_ioctl(fd, I2C_SLAVE_FORCE, (void *)(uintptr_t)0x50, 0) < 0) {
+	if (hd_chip_ioctl(fd, I2C_SLAVE_FORCE, (void *)(uintptr_t)0x50, 0) < 0) {
 		hd_sys_close(fd);
 		return HD_ERR_FAIL;
 	}
