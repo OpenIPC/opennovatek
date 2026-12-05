@@ -414,7 +414,12 @@ playback (audiodec -> audioout), live sound (audiocap -> audioout).
   nothing but the format gets no scaler (the di writes the format). The
   graph is the vendor library's word for word (hdal-cap -D,
   AHB80N04R-MH-V3 tree, open modules), and the live view's windows show
-  the capture through open_kflow_dei the same with both libraries.
+  the capture through open_kflow_dei the same with both libraries
+  (`hdal-work/u7/dicheck.py`: the ramp's edges in place; the fourth
+  channel's window stays empty with either); on the board's vendor
+  modules (capture path 2) the first two channels are deinterlaced
+  (Load_NT98331's kflow_dei takes max_total_cam_ch=2) with the same
+  picture, every capture pull the pattern.
 - Audio (NA51103: kflow_audioio on the DAIs, /dev/kflow_audioio). The
   devices are the platform information's audio entries (vpd builds them
   from kflow_audioio's vg_info): audiocap device n = record entry n (a
