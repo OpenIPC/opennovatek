@@ -355,6 +355,7 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 #define VPD_DIN_ENTITY		8
 #define VPD_DOUT_ENTITY		9
 #define VPD_OSG_ENTITY		12
+#define VPD_DI_ENTITY		14
 
 /* entity data sizes of the encoder's entities (data words written one by one) */
 #define VPD_MJPEG_DATA_SIZE	68
@@ -502,6 +503,22 @@ typedef struct {
 	unsigned int param;
 } vpd_osg_entity_t;
 KAPI_SIZE(vpd_osg_entity_t, 20, 20);
+
+/* the deinterlacer (kflow_dei) after a capture */
+typedef struct {
+	int attr_vch;
+	int pch_count;
+	int engine_nu;
+	int predict_enable;
+	unsigned int pch;
+	unsigned int src_fmt;
+	kapi_dim_t src_dim;
+	unsigned int dst_fmt;
+	kapi_dim_t dst_dim;
+	unsigned int di_mode;		/* 3: temporal and spatial */
+	unsigned int dn_mode;		/* 3: temporal and spatial */
+} vpd_di_entity_t;
+KAPI_SIZE(vpd_di_entity_t, 52, 52);
 
 typedef struct {
 	int lcd_vch;
@@ -1654,6 +1671,64 @@ typedef struct {
 #define VPE_IOC_GET_MASK_PARAM_INFO	_IOWR('v', 202, kulong)
 #define VPE_IOC_SET_MASK_PARAM_INFO	_IOW('v', 202, kulong)
 #define VPE_IOC_SET_MASK_MOSAIC_SIZE	_IOW('v', 204, kulong)
+
+/* /dev/kflow_vpe: pattern images (five, global: no fd), a vpe's pattern selection */
+typedef struct {
+	uint32_t index;			/* 0..4 */
+	uint32_t type;			/* vpd buffer type */
+	uint32_t ddr_id;
+	uint32_t buf_addr;
+	uint32_t buf_size;
+	uint16_t width, height;
+} vpe_pat_img_t;
+KAPI_SIZE(vpe_pat_img_t, 24, 24);
+
+#define VPE_PATTERN_SEL_OFF	0xffffffffu
+typedef struct {
+	int32_t fd;			/* the vpe entity */
+	uint32_t index;			/* 0..4, or VPE_PATTERN_SEL_OFF */
+	uint8_t x, y, w, h;		/* percent of the output window */
+	uint16_t bg_color_sel;
+	uint16_t pad;
+	uint32_t crop_en;		/* HD_VIDEOPROC_PATTERN_CROP_ENABLE: crop_* below */
+	uint16_t crop_x, crop_y, crop_w, crop_h;
+} vpe_pat_sel_t;
+KAPI_SIZE(vpe_pat_sel_t, 28, 28);
+
+/* a vpe's scaling work buffer (scaling down beyond 8 times), its UV swap */
+typedef struct {
+	int32_t fd;
+	uint32_t ddr_id;
+	uint32_t pbuf_addr;
+	uint32_t pbuf_size;
+} vpe_sca_buf_t;
+KAPI_SIZE(vpe_sca_buf_t, 16, 16);
+
+typedef struct {
+	int32_t fd;
+	int32_t uv_swap;
+} vpe_uv_swap_t;
+
+/* the engine's limits for a source / destination format pair (GET_HW_SPEC_INFO) */
+typedef struct {
+	uint32_t feature;		/* in: 1 rotated by 90 / 270 */
+	uint32_t src_fmt, dst_fmt;	/* in: vpd buffer types */
+	uint16_t src_min_w, src_min_h, src_max_w, src_max_h;
+	uint8_t src_align[6];		/* bg w h, x y w h */
+	uint16_t dst_min_w, dst_min_h, dst_max_w, dst_max_h;
+	uint8_t dst_align[10];		/* bg w h, hole x y w h, x y w h */
+	uint8_t src_valid, dst_valid, reserved[2];
+} vpe_hw_info_t;
+KAPI_SIZE(vpe_hw_info_t, 48, 48);
+
+#define VPE_IOC_SET_SCA_WK_BUF		_IOW('v', 180, kulong)
+#define VPE_IOC_GET_SCA_WK_BUF		_IOWR('v', 180, kulong)
+#define VPE_IOC_SET_SCA_UV_SWAP		_IOW('v', 182, kulong)
+#define VPE_IOC_SET_PATTERN_IMAGE	_IOW('v', 207, kulong)
+#define VPE_IOC_GET_PATTERN_IMAGE	_IOWR('v', 207, kulong)
+#define VPE_IOC_SET_PATTERN_SEL		_IOW('v', 208, kulong)
+#define VPE_IOC_GET_PATTERN_SEL		_IOWR('v', 208, kulong)
+#define VPE_IOC_GET_HW_SPEC_INFO	_IOWR('v', 219, vpe_hw_info_t)
 
 /* /dev/videoenc: the H.26x encoder's own OSD (stamps) and masks, a channel's (its em fd) */
 typedef struct {

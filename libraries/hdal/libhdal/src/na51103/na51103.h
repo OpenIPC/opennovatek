@@ -35,6 +35,10 @@ int nvt_pool_exists(unsigned int vpd_type, unsigned int ddr);
 int nvt_graph_apply_empty(int id);
 void nvt_vout_close(void);
 
+/* /dev/kflow_vpe and an output's vpe em fd (vproc.c) */
+int nvt_vpe_dev(void);
+int nvt_vpe_entity(unsigned int dev, unsigned int out);
+
 /* the encoder (venc.c) */
 HD_RESULT nvt_venc_ref_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip);
 HD_RESULT nvt_venc_info_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip);

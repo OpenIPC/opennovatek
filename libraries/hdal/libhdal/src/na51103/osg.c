@@ -211,22 +211,6 @@ HD_RESULT hd_chip_osg_pull(unsigned long queue, INT32 wait_ms, HD_VIDEO_FRAME *f
 
 /* ---- a videoproc output's VPE masks (/dev/kflow_vpe) ---- */
 
-static int vpe_fd = -1;
-
-static int vpe_dev(void)
-{
-	if (vpe_fd < 0)
-		vpe_fd = hd_sys_open("/dev/kflow_vpe", O_RDWR);
-	return vpe_fd;
-}
-
-static int vpe_entity(unsigned int dev, unsigned int out)
-{
-	int minor = hd_chip_vpe_minor(dev, out);
-
-	return minor < 0 ? 0 : (int)(0x40000000u | (dev >> 9) << 20 | (unsigned int)minor);
-}
-
 /*
  * Mask window m->mask_idx of the output's vpe: on when m->index is not 0,
  * where (inside / outside / the line of the four points) and how (mosaic,
@@ -240,9 +224,9 @@ HD_RESULT hd_chip_vpe_mask_set(unsigned int dev, unsigned int out, const HD_VIDE
 	vpe_mask_mosaic_t z;
 	unsigned int k;
 	HD_RESULT r = HD_OK;
-	int fd = vpe_entity(dev, out);
+	int fd = nvt_vpe_entity(dev, out);
 
-	if (vpe_dev() < 0 || !fd)
+	if (nvt_vpe_dev() < 0 || !fd)
 		return HD_ERR_SYS;
 	memset(&w, 0, sizeof(w));
 	w.fd = fd;
@@ -253,18 +237,18 @@ HD_RESULT hd_chip_vpe_mask_set(unsigned int dev, unsigned int out, const HD_VIDE
 		w.point[k][0] = m->point[k].x;
 		w.point[k][1] = m->point[k].y;
 	}
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_SET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
+	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
 		r = HD_ERR_NG;
 	memset(&p, 0, sizeof(p));
 	p.fd = fd;
 	p.mask_idx = (int32_t)m->mask_idx;
 	p.mosaic_en = (int32_t)m->mosaic_en;
 	p.alpha = (int32_t)m->alpha;
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_SET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
+	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
 		r = HD_ERR_NG;
 	z.fd = fd;
 	z.blk_w = z.blk_h = 8;
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_SET_MASK_MOSAIC_SIZE, &z, sizeof(z)) < 0)
+	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_SET_MASK_MOSAIC_SIZE, &z, sizeof(z)) < 0)
 		r = HD_ERR_NG;
 	return r;
 }
@@ -275,19 +259,19 @@ HD_RESULT hd_chip_vpe_mask_get(unsigned int dev, unsigned int out, HD_VIDEOPROC_
 	vpe_mask_win_t w;
 	vpe_mask_param_t p;
 	unsigned int k;
-	int fd = vpe_entity(dev, out);
+	int fd = nvt_vpe_entity(dev, out);
 
-	if (vpe_dev() < 0 || !fd)
+	if (nvt_vpe_dev() < 0 || !fd)
 		return HD_ERR_SYS;
 	memset(&w, 0, sizeof(w));
 	w.fd = fd;
 	w.mask_idx = (int32_t)m->mask_idx;
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_GET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
+	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_GET_MASK_WIN_INFO, &w, sizeof(w)) < 0)
 		return HD_ERR_NG;
 	memset(&p, 0, sizeof(p));
 	p.fd = fd;
 	p.mask_idx = (int32_t)m->mask_idx;
-	if (hd_sys_ioctl(vpe_fd, VPE_IOC_GET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
+	if (hd_sys_ioctl(nvt_vpe_dev(), VPE_IOC_GET_MASK_PARAM_INFO, &p, sizeof(p)) < 0)
 		return HD_ERR_NG;
 	m->index = (UINT32)w.enable;
 	m->mask_area = (UINT32)w.mask_area;

@@ -80,10 +80,20 @@ HD_RESULT hd_videoproc_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *p_path
 HD_RESULT hd_videoproc_close(HD_PATH_ID path_id)
 {
 	unsigned int dev, out;
-	HD_RESULT r = hd_bind_close(path_id);
+	int open_out = proc_cfg && proc_path(path_id, &dev, &out) == 0 && out != ~0u && proc_cfg[dev].usr_fd[out];
+	HD_RESULT r;
 
+	/* as the vendor's: the vpe's UV swap off (while its minor is the path's) */
+	if (open_out)
+		hd_chip_vpe_uv_swap_off(dev, out);
+	r = hd_bind_close(path_id);
 	if (r == HD_OK && proc_path(path_id, &dev, &out) == 0 && out != ~0u) {
 		struct hd_proc_cfg *c = &proc_cfg[dev];
+
+		if ((hd_proc_ctrl(c, out) & HD_VIDEOPROC_FUNC_DI) && c->di_fd[out])
+			hd_chip_usr_stop(c->di_fd[out], 0);
+		c->ctrl[out] = 0;
+		memset(&c->pat_sel[out], 0, sizeof(c->pat_sel[out]));
 
 		/* its VPE mask off (the vendor turns off mask window 7 whatever the path's was) */
 		if (c->vpemask[out].index) {
@@ -130,10 +140,59 @@ HD_RESULT hd_videoproc_stop(HD_PATH_ID path_id)
 	return hd_videoproc_stop_list(&path_id, 1);
 }
 
+/* HD_VIDEOPROC_PARAM_CTRL: the bits NA51103 has */
+#define CTRL_BITS	(HD_VIDEOPROC_FUNC_3DNR | HD_VIDEOPROC_FUNC_DI | HD_VIDEOPROC_FUNC_SHARP)
+
+UINT32 hd_proc_ctrl(const struct hd_proc_cfg *c, unsigned int out)
+{
+	return out < HD_VP_MAX_OUT && c->ctrl[out] ? c->ctrl[out] : c->dev_ctrl;
+}
+
+/*
+ * The pattern images (HD_VIDEOPROC_PARAM_PATTERN_IMG 1..5): the scaler
+ * flow keeps one table for every videoproc; this is what was given to it,
+ * for the selections' default crop (the whole image).
+ */
+static struct {
+	HD_DIM dim;
+} pat_img[5];
+
+static HD_RESULT pattern_select(struct hd_proc_cfg *c, unsigned int dev, unsigned int out,
+				const HD_VIDEOPROC_PATTERN_SELECT *s)
+{
+	unsigned int idx = s->index & 0xffff;
+	const HD_VIDEOPROC_OUT *o = c->out_set[out] ? &c->out[out] : NULL;
+	HD_RESULT r;
+
+	if (idx > 5)
+		return HD_ERR_NG;
+	if (!idx) {
+		r = hd_chip_vpe_pattern_sel_set(dev, out, NULL, 0, 0, c->in.pxlfmt, o);
+		memset(&c->pat_sel[out], 0, sizeof(c->pat_sel[out]));
+		return r;
+	}
+	c->pat_sel[out] = *s;
+	c->pat_sel[out].index = idx;
+	/* the vendor's limit: a pattern part of an output wider than 2048 is at least 2050 pixels */
+	if (o && o->rect.w > 2048 && s->rect.w && s->rect.w * o->rect.w < 205000)
+		return HD_ERR_NG;
+	return hd_chip_vpe_pattern_sel_set(dev, out, &c->pat_sel[out], pat_img[idx - 1].dim.w,
+					   pat_img[idx - 1].dim.h, c->in.pxlfmt, o);
+}
+
+/*
+ * As Novatek's NA51103 library, which keeps the settings per output path
+ * (this one: IN and the crops per device): a set on the device's ctrl path
+ * takes only SCA_WK_BUF there (every vpe of the chip); DEV_CONFIG, IN,
+ * IN_CROP and CTRL (for the outputs that have none of their own) are
+ * taken too, where the vendor's dereferences NULL. Everything NA51103 has
+ * not (FRC, OSG, FUNC_CONFIG, LL_CONFIG, the palette, OUT_EX): HD_ERR_NG.
+ */
 HD_RESULT hd_videoproc_set(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p)
 {
 	unsigned int dev, out;
 	struct hd_proc_cfg *c;
+	int ctrl;
 
 	if (!p)
 		return HD_ERR_NULL_PTR;
@@ -142,11 +201,23 @@ HD_RESULT hd_videoproc_set(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 	if (proc_path(path_id, &dev, &out) < 0)
 		return HD_ERR_PATH;
 	c = &proc_cfg[dev];
+	ctrl = out == ~0u;
 	switch (id) {
 	case HD_VIDEOPROC_PARAM_DEV_CONFIG:
 		c->dev = *(HD_VIDEOPROC_DEV_CONFIG *)p;
 		c->dev_set = 1;
 		return HD_OK;
+	case HD_VIDEOPROC_PARAM_CTRL: {
+		UINT32 f = ((HD_VIDEOPROC_CTRL *)p)->func;
+
+		if (f & ~CTRL_BITS)
+			return HD_ERR_NG;
+		if (ctrl)
+			c->dev_ctrl = f;
+		else
+			c->ctrl[out] = f;
+		return HD_OK;
+	}
 	case HD_VIDEOPROC_PARAM_IN:
 		c->in = *(HD_VIDEOPROC_IN *)p;
 		c->in_set = 1;
@@ -154,8 +225,8 @@ HD_RESULT hd_videoproc_set(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 	case HD_VIDEOPROC_PARAM_OUT: {
 		HD_VIDEOPROC_OUT *o = p;
 
-		if (out == ~0u)
-			return HD_ERR_PATH;
+		if (ctrl)
+			return HD_ERR_NG;
 		if (o->rect.w && (o->rect.x + o->rect.w > o->bg.w || o->rect.y + o->rect.h > o->bg.h))
 			return HD_ERR_PARAM;
 		c->out[out] = *o;
@@ -180,36 +251,52 @@ HD_RESULT hd_videoproc_set(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 		*cr = n;
 		return update ? hd_bind_update_crop(dev) : HD_OK;
 	}
-	case HD_VIDEOPROC_PARAM_OUT_EX:
-	case HD_VIDEOPROC_PARAM_OUT_EX_CROP:
-		return HD_ERR_NG;	/* NA51103: no extension outputs (the vendor's -10) */
+	case HD_VIDEOPROC_PARAM_PATTERN_IMG: {
+		HD_VIDEOPROC_PATTERN_IMG *pi = p;
+		unsigned int k = (pi->index - 1) & 0xffff, ddr;
+
+		if (ctrl || k > 4)
+			return HD_ERR_NG;
+		if (hd_chip_ddr_of_pa(pi->image.phy_addr[0], &ddr) < 0)
+			return HD_ERR_PARAM;
+		pat_img[k].dim = pi->image.dim;
+		return hd_chip_vpe_pattern_img(1, k, pi);
+	}
+	case HD_VIDEOPROC_PARAM_PATTERN_SELECT:
+		if (ctrl)
+			return HD_ERR_NG;
+		return pattern_select(c, dev, out, p);
 	case HD_VIDEOPROC_PARAM_VPEMASK_ATTR:
 		/* a mask window of the output's scaler; at once */
-		if (out == ~0u)
+		if (ctrl)
 			return HD_ERR_NG;
 		c->vpemask[out] = *(HD_VIDEOPROC_VPEMASK_ONEINFO *)p;
 		return hd_chip_vpe_mask_set(dev, out, &c->vpemask[out]);
-	case HD_VIDEOPROC_PARAM_IN_STAMP_BUF:
-	case HD_VIDEOPROC_PARAM_IN_STAMP_IMG:
-	case HD_VIDEOPROC_PARAM_IN_STAMP_ATTR:
-	case HD_VIDEOPROC_PARAM_IN_MASK_ATTR:
-	case HD_VIDEOPROC_PARAM_IN_MOSAIC_ATTR:
-	case HD_VIDEOPROC_PARAM_IN_PALETTE_TABLE:
-		return HD_ERR_NG;	/* NA51103: no OSG on a videoproc (the vendor's -10): VPEMASK_ATTR */
-	case HD_VIDEOPROC_PARAM_CTRL:
-	case HD_VIDEOPROC_PARAM_IN_FRC:
-	case HD_VIDEOPROC_PARAM_OUT_FRC:
-	case HD_VIDEOPROC_PARAM_FUNC_CONFIG:
-		return HD_OK;	/* accepted; no effect in this library yet */
+	case HD_VIDEOPROC_PARAM_SCA_WK_BUF: {
+		HD_VIDEOPROC_SCA_BUF_INFO *b = p;
+		unsigned int ddr;
+
+		/* an address of -1: no buffer (not checked) */
+		if ((UINT32)b->pbuf_addr != 0xffffffffu && hd_chip_ddr_of_pa(b->pbuf_addr, &ddr) < 0)
+			return HD_ERR_PARAM;
+		return hd_chip_vpe_sca_buf(1, dev, out, b);
+	}
 	default:
-		return HD_ERR_NOT_SUPPORT;
+		/* NA51103 has none of the others (the vendor's -10) */
+		return HD_ERR_NG;
 	}
 }
 
+/*
+ * As the vendor's, but for a ctrl path (the vendor's answers HD_ERR_NG to
+ * any get there; this one gives the device's DEV_CONFIG, IN, crops, CTRL)
+ * and DEVCOUNT (the number of devices; the vendor's: HD_ERR_NG).
+ */
 HD_RESULT hd_videoproc_get(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p)
 {
 	unsigned int dev, out;
 	struct hd_proc_cfg *c;
+	int ctrl;
 
 	if (!p)
 		return HD_ERR_NULL_PTR;
@@ -222,6 +309,7 @@ HD_RESULT hd_videoproc_get(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 	if (proc_path(path_id, &dev, &out) < 0)
 		return HD_ERR_PATH;
 	c = &proc_cfg[dev];
+	ctrl = out == ~0u;
 	switch (id) {
 	case HD_VIDEOPROC_PARAM_SYSCAPS: {
 		HD_VIDEOPROC_SYSCAPS *s = p;
@@ -234,19 +322,27 @@ HD_RESULT hd_videoproc_get(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 		for (out = 0; out < HD_VP_MAX_OUT; out++)
 			s->out_caps[out] = HD_VIDEO_CAPS_YUV420 | HD_VIDEO_CAPS_YUV422 |
 					   HD_VIDEO_CAPS_SCALE_UP | HD_VIDEO_CAPS_SCALE_DOWN;
-		s->max_w_scaleup_ratio = s->max_h_scaleup_ratio = 32;
-		s->max_w_scaledown_ratio = s->max_h_scaledown_ratio = 32;
+		/* as the vendor's: 8 times either way (further down with SCA_WK_BUF) */
+		s->max_w_scaleup_ratio = s->max_h_scaleup_ratio = 8;
+		s->max_w_scaledown_ratio = s->max_h_scaledown_ratio = 8;
 		return HD_OK;
 	}
 	case HD_VIDEOPROC_PARAM_DEV_CONFIG:
 		*(HD_VIDEOPROC_DEV_CONFIG *)p = c->dev;
 		return HD_OK;
+	case HD_VIDEOPROC_PARAM_CTRL: {
+		HD_VIDEOPROC_CTRL *t = p;
+
+		memset(t, 0, sizeof(*t));
+		t->func = ctrl ? c->dev_ctrl : hd_proc_ctrl(c, out);
+		return HD_OK;
+	}
 	case HD_VIDEOPROC_PARAM_IN:
 		*(HD_VIDEOPROC_IN *)p = c->in;
 		return HD_OK;
 	case HD_VIDEOPROC_PARAM_OUT:
-		if (out == ~0u)
-			return HD_ERR_PATH;
+		if (ctrl)
+			return HD_ERR_NG;
 		*(HD_VIDEOPROC_OUT *)p = c->out[out];
 		return HD_OK;
 	case HD_VIDEOPROC_PARAM_IN_CROP:
@@ -255,26 +351,38 @@ HD_RESULT hd_videoproc_get(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 	case HD_VIDEOPROC_PARAM_IN_CROP_PSR:
 		*(HD_VIDEOPROC_CROP *)p = c->in_crop_psr;
 		return HD_OK;
-	case HD_VIDEOPROC_PARAM_OUT_EX:
-	case HD_VIDEOPROC_PARAM_OUT_EX_CROP:
-		return HD_ERR_NG;
+	case HD_VIDEOPROC_PARAM_PATTERN_IMG: {
+		HD_VIDEOPROC_PATTERN_IMG *pi = p;
+		unsigned int k = (pi->index - 1) & 0xffff;
+
+		/* as the vendor's: index comes back as the flow's (0-based) */
+		if (ctrl || k > 4)
+			return HD_ERR_NG;
+		return hd_chip_vpe_pattern_img(0, k, pi);
+	}
+	case HD_VIDEOPROC_PARAM_PATTERN_SELECT: {
+		HD_VIDEOPROC_PATTERN_SELECT *s = p;
+		unsigned int idx = s->index & 0xffff;
+
+		if (ctrl || idx < 1 || idx > 5)
+			return HD_ERR_NG;
+		s->index = idx;
+		return hd_chip_vpe_pattern_sel_get(dev, out, s);
+	}
 	case HD_VIDEOPROC_PARAM_VPEMASK_ATTR: {
 		HD_VIDEOPROC_VPEMASK_ONEINFO *m = p;
 
 		/* the window the caller names (mask_idx), as the driver has it */
-		if (out == ~0u || (m->mask_idx & 0xffff) >= 9)
+		if (ctrl || (m->mask_idx & 0xffff) >= 9)
 			return HD_ERR_NG;
 		return hd_chip_vpe_mask_get(dev, out, m);
 	}
-	case HD_VIDEOPROC_PARAM_IN_STAMP_BUF:
-	case HD_VIDEOPROC_PARAM_IN_STAMP_IMG:
-	case HD_VIDEOPROC_PARAM_IN_STAMP_ATTR:
-	case HD_VIDEOPROC_PARAM_IN_MASK_ATTR:
-	case HD_VIDEOPROC_PARAM_IN_MOSAIC_ATTR:
-	case HD_VIDEOPROC_PARAM_IN_PALETTE_TABLE:
-		return HD_ERR_NG;
+	case HD_VIDEOPROC_PARAM_SCA_WK_BUF:
+		if (ctrl)
+			return HD_ERR_NG;
+		return hd_chip_vpe_sca_buf(0, dev, out, p);
 	default:
-		return HD_ERR_NOT_SUPPORT;
+		return HD_ERR_NG;
 	}
 }
 
@@ -298,6 +406,11 @@ static void trig_of(struct hd_proc_cfg *c, unsigned int out, struct hd_trig_vpe 
 	t->bg = o->bg;
 	t->out_fmt = o->pxlfmt;
 	t->dir = o->dir;
+	/* deinterlacing jobs go to the output's di (the vendor's) */
+	t->di = (hd_proc_ctrl(c, out) & HD_VIDEOPROC_FUNC_DI) && c->di_fd[out];
+	t->sharp = (hd_proc_ctrl(c, out) & HD_VIDEOPROC_FUNC_SHARP) != 0;
+	if (t->di)
+		t->fd = c->di_fd[out];
 }
 
 static int proc_running(unsigned int dev, unsigned int out, struct hd_line *l, int *gid)

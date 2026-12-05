@@ -130,7 +130,12 @@ struct hd_proc_cfg {
 	unsigned long usr_queue[HD_VP_MAX_OUT];
 	unsigned char push_busy[HD_VP_MAX_OUT], pull_busy[HD_VP_MAX_OUT];
 	HD_VIDEOPROC_VPEMASK_ONEINFO vpemask[HD_VP_MAX_OUT];	/* HD_VIDEOPROC_PARAM_VPEMASK_ATTR */
+	/* HD_VIDEOPROC_PARAM_CTRL (DI, 3DNR, SHARP bits) per output, the ctrl path's for the others */
+	UINT32 ctrl[HD_VP_MAX_OUT], dev_ctrl;
+	HD_VIDEOPROC_PATTERN_SELECT pat_sel[HD_VP_MAX_OUT];	/* the last selection */
 };
+/* an output's CTRL bits */
+UINT32 hd_proc_ctrl(const struct hd_proc_cfg *c, unsigned int out);
 
 struct hd_out_win {
 	HD_VIDEOOUT_WIN_ATTR win;
@@ -435,6 +440,7 @@ struct hd_trig_vpe {
 	HD_DIM bg;			/* HD_VIDEOPROC_PARAM_OUT bg */
 	HD_VIDEO_PXLFMT out_fmt;
 	HD_VIDEO_DIR dir;
+	unsigned char di, sharp;	/* HD_VIDEOPROC_PARAM_CTRL: deinterlace (fd: the di's), sharpen */
 };
 HD_RESULT hd_chip_vpe_push(const struct hd_trig_vpe *t, const HD_VIDEO_FRAME *in, HD_VIDEO_FRAME *out);
 HD_RESULT hd_chip_vpe_pull(const struct hd_trig_vpe *t, HD_VIDEO_FRAME *f, INT32 wait_ms);
@@ -592,5 +598,12 @@ HD_RESULT hd_chip_osg_pull(unsigned long queue, INT32 wait_ms, HD_VIDEO_FRAME *f
 /* a videoproc output's VPE mask windows */
 HD_RESULT hd_chip_vpe_mask_set(unsigned int dev, unsigned int out, const HD_VIDEOPROC_VPEMASK_ONEINFO *m);
 HD_RESULT hd_chip_vpe_mask_get(unsigned int dev, unsigned int out, HD_VIDEOPROC_VPEMASK_ONEINFO *m);
+/* patterns, the scaling work buffer, the UV swap of an output's vpe (/dev/kflow_vpe) */
+HD_RESULT hd_chip_vpe_pattern_img(int set, unsigned int k, HD_VIDEOPROC_PATTERN_IMG *p);
+HD_RESULT hd_chip_vpe_pattern_sel_set(unsigned int dev, unsigned int out, const HD_VIDEOPROC_PATTERN_SELECT *s,
+				      UINT32 img_w, UINT32 img_h, HD_VIDEO_PXLFMT in_fmt, const HD_VIDEOPROC_OUT *o);
+HD_RESULT hd_chip_vpe_pattern_sel_get(unsigned int dev, unsigned int out, HD_VIDEOPROC_PATTERN_SELECT *s);
+HD_RESULT hd_chip_vpe_sca_buf(int set, unsigned int dev, unsigned int out, HD_VIDEOPROC_SCA_BUF_INFO *b);
+HD_RESULT hd_chip_vpe_uv_swap_off(unsigned int dev, unsigned int out);
 
 #endif
