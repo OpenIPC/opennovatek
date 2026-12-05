@@ -13,6 +13,12 @@
  * stop changes a group's running lines (or a running path is started again,
  * which is how applications apply new settings), the whole group's graph is
  * rebuilt and applied; when its last line stops, the graph is released.
+ *
+ * Audio: a line is audiocap -> audioenc (recording), audiodec -> audioout
+ * (playback of bitstreams) or audiocap -> audioout (live sound). An audio
+ * end device (audioenc, audioout) has a group of its own (a graph has one
+ * audio type); its lines are numbered by the end device's input. Live
+ * sound lines have no graph (KFLOW_AUDIOIO_IOC_LIVESOUND, graph.c).
  */
 #include <pthread.h>
 #include <stdlib.h>
@@ -30,7 +36,22 @@ static const struct unit_desc {
 	[HD_UNIT_VIDEOOUT] = { HD_DAL_VIDEOOUT_BASE, HD_VIDEOOUT_DEVS, HD_VIDEOOUT_PORTS, 1 },
 	[HD_UNIT_VIDEOENC] = { HD_DAL_VIDEOENC_BASE, HD_VIDEOENC_DEVS, HD_VIDEOENC_PORTS, HD_VIDEOENC_PORTS },
 	[HD_UNIT_VIDEOCAP] = { HD_DAL_VIDEOCAP_BASE, HD_VIDEOCAP_DEVS, 1, HD_VIDEOCAP_PORTS },
+	[HD_UNIT_AUDIOCAP] = { HD_DAL_AUDIOCAP_BASE, HD_AUDIOCAP_DEVS, 1, HD_AUDIOCAP_PORTS },
+	[HD_UNIT_AUDIOOUT] = { HD_DAL_AUDIOOUT_BASE, HD_AUDIOOUT_DEVS, HD_AUDIOOUT_PORTS, 1 },
+	[HD_UNIT_AUDIOENC] = { HD_DAL_AUDIOENC_BASE, HD_AUDIOENC_DEVS, HD_AUDIOENC_PORTS, HD_AUDIOENC_PORTS },
+	[HD_UNIT_AUDIODEC] = { HD_DAL_AUDIODEC_BASE, HD_AUDIODEC_DEVS, HD_AUDIODEC_PORTS, HD_AUDIODEC_PORTS },
 };
+
+/* a unit whose path is its input port (one output shared by its inputs) */
+static int in_unit(enum hd_unit u)
+{
+	return u == HD_UNIT_VIDEOOUT || u == HD_UNIT_AUDIOOUT;
+}
+
+static int audio_unit(enum hd_unit u)
+{
+	return u == HD_UNIT_AUDIOCAP || u == HD_UNIT_AUDIOOUT || u == HD_UNIT_AUDIOENC || u == HD_UNIT_AUDIODEC;
+}
 
 static pthread_mutex_t bind_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct hd_port *ports_in[HD_UNIT_COUNT], *ports_out[HD_UNIT_COUNT];
@@ -45,6 +66,7 @@ struct slot {
 };
 
 static struct group {
+	int audio;			/* an audio end device's own group */
 	int graph_id;
 	unsigned int groupfd;
 	struct slot slot[HD_GROUP_SLOTS];
@@ -52,13 +74,21 @@ static struct group {
 	int nr;
 } groups[HD_GROUPS];
 
-/* the video end devices: the videoouts, then the videoencs */
-#define END_DEVS	(HD_VIDEOOUT_DEVS + HD_VIDEOENC_DEVS)
+/* the end devices: the videoouts, the videoencs, the audioouts, the audioencs */
+#define END_DEVS	(HD_VIDEOOUT_DEVS + HD_VIDEOENC_DEVS + HD_AUDIOOUT_DEVS + HD_AUDIOENC_DEVS)
 
 static void end_dev(unsigned int e, enum hd_unit *u, unsigned int *dev)
 {
-	*u = e < HD_VIDEOOUT_DEVS ? HD_UNIT_VIDEOOUT : HD_UNIT_VIDEOENC;
-	*dev = e < HD_VIDEOOUT_DEVS ? e : e - HD_VIDEOOUT_DEVS;
+	static const struct { enum hd_unit u; unsigned int n; } ends[] = {
+		{ HD_UNIT_VIDEOOUT, HD_VIDEOOUT_DEVS }, { HD_UNIT_VIDEOENC, HD_VIDEOENC_DEVS },
+		{ HD_UNIT_AUDIOOUT, HD_AUDIOOUT_DEVS }, { HD_UNIT_AUDIOENC, HD_AUDIOENC_DEVS },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(ends) - 1 && e >= ends[i].n; i++)
+		e -= ends[i].n;
+	*u = ends[i].u;
+	*dev = e;
 }
 
 const struct hd_line_member *hd_line_member(const struct hd_line *l, enum hd_unit u)
@@ -216,8 +246,9 @@ HD_RESULT hd_bind_open(enum hd_unit u, HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH
 	}
 	in = HD_GET_IN(in_id) - 1;
 	out = HD_GET_OUT(out_id) - 1;
-	/* a videodec or videoenc path pairs input n with output n */
-	if ((u == HD_UNIT_VIDEODEC || u == HD_UNIT_VIDEOENC) && in != out) {
+	/* a videodec, videoenc, audioenc or audiodec path pairs input n with output n */
+	if ((u == HD_UNIT_VIDEODEC || u == HD_UNIT_VIDEOENC || u == HD_UNIT_AUDIOENC || u == HD_UNIT_AUDIODEC) &&
+	    in != out) {
 		r = HD_ERR_IO;
 		goto out;
 	}
@@ -228,8 +259,8 @@ HD_RESULT hd_bind_open(enum hd_unit u, HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH
 		goto out;
 	}
 	*path = (HD_GET_DEV(out_id) << 16) | ((in + 1) << 8) | (out + 1);
-	/* videoproc: one input shared by up to 16 output paths */
-	if (u == HD_UNIT_VIDEOOUT ? pi->opened : po->opened) {
+	/* videoproc, audiocap: one input shared by output paths */
+	if (in_unit(u) ? pi->opened : po->opened) {
 		r = HD_ERR_ALREADY_OPEN;
 		goto out;
 	}
@@ -256,27 +287,27 @@ HD_RESULT hd_bind_close(HD_PATH_ID path)
 	}
 	pi = hd_port_in(u, dev, in);
 	po = hd_port_out(u, dev, out);
-	/* a videoout path is its input; a videoproc path its output */
-	if (!po || !pi || !(u == HD_UNIT_VIDEOOUT ? pi->opened : po->opened)) {
+	/* a videoout / audioout path is its input; a videoproc path its output */
+	if (!po || !pi || !(in_unit(u) ? pi->opened : po->opened)) {
 		hd_bind_unlock();
 		return HD_ERR_NOT_OPEN;
 	}
-	if (u == HD_UNIT_VIDEOOUT ? pi->started : po->started) {
+	if (in_unit(u) ? pi->started : po->started) {
 		hd_bind_unlock();
 		return HD_ERR_STATE;
 	}
-	if (u == HD_UNIT_VIDEOOUT) {
+	if (in_unit(u)) {
 		unsigned int i, any = 0;
 
 		pi->opened = 0;
-		for (i = 0; i < HD_VIDEOOUT_PORTS; i++)
+		for (i = 0; i < units[u].ins; i++)
 			any |= hd_port_in(u, dev, i)->opened;
 		po->opened = any;
-	} else if (u == HD_UNIT_VIDEOPROC) {
+	} else if (u == HD_UNIT_VIDEOPROC || u == HD_UNIT_AUDIOCAP) {
 		unsigned int o, any = 0;
 
 		po->opened = 0;
-		for (o = 0; o < HD_VP_MAX_OUT; o++)
+		for (o = 0; o < units[u].outs; o++)
 			any |= hd_port_out(u, dev, o)->opened;
 		pi->opened = any;
 	} else {
@@ -310,11 +341,14 @@ HD_RESULT hd_bind_bind(enum hd_unit u, HD_OUT_ID out_id, HD_IN_ID dest)
 		return HD_ERR_DEV;
 	/*
 	 * the flows this library builds: videodec / videocap -> videoproc ->
-	 * videoout / videoenc, videocap -> videoenc
+	 * videoout / videoenc, videocap -> videoenc; audiocap -> audioenc /
+	 * audioout, audiodec -> audioout
 	 */
 	if (!(((u == HD_UNIT_VIDEODEC || u == HD_UNIT_VIDEOCAP) && du == HD_UNIT_VIDEOPROC) ||
 	      (u == HD_UNIT_VIDEOCAP && du == HD_UNIT_VIDEOENC) ||
-	      (u == HD_UNIT_VIDEOPROC && (du == HD_UNIT_VIDEOOUT || du == HD_UNIT_VIDEOENC))))
+	      (u == HD_UNIT_VIDEOPROC && (du == HD_UNIT_VIDEOOUT || du == HD_UNIT_VIDEOENC)) ||
+	      (u == HD_UNIT_AUDIOCAP && (du == HD_UNIT_AUDIOENC || du == HD_UNIT_AUDIOOUT)) ||
+	      (u == HD_UNIT_AUDIODEC && du == HD_UNIT_AUDIOOUT)))
 		return HD_ERR_NOT_SUPPORT;
 	hd_bind_lock();
 	po = hd_port_out(u, dev, out);
@@ -373,7 +407,7 @@ out:
 static int line_of(enum hd_unit eu, unsigned int edev, unsigned int ein, struct hd_line *l)
 {
 	struct hd_port *e_in = hd_port_in(eu, edev, ein);
-	struct hd_port *e_out = hd_port_out(eu, edev, eu == HD_UNIT_VIDEOOUT ? 0 : ein);
+	struct hd_port *e_out = hd_port_out(eu, edev, in_unit(eu) ? 0 : ein);
 	HD_OUT_ID src;
 	enum hd_unit su;
 	unsigned int sdev, sout, pdev = 0, pout = 0;
@@ -383,6 +417,23 @@ static int line_of(enum hd_unit eu, unsigned int edev, unsigned int ein, struct 
 	if (!e_in || !e_out || !e_in->opened || !e_in->bound_from)
 		return -1;
 	src = e_in->bound_from;
+	/* audio: [audiocap or audiodec, audioenc or audioout] */
+	if (audio_unit(eu)) {
+		if (hd_unit_dev(HD_UNIT_AUDIOCAP, HD_GET_DEV(src), &sdev) == 0)
+			su = HD_UNIT_AUDIOCAP;
+		else if (hd_unit_dev(HD_UNIT_AUDIODEC, HD_GET_DEV(src), &sdev) == 0)
+			su = HD_UNIT_AUDIODEC;
+		else
+			return -1;
+		sout = HD_GET_OUT(src) - 1;
+		s_out = hd_port_out(su, sdev, sout);
+		if (!s_out || !s_out->opened)
+			return -1;
+		memset(l, 0, sizeof(*l));
+		l->m[l->nr++] = (struct hd_line_member){ su, sdev, su == HD_UNIT_AUDIODEC ? sout : 0, sout };
+		l->m[l->nr++] = (struct hd_line_member){ eu, edev, ein, eu == HD_UNIT_AUDIOOUT ? 0 : ein };
+		return s_out->started && (eu == HD_UNIT_AUDIOOUT ? e_in->started : e_out->started);
+	}
 	if (hd_unit_dev(HD_UNIT_VIDEOPROC, HD_GET_DEV(src), &pdev) == 0) {
 		pout = HD_GET_OUT(src) - 1;
 		p_out = hd_port_out(HD_UNIT_VIDEOPROC, pdev, pout);
@@ -420,8 +471,7 @@ static int line_has(const struct hd_line *l, enum hd_unit u, unsigned int dev, u
 	int k;
 
 	for (k = 0; k < l->nr; k++)
-		if (l->m[k].unit == u && l->m[k].dev == dev &&
-		    (u == HD_UNIT_VIDEOOUT ? l->m[k].in : l->m[k].out) == port)
+		if (l->m[k].unit == u && l->m[k].dev == dev && (in_unit(u) ? l->m[k].in : l->m[k].out) == port)
 			return 1;
 	return 0;
 }
@@ -441,22 +491,28 @@ static int slot_of(enum hd_unit u, unsigned int dev, unsigned int *g, unsigned i
 	return -1;
 }
 
-/* a slot for an end device: the first group in use with one free, else the first unused group */
+/*
+ * A slot for an end device: a video one the first video group in use with
+ * one free, else the first unused group; an audio one an unused group of
+ * its own.
+ */
 static int slot_take(enum hd_unit u, unsigned int dev)
 {
 	unsigned int i, j, pass;
+	int audio = audio_unit(u);
 
-	for (pass = 0; pass < 2; pass++) {
+	for (pass = audio; pass < 2; pass++) {
 		for (i = 0; i < HD_GROUPS; i++) {
 			int in_use = 0;
 
 			for (j = 0; j < HD_GROUP_SLOTS; j++)
 				in_use |= groups[i].slot[j].used;
-			if (in_use != !pass)
+			if (in_use != !pass || (in_use && groups[i].audio))
 				continue;
 			for (j = 0; j < HD_GROUP_SLOTS; j++) {
 				if (!groups[i].slot[j].used) {
 					groups[i].slot[j] = (struct slot){ 1, u, dev };
+					groups[i].audio = audio;
 					return 0;
 				}
 			}
@@ -478,7 +534,7 @@ static int end_runs(unsigned int e, const HD_PATH_ID *p)
 	if (p && hd_path_split(*p, &pu, &dev, &in, &out) < 0)
 		return 0;
 	for (i = 0; i < units[eu].ins; i++)
-		if (line_of(eu, edev, i, &l) == 1 && (!p || line_has(&l, pu, dev, pu == HD_UNIT_VIDEOOUT ? in : out)))
+		if (line_of(eu, edev, i, &l) == 1 && (!p || line_has(&l, pu, dev, in_unit(pu) ? in : out)))
 			return 1;
 	return 0;
 }
@@ -504,7 +560,8 @@ static HD_RESULT group_update(unsigned int g, const struct hd_port *const *resta
 			continue;
 		for (i = 0; i < units[sl->unit].ins && k * 64 + i < HD_GROUP_LINES; i++) {
 			if (line_of(sl->unit, sl->dev, i, &lines[nr]) == 1) {
-				lines[nr].idx = k * 64 + i;
+				/* an audio end device has the group to itself: its input is the index */
+				lines[nr].idx = gr->audio ? i : k * 64 + i;
 				nr++;
 			}
 		}
@@ -516,7 +573,7 @@ static HD_RESULT group_update(unsigned int g, const struct hd_port *const *resta
 		if (!restarted[i] || hd_path_split(paths[i], &pu, &dev, &in, &out) < 0)
 			continue;
 		for (n = 0; n < nr && !force; n++)
-			force = line_has(&lines[n], pu, dev, pu == HD_UNIT_VIDEOOUT ? in : out);
+			force = line_has(&lines[n], pu, dev, in_unit(pu) ? in : out);
 	}
 	for (n = 0; n < nr; n++)
 		lines[n].groupfd = gr->groupfd;
@@ -558,7 +615,7 @@ static HD_RESULT group_update(unsigned int g, const struct hd_port *const *resta
 	}
 	if (nr)
 		r = hd_chip_graph_apply(&d);
-	else if (gr->graph_id)
+	else if (gr->graph_id || gr->nr)
 		r = hd_chip_graph_release(&d);
 	else
 		r = HD_OK;
@@ -606,8 +663,11 @@ static HD_RESULT groups_update(const struct hd_port *const *restarted, unsigned 
 		unsigned int edev;
 
 		end_dev(e, &eu, &edev);
-		if (slot_of(eu, edev, &g, &k) == 0 && !end_runs(e, NULL))
+		if (slot_of(eu, edev, &g, &k) == 0 && !end_runs(e, NULL)) {
 			groups[g].slot[k].used = 0;
+			if (groups[g].audio)
+				groups[g].audio = 0;
+		}
 	}
 	return r;
 }
@@ -647,8 +707,8 @@ static HD_RESULT start_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n, i
 			r = HD_ERR_NOT_SUPPORT;
 			continue;
 		}
-		/* a videoout path's state is its input's, the others' their output's */
-		ps = pu == HD_UNIT_VIDEOOUT ? pi : po;
+		/* a videoout / audioout path's state is its input's, the others' their output's */
+		ps = in_unit(pu) ? pi : po;
 		was = ps->started;
 		ps->started = start;
 		/* starting a running path again applies the current settings */
@@ -833,7 +893,7 @@ int hd_bind_running_line(enum hd_unit u, unsigned int dev, unsigned int port, st
 			for (k = 0; k < groups[g].lines[i].nr; k++) {
 				const struct hd_line_member *m = &groups[g].lines[i].m[k];
 
-				if (m->unit == u && m->dev == dev && (u == HD_UNIT_VIDEOOUT ? m->in : m->out) == port) {
+				if (m->unit == u && m->dev == dev && (in_unit(u) ? m->in : m->out) == port) {
 					*l = groups[g].lines[i];
 					*graph_id = groups[g].graph_id;
 					return 0;
@@ -885,7 +945,7 @@ int hd_bind_is_running(enum hd_unit u, unsigned int dev, unsigned int out)
 			for (k = 0; k < groups[g].lines[i].nr; k++) {
 				const struct hd_line_member *m = &groups[g].lines[i].m[k];
 
-				if (m->unit == u && m->dev == dev && (u == HD_UNIT_VIDEOOUT ? m->in : m->out) == out)
+				if (m->unit == u && m->dev == dev && (in_unit(u) ? m->in : m->out) == out)
 					return 1;
 			}
 	return 0;

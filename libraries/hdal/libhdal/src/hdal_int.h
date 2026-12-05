@@ -41,6 +41,10 @@ enum hd_unit {
 	HD_UNIT_VIDEOOUT,
 	HD_UNIT_VIDEOENC,
 	HD_UNIT_VIDEOCAP,
+	HD_UNIT_AUDIOCAP,
+	HD_UNIT_AUDIOOUT,
+	HD_UNIT_AUDIOENC,
+	HD_UNIT_AUDIODEC,
 	HD_UNIT_COUNT,
 };
 
@@ -196,9 +200,76 @@ struct hd_enc_cfg {
  * free, from the moment its first line runs until its last stops; line
  * index = slot * 64 + the end device's input
  */
-#define HD_GROUPS		8
+#define HD_GROUPS		16
 #define HD_GROUP_SLOTS		6
 #define HD_GROUP_LINES		416
+
+/* audio units (as the vendor's: one audioenc and one audiodec device) */
+#define HD_AUDIOCAP_DEVS	16
+#define HD_AUDIOCAP_PORTS	16	/* HD_AUDIOCAP_MAX_OUT */
+#define HD_AUDIOOUT_DEVS	16
+#define HD_AUDIOOUT_PORTS	2	/* HD_AUDIOOUT_MAX_IN */
+#define HD_AUDIOENC_DEVS	1
+#define HD_AUDIOENC_PORTS	64
+#define HD_AUDIODEC_DEVS	1
+#define HD_AUDIODEC_PORTS	32
+
+/* an audio device of the platform (its audio information entry n) */
+struct hd_au_hw {
+	unsigned int chip, dev;		/* the kflow_audioio device */
+	unsigned int engine;
+	unsigned int rate, bits, channels;	/* channels: 1 mono, 2 stereo */
+	unsigned int chnum;		/* TDM channels (record) */
+	int tdm;			/* a multi-channel record device */
+};
+
+/* an audiocap device: its kernel device and settings */
+struct hd_acap_cfg {
+	int fd;				/* em fd (0x81), from the first open */
+	unsigned long queue;
+	int nopen;
+	struct hd_au_hw hw;
+	HD_AUDIOCAP_DEV_CONFIG dev;
+	HD_AUDIOCAP_DRV_CONFIG drv;
+	HD_AUDIOCAP_IN in;
+	HD_AUDIOCAP_VOLUME volume;
+	HD_AUDIOCAP_OUT out[HD_AUDIOCAP_PORTS];
+	HD_AUDIOCAP_AEC aec[HD_AUDIOCAP_PORTS];
+	HD_AUDIOCAP_ANR anr[HD_AUDIOCAP_PORTS];
+	unsigned char pull_busy;
+};
+
+/* an audioout device */
+struct hd_aout_cfg {
+	int fd;				/* em fd (0x80) */
+	unsigned long queue;
+	int nopen;
+	struct hd_au_hw hw;
+	HD_AUDIOOUT_DEV_CONFIG dev;
+	HD_AUDIOOUT_DRV_CONFIG drv;
+	HD_AUDIOOUT_OUT out;
+	HD_AUDIOOUT_IN in[HD_AUDIOOUT_PORTS];
+	HD_AUDIOOUT_VOLUME volume;
+	unsigned int inflight;		/* pushed frames not played yet */
+};
+
+/* an audioenc / audiodec path */
+struct hd_aenc_cfg {
+	HD_AUDIOENC_PATH_CONFIG path;
+	HD_AUDIOENC_IN in;
+	HD_AUDIOENC_OUT out;
+	int out_mode;			/* bound: 0 none yet, 1 recv_list, 2 pull_out_buf */
+};
+
+struct hd_adec_cfg {
+	HD_AUDIODEC_PATH_CONFIG path;
+	HD_AUDIODEC_IN in;
+};
+
+struct hd_acap_cfg *hd_acap_cfg(unsigned int dev);
+struct hd_aout_cfg *hd_aout_cfg(unsigned int dev);
+struct hd_aenc_cfg *hd_aenc_cfg(unsigned int port);
+struct hd_adec_cfg *hd_adec_cfg(unsigned int port);
 
 /* a videocap output path's settings (hd_videocap_set) and user-trigger state */
 struct hd_cap_path {
@@ -404,5 +475,39 @@ HD_RESULT hd_chip_venc_free_bs(const HD_VIDEOENC_BS *bs);
 
 /* a crop changed on a running line: send the vpe entity's new settings */
 HD_RESULT hd_chip_graph_update_vpe(struct hd_group_desc *g, const struct hd_line *l);
+
+/* ---- audio (na51103: /dev/kflow_audioio, the vpd's audio entities) ---- */
+
+/* 0 and *hw if the platform has audio entry n (tx: playback, else record) */
+int hd_chip_au_hw(int tx, unsigned int n, struct hd_au_hw *hw);
+/* the audio entries there are (as the vendor's DEVCOUNT) */
+unsigned int hd_chip_au_count(int tx);
+HD_RESULT hd_chip_au_init(void);	/* counted: one per audio unit init */
+void hd_chip_au_uninit(void);
+UINT32 hd_chip_au_align(void);
+/* a device's em fd, result queue and kflow open */
+HD_RESULT hd_chip_au_open(int tx, const struct hd_au_hw *hw, int *fd, unsigned long *queue);
+void hd_chip_au_close(int fd, unsigned long queue);
+/* KFLOW_AUDIOIO_IOC_GET/SET_BASIC_PARAM */
+HD_RESULT hd_chip_au_get_basic(int tx, const struct hd_au_hw *hw, UINT32 *rate, UINT32 *bits, UINT32 *mode);
+HD_RESULT hd_chip_au_set_basic(int tx, const struct hd_au_hw *hw, UINT32 rate, UINT32 bits, UINT32 mode,
+			       UINT32 minor, UINT32 target_rate);
+HD_RESULT hd_chip_au_volume(const struct hd_au_hw *hw, UINT32 volume);
+HD_RESULT hd_chip_au_livesound(const struct hd_au_hw *rx, unsigned int rx_ch, const struct hd_au_hw *tx, int on);
+/* user triggers: one buffer played / recorded */
+HD_RESULT hd_chip_au_render(int fd, unsigned long queue, unsigned int dev, const HD_AUDIO_FRAME *f);
+/* a played frame's result from the queue: 1 taken, 0 none within wait_ms, -1 failed */
+int hd_chip_au_render_done(unsigned long queue, INT32 wait_ms);
+HD_RESULT hd_chip_au_grab(int fd, unsigned long queue, const struct hd_au_hw *hw, unsigned int ch,
+			  const HD_AUDIOCAP_IN *in, HD_AUDIO_FRAME *f, INT32 wait_ms);
+/* bound recording (audiocap -> audioenc): the dataout of a running line */
+struct hd_aenc_line {
+	int line_idx, graph_id;
+	HD_AUDIO_CODEC codec;
+};
+HD_RESULT hd_chip_aenc_poll(const struct hd_aenc_line *l, HD_AUDIOENC_POLL_LIST *p, unsigned int n, INT32 wait_ms);
+HD_RESULT hd_chip_aenc_recv(const struct hd_aenc_line *l, HD_AUDIOENC_RECV_LIST *r, unsigned int n);
+HD_RESULT hd_chip_aenc_pull(const struct hd_aenc_line *l, HD_AUDIO_BS *bs, INT32 wait_ms);
+HD_RESULT hd_chip_aenc_release(HD_AUDIO_BS *bs);
 
 #endif

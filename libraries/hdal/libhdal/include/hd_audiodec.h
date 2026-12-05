@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: audio decoder unit.
- * Declared for API compatibility; not implemented yet (HD_ERR_NOT_SUPPORT).
  */
 #ifndef _HD_AUDIODEC_H_
 #define _HD_AUDIODEC_H_

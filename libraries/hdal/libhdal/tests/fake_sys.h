@@ -85,6 +85,21 @@ struct fake_kernel {
 	usr_trigger_cap_t trig_cap;
 	usr_recv_cap_t recv_cap;	/* what RECV_DATA_CAPTURE answers */
 	int nr_trig_cap;
+	/*
+	 * Audio: the platform's devices (record entry 0: kflow RX dev 1, 16 TDM
+	 * slots, entry 1 its loopback dev 5; playback entry 0: TX dev 1, entry
+	 * 1: dev 4, HDMI); /dev/kflow_audioio's last arguments; the triggers.
+	 */
+	int no_audio;
+	int nr_au_open, nr_au_close, nr_au_set_basic, nr_au_volume, nr_au_live;
+	unsigned int au_open_fd, au_close_fd;
+	kflow_au_basic_t au_basic;	/* the last SET_BASIC */
+	kflow_au_volume_t au_volume;
+	kflow_au_livesound_t au_live;
+	usr_trigger_au_render_t trig_aur;
+	usr_trigger_au_grab_t trig_aug;
+	usr_recv_au_grab_t recv_aug;	/* what RECV_DATA_AU_GRAB answers */
+	int nr_trig_aur, nr_trig_aug;
 };
 
 extern struct fake_kernel fk;

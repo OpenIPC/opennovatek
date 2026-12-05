@@ -50,6 +50,7 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/hdal_lcd200_0")) return 16;
 	if (!strcmp(path, "/dev/hdmi20")) return fk.no_hdmi ? -1 : 17;
 	if (!strcmp(path, "/dev/tve100")) return 18;
+	if (!strcmp(path, "/dev/kflow_audioio")) return fk.no_audio ? -1 : 26;
 	if (!strncmp(path, "/dev/i2c-", 9)) return atoi(path + 9) == fk.vga_bus ? 19 : -1;
 	if (!strncmp(path, "/dev/fb", 7)) {
 		int n = path[7] - '0';
@@ -101,6 +102,24 @@ static void platform_info(vpd_sys_info_t *si)
 		memcpy(b + offsetof(vpd_sys_info_t, lcd_info) + sizeof(l), &l, sizeof(l));
 	}
 	b[KAPI_LP64 ? 0x2066 + 72 : 0x2066] = 1;	/* one chip */
+	/* audio: every entry unused, then two record and two playback devices */
+	for (i = 0; i < 20; i++) {
+		unsigned char *e = si->rest + (i < 10 ? VPD_AU_GRAB_OFF + i * VPD_AU_GRAB_SIZE :
+					       VPD_AU_RENDER_OFF + (i - 10) * VPD_AU_RENDER_SIZE);
+		static const uint32_t ent[4][7] = {
+			{ 0 | 1 << 14, 0x6001, 0, 8000, 16, 1, 16 },		/* record 0: RX dev 1 */
+			{ 1 | 5 << 14, 0x6011, 0x7001, 8000, 16, 1, 1 },	/* record 1: its loopback */
+			{ 0 | 1 << 14, 0x7001, 8000, 16, 1, 16, 0 },		/* playback 0: TX dev 1 */
+			{ 1 | 4 << 14, 0x7004, 48000, 16, 1, 1, 0 },		/* playback 1: HDMI */
+		};
+		uint32_t w[7] = { 0x3ff };
+		int k = i < 2 ? i : i >= 10 && i < 12 ? i - 8 : -1;
+
+		memset(e, 0, i < 10 ? VPD_AU_GRAB_SIZE : VPD_AU_RENDER_SIZE);
+		if (k >= 0 && !fk.no_audio)
+			memcpy(w, ent[k], sizeof(w));
+		memcpy(e, w, sizeof(w));
+	}
 	/* the capture channels: unused (vcapch -1), then channel n = VI n, 4 paths, 25 fps, 1280x720 */
 	for (i = 0; i < 128; i++) {
 		vpd_cap_sys_info_t c;
@@ -275,6 +294,35 @@ static int ioctl_v2132(unsigned long cmd, void *arg, int *ret)
 		fk.nr_trig_lcd++;
 		return 1;
 	}
+	case K132_TRIGGER_AU_RENDER: {
+		const k132_au_render_t *n = arg;
+		usr_trigger_au_render_t *w = &fk.trig_aur;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->in, &n->in);
+		w->param = n->param;
+		w->queue_handle = n->queue_handle;
+		w->p_user_data = n->p_user_data;
+		w->is_cb_put_queue = n->is_cb_put_queue;
+		fk.nr_trig_aur++;
+		return 1;
+	}
+	case K132_TRIGGER_AU_GRAB: {
+		const k132_au_grab_t *n = arg;
+		usr_trigger_au_grab_t *w = &fk.trig_aug;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->out, &n->out);
+		w->param = n->param;
+		w->queue_handle = n->queue_handle;
+		w->p_user_data = n->p_user_data;
+		fk.nr_trig_aug++;
+		return 1;
+	}
 	case K132_TRIGGER_CAPTURE: {
 		const k132_cap_t *n = arg;
 		usr_trigger_cap_t *w = &fk.trig_cap;
@@ -412,6 +460,8 @@ static int ioctl_v2132(unsigned long cmd, void *arg, int *ret)
 	case USR_PROC_PUSH_LIST_VPE:
 	case USR_PROC_TRIGGER_CAPTURE:
 	case USR_PROC_TRIGGER_ADV_ENCODE:
+	case USR_PROC_TRIGGER_AU_RENDER:
+	case USR_PROC_TRIGGER_AU_GRAB:
 	case VPD_GET_VG_BUFFER:
 	case VPD_RELEASE_VG_BUFFER:
 	case VPD_PULL_OUT_BUFFER:
@@ -431,7 +481,8 @@ static int v2132_number(unsigned long cmd)
 	switch (cmd) {
 	case K132_TRIGGER_DECODE: case K132_TRIGGER_VPE: case K132_PUSH_LIST_VPE: case K132_TRIGGER_CAPTURE:
 	case K132_TRIGGER_ADV_ENCODE: case K132X_TRIGGER_ADV_ENCODE: case K132_GET_VG_BUFFER: case K132_RELEASE_VG_BUFFER:
-	case K132_PULL_OUT_BUFFER: case K132_RELEASE_OUT_BUFFER:
+	case K132_PULL_OUT_BUFFER: case K132_RELEASE_OUT_BUFFER: case K132_TRIGGER_AU_RENDER:
+	case K132_TRIGGER_AU_GRAB:
 		return 1;
 	default:
 		return 0;
@@ -565,6 +616,47 @@ static int edid_ioctl(int fd, unsigned long cmd, void *arg)
 	return errno = ENOTTY, -1;
 }
 
+/* /dev/kflow_audioio (26) */
+static int audio_ioctl(unsigned long cmd, void *arg)
+{
+	switch (cmd) {
+	case KFLOW_AUDIOIO_IOC_HW_SPEC_INFO:
+		((kflow_au_hw_spec_t *)arg)->in_align = 4;
+		((kflow_au_hw_spec_t *)arg)->out_align = 4;
+		return 0;
+	case KFLOW_AUDIOIO_IOC_FD_OPEN:
+		fk.nr_au_open++;
+		fk.au_open_fd = *(uint32_t *)arg;
+		return 0;
+	case KFLOW_AUDIOIO_IOC_FD_CLOSE:
+		fk.nr_au_close++;
+		fk.au_close_fd = *(uint32_t *)arg;
+		return 0;
+	case KFLOW_AUDIOIO_IOC_GET_BASIC: {
+		kflow_au_basic_t *b = arg;
+
+		b->sample_rate = b->is_tx && b->dev == 4 ? 48000 : 8000;
+		b->sample_size = 16;
+		b->channel_type = 1;
+		return 0;
+	}
+	case KFLOW_AUDIOIO_IOC_SET_BASIC:
+		fk.nr_au_set_basic++;
+		memcpy(&fk.au_basic, arg, sizeof(fk.au_basic));
+		return 0;
+	case KFLOW_AUDIOIO_IOC_SET_VOLUME:
+		fk.nr_au_volume++;
+		memcpy(&fk.au_volume, arg, sizeof(fk.au_volume));
+		return 0;
+	case KFLOW_AUDIOIO_IOC_LIVESOUND:
+		fk.nr_au_live++;
+		memcpy(&fk.au_live, arg, sizeof(fk.au_live));
+		return 0;
+	default:
+		return errno = ENOTTY, -1;
+	}
+}
+
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 {
 	fk.nr_ioctls++;
@@ -584,6 +676,8 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return lcd_ioctl(fd, cmd, arg);
 	if (fd == 17 || fd == 18 || fd == 19)
 		return edid_ioctl(fd, cmd, arg);
+	if (fd == 26)
+		return audio_ioctl(cmd, arg);
 	switch (cmd) {
 	case VPD_GET_CLEAR_STATE: {
 		vpd_get_clr_win_t *g = arg;
@@ -653,7 +747,7 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return 0;
 	}
 	case VPD_GET_MEM_INIT_STATE:
-		*(int *)arg = fk.mem_state;	/* what a test sets */
+		*(int *)arg = fk.mem_state ? fk.mem_state : fk.mem_init;	/* what a test sets, else laid by VPD_SET_MEM_INIT */
 		return 0;
 	case VPD_GET_HDAL_DDR_INFO: {
 		kulong *w = arg;
@@ -832,6 +926,25 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	case VCAP_IOC_VI_VPORT_GET_PARAM:
 		((vcap_ioc_param_t *)arg)->value = fk.vcap_param.value;
 		return 0;
+	case USR_PROC_TRIGGER_AU_RENDER:
+		raw(cmd, arg, sizeof(fk.trig_aur));
+		memcpy(&fk.trig_aur, arg, sizeof(fk.trig_aur));
+		fk.nr_trig_aur++;
+		return 0;
+	case USR_PROC_TRIGGER_AU_GRAB:
+		raw(cmd, arg, sizeof(fk.trig_aug));
+		memcpy(&fk.trig_aug, arg, sizeof(fk.trig_aug));
+		fk.nr_trig_aug++;
+		return 0;
+	case USR_PROC_RECV_DATA_AU_GRAB: {
+		usr_recv_au_grab_t *r = arg;
+
+		fk.recv_aug.queue_handle = r->queue_handle;
+		fk.recv_aug.wait_ms = r->wait_ms;
+		memcpy(r, &fk.recv_aug, sizeof(*r));
+		fk.nr_recv++;
+		return 0;
+	}
 	case USR_PROC_TRIGGER_CAPTURE:
 		raw(cmd, arg, sizeof(fk.trig_cap));
 		memcpy(&fk.trig_cap, arg, sizeof(fk.trig_cap));

@@ -358,6 +358,7 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 #define VPD_FLAG_DONT_CARE_CB_FAIL	(1 << 11)
 #define VPD_FLAG_DIR_CB			(1 << 12)
 #define VPD_FLAG_ENODE_ENABLE		(1 << 13)
+#define VPD_FLAG_SYNC_TUNING		(1 << 14)
 
 /* vpd pool types of graph pools */
 #define VPD_POOL_DISP_IN(n)	(n)	/* disp0_in .. disp5_in */
@@ -1161,5 +1162,166 @@ KAPI_OFFS(vpd_pull_t, dout, 264, 264);
 #define VPD_REQUEST_KEYFRAME	_IOW('V', 20, vpd_channel_fd_t)
 #define VPD_PULL_OUT_BUFFER	_IOWR('V', 24, vpd_vg_buffer_t)
 #define VPD_RELEASE_OUT_BUFFER	_IOWR('V', 25, vpd_vg_buffer_t)
+
+/* ------------------------------------------------------------------ */
+/* audio: /dev/kflow_audioio, the vpd's audio entities and triggers    */
+/*
+ * /dev/kflow_audioio ('a', every command _IOWR): a device is named by
+ * {is_tx, chip, dev} (dev: the kflow's record or playback device, the
+ * platform information's audio entry). Same layouts AArch32 / AArch64.
+ */
+typedef struct {
+	uint32_t in_align, out_align;	/* bytes */
+} kflow_au_hw_spec_t;
+KAPI_SIZE(kflow_au_hw_spec_t, 8, 8);
+
+typedef struct {
+	uint32_t is_tx, chip, dev;
+	uint32_t sample_rate;		/* 0: unchanged (SET) */
+	uint32_t sample_size;		/* bits */
+	uint32_t channel_type;		/* 1 mono, 2 stereo */
+	uint32_t minor;
+	uint32_t target_rate;		/* the rate the user wants (resampling) */
+} kflow_au_basic_t;
+KAPI_SIZE(kflow_au_basic_t, 32, 32);
+
+typedef struct {
+	uint32_t is_tx, chip, dev;
+	uint32_t volume;		/* 0..100 */
+} kflow_au_volume_t;
+KAPI_SIZE(kflow_au_volume_t, 16, 16);
+
+typedef struct {
+	uint32_t rx_chip, rx_dev, rx_ch;
+	uint32_t tx_chip, tx_dev;
+	uint32_t enable;
+} kflow_au_livesound_t;
+KAPI_SIZE(kflow_au_livesound_t, 24, 24);
+
+#define KFLOW_AUDIOIO_IOC_FD_OPEN	_IOWR('a', 1, uint32_t)
+#define KFLOW_AUDIOIO_IOC_FD_CLOSE	_IOWR('a', 2, uint32_t)
+#define KFLOW_AUDIOIO_IOC_HW_SPEC_INFO	_IOWR('a', 3, kflow_au_hw_spec_t)
+#define KFLOW_AUDIOIO_IOC_SET_VOLUME	_IOWR('a', 20, kflow_au_volume_t)
+#define KFLOW_AUDIOIO_IOC_LIVESOUND	_IOWR('a', 21, kflow_au_livesound_t)
+#define KFLOW_AUDIOIO_IOC_GET_BASIC	_IOWR('a', 22, kflow_au_basic_t)
+#define KFLOW_AUDIOIO_IOC_SET_BASIC	_IOWR('a', 23, kflow_au_basic_t)
+
+/*
+ * The platform information's audio part (vpd_sys_info_t.rest): 10 record
+ * ("grab") entries of 80 bytes, then 10 playback ("render") entries of 76.
+ * Word 0 of an entry: id [9:0] (0x3ff: unused), chip [13:10], the kflow
+ * device [17:14], [19:18] set for a multi-channel (TDM) record device. A
+ * grab entry then has the kdrv engine, the looped-back playback engine,
+ * rate, bits, channels (1 mono, 2 stereo) and the TDM channel count; a
+ * render entry the engine, rate, bits, channels, channel count and a name.
+ */
+#define VPD_AU_GRAB_OFF		0
+#define VPD_AU_GRAB_SIZE	80
+#define VPD_AU_RENDER_OFF	800
+#define VPD_AU_RENDER_SIZE	76
+#define VPD_AU_ENTRIES		10
+
+#define VPD_AU_GRAB_ENTITY	10
+#define VPD_AU_RENDER_ENTITY	11
+#define VPD_POOL_AU_ENC_GRAB_OUT 31
+#define VPD_POOL_AU_DEC_RENDER_IN 32
+
+/* the audio record entity (au_grab, em 0x81): 1592 bytes */
+#define VPD_AU_MAX_PCH		65
+typedef struct {
+	uint32_t au_group_no;
+	uint32_t sample_rate, sample_bits, tracks;
+	uint32_t ch_bmp, ch_bmp2;
+	uint32_t frame_samples;
+	int32_t pch_count;
+	struct {
+		uint32_t pch, vch, enc_type, bitrate, buf_offset, buf_size;
+	} pch_param[VPD_AU_MAX_PCH];
+} vpd_au_grab_entity_t;
+KAPI_SIZE(vpd_au_grab_entity_t, 1592, 1592);
+
+/* the audio playback entity (au_render, em 0x80): 40 bytes */
+typedef struct {
+	uint32_t src_vch;
+	uint32_t ch_bmp, ch_bmp2;
+	uint32_t resample_ratio;	/* 100 */
+	uint32_t encode_type;
+	int32_t block_size;
+	int32_t sync_with_lcd_vch;
+	int32_t sample_rate, sample_bits;
+	uint32_t tracks;
+} vpd_au_render_entity_t;
+KAPI_SIZE(vpd_au_render_entity_t, 40, 40);
+
+/*
+ * USR_PROC_TRIGGER_AU_RENDER: one buffer of PCM played on a playback
+ * device; USR_PROC_TRIGGER_AU_GRAB: one buffer recorded (each channel of
+ * ch_bmp frame_samples samples, planes one after the other). 104 / 136
+ * bytes (v2.132: 96, the buffer description 4 bytes shorter).
+ */
+typedef struct {
+	uint32_t ch_bmp, sample_rate, bit_width, mode, codec_type;
+} usr_au_render_param_t;
+
+typedef struct {
+	uint32_t ch_bmp, sample_rate, bit_width, mode, codec_type, frame_samples;
+} usr_au_grab_param_t;
+
+typedef struct {
+	uint32_t fd;
+	usr_buf_t in;
+	usr_au_render_param_t param;
+	kulong queue_handle;
+	kulong p_user_data;
+	int32_t is_cb_put_queue;
+#if !KAPI_LP64
+	uint32_t pad;
+#endif
+} KAPI_PACKED usr_trigger_au_render_t;
+KAPI_SIZE(usr_trigger_au_render_t, 104, 136);
+KAPI_OFFS(usr_trigger_au_render_t, queue_handle, 88, 112);
+
+typedef struct {
+	uint32_t fd;
+	usr_buf_t out;
+	usr_au_grab_param_t param;
+	kulong queue_handle;
+	kulong p_user_data;
+#if !KAPI_LP64
+	uint32_t pad;
+#endif
+} KAPI_PACKED usr_trigger_au_grab_t;
+KAPI_SIZE(usr_trigger_au_grab_t, 104, 136);
+KAPI_OFFS(usr_trigger_au_grab_t, queue_handle, 92, 116);
+
+/* USR_PROC_RECV_DATA_AU_GRAB: 280 / 288 bytes */
+#define USR_AU_GRAB_MAX_CH	32
+typedef struct {
+	kulong queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	int32_t status;
+	uint32_t timestamp;
+	struct {
+		uint32_t offset, size;
+	} ch[USR_AU_GRAB_MAX_CH];
+	kulong p_user_data;
+} KAPI_PACKED usr_recv_au_grab_t;
+KAPI_SIZE(usr_recv_au_grab_t, 280, 288);
+
+/* USR_PROC_RECV_DATA_AU_RENDER: 24 / 32 bytes */
+typedef struct {
+	kulong queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	int32_t status;
+	kulong p_user_data;
+} KAPI_PACKED usr_recv_au_render_t;
+KAPI_SIZE(usr_recv_au_render_t, 24, 32);
+
+#define USR_PROC_TRIGGER_AU_GRAB	_IOWR('U', 18, usr_trigger_au_grab_t)
+#define USR_PROC_RECV_DATA_AU_RENDER	_IOWR('U', 37, usr_recv_au_render_t)
+#define USR_PROC_TRIGGER_AU_RENDER	_IOWR('U', 19, usr_trigger_au_render_t)
+#define USR_PROC_RECV_DATA_AU_GRAB	_IOWR('U', 36, usr_recv_au_grab_t)
 
 #endif

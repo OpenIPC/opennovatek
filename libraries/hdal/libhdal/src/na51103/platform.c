@@ -391,10 +391,23 @@ HD_RESULT hd_chip_mem_init(const HD_COMMON_MEM_INIT_CONFIG *cfg)
 	return HD_OK;
 }
 
+/*
+ * Are the pools laid out (by any process)? The vendor vpd dereferences
+ * NULL when VPD_GET_POOL_INFO comes before any VPD_SET_MEM_INIT.
+ */
+static int pools_laid(void)
+{
+	int state = 0;
+
+	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_MEM_INIT_STATE, &state, 0) == 0 && state > 0;
+}
+
 HD_RESULT hd_chip_pool_info(HD_COMMON_MEM_POOL_INFO *p)
 {
 	vpd_pool_size_info_t q;
 
+	if (!pools_laid())
+		return HD_ERR_NG;
 	memset(&q, 0, sizeof(q));
 	q.ddr_id = p->ddr_id;
 	q.type = vpd_pool_type(p->type);
@@ -412,6 +425,8 @@ int nvt_pool_exists(unsigned int vpd_type, unsigned int ddr)
 {
 	vpd_pool_size_info_t q;
 
+	if (!pools_laid())
+		return 0;
 	memset(&q, 0, sizeof(q));
 	q.ddr_id = ddr;
 	q.type = vpd_type;
