@@ -32,6 +32,7 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 
+#include <xm/xm_compat.h>
 #include <xm/xm_gpio.h>
 #include <xm/xm_gpioi2c.h>
 #include <xm/xm_pins.h>
@@ -535,68 +536,83 @@ static int pse_proc_show(struct seq_file *m, void *v)
 
 /* --- /dev/xm_pse ----------------------------------------------------------------- */
 
-static long pse_ioctl_reg(void __user *uarg, bool read)
+/* REG_READ / REG_WRITE on a kernel copy of the description (data: user) */
+static long pse_reg_core(const struct xm_pse_reg *r, void __user *udata,
+			 bool read)
 {
-	struct xm_pse_reg r;
-	void __user *udata;
 	u8 *buf;
 	long ret;
 
-	if (copy_from_user(&r, uarg, sizeof(r)))
-		return -EFAULT;
-	if (!r.len || r.len > PSE_REG_MAX_LEN)
+	if (!r->len || r->len > PSE_REG_MAX_LEN)
 		return -EINVAL;
-	udata = (void __user *)r.data;
 	if (read) {
-		buf = kzalloc(r.len, GFP_KERNEL);
+		buf = kzalloc(r->len, GFP_KERNEL);
 		if (!buf)
 			return -ENOMEM;
 	} else {
-		buf = memdup_user(udata, r.len);
+		buf = memdup_user(udata, r->len);
 		if (IS_ERR(buf))
 			return PTR_ERR(buf);
 	}
 
 	mutex_lock(&pse.io);
-	ret = pse.chip == PSE_IP808AR ? ip808_page(r.page) : 0;
+	ret = pse.chip == PSE_IP808AR ? ip808_page(r->page) : 0;
 	if (!ret)
-		ret = pse_xfer(r.dev_addr & 0xff, r.reg & 0xff, buf, r.len,
+		ret = pse_xfer(r->dev_addr & 0xff, r->reg & 0xff, buf, r->len,
 			       read);
 	mutex_unlock(&pse.io);
 
-	if (!ret && read && (copy_to_user(udata, buf, r.len) ||
-			     copy_to_user(uarg, &r, sizeof(r))))
+	if (!ret && read && copy_to_user(udata, buf, r->len))
 		ret = -EFAULT;
 	kfree(buf);
 	return ret;
 }
 
-static long pse_ioctl_map(void __user *uarg)
+static long pse_ioctl_reg(void __user *uarg, bool read)
 {
-	struct xm_pse_port_map pm;
+	struct xm_pse_reg r;
+	long ret;
+
+	if (copy_from_user(&r, uarg, sizeof(r)))
+		return -EFAULT;
+	ret = pse_reg_core(&r, (void __user *)r.data, read);
+	if (!ret && read && copy_to_user(uarg, &r, sizeof(r)))
+		ret = -EFAULT;
+	return ret;
+}
+
+/* SET_PORT_MAP: count ports at uports (user) */
+static long pse_map_core(u32 count, const void __user *uports)
+{
 	u32 *ports;
 	int ret;
 
-	if (copy_from_user(&pm, uarg, sizeof(pm)))
-		return -EFAULT;
-	if (!pm.count || pm.count > PSE_PORTS)
+	if (!count || count > PSE_PORTS)
 		return -EINVAL;
-	ports = memdup_user((void __user *)pm.ports,
-			    pm.count * sizeof(*ports));
+	ports = memdup_user(uports, count * sizeof(*ports));
 	if (IS_ERR(ports))
 		return PTR_ERR(ports);
-	ret = pse_check_port_map(ports, pm.count);
+	ret = pse_check_port_map(ports, count);
 	if (!ret) {
 		spin_lock_irq(&pse.lock);
 		memset(pse.map, 0, sizeof(pse.map));
-		memcpy(pse.map, ports, pm.count * sizeof(*ports));
-		pse.map_count = pm.count;
+		memcpy(pse.map, ports, count * sizeof(*ports));
+		pse.map_count = count;
 		spin_unlock_irq(&pse.lock);
 	} else {
 		pr_err("invalid port map\n");
 	}
 	kfree(ports);
 	return ret;
+}
+
+static long pse_ioctl_map(void __user *uarg)
+{
+	struct xm_pse_port_map pm;
+
+	if (copy_from_user(&pm, uarg, sizeof(pm)))
+		return -EFAULT;
+	return pse_map_core(pm.count, (const void __user *)pm.ports);
 }
 
 static long pse_ioctl_power(void __user *uarg)
@@ -648,9 +664,60 @@ static long xm_pse_ioctl(struct file *file, unsigned int cmd,
 	}
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: REG_READ / REG_WRITE / SET_PORT_MAP carry a pointer
+ * (AArch32 layouts, xm_compat.h); GET_VERSION, SET_PORT_POWER and RESET
+ * are laid out and numbered alike.
+ */
+static long xm_pse_compat_ioctl(struct file *file, unsigned int cmd,
+				unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	struct xm_pse_port_map32 pm32;
+	struct xm_pse_reg32 r32;
+	struct xm_pse_reg r;
+	bool read;
+	long ret;
+
+	switch (cmd) {
+	case XM_IOC32(XM_PSE_REG_READ, struct xm_pse_reg32):
+	case XM_IOC32(XM_PSE_REG_WRITE, struct xm_pse_reg32):
+		read = _IOC_NR(cmd) == _IOC_NR(XM_PSE_REG_READ);
+		if (copy_from_user(&r32, uarg, sizeof(r32)))
+			return -EFAULT;
+		r.dev_addr = r32.dev_addr;
+		r.page = r32.page;
+		r.reg = r32.reg;
+		r.data = NULL;
+		r.len = r32.len;
+		r.reserved = r32.reserved;
+		ret = pse_reg_core(&r, compat_ptr(r32.data), read);
+		if (!ret && read && copy_to_user(uarg, &r32, sizeof(r32)))
+			ret = -EFAULT;
+		return ret;
+	case XM_IOC32(XM_PSE_SET_PORT_MAP, struct xm_pse_port_map32):
+		if (copy_from_user(&pm32, uarg, sizeof(pm32)))
+			return -EFAULT;
+		return pse_map_core(pm32.count, compat_ptr(pm32.ports));
+	case XM_PSE_GET_VERSION:
+	case XM_PSE_SET_PORT_POWER:
+	case XM_PSE_RESET:
+		return xm_pse_ioctl(file, cmd, (unsigned long)uarg);
+	default:
+		return -ENOTTY;
+	}
+}
+
+static_assert(XM_IOC32(XM_PSE_REG_READ, struct xm_pse_reg32) == 0xc0185000);
+static_assert(XM_IOC32(XM_PSE_REG_WRITE, struct xm_pse_reg32) == 0x40185001);
+static_assert(XM_IOC32(XM_PSE_SET_PORT_MAP, struct xm_pse_port_map32) == 0x40085002);
+#endif
+
 static const struct file_operations xm_pse_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = xm_pse_ioctl,
+	NVT_COMPAT_IOCTL(xm_pse_compat_ioctl)
 	.llseek = no_llseek,
 };
 

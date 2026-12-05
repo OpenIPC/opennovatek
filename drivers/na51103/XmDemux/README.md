@@ -90,6 +90,11 @@ The size field of `XM_DEMUX_GET_INFO` is that of one entry (0x9c / 0xa8)
 although the argument is the manager (0x48 / 0x50): that is the vendor's
 number.
 
+32-bit callers on the AArch64 kernel (compat_ioctl): GET_INFO (0xc09c4405,
+0x48-byte manager, 0x9c-byte entries) and REGISTER_FIXED (0x40444403) are
+translated (the entries are built once and written in the caller's
+layout); REQUEST, CANCEL, PRINT, CLEAR and IS_SUPPORTED pass through.
+
 ## Exported API (`include/xm/xm_demux.h`)
 
 - `int XmDemuxApi_request(const struct xm_demux_request *req, int fixed)`

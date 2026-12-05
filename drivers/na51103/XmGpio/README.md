@@ -61,6 +61,11 @@ above U32_MAX): -ENOENT.
 
 libXmDvr treats handle 0 as "not requested" and checks only `ioctl() < 0`.
 
+32-bit callers on the AArch64 kernel (compat_ioctl): the AArch32 numbers
+and layouts (0x40204701, 0x40044702, 0xc0084703 ... with 32-bit handles,
+`struct xm_gpio_request32` / `xm_gpio_value32` in `include/xm/xm_compat.h`)
+are translated onto the same code; PRINT and CLEAR pass through.
+
 ## Exported API (`include/xm/xm_gpio.h`)
 
 | Symbol | Returns |

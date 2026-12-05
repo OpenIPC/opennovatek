@@ -53,6 +53,12 @@ AArch64 module copies them (REQUEST 0x78 bytes in and out, the SCL/SDA
 group at +0x20/+0x48; CANCEL 8; old type 12/13 0x18 bytes with the data
 pointer at +0x08 and the length at +0x10).
 
+32-bit callers on the AArch64 kernel (compat_ioctl): REQUEST (0x40584501,
+0x58 bytes) is translated, CANCEL (0x40044502 in both) takes a 32-bit
+handle, READ / WRITE (0xc00c4503 / 0x400c4504) go through XmCommon's
+compat-aware transfer copy, old types 7..11 pass through and 12/13 are
+translated (0x14 bytes).
+
 "Old type" commands: plain numbers, always the default bus (module
 parameters), only the low byte of `dev_addr` used:
 

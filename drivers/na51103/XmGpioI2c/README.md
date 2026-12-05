@@ -57,6 +57,12 @@ XmPse, for example, requests with owners `Ip808ar_GI2C_SCL/SDA`, demux mask
 0x1a000, `fixed = 1`, and sends `{addr_bytes 1, dev_addr, reg_addr_bytes 1,
 reg, len 1, data}` messages.
 
+32-bit callers on the AArch64 kernel (compat_ioctl): REQUEST (0xc0484901)
+and CANCEL (0x40044902, a 32-bit handle) are translated; READ / WRITE
+(0xc00c4903 / 0x400c4904) go to `XmComm_I2C_processReadWrite()`, which
+reads a compat task's 0x0c-byte `xm_i2c_rw` and 0x18-byte messages itself
+(`in_compat_syscall()`).
+
 ## Exported API (`include/xm/xm_gpioi2c.h`)
 
 | Symbol | Returns |
