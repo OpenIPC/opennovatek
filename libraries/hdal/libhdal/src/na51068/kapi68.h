@@ -230,6 +230,20 @@ typedef struct {
 } k68_multi_din_t;
 K68_SIZE(k68_multi_din_t, 160);
 
+/* VPD_CLEAR_WINDOW: NA51103's number; the channel last (NA51103: first) */
+typedef struct {
+	int32_t in_width, in_height;
+	uint32_t in_fmt;
+	uint32_t in_buf;		/* user pointer to the picture */
+	int32_t lcd_vch;
+	int32_t out_x, out_y, out_w, out_h;
+	uint32_t mode;
+	uint32_t attr_vch;
+	uint32_t channel_fd[5];
+	int32_t reserved[3];
+} K68_PACKED k68_clr_win_t;
+K68_SIZE(k68_clr_win_t, 80);
+
 /* ---- graph entity data whose size differs ---- */
 
 #define K68_DEC_DATA_SIZE	44	/* NA51103 52: without dec_out_mode, dec_out_mode2 */

@@ -23,6 +23,9 @@
 #define VDEC_YUV_WIDTH_THLD	0
 #define VPE_SUB_RATIO_THLD	0x20003
 
+/* a decoder's output frame carries side and macroblock information (its size: hd_common_mem_calc_buf_size) */
+#define VDEC_FRAME_SIDE_INFO	1
+
 /* hd_common_mem_uninit takes the pools down (VPD_SET_MEM_UNINIT): not on NA51103 */
 #define HDAL_MEM_UNINIT_CLEARS	0
 

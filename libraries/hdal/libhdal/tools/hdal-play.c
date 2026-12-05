@@ -1469,7 +1469,8 @@ static int play_user(void)
 	tmp.sign = MAKEFOURCC('V', 'F', 'R', 'M');
 	tmp.pxlfmt = plane_fmt.fmt;
 	tmp.dim.w = sw;
-	tmp.dim.h = sh;
+	/* room for 16-aligned lines: NA51068's vendor library checks the scaler's frame so */
+	tmp.dim.h = ALIGN_CEIL(sh, 16);
 	ssize = hd_common_mem_calc_buf_size(&tmp);
 	LOG("user triggers: decoded picture %u bytes, screen %ux%u %u bytes", (unsigned)dsize, (unsigned)sw,
 	    (unsigned)sh, (unsigned)ssize);

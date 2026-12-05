@@ -283,6 +283,66 @@ static int set_graph68(int fd, unsigned long cmd, unsigned char *in, size_t dump
 	return r;
 }
 
+/*
+ * VPD_UPDATE_ENTITY_SETTING (a running line's vpe after a crop change):
+ * NA51068's header has the graph id before the channel (NA51103's after
+ * it), the channel's em fd and verifier left 0 (as NA51068's library), and
+ * the entity data its own size
+ */
+static int update_entity68(int fd, unsigned long cmd, const unsigned char *s, size_t dump_len)
+{
+	vpd_update_entity_t h;
+	unsigned char *d;
+	unsigned int size, size68;
+	uint32_t w[6];
+	int r, err;
+
+	memcpy(&h, s, sizeof(h));
+	if (h.len < (int)sizeof(h) || h.entity_offs < sizeof(h) || h.entity_offs > (unsigned int)h.len)
+		return hd_sys_ioctl(fd, cmd, (void *)s, dump_len);
+	size = h.len - h.entity_offs;
+	size68 = data_size68(h.entity.type, size);
+	d = calloc(1, sizeof(h) + size);
+	if (!d) {
+		errno = ENOMEM;
+		return -1;
+	}
+	memcpy(d, &h, sizeof(h));
+	/* the 24 bytes from the channel on: the graph id, then line index and graph id of the channel */
+	memset(w, 0, sizeof(w));
+	w[0] = (uint32_t)h.id;
+	w[1] = (uint32_t)h.channel_fd.line_idx;
+	w[2] = (uint32_t)h.channel_fd.id;
+	memcpy(d + offsetof(vpd_update_entity_t, channel_fd), w, sizeof(w));
+	data_to68(h.entity.type, s + h.entity_offs, size, d + sizeof(h));
+	wr32(d + offsetof(vpd_update_entity_t, entity_offs), sizeof(h));
+	wr32(d + offsetof(vpd_update_entity_t, len), sizeof(h) + size68);
+	r = hd_sys_ioctl(fd, cmd, d, sizeof(h) + size68);
+	err = errno;
+	free(d);
+	errno = err;
+	return r;
+}
+
+static int clear_win68(int fd, unsigned long cmd, const vpd_clr_win_t *s)
+{
+	k68_clr_win_t d;
+
+	memset(&d, 0, sizeof(d));
+	d.in_width = s->in_width;
+	d.in_height = s->in_height;
+	d.in_fmt = s->in_fmt;
+	d.in_buf = (uint32_t)s->in_buf;
+	d.lcd_vch = s->lcd_vch;
+	d.out_x = s->out_x;
+	d.out_y = s->out_y;
+	d.out_w = s->out_w;
+	d.out_h = s->out_h;
+	d.mode = s->mode;
+	memcpy(d.channel_fd, &s->channel_fd, sizeof(d.channel_fd));
+	return hd_sys_ioctl(fd, cmd, &d, 0);
+}
+
 /* ---- the platform information ---- */
 
 static unsigned char sys68[K68_SYS_INFO_SIZE];	/* the last one read: what an update writes back */
@@ -722,6 +782,10 @@ int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	switch (cmd) {
 	case VPD_SET_GRAPH:
 		return set_graph68(fd, cmd, arg, dump_len);
+	case VPD_UPDATE_ENTITY_SETTING:
+		return update_entity68(fd, cmd, arg, dump_len);
+	case VPD_CLEAR_WINDOW:
+		return clear_win68(fd, cmd, arg);
 	case VPD_GET_PLATFORM_INFO:
 	case VPD_UPDATE_PLATFORM_INFO:
 		return sys_info68(fd, cmd, arg);

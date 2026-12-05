@@ -378,6 +378,41 @@ static void test_renumbered(void)
 	CHECK(last_cmd == 0xc0906466UL && rd(spec, 16) == 64 && rd(spec, 60 + 16) == 32 && rd(spec, 140) == 16);
 }
 
+static void test_display(void)
+{
+	static unsigned char u[sizeof(vpd_update_entity_t) + 268];
+	vpd_update_entity_t h;
+	vpd_clr_win_t cw;
+
+	memset(&cw, 0, sizeof(cw));
+	cw.in_width = 64;
+	cw.in_height = 32;
+	cw.in_fmt = 0x10;
+	cw.in_buf = 0x40000;
+	cw.out_x = 960;
+	cw.out_h = 540;
+	cw.mode = 1;
+	CHECK(hd_chip_ioctl(3, VPD_CLEAR_WINDOW, &cw, 0) == 0 && last_cmd == 0x40505628UL);
+	CHECK(rd(last, 0) == 64 && rd(last, 8) == 0x10 && rd(last, 12) == 0x40000 && rd(last, 20) == 960);
+	CHECK(rd(last, 32) == 540 && rd(last, 36) == 1);
+
+	/* a vpe's new crop: the graph id before the channel, the data 264 bytes */
+	memset(&h, 0, sizeof(h));
+	h.magic = VPD_ENTITY_MAGIC;
+	h.len = sizeof(u);
+	h.channel_fd.line_idx = 2;
+	h.channel_fd.id = 1;
+	h.channel_fd.gs_ver_id = 0x40000002;
+	h.id = 1;
+	h.entity.type = VPD_VPE_1_ENTITY;
+	h.entity_offs = sizeof(h);
+	memcpy(u, &h, sizeof(h));
+	wr(u, sizeof(h) + 264, 0x12345678);
+	CHECK(hd_chip_ioctl(3, VPD_UPDATE_ENTITY_SETTING, u, sizeof(u)) == 0 && last_cmd == VPD_UPDATE_ENTITY_SETTING);
+	CHECK(rd(last, 4) == sizeof(h) + 264 && rd(last, 8) == 1 && rd(last, 12) == 2 && rd(last, 16) == 1);
+	CHECK(rd(last, 20) == 0 && rd(last, 24) == 0 && rd(last, sizeof(h) - 4) == sizeof(h));
+}
+
 #endif
 
 static void test_refused(void)
@@ -399,6 +434,7 @@ int main(void)
 	test_graph();
 	test_platform();
 	test_renumbered();
+	test_display();
 #endif
 	test_refused();
 	printf("abi68_test: %s (%d failures)\n", failures ? "FAILED" : "ok", failures);

@@ -20,6 +20,9 @@
 #define VDEC_YUV_WIDTH_THLD	720
 #define VPE_SUB_RATIO_THLD	0
 
+/* a decoder's output frame is the picture alone (64-aligned), as the vendor library sizes it */
+#define VDEC_FRAME_SIDE_INFO	0
+
 /* hd_common_mem_uninit takes the pools down, as the vendor library (VPD_SET_MEM_UNINIT) */
 #define HDAL_MEM_UNINIT_CLEARS	1
 
