@@ -1698,14 +1698,21 @@ static void test_one_of_n_windows(void)
 	CHECK(cd != NULL);
 	b = gs_find_running_enode(VPE_FD)->out;
 
-	/* only camera 0 sends; the empty windows' captures never finish */
+	/*
+	 * only camera 0 sends; the empty windows' captures never finish. While
+	 * the ticks wait, camera 0's older frames are dropped on each tick, so
+	 * it keeps producing (a datain does not fill up and refuse pushes)
+	 */
 	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
 	t0 = now_ms;
 	for (n = 0; now_ms - t0 <= GS_TICK_WAIT_MS; n++) {
+		CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
 		now_ms += 40;
 		etick(cd);
 		CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+		CHECK(count_jobs(CAP_FD) >= 1);
 	}
+	CHECK(gs_find_running_enode(VPE_FD)->cnt.skip >= (unsigned int)n);
 	CHECK_EQ(b->tick_waits, 1);
 	CHECK_EQ(b->tick_timeouts, 0);
 	/* past GS_TICK_WAIT_MS: the empty windows count as failed, camera 0 is drawn */
