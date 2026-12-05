@@ -138,7 +138,7 @@ HD_RESULT hd_videoenc_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *p_path_
 	if (!p_path_id)
 		return HD_ERR_PARAM;
 	if (HD_GET_CTRL(out_id) != HD_CTRL && (HD_GET_IN(in_id) & 0x80))
-		return HD_ERR_NOT_SUPPORT;	/* stamp / mask paths */
+		return hd_osg_venc_open(in_id, out_id, p_path_id);	/* a stamp or mask of the channel */
 	r = hd_bind_open(HD_UNIT_VIDEOENC, in_id, out_id, p_path_id);
 	if (r != HD_OK || enc_path(*p_path_id, &dev, &port) != HD_OK)
 		return r;
@@ -169,6 +169,8 @@ HD_RESULT hd_videoenc_close(HD_PATH_ID path_id)
 
 	if (HD_GET_CTRL(path_id) == HD_CTRL)
 		return hd_bind_close(path_id);
+	if (hd_osg_is_path(path_id))
+		return hd_osg_venc_close(path_id);
 	c = cfg_of(path_id, &r);
 	if (!c)
 		return r;
@@ -197,31 +199,62 @@ HD_RESULT hd_videoenc_unbind(HD_OUT_ID out_id)
 	return HD_ERR_NOT_SUPPORT;
 }
 
+/* the channels' paths through the graph, then their stamps and masks on the encoder (as the vendor's) */
 HD_RESULT hd_videoenc_start_list(HD_PATH_ID *path_id, UINT num)
 {
-	UINT i;
-	HD_RESULT r;
+	HD_PATH_ID *lines;
+	UINT i, n = 0;
+	HD_RESULT r = HD_OK, ro;
 
 	if (!path_id)
 		return HD_ERR_PARAM;
 	for (i = 0; i < num; i++) {
-		struct hd_enc_cfg *c = cfg_of(path_id[i], &r);
+		struct hd_enc_cfg *c;
 
-		if (!c)
+		if (hd_osg_is_path(path_id[i]))
+			continue;
+		if (!(c = cfg_of(path_id[i], &r)))
 			return r;
 		if (hd_chip_venc_check_in(c) != HD_OK)
 			return HD_ERR_PARAM;
 	}
-	r = hd_bind_start(HD_UNIT_VIDEOENC, path_id, num);
+	if (!(lines = malloc((num ? num : 1) * sizeof(*lines))))
+		return HD_ERR_NOMEM;
+	for (i = 0; i < num; i++)
+		if (!hd_osg_is_path(path_id[i]))
+			lines[n++] = path_id[i];
+	if (n || !num)
+		r = hd_bind_start(HD_UNIT_VIDEOENC, lines, n);
 	if (r == HD_OK)
-		for (i = 0; i < num; i++)
-			cfg_of(path_id[i], &r)->out_mode = 0;
+		for (i = 0; i < n; i++)
+			cfg_of(lines[i], &ro)->out_mode = 0;
+	free(lines);
+	for (i = 0; i < num && r == HD_OK; i++)
+		if (hd_osg_is_path(path_id[i]) && (ro = hd_osg_venc_start(path_id[i], 1)) != HD_OK)
+			r = ro;
 	return r;
 }
 
 HD_RESULT hd_videoenc_stop_list(HD_PATH_ID *path_id, UINT num)
 {
-	return hd_bind_stop(HD_UNIT_VIDEOENC, path_id, num);
+	HD_PATH_ID *lines;
+	UINT i, n = 0;
+	HD_RESULT r = HD_OK, ro;
+
+	if (!path_id)
+		return HD_ERR_PARAM;
+	if (!(lines = malloc((num ? num : 1) * sizeof(*lines))))
+		return HD_ERR_NOMEM;
+	for (i = 0; i < num; i++)
+		if (!hd_osg_is_path(path_id[i]))
+			lines[n++] = path_id[i];
+	if (n || !num)
+		r = hd_bind_stop(HD_UNIT_VIDEOENC, lines, n);
+	free(lines);
+	for (i = 0; i < num && r == HD_OK; i++)
+		if (hd_osg_is_path(path_id[i]) && (ro = hd_osg_venc_start(path_id[i], 0)) != HD_OK)
+			r = ro;
+	return r;
 }
 
 HD_RESULT hd_videoenc_start(HD_PATH_ID path_id)
@@ -420,9 +453,13 @@ HD_RESULT hd_videoenc_set(HD_PATH_ID path_id, HD_VIDEOENC_PARAM_ID id, VOID *p)
 
 	if (!p)
 		return HD_ERR_NG;
+	if (hd_osg_is_path(path_id))
+		return hd_osg_venc_set(path_id, id, p);
 	c = cfg_of(path_id, &r);
 	if (!c)
 		return r;
+	if (id == HD_VIDEOENC_PARAM_IN_PALETTE_TABLE)	/* the channel's mask palette */
+		return hd_chip_venc_mask_pal(c, p, 1);
 	if (check_range(id, p) != HD_OK)
 		return HD_ERR_PARAM;
 	switch (id) {
@@ -519,9 +556,13 @@ HD_RESULT hd_videoenc_get(HD_PATH_ID path_id, HD_VIDEOENC_PARAM_ID id, VOID *p)
 		s->max_in_stamp = s->max_in_stamp_ex = s->max_in_mask = s->max_in_mask_ex = 1;
 		return HD_OK;
 	}
+	if (hd_osg_is_path(path_id))
+		return hd_osg_venc_get(path_id, id, p);
 	c = cfg_of(path_id, &r);
 	if (!c)
 		return r;
+	if (id == HD_VIDEOENC_PARAM_IN_PALETTE_TABLE)
+		return hd_chip_venc_mask_pal(c, p, 0);
 	switch (id) {
 	case HD_VIDEOENC_PARAM_BUFINFO: {
 		HD_COMMON_MEM_POOL_INFO pi;

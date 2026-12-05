@@ -59,6 +59,12 @@
  *   -k N       user pull mode: pictures per channel (default 5)
  *   -t SECS    run time (default 30)
  *   -R         read back the parameters set (get after set) and print them
+ *   -M SECS    live view: SECS seconds in, two privacy masks on channel 0
+ *              (HD_VIDEOCAP_OUT(0, HD_MASK(0 / 1)), in the input's
+ *              coordinates): (64, 64)-(320, 256) in palette colour 1 (Y 0xa0,
+ *              Cb 0x30, Cr 0x50) at alpha 255, (384, 64)-(640, 256) in colour
+ *              2 (Y 0x50, Cb 0xc0, Cr 0x40) at alpha 128; "=== shot mask";
+ *              SECS later both stopped, "=== shot maskoff"
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -81,7 +87,7 @@ enum { M_NONE, M_LV, M_REC, M_RECD, M_LVREC, M_PULL };
 
 static struct {
 	int init, mode, readback, crop;
-	unsigned int path, resize_at;
+	unsigned int path, resize_at, mask_at;
 	unsigned int nch, in_w, in_h, fps, cap_w, cap_h, enc_w, enc_h, secs, pull_every, count, kbps, user_pics;
 	HD_VIDEO_PXLFMT fmt;
 	HD_VIDEO_CODEC enc;
@@ -980,6 +986,59 @@ static int run_pull(void)
 
 /* ---- main ---- */
 
+/* -M: privacy masks on channel 0 */
+static HD_PATH_ID mask_path[2];
+
+static void masks_on(void)
+{
+	HD_OSG_PALETTE_TBL pal;
+	HD_OSG_MASK_ATTR m;
+	unsigned int k;
+	HD_RESULT r;
+
+	memset(&pal, 0, sizeof(pal));
+	pal.pal_y[1] = 0xa0; pal.pal_cb[1] = 0x30; pal.pal_cr[1] = 0x50;
+	pal.pal_y[2] = 0x50; pal.pal_cb[2] = 0xc0; pal.pal_cr[2] = 0x40;
+	r = hd_videocap_set(cap_path[0], HD_VIDEOCAP_PARAM_IN_PALETTE_TABLE, &pal);
+	LOG("masks: IN_PALETTE_TABLE %d", (int)r);
+	memset(&pal, 0, sizeof(pal));
+	r = hd_videocap_get(cap_path[0], HD_VIDEOCAP_PARAM_IN_PALETTE_TABLE, &pal);
+	LOG("masks: get IN_PALETTE_TABLE %d: 1 = %02x %02x %02x, 2 = %02x %02x %02x", (int)r, pal.pal_y[1], pal.pal_cb[1],
+	    pal.pal_cr[1], pal.pal_y[2], pal.pal_cb[2], pal.pal_cr[2]);
+	for (k = 0; k < 2; k++) {
+		UINT32 x0 = k ? 384 : 64;
+
+		r = hd_videocap_open(HD_VIDEOCAP_IN(0, 0), HD_VIDEOCAP_OUT(0, HD_MASK(k)), &mask_path[k]);
+		LOG("masks: open mask %u: %d %#x", k, (int)r, (unsigned)mask_path[k]);
+		memset(&m, 0, sizeof(m));
+		m.type = HD_OSG_MASK_TYPE_SOLID;
+		m.color = k ? 2 : 1;
+		m.alpha = k ? 128 : 255;
+		m.position[0].x = x0; m.position[0].y = 64;
+		m.position[1].x = x0 + 256; m.position[1].y = 64;
+		m.position[2].x = x0 + 256; m.position[2].y = 256;
+		m.position[3].x = x0; m.position[3].y = 256;
+		r = hd_videocap_set(mask_path[k], HD_VIDEOCAP_PARAM_OUT_MASK_ATTR, &m);
+		LOG("masks: OUT_MASK_ATTR %u: %d", k, (int)r);
+		r = hd_videocap_start(mask_path[k]);
+		LOG("masks: start %u: %d", k, (int)r);
+	}
+	sleep(2);	/* a few captured, scaled and shown pictures later */
+	printf("=== shot mask\n");
+}
+
+static void masks_off(void)
+{
+	HD_RESULT r = hd_videocap_stop_list(mask_path, 2);
+	unsigned int k;
+
+	LOG("masks: stop %d", (int)r);
+	sleep(2);
+	printf("=== shot maskoff\n");
+	for (k = 0; k < 2; k++)
+		hd_videocap_close(mask_path[k]);
+}
+
 static int parse_dim(const char *s, unsigned int *w, unsigned int *h)
 {
 	return sscanf(s, "%ux%u", w, h) == 2 ? 0 : -1;
@@ -999,7 +1058,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, rec, lv;
 
-	while ((c = getopt(argc, argv, "Z:im:n:p:S:r:W:E:F:o:d:P:Ce:N:b:B:k:t:R")) != -1) {
+	while ((c = getopt(argc, argv, "Z:im:n:p:S:r:W:E:F:o:d:P:Ce:N:b:B:k:t:RM:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'm':
@@ -1028,6 +1087,7 @@ int main(int argc, char **argv)
 		case 'P': opt.pull_every = atoi(optarg); break;
 		case 'C': opt.crop = 1; break;
 		case 'Z': opt.resize_at = atoi(optarg); break;
+		case 'M': opt.mask_at = atoi(optarg); break;
 		case 'e':
 			opt.enc = !strcmp(optarg, "h265") ? HD_CODEC_TYPE_H265 :
 				  !strcmp(optarg, "jpeg") ? HD_CODEC_TYPE_JPEG : HD_CODEC_TYPE_H264;
@@ -1128,6 +1188,12 @@ int main(int argc, char **argv)
 			r = hd_videocap_set(cap_path[0], HD_VIDEOCAP_PARAM_OUT, &o);
 			LOG("channel 0: capture output %ux%u: %d, start again: %d", (unsigned)o.dim.w, (unsigned)o.dim.h,
 			    (int)r, (int)hd_videocap_start(cap_path[0]));
+		}
+		if (opt.mask_at && now_ms() - t0 >= opt.mask_at * 1000ull && !mask_path[0]) {
+			masks_on();
+		} else if (opt.mask_at && mask_path[0] && now_ms() - t0 >= 2 * opt.mask_at * 1000ull) {
+			masks_off();
+			opt.mask_at = 0;
 		}
 		if (opt.pull_every && now_ms() >= next_pull) {
 			/* a harness takes a screendump when it sees this */

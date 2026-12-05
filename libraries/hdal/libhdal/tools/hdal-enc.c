@@ -36,6 +36,10 @@
  *   -G         GDR (period 15, 2 rows)
  *   -k N       request an I frame before picture N
  *   -B         H.264 baseline profile, CAVLC (default: high, CABAC)
+ *   -S         the encoder's own stamps and masks on the channel (started
+ *              after it, stopped before it): an ARGB1555 stamp 64x32 at
+ *              (16, 16) (stamp 0), a solid mask in palette colour 1 (mask 0)
+ *              and a 16x16 mosaic (mask 1); every result printed "R ..."
  *   -P         also run the param read-back checks (get after set)
  *   -o NAME    print the stream as base64 between "=== BS begin NAME" and
  *              "=== BS end NAME"; JPEG: one stream per picture, NAME-<k>
@@ -64,7 +68,7 @@ static struct {
 	HD_VIDEO_CODEC codec, enc;
 	unsigned int w, h, fps, ew, eh, count, secs;
 	int init, user, pull, readback, user_bs;
-	int rc, kbps, gop, qp, slice_rows, svc, roi, aq, rowrc, vui, deblock, gdr, key_at, baseline;
+	int rc, kbps, gop, qp, slice_rows, svc, roi, aq, rowrc, vui, deblock, gdr, key_at, baseline, osd;
 } opt = {
 	.codec = HD_CODEC_TYPE_H264, .enc = HD_CODEC_TYPE_H264, .w = 640, .h = 360, .fps = 10,
 	.count = 30, .secs = 60, .rc = HD_RC_MODE_CBR, .kbps = 1000, .gop = 15, .qp = -1, .key_at = -1,
@@ -310,7 +314,10 @@ static int init_pools(void)
 
 /* ---- paths ---- */
 
-static HD_PATH_ID dec_path, proc_path, enc_path;
+static HD_PATH_ID dec_path, proc_path, enc_path, osd_path[3];
+static HD_COMMON_MEM_VB_BLK osd_blk;
+static void osd_on(void);
+static void osd_off(void);
 
 static int set_dec(void)
 {
@@ -568,8 +575,11 @@ static int setup(void)
 		FAIL("hd_videoenc_open", r);
 	if (set_dec() < 0 || set_proc() < 0 || set_enc() < 0)
 		return -1;
-	if (opt.user)
+	if (opt.user) {
+		if (opt.osd)
+			osd_on();
 		return 0;
+	}
 	if ((r = hd_videodec_bind(HD_VIDEODEC_OUT(0, 0), HD_VIDEOPROC_IN(0, 0))) != HD_OK)
 		FAIL("hd_videodec_bind", r);
 	if ((r = hd_videoproc_bind(HD_VIDEOPROC_OUT(0, 0), HD_VIDEOENC_IN(0, 0))) != HD_OK)
@@ -580,11 +590,15 @@ static int setup(void)
 		FAIL("hd_videoproc_start", r);
 	if ((r = hd_videoenc_start(enc_path)) != HD_OK)
 		FAIL("hd_videoenc_start", r);
+	if (opt.osd)
+		osd_on();
 	return 0;
 }
 
 static void teardown(void)
 {
+	if (opt.osd)
+		osd_off();
 	if (!opt.user) {
 		hd_videodec_stop(dec_path);
 		hd_videoproc_stop(proc_path);
@@ -783,6 +797,90 @@ static void buf_put(struct buf *b)
 	hd_common_mem_release_block(b->blk);
 }
 
+/* ---- -S: the encoder's stamps and masks ---- */
+
+#define OSD_R(what, r)	printf("R %-28s = %d\n", what, (int)(r))
+
+static void osd_on(void)
+{
+	HD_OSG_STAMP_IMG img;
+	HD_OSG_STAMP_ATTR at;
+	HD_OSG_MASK_ATTR m;
+	HD_OSG_MOSAIC_ATTR z;
+	HD_OSG_PALETTE_TBL pal;
+	uint16_t *px;
+	UINTPTR pa;
+	unsigned int x, y, k;
+
+	osd_blk = hd_common_mem_get_block(HD_COMMON_MEM_OSG_POOL, 64 * 32 * 2, DDR_ID0);
+	pa = hd_common_mem_blk2pa(osd_blk);
+	px = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, pa, 64 * 32 * 2);
+	if (!px) {
+		printf("hdal-enc: no OSG block\n");
+		return;
+	}
+	for (y = 0; y < 32; y++)
+		for (x = 0; x < 64; x++)
+			px[y * 64 + x] = x < 32 ? 0xfc00 : 0x83e0;
+	hd_common_mem_munmap(px, 64 * 32 * 2);
+	OSD_R("open stamp 0", hd_videoenc_open(HD_VIDEOENC_IN(0, HD_STAMP(0)), HD_VIDEOENC_OUT(0, 0), &osd_path[0]));
+	OSD_R("open mask 0", hd_videoenc_open(HD_VIDEOENC_IN(0, HD_MASK(0)), HD_VIDEOENC_OUT(0, 0), &osd_path[1]));
+	OSD_R("open mask 1", hd_videoenc_open(HD_VIDEOENC_IN(0, HD_MASK(1)), HD_VIDEOENC_OUT(0, 0), &osd_path[2]));
+	memset(&img, 0, sizeof(img));
+	img.fmt = HD_VIDEO_PXLFMT_ARGB1555;
+	img.dim.w = 64;
+	img.dim.h = 32;
+	img.p_addr = pa;
+	img.ddr_id = DDR_ID0;
+	OSD_R("set IN_STAMP_IMG", hd_videoenc_set(osd_path[0], HD_VIDEOENC_PARAM_IN_STAMP_IMG, &img));
+	memset(&at, 0, sizeof(at));
+	at.alpha = 7;
+	at.position.x = 16;
+	at.position.y = 16;
+	OSD_R("set IN_STAMP_ATTR", hd_videoenc_set(osd_path[0], HD_VIDEOENC_PARAM_IN_STAMP_ATTR, &at));
+	at.alpha = 9;
+	OSD_R("set IN_STAMP_ATTR alpha 9", hd_videoenc_set(osd_path[0], HD_VIDEOENC_PARAM_IN_STAMP_ATTR, &at));
+	memset(&pal, 0, sizeof(pal));
+	pal.pal_y[1] = 0xa0;
+	pal.pal_cb[1] = 0x30;
+	pal.pal_cr[1] = 0x50;
+	OSD_R("set IN_PALETTE_TABLE", hd_videoenc_set(enc_path, HD_VIDEOENC_PARAM_IN_PALETTE_TABLE, &pal));
+	memset(&m, 0, sizeof(m));
+	m.type = HD_OSG_MASK_TYPE_SOLID;
+	m.color = 1;
+	m.alpha = 255;
+	m.position[0].x = 96; m.position[0].y = 16;
+	m.position[1].x = 160; m.position[1].y = 16;
+	m.position[2].x = 160; m.position[2].y = 64;
+	m.position[3].x = 96; m.position[3].y = 64;
+	OSD_R("set IN_MASK_ATTR", hd_videoenc_set(osd_path[1], HD_VIDEOENC_PARAM_IN_MASK_ATTR, &m));
+	memset(&z, 0, sizeof(z));
+	z.type = HD_OSG_MASK_TYPE_SOLID;
+	z.alpha = 0;
+	z.mosaic_blk_w = z.mosaic_blk_h = 16;
+	z.position[0].x = 176; z.position[0].y = 16;
+	z.position[1].x = 272; z.position[1].y = 16;
+	z.position[2].x = 272; z.position[2].y = 112;
+	z.position[3].x = 176; z.position[3].y = 112;
+	OSD_R("set IN_MOSAIC_ATTR", hd_videoenc_set(osd_path[2], HD_VIDEOENC_PARAM_IN_MOSAIC_ATTR, &z));
+	OSD_R("set IN_STAMP_BUF", hd_videoenc_set(osd_path[0], HD_VIDEOENC_PARAM_IN_STAMP_BUF, &img));
+	for (k = 0; k < 3; k++)
+		OSD_R("start osd", hd_videoenc_start(osd_path[k]));
+	memset(&pal, 0, sizeof(pal));
+	OSD_R("get IN_PALETTE_TABLE", hd_videoenc_get(enc_path, HD_VIDEOENC_PARAM_IN_PALETTE_TABLE, &pal));
+	printf("hdal-enc: mask palette 1: %02x %02x %02x\n", pal.pal_y[1], pal.pal_cb[1], pal.pal_cr[1]);
+}
+
+static void osd_off(void)
+{
+	unsigned int k;
+
+	OSD_R("stop osd", hd_videoenc_stop_list(osd_path, 3));
+	for (k = 0; k < 3; k++)
+		OSD_R("close osd", hd_videoenc_close(osd_path[k]));
+	hd_common_mem_release_block(osd_blk);
+}
+
 static UINT32 dec_sign(void)
 {
 	return opt.codec == HD_CODEC_TYPE_H265 ? MAKEFOURCC('2', '6', '5', 'D') : MAKEFOURCC('2', '6', '4', 'D');
@@ -951,7 +1049,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:e:w:h:n:uUpR:b:g:q:s:L:OAXVD:Gk:Po:t:B")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:e:w:h:n:uUpR:b:g:q:s:L:OAXVD:Gk:Po:t:BS")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -986,6 +1084,7 @@ int main(int argc, char **argv)
 		case 'o': opt.name = optarg; break;
 		case 't': opt.secs = atoi(optarg); break;
 		case 'B': opt.baseline = 1; break;
+		case 'S': opt.osd = 1; break;
 		default: usage();
 		}
 	}

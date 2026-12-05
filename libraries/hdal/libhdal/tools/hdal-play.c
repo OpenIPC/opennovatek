@@ -43,6 +43,17 @@
  *              the bitstream base64 between "=== BS begin wb-K" / "end"
  *   -Q N       start batching: max_queue_pathid N, start_wait 200 ms, every
  *              path started on its own (hd_*_start)
+ *   -S SECS    bound: SECS seconds into playback, stamps and masks on the
+ *              display (window 0's OSG paths): an ARGB1555 stamp (64x32, left
+ *              half red, right half green, a transparent 8-pixel stripe in
+ *              the middle) at (64, 48), a solid mask in palette colour 1 at
+ *              (160, 48)-(239, 111), a hollow one in colour 2 at (256, 48)-
+ *              (335, 111), a 16x16 mosaic at (352, 48)-(447, 143); "=== shot
+ *              osg"; SECS later all stopped, "=== shot osgoff"
+ *   -V SECS    bound: SECS seconds into playback, VPE mask window 0 of window
+ *              0's videoproc (HD_VIDEOPROC_PARAM_VPEMASK_ATTR: inside the
+ *              rectangle (320, 200)-(480, 300), alpha 256, palette entry 0),
+ *              read back; "=== shot vpe"; SECS later off, "=== shot vpeoff"
  *   -q         quiet
  */
 #include <errno.h>
@@ -71,7 +82,7 @@ static struct {
 	HD_VIDEO_CODEC codec;
 	unsigned int w, h, fps, nwin, secs;
 	int init, user, blk, quiet, clear;
-	unsigned int crop_at, pull_every, queue, wb_count, paused_pulls, stop_at;
+	unsigned int crop_at, pull_every, queue, wb_count, paused_pulls, stop_at, osg_at, vpe_at;
 	HD_VIDEO_CODEC wb_codec;
 	int empty;
 	unsigned int dev, cvbs;
@@ -941,6 +952,157 @@ static void *wb_thread(void *arg)
 }
 
 /* The bound flow: bitstreams in, the rest runs in the kernel. */
+/* ---- -S: stamps and masks on the display ---- */
+
+static HD_PATH_ID osg_path[4];
+static struct buf osg_img;
+
+#define R1555(r, g, b)	(0x8000 | (r) << 10 | (g) << 5 | (b))
+
+static int osg_open(unsigned int k, HD_OUT_ID out)
+{
+	HD_RESULT r = hd_videoout_open(HD_VIDEOOUT_IN(opt.dev, 0), out, &osg_path[k]);
+
+	if (r != HD_OK)
+		FAIL("hd_videoout_open (osg)", r);
+	return 0;
+}
+
+static void osg_on(void)
+{
+	HD_OSG_STAMP_IMG img;
+	HD_OSG_STAMP_ATTR at;
+	HD_OSG_MASK_ATTR m;
+	HD_OSG_MOSAIC_ATTR z;
+	HD_PALETTE_TBL pal;
+	UINT32 tbl[3] = { 0, 0xa0a03050u, 0x5050c040u };	/* y0 y1 cb cr: 1 orange-ish, 2 blue-ish */
+	uint16_t *px;
+	unsigned int x, y, k;
+	HD_RESULT r;
+
+	if (buf_get(&osg_img, HD_COMMON_MEM_OSG_POOL, 64 * 32 * 2) < 0) {
+		printf("hdal-play: no OSG pool block\n");
+		return;
+	}
+	px = osg_img.va;
+	for (y = 0; y < 32; y++)
+		for (x = 0; x < 64; x++)
+			px[y * 64 + x] = x >= 28 && x < 36 ? 0 : x < 32 ? R1555(31, 0, 0) : R1555(0, 31, 0);
+	hd_common_mem_flush_cache(osg_img.va, 64 * 32 * 2);
+	if (osg_open(0, HD_VIDEOOUT_OUT(opt.dev, HD_STAMP_EX(0))) < 0 || osg_open(1, HD_VIDEOOUT_OUT(opt.dev, HD_MASK_EX(0))) < 0 ||
+	    osg_open(2, HD_VIDEOOUT_OUT(opt.dev, HD_MASK_EX(1))) < 0 || osg_open(3, HD_VIDEOOUT_OUT(opt.dev, HD_MASK_EX(2))) < 0)
+		return;
+	memset(&img, 0, sizeof(img));
+	img.fmt = HD_VIDEO_PXLFMT_ARGB1555;
+	img.dim.w = 64;
+	img.dim.h = 32;
+	img.p_addr = osg_img.pa;
+	img.ddr_id = DDR_ID0;
+	r = hd_videoout_set(osg_path[0], HD_VIDEOOUT_PARAM_OUT_STAMP_IMG, &img);
+	LOG("osg: STAMP_IMG %d", (int)r);
+	memset(&at, 0, sizeof(at));
+	at.alpha = 7;
+	at.position.x = 64;
+	at.position.y = 48;
+	r = hd_videoout_set(osg_path[0], HD_VIDEOOUT_PARAM_OUT_STAMP_ATTR, &at);
+	LOG("osg: STAMP_ATTR %d", (int)r);
+	memset(&pal, 0, sizeof(pal));
+	pal.table_size = 3;
+	pal.p_table = tbl;
+	r = hd_videoout_set(osg_path[1], HD_VIDEOOUT_PARAM_OUT_PALETTE_TABLE, &pal);
+	LOG("osg: mask PALETTE_TABLE %d", (int)r);
+	for (k = 1; k <= 2; k++) {
+		unsigned int x0 = k == 1 ? 160 : 256;
+
+		memset(&m, 0, sizeof(m));
+		m.type = k == 1 ? HD_OSG_MASK_TYPE_SOLID : HD_OSG_MASK_TYPE_HOLLOW;
+		m.color = k;
+		m.alpha = 255;
+		m.position[0].x = x0;
+		m.position[0].y = 48;
+		m.position[1].x = x0 + 80;
+		m.position[1].y = 48;
+		m.position[2].x = x0 + 80;
+		m.position[2].y = 112;
+		m.position[3].x = x0;
+		m.position[3].y = 112;
+		m.thickness = 2;
+		r = hd_videoout_set(osg_path[k], HD_VIDEOOUT_PARAM_OUT_MASK_ATTR, &m);
+		LOG("osg: MASK_ATTR %u %d", k, (int)r);
+	}
+	memset(&z, 0, sizeof(z));
+	z.type = HD_OSG_MASK_TYPE_SOLID;
+	z.alpha = 255;
+	z.mosaic_blk_w = z.mosaic_blk_h = 16;
+	z.position[0].x = 352;
+	z.position[0].y = 48;
+	z.position[1].x = 448;
+	z.position[1].y = 48;
+	z.position[2].x = 448;
+	z.position[2].y = 144;
+	z.position[3].x = 352;
+	z.position[3].y = 144;
+	r = hd_videoout_set(osg_path[3], HD_VIDEOOUT_PARAM_OUT_MOSAIC_ATTR, &z);
+	LOG("osg: MOSAIC_ATTR %d", (int)r);
+	r = hd_videoout_start_list(osg_path, 4);
+	LOG("osg: start %d", (int)r);
+	{
+		HD_OSG_STAMP_ATTR g;
+		HD_PALETTE_TBL q;
+		UINT32 t2[3] = { 0 };
+
+		memset(&g, 0xee, sizeof(g));
+		r = hd_videoout_get(osg_path[0], HD_VIDEOOUT_PARAM_OUT_STAMP_ATTR, &g);
+		LOG("osg: get STAMP_ATTR %d alpha %u pos %d,%d", (int)r, (unsigned)g.alpha, (int)g.position.x, (int)g.position.y);
+		memset(&q, 0, sizeof(q));
+		q.table_size = 3;
+		q.p_table = t2;
+		r = hd_videoout_get(osg_path[1], HD_VIDEOOUT_PARAM_OUT_PALETTE_TABLE, &q);
+		LOG("osg: get mask PALETTE_TABLE %d %08x %08x", (int)r, (unsigned)t2[1], (unsigned)t2[2]);
+	}
+	printf("=== shot osg\n");
+}
+
+static void osg_off(void)
+{
+	HD_RESULT r = hd_videoout_stop_list(osg_path, 4);
+	unsigned int k;
+
+	LOG("osg: stop %d", (int)r);
+	printf("=== shot osgoff\n");
+	for (k = 0; k < 4; k++)
+		hd_videoout_close(osg_path[k]);
+	buf_put(&osg_img);
+}
+
+/* ---- -V: a VPE mask on window 0's videoproc ---- */
+
+static void vpemask(int on)
+{
+	HD_VIDEOPROC_VPEMASK_ONEINFO m, g;
+	HD_RESULT r;
+
+	memset(&m, 0, sizeof(m));
+	m.index = on ? 1 : 0;
+	m.mask_idx = 0;
+	m.mask_area = 0;
+	m.point[0].x = 320; m.point[0].y = 200;
+	m.point[1].x = 480; m.point[1].y = 200;
+	m.point[2].x = 480; m.point[2].y = 300;
+	m.point[3].x = 320; m.point[3].y = 300;
+	m.alpha = 256;
+	r = hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_VPEMASK_ATTR, &m);
+	LOG("vpemask: set %d: %d", on, (int)r);
+	memset(&g, 0, sizeof(g));
+	g.mask_idx = 0;
+	r = hd_videoproc_get(proc_path[0], HD_VIDEOPROC_PARAM_VPEMASK_ATTR, &g);
+	LOG("vpemask: get %d: index %u area %u (%d,%d)-(%d,%d) mosaic %u alpha %u", (int)r, (unsigned)g.index,
+	    (unsigned)g.mask_area, (int)g.point[0].x, (int)g.point[0].y, (int)g.point[2].x, (int)g.point[2].y,
+	    (unsigned)g.mosaic_en, (unsigned)g.alpha);
+	sleep(1);
+	printf(on ? "=== shot vpe\n" : "=== shot vpeoff\n");
+}
+
 static int play_bound(void)
 {
 	unsigned long long t0 = now_ms(), next = t0, sent = 0;
@@ -1013,6 +1175,14 @@ static int play_bound(void)
 			pull_go = 1;
 		if (opt.wb_count && sent % (3 * opt.fps) == 2 * opt.fps)
 			wb_go = 1;
+		if (opt.osg_at && sent == opt.osg_at * opt.fps)
+			osg_on();
+		if (opt.vpe_at && sent == opt.vpe_at * opt.fps)
+			vpemask(1);
+		if (opt.vpe_at && sent == 2 * opt.vpe_at * opt.fps)
+			vpemask(0);
+		if (opt.osg_at && sent == 2 * opt.osg_at * opt.fps)
+			osg_off();
 	}
 	if (wb_thr) {
 		stop_flag = 1;
@@ -1274,7 +1444,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -1310,6 +1480,8 @@ int main(int argc, char **argv)
 		case 'P': opt.pull_every = atoi(optarg); break;
 		case 'z': opt.paused_pulls = atoi(optarg); break;
 		case 'x': opt.stop_at = atoi(optarg); break;
+		case 'S': opt.osg_at = atoi(optarg); break;
+		case 'V': opt.vpe_at = atoi(optarg); break;
 		case 'Q': opt.queue = atoi(optarg); break;
 		case 'w': opt.wb_count = atoi(optarg); break;
 		case 'e': opt.wb_codec = !strcmp(optarg, "h264") ? HD_CODEC_TYPE_H264 : HD_CODEC_TYPE_JPEG; break;

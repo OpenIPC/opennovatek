@@ -112,6 +112,28 @@ struct fake_kernel {
 	gfx_age_src2_t gfx_s2[16];
 	gfx_age_blend_t gfx_bl[16];
 	gfx_age_dst_t gfx_d[16];
+	/* /dev/kflow_osg: the last window / mask sets (16 entries), the palettes; the OSG trigger */
+	int nr_osg_win, nr_osg_mask, nr_osg_pal_set, osg_win_num, osg_mask_num;
+	unsigned int osg_win_fd, osg_mask_fd;
+	osg_window_info_t osg_win[16];
+	osg_mask_win_t osg_mask[16];
+	osg_table_t osg_pal[2];		/* graphic, mask */
+	usr_trigger_osg_t trig_osg;
+	int nr_trig_osg;
+	/* the capture's masks: the last MASK_SET_WIN, MASK_CTRLs, the palette */
+	vcap_ioc_mask_win_t vcap_mask_win;
+	vcap_ioc_mask_ctrl_t vcap_mask_ctrl[8];
+	int nr_vcap_mask_ctrl, nr_vcap_mask_win;
+	uint32_t vcap_pal[8];
+	/* the encoder's OSD and masks (/dev/videoenc); the VPE masks (/dev/kflow_vpe) */
+	venc_osg_win_t venc_osd;
+	venc_mask_win_t venc_mask;
+	venc_mask_pal_t venc_pal;
+	venc_mosaic_t venc_mosaic;
+	int nr_venc_osd, nr_venc_mask;
+	vpe_mask_win_t vpe_win[8];
+	vpe_mask_param_t vpe_param[8];
+	int nr_vpe_mask;
 };
 
 #define FAKE_MEM_BASE	0x11800000u
