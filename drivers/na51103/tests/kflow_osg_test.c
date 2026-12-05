@@ -6,6 +6,16 @@
  */
 #include "host.h"
 #include "../kflow_osg/osg_flow_logic.h"
+#include <nvt_abi.h>
+
+/* the user ABI, AArch32 / AArch64 vendor (the host checks the latter) */
+NVT_ABI_SIZE(struct osg_window_info_t, 56, 72);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_grap.pa_addr, 20, 24);
+NVT_ABI_OFFSET(struct osg_window_info_t, colorkey.pal_sel, 52, 64);
+NVT_ABI_SIZE(struct osg_mask_mosaic_win_t, 56, 56);
+NVT_ABI_SIZE(struct multi_osg_window_info_t, 12, 16);
+NVT_ABI_VALUE(IOCTL_OSG_SET_MULTI_MASK, 0xc00c4b03, 0xc0104b03);
+NVT_ABI_VALUE(IOCTL_OSG_INIT, 0x40044bcb, 0x40084bcb);
 
 static void prop(struct video_property_t *p, u32 id, u32 v, u32 pch)
 {
@@ -269,6 +279,10 @@ static void test_checks(void)
 	w.osg_idx = 0;
 	w.st_grap.pa_addr = 0;
 	CHECK(osg_graph_win_check(&w, 4) != NULL);
+	if (sizeof(w.st_grap.pa_addr) > 4) {	/* the engine's addresses are 32 bits */
+		w.st_grap.pa_addr = (unsigned long)0x109700000ull;
+		CHECK(osg_graph_win_check(&w, 4) != NULL);
+	}
 	w.st_grap.pa_addr = 1;
 	w.colorkey.enable = 1;
 	w.colorkey.pal_sel = 16;
