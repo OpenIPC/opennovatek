@@ -24,6 +24,8 @@
  *   -w/-h      encode size (default: the source size)
  *   -n N       encoded pictures to collect (default 30)
  *   -u         user push mode; -p bound, pull_out_buf instead of recv_list
+ *   -U         user push into a bitstream buffer of the tool's (default: none
+ *              given, the library takes one)
  *   -R MODE    cbr (default), vbr, fixqp, evbr; -b KBPS (1000); -g GOP (15)
  *   -q QP      fixqp: I and P qp; jpeg: image quality (default 70)
  *   -s ROWS    slice split, ROWS macroblock rows a slice
@@ -61,7 +63,7 @@ static struct {
 	const char *file, *name;
 	HD_VIDEO_CODEC codec, enc;
 	unsigned int w, h, fps, ew, eh, count, secs;
-	int init, user, pull, readback;
+	int init, user, pull, readback, user_bs;
 	int rc, kbps, gop, qp, slice_rows, svc, roi, aq, rowrc, vui, deblock, gdr, key_at, baseline;
 } opt = {
 	.codec = HD_CODEC_TYPE_H264, .enc = HD_CODEC_TYPE_H264, .w = 640, .h = 360, .fps = 10,
@@ -784,7 +786,7 @@ static int run_user(void)
 	unsigned int got = 0, errors = 0;
 	HD_VIDEO_FRAME dec, frm, tmp;
 	UINT32 dsize, fsize;
-	struct buf bsb, fb;
+	struct buf bsb, fb, obs = { 0 };
 	int have_in = 0;
 	size_t k = 0;
 	HD_RESULT r;
@@ -800,7 +802,7 @@ static int run_user(void)
 	tmp.dim.h = opt.eh;
 	fsize = hd_common_mem_calc_buf_size(&tmp);
 	if (!dsize || !fsize || buf_get(&bsb, ALIGN_CEIL(opt.w * opt.h * 3 / 2, 4096)) < 0 ||
-	    buf_get(&fb, ALIGN_CEIL(fsize, 4096)) < 0)
+	    buf_get(&fb, ALIGN_CEIL(fsize, 4096)) < 0 || (opt.user_bs && buf_get(&obs, ALIGN_CEIL(fsize, 4096)) < 0))
 		FAIL("user blocks", -1);
 	LOG("user push: decoded picture %u bytes, encoder input %ux%u %u bytes", (unsigned)dsize, opt.ew, opt.eh,
 	    (unsigned)fsize);
@@ -894,7 +896,13 @@ static int run_user(void)
 			request_iframe();
 		frm.timestamp = hd_gettime_us();
 		memset(&b, 0, sizeof(b));
-		r = hd_videoenc_push_in_buf(enc_path, &frm, &b, 1000);
+		if (opt.user_bs) {
+			b.ddr_id = DDR_ID0;
+			b.video_pack[0].phy_addr = obs.pa;
+			b.video_pack[0].size = obs.size;
+			b.blk = obs.blk;
+		}
+		r = hd_videoenc_push_in_buf(enc_path, &frm, opt.user_bs ? &b : NULL, 1000);
 		if (r == HD_OK) {
 			memset(&b, 0, sizeof(b));
 			r = hd_videoenc_pull_out_buf(enc_path, &b, 1000);
@@ -911,6 +919,8 @@ static int run_user(void)
 	}
 	buf_put(&fb);
 	buf_put(&bsb);
+	if (opt.user_bs)
+		buf_put(&obs);
 	LOG("user: %u pictures, %u errors", got, errors);
 	return got == opt.count ? 0 : -1;
 }
@@ -918,7 +928,7 @@ static int run_user(void)
 static void usage(void)
 {
 	printf("usage: hdal-enc [-i] -f FILE [-c h264|h265] [-W w -H h -r fps] [-e h264|h265|jpeg] [-w w -h h]\n"
-	       "                [-n N] [-u|-p] [-R cbr|vbr|fixqp|evbr] [-b kbps] [-g gop] [-q qp] [-s rows]\n"
+	       "                [-n N] [-u|-U|-p] [-R cbr|vbr|fixqp|evbr] [-b kbps] [-g gop] [-q qp] [-s rows]\n"
 	       "                [-L svc] [-O] [-A] [-X] [-V] [-D idc] [-G] [-k N] [-B] [-P] [-o NAME] [-t secs]\n");
 	exit(2);
 }
@@ -933,7 +943,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:e:w:h:n:upR:b:g:q:s:L:OAXVD:Gk:Po:t:B")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:e:w:h:n:uUpR:b:g:q:s:L:OAXVD:Gk:Po:t:B")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -946,6 +956,7 @@ int main(int argc, char **argv)
 		case 'h': opt.eh = atoi(optarg); break;
 		case 'n': opt.count = atoi(optarg); break;
 		case 'u': opt.user = 1; break;
+		case 'U': opt.user = opt.user_bs = 1; break;
 		case 'p': opt.pull = 1; break;
 		case 'R':
 			opt.rc = !strcmp(optarg, "vbr") ? HD_RC_MODE_VBR : !strcmp(optarg, "fixqp") ? HD_RC_MODE_FIX_QP :
