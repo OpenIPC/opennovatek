@@ -5,6 +5,19 @@
 #include "../kwrap/vos_logic.h"
 #include "../kwrap/perf_list.c"
 #include "../kwrap/sscanf_s.c"
+#include <nvt_abi.h>
+#include <kwrap/vos_ioctl.h>
+
+/* /dev/nvt_vos layouts: the host is LP64, so these are the AArch64 numbers */
+NVT_ABI_SIZE(VOS_FLAG_IOARG, 64, 80);
+NVT_ABI_SIZE(VOS_TASK_IOARG_REG_N_RUN, 40, 56);
+NVT_ABI_SIZE(VOS_TASK_IOARG_UINFO, 36, 48);
+NVT_ABI_SIZE(VOS_PERF_IOARG, 28, 40);
+NVT_ABI_VALUE(VOS_FLAG_IOCMD_CREATE, 0x40405600, 0x40505600);
+NVT_ABI_VALUE(VOS_TASK_IOCMD_DESTROY, 0x40085615, 0x40105615);
+NVT_ABI_VALUE(VOS_CPU_IOCMD_GET_PHY_ADDR, 0x40085629, 0x40105629);
+NVT_ABI_VALUE(VOS_CPU_IOCMD_SYNC_CPU, 0x4010562A, 0x4018562A);
+NVT_ABI_VALUE(VOS_SEM_IOCMD_INFO, 0x4008560E, 0x4008560E);
 
 static void test_sscanf_basic(void)
 {

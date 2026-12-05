@@ -12,8 +12,15 @@
 #include <sys/stat.h>
 #endif
 
-/* a struct file pointer in kernel space; (VOS_FILE)-1 on failure */
+/*
+ * a struct file pointer in kernel space; (VOS_FILE)-1 on failure. int in
+ * the AArch32 build, unsigned long in AArch64 (pointer-sized either way).
+ */
+#if VOS_LEGACY_ARCH32
 typedef int VOS_FILE;
+#else
+typedef unsigned long VOS_FILE;
+#endif
 typedef unsigned int vos_mode_t;
 typedef unsigned long vos_size_t;
 typedef unsigned long vos_off_t;

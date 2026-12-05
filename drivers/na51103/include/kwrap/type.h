@@ -69,9 +69,16 @@ typedef struct {
 	INT32 h;
 } IRECT, *PIRECT;
 
+#if VOS_LEGACY_ARCH32
 typedef struct _MEM_RANGE {
 	UINT32 addr;
 	UINT32 size;
 } MEM_RANGE, *PMEM_RANGE;
+#else
+typedef struct _MEM_RANGE {
+	ULONG addr;
+	ULONG size;
+} MEM_RANGE, *PMEM_RANGE;
+#endif
 
 #endif /* _VOS_TYPE_H_ */

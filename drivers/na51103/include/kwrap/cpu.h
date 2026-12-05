@@ -5,7 +5,12 @@
 
 #include <kwrap/nvt_type.h>
 
+/* an address: 32 bits in the AArch32 build, unsigned long in AArch64 */
+#if VOS_LEGACY_ARCH32
 typedef UINT32 VOS_ADDR;
+#else
+typedef ULONG VOS_ADDR;
+#endif
 
 #define VOS_ADDR_INVALID	((VOS_ADDR)-1)
 #define VOS_ALIGN_BYTES		64
