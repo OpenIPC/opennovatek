@@ -39,6 +39,7 @@ enum hd_unit {
 	HD_UNIT_VIDEODEC,
 	HD_UNIT_VIDEOPROC,
 	HD_UNIT_VIDEOOUT,
+	HD_UNIT_VIDEOENC,
 	HD_UNIT_COUNT,
 };
 
@@ -52,7 +53,7 @@ struct hd_port {
 	HD_OUT_ID bound_from;
 };
 
-/* One bound chain, start (videodec) to end (videoout input). */
+/* One bound chain, start (videodec) to end (a videoout or videoenc input). */
 #define HD_LINE_MAX_MEMBERS	4
 struct hd_line_member {
 	enum hd_unit unit;
@@ -65,6 +66,7 @@ struct hd_line {
 	int nr;
 	struct hd_line_member m[HD_LINE_MAX_MEMBERS];
 	int idx;		/* line index in its group (the vpd line_idx) */
+	unsigned int groupfd;	/* the group's vpd group number (running lines) */
 };
 
 int hd_unit_dev(enum hd_unit u, HD_DAL dal, unsigned int *dev);
@@ -131,12 +133,62 @@ struct hd_out_win {
 	unsigned char push_busy;
 };
 
+/* the parameters of a videoenc path (hd_videoenc_set), what the kernel needs of them */
+#define HD_ENC_SET_IN		(1u << 0)
+#define HD_ENC_SET_OUT		(1u << 1)
+#define HD_ENC_SET_VUI		(1u << 2)
+#define HD_ENC_SET_DEBLOCK	(1u << 3)
+#define HD_ENC_SET_RC		(1u << 4)
+#define HD_ENC_SET_USR_QP	(1u << 5)
+#define HD_ENC_SET_SLICE	(1u << 6)
+#define HD_ENC_SET_GDR		(1u << 7)
+#define HD_ENC_SET_ROI		(1u << 8)
+#define HD_ENC_SET_ROW_RC	(1u << 9)
+#define HD_ENC_SET_AQ		(1u << 10)
+
+/* JPEG rate control (the vendor's libvendor_media block; defaults only here) */
+struct hd_jpeg_rc {
+	UINT32 vbr_mode, quality, min_quality, max_quality, bitrate, frame_rate_base, frame_rate_incr;
+};
+
+struct hd_enc_cfg {
+	int opened;
+	HD_VIDEOENC_PATH_CONFIG path;
+	HD_VIDEOENC_IN in;
+	HD_VIDEOENC_OUT out;
+	HD_H26XENC_VUI vui;
+	HD_H26XENC_DEBLOCK deblock;
+	HD_H26XENC_RATE_CONTROL2 rc;
+	HD_H26XENC_USR_QP usr_qp;
+	HD_H26XENC_SLICE_SPLIT slice;
+	HD_H26XENC_GDR gdr;
+	HD_H26XENC_ROI roi;
+	HD_H26XENC_ROW_RC row_rc;
+	HD_H26XENC_AQ aq;
+	HD_H26XENC_REQUEST_IFRAME req_iframe;
+	struct hd_jpeg_rc jpeg_rc;
+	unsigned int set;		/* HD_ENC_SET_*: what the application set */
+	unsigned int changes;		/* sets that changed something */
+	unsigned int param_ver, seen_changes;
+	/* user trigger: em fds (H.26x, JPEG), result and OSG queues */
+	int h26x_fd, jpeg_fd;
+	unsigned long queue, osg_queue;
+	unsigned char push_busy, pull_busy;
+	int out_mode;			/* bound: 0 none yet, 1 recv_list, 2 pull_out_buf */
+};
+
 #define HD_VIDEODEC_PORTS	64
 #define HD_VIDEOPROC_DEVS	512
 #define HD_VIDEOOUT_DEVS	3
 #define HD_VIDEOOUT_PORTS	64
+#define HD_VIDEOENC_DEVS	4
+#define HD_VIDEOENC_PORTS	128
+/* groups: one per end device, the videoouts then the videoencs */
+#define HD_GROUPS		(HD_VIDEOOUT_DEVS + HD_VIDEOENC_DEVS)
+#define HD_GROUP_LINES		128
 
 struct hd_dec_cfg *hd_dec_cfg(unsigned int out);
+struct hd_enc_cfg *hd_enc_cfg(unsigned int dev, unsigned int port);
 struct hd_proc_cfg *hd_proc_cfg(unsigned int dev);
 struct hd_out_win *hd_out_win(unsigned int dev, unsigned int in);
 
@@ -181,7 +233,9 @@ void hd_chip_vout_plane_dim(unsigned int dev, UINT32 *w, UINT32 *h);
 
 /* graphs: build and apply the description of one group (an end device) */
 struct hd_group_desc {
-	unsigned int end_dev;		/* videoout device */
+	enum hd_unit end_unit;		/* HD_UNIT_VIDEOOUT or HD_UNIT_VIDEOENC */
+	unsigned int end_dev;		/* its device */
+	unsigned int groupfd;		/* vpd group number (1..) */
 	int graph_id;			/* 0: none yet */
 	const struct hd_line *lines;
 	int nr_lines;
@@ -247,6 +301,33 @@ struct hd_line_buf {
 int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, struct hd_line_buf *lb);
 HD_RESULT hd_chip_line_pull(const struct hd_line_buf *lb, HD_VIDEO_FRAME *f, INT32 wait_ms);
 HD_RESULT hd_chip_line_release(const struct hd_line_buf *lb, const HD_VIDEO_FRAME *f);
+
+/* ---- the encoder ---- */
+
+HD_RESULT hd_chip_venc_init(void);
+void hd_chip_venc_uninit(void);
+HD_RESULT hd_chip_venc_open(unsigned int dev, unsigned int port, struct hd_enc_cfg *c);
+void hd_chip_venc_close(struct hd_enc_cfg *c);
+/* the encoder's limits: HD_OK, or HD_ERR_PARAM with what is wrong logged */
+HD_RESULT hd_chip_venc_check_in(const struct hd_enc_cfg *c);
+HD_RESULT hd_chip_venc_status(const struct hd_enc_cfg *c, UINT32 *left, UINT32 *done);
+
+/* bound: the dataout of a running encode line */
+struct hd_enc_line {
+	int line_idx, graph_id;
+	HD_VIDEO_CODEC codec;
+};
+HD_RESULT hd_chip_venc_poll(const struct hd_enc_line *l, HD_VIDEOENC_POLL_LIST *p, unsigned int n, INT32 wait_ms);
+HD_RESULT hd_chip_venc_recv(const struct hd_enc_line *l, HD_VIDEOENC_RECV_LIST *r, unsigned int n);
+HD_RESULT hd_chip_venc_pull(const struct hd_enc_line *l, HD_VIDEOENC_BS *bs, INT32 wait_ms);
+HD_RESULT hd_chip_venc_release(HD_VIDEOENC_BS *bs);
+HD_RESULT hd_chip_venc_keyframe(const struct hd_enc_line *l);
+
+/* unbound: one picture encoded by a user trigger */
+HD_RESULT hd_chip_venc_push(struct hd_enc_cfg *c, const HD_VIDEO_FRAME *f, HD_VIDEOENC_BS *bs);
+HD_RESULT hd_chip_venc_user_pull(struct hd_enc_cfg *c, HD_VIDEOENC_BS *bs, INT32 wait_ms);
+/* the bitstream buffer a push without one took from the pool, back */
+HD_RESULT hd_chip_venc_free_bs(const HD_VIDEOENC_BS *bs);
 
 /* a crop changed on a running line: send the vpe entity's new settings */
 HD_RESULT hd_chip_graph_update_vpe(struct hd_group_desc *g, const struct hd_line *l);

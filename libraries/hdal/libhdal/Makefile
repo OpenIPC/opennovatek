@@ -6,7 +6,7 @@
 #   make CROSS_COMPILE=aarch64-openipc-linux-musl-          # AArch64
 #   make test                                               # host unit tests
 #   make test HOSTCC="arm-linux-gnueabihf-gcc -static"      # + the AArch32 layout checks
-#   make tools                                              # tools/hdal-play
+#   make tools                                              # tools/hdal-play, hdal-enc
 #   make install DESTDIR=/path/to/rootfs PREFIX=/usr
 #
 # CHIPARCH selects the kernel ABI the library talks (only na51103 so far).
@@ -67,9 +67,9 @@ test: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; $$t; done
 
 # Test programs (public API only), statically linked against libhdal.a.
-tools: $(O)/hdal-play
+tools: $(O)/hdal-play $(O)/hdal-enc
 
-$(O)/hdal-play: tools/hdal-play.c $(O)/libhdal.a $(HDRS)
+$(O)/hdal-%: tools/hdal-%.c $(O)/libhdal.a $(HDRS)
 	$(CC) -std=gnu99 -O2 $(WARN) -Iinclude -o $@ $< $(O)/libhdal.a -static -pthread
 
 install: all

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: video encoder unit (H.264, H.265, JPEG).
- * Declared for API compatibility; not implemented yet (HD_ERR_NOT_SUPPORT).
  */
 #ifndef _HD_VIDEOENC_H_
 #define _HD_VIDEOENC_H_
@@ -13,8 +12,9 @@
 extern "C" {
 #endif
 
-#define HD_VIDEOENC_MAX_IN 64
-#define HD_VIDEOENC_MAX_OUT 64
+/* NA51103: 128 ports a device (the NA51068 headers say 64); sizes HD_VIDEOENC_SYSCAPS */
+#define HD_VIDEOENC_MAX_IN 128
+#define HD_VIDEOENC_MAX_OUT 128
 #define HD_VIDEOENC_MAX_DATA_TYPE 4
 
 #define HD_VIDEOENC_SET_COUNT(a, b) ((a)*10)+(b)
@@ -210,20 +210,20 @@ typedef struct _HD_JPEG_CONFIG2 {
 	UINT32 frame_rate_incr;
 } HD_JPEG_CONFIG2;
 
+/*
+ * NA51103: the H.26x and JPEG settings follow each other (the NA51068 SDK
+ * has them in a union); the vendor library copies 52 / 64 bytes.
+ */
 typedef struct _HD_VIDEOENC_OUT {
 	HD_VIDEO_CODEC codec_type;
-	union {
-		HD_H26X_CONFIG h26x;
-		HD_JPEG_CONFIG jpeg;
-	};
+	HD_H26X_CONFIG h26x;
+	HD_JPEG_CONFIG jpeg;
 } HD_VIDEOENC_OUT;
 
 typedef struct _HD_VIDEOENC_OUT2 {
 	HD_VIDEO_CODEC codec_type;
-	union {
-		HD_H26X_CONFIG h26x;
-		HD_JPEG_CONFIG2 jpeg;
-	};
+	HD_H26X_CONFIG h26x;
+	HD_JPEG_CONFIG2 jpeg;
 } HD_VIDEOENC_OUT2;
 
 typedef struct _HD_H26XENC_VUI {

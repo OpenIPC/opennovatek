@@ -323,8 +323,16 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 #define VPD_DEC_ENTITY		2
 #define VPD_VPE_1_ENTITY	3
 #define VPD_DISP_ENTITY		7
+#define VPD_H26X_ENTITY		5
+#define VPD_MJPEG_ENTITY	6
 #define VPD_DIN_ENTITY		8
+#define VPD_DOUT_ENTITY		9
 #define VPD_OSG_ENTITY		12
+
+/* entity data sizes of the encoder's entities (data words written one by one) */
+#define VPD_H26X_DATA_SIZE	732	/* the h26x_param_set at +0x108 */
+#define VPD_MJPEG_DATA_SIZE	68
+#define VPD_DOUT_DATA_SIZE	24
 
 /* entity features */
 #define VPD_FLAG_OUTBUF_MAX_CNT		(1 << 0)
@@ -344,6 +352,8 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 #define VPD_POOL_DISP_DEC_IN	24
 #define VPD_POOL_DISP_DEC_OUT	25
 #define VPD_POOL_DISP_DEC_OUT_RATIO 26
+#define VPD_POOL_ENC_SCL_OUT	28
+#define VPD_POOL_ENC_OUT	29
 #define VPD_POOL_COMMON		33
 #define VPD_POOL_USER_BLK	34
 #define VPD_POOL_END		35

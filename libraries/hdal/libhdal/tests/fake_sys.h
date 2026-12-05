@@ -26,6 +26,13 @@ struct fake_kernel {
 	unsigned char vg_reply[248];
 	unsigned int status_left, status_done;
 	int mem_state;			/* VPD_GET_MEM_INIT_STATE */
+	/* the encoder */
+	unsigned char trig_enc[744], recv_enc[152], pull[456], pull_in[456], release[232], poll_objs[56 * 4];
+	unsigned char *dout;		/* GET_COPY_MULTI_DOUT: entries as the test wants them answered */
+	int nr_trig_enc, nr_pull, nr_release, nr_poll, nr_getcp, nr_keyframe, poll_ready;
+	unsigned int ref_bufs[8][5];	/* H26X_ENC_IOC_SET_BUFFER_INFO */
+	int nr_ref;
+	unsigned char keyframe[20];
 };
 
 extern struct fake_kernel fk;
