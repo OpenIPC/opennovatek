@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += open_kflow_ai.o
-open_kflow_ai-y := kflow_ai_main.o kflow_ai_state.o
+open_kflow_ai-y := kflow_ai_main.o kflow_ai_state.o kflow_ai_net.o kflow_ai_graph.o kflow_ai_run.o
 ccflags-y += -I$(src)/../include -Werror
