@@ -1719,3 +1719,33 @@ void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs)
 		*time_ofs = offsetof(vpd_multi_din_t, din.din_buf.time_ofs);
 	}
 }
+
+/* ---- HDAL process record (XM) ---- */
+
+void vpd_hdal_info_set(vpd_hdal_module_info_t *rec, const vpd_hdal_module_info_t *m)
+{
+	unsigned int *pids = &rec->arg[VPD_HDAL_INFO_PIDS];
+	unsigned int *count = &rec->arg[VPD_HDAL_INFO_COUNT];
+	unsigned int pid = m->arg[3];
+	int i;
+
+	if (m->cmd == VPD_HDAL_CMD_PID) {
+		if (m->arg[0]) {
+			pids[*count % 8] = pid;
+			(*count)++;
+			rec->arg[VPD_HDAL_INFO_REG] |= 1;
+		} else {
+			for (i = 0; i < 8; i++)
+				if (pids[i] == pid && pid) {
+					pids[i] = 0;
+					if (*count)
+						(*count)--;
+					break;
+				}
+			if (!*count)
+				rec->arg[VPD_HDAL_INFO_REG] &= ~1u;
+		}
+	} else if (m->cmd == VPD_HDAL_CMD_FLAG) {
+		rec->arg[VPD_HDAL_INFO_FLAG] = m->arg[0] ? 1 : 0;
+	}
+}

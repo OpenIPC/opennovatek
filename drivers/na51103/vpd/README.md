@@ -79,9 +79,9 @@ returns for most failures.
 | V80 | `VPD_SET_ENC_QP_RATIO` | 8 | codec 0 jpeg (100 entries), 1 h264, 2 h265 (20) |
 | V81 | `VPD_GET_USR_VA_INFO` | 12 | physical address and cache mode of a user address (App) |
 | V82 | `VPD_GET_MEM_INIT_STATE` | 4 | (App) |
-| V83, 84 | `VPD_SET/GET_HDAL_MODULE_INFO` | 80 | HDAL process list / flag (App: `VPD_SHM_*_HDAL_PID`) |
+| V83, 84 | `VPD_SET/GET_HDAL_MODULE_INFO` | 80 | HDAL process list / flag (App: `VPD_SHM_*_HDAL_PID`); GET: byte 8 bit 0 a pid registered, 0x30 the flag |
 | V85 | `VPD_CLEAR_ALL_BLK` | 4 | stop the fds holding buffers, `ms_clear_all_blk` (App) |
-| V86 | `VPD_CLEAR_BLK_BY_POOL` | 36 | same for one pool (App) |
+| V86 | `VPD_CLEAR_BLK_BY_POOL` | 36 | same for one pool (App); `{ ddr_id, name[32] }` |
 | V87 | `VPD_GET_HDAL_DDR_INFO` | 16 | implemented: the 8 x 16-byte DDR ranges of `VPD_SET_MEM_INIT` (128 bytes, as the vendor) (App: `pif_address_sanity_check`) |
 | V88, 89 | `VPD_SET/GET_CHK_TRI_BUF_INFO` | 12 | per-trigger-type buffer check switches (App) |
 | V90, 91 | `VPD_SET/GET_HDAL_MAX_FPS` | 8 | per display, default 30, at most 60 (App) |

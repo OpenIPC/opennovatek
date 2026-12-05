@@ -627,10 +627,10 @@ typedef struct {
 	unsigned long ddr_info[32];	/* XM: kept, returned by VPD_GET_HDAL_DDR_INFO */
 } vpd_mem_init_t;			/* 6784 / 7424 bytes */
 
-/* VPD_CLEAR_BLK_BY_POOL */
+/* VPD_CLEAR_BLK_BY_POOL: the DDR id first (vendor vpd.ko and libhdal, both widths) */
 typedef struct {
-	char pool_name[32];
 	unsigned int ddr_id;
+	char pool_name[32];
 } vpd_clear_pool_blk_t;			/* 36 bytes */
 
 /* ---- cache, addresses, time ---- */
@@ -661,6 +661,17 @@ typedef struct {
 	unsigned int cmd;
 	unsigned int arg[19];
 } vpd_hdal_module_info_t;		/* 80 bytes */
+/*
+ * What VPD_GET_HDAL_MODULE_INFO returns, as the vendor vpd.ko keeps it
+ * (arg[i] at byte 4 + 4 * i): arg[1] (byte 8) bit 0 while a pid is
+ * registered, arg[2] the count, arg[3..10] the pids (added at slot
+ * count % 8), arg[11] (byte 0x30) the VPD_HDAL_CMD_FLAG flag. libhdal
+ * reads bytes 8 and 0x30.
+ */
+#define VPD_HDAL_INFO_REG	1
+#define VPD_HDAL_INFO_COUNT	2
+#define VPD_HDAL_INFO_PIDS	3	/* 8 of them */
+#define VPD_HDAL_INFO_FLAG	11
 
 typedef struct {
 	unsigned int lcd_idx;		/* 0..5 */
