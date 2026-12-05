@@ -129,6 +129,7 @@ struct hd_proc_cfg {
 	int usr_fd[HD_VP_MAX_OUT], di_fd[HD_VP_MAX_OUT];
 	unsigned long usr_queue[HD_VP_MAX_OUT];
 	unsigned char push_busy[HD_VP_MAX_OUT], pull_busy[HD_VP_MAX_OUT];
+	HD_VIDEOPROC_VPEMASK_ONEINFO vpemask[HD_VP_MAX_OUT];	/* HD_VIDEOPROC_PARAM_VPEMASK_ATTR */
 };
 
 struct hd_out_win {
@@ -374,6 +375,10 @@ struct hd_cap_limits {
 	unsigned int fmt_ability;	/* VCAP_ABILITY_DMA_FMT bits */
 };
 void hd_chip_cap_limits(struct hd_cap_limits *l);
+/* privacy masks: window win of channel dev set (and on), on / off; the mask palette */
+HD_RESULT hd_chip_cap_mask_set(unsigned int dev, unsigned int win, const HD_OSG_MASK_ATTR *m);
+HD_RESULT hd_chip_cap_mask_enable(unsigned int dev, unsigned int win, int en);
+HD_RESULT hd_chip_cap_palette(unsigned int dev, HD_OSG_PALETTE_TBL *t, int set);
 /* is a pixel format one the capture can write */
 int hd_chip_cap_fmt_ok(HD_VIDEO_PXLFMT fmt);
 
@@ -535,5 +540,55 @@ void hd_chip_gfx_close(void);
 int hd_chip_gfx_fmt_ok(int age, HD_VIDEO_PXLFMT f);
 HD_RESULT hd_chip_gfx_scale(const struct hd_gfx_win *in, const struct hd_gfx_win *out, unsigned int n);
 HD_RESULT hd_chip_gfx_age(enum hd_gfx_age_op op, const struct hd_gfx_age_job *j, unsigned int n);
+
+/* ---- on-screen graphics (hd_osg.c; na51103: /dev/kflow_osg) ---- */
+/* a path of a stamp or mask port (its input or output byte past the unit's ports) */
+int hd_osg_is_path(HD_PATH_ID path);
+HD_RESULT hd_osg_vout_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *path);
+HD_RESULT hd_osg_vout_close(HD_PATH_ID path);
+HD_RESULT hd_osg_vout_start(HD_PATH_ID path, int start);
+HD_RESULT hd_osg_vout_set(HD_PATH_ID path, HD_VIDEOOUT_PARAM_ID id, void *p);
+HD_RESULT hd_osg_vout_get(HD_PATH_ID path, HD_VIDEOOUT_PARAM_ID id, void *p);
+/* a virtual display (2..5): the frame through the OSG with the display's started windows */
+HD_RESULT hd_osg_vout_push(unsigned int dev, unsigned int win, unsigned long queue, HD_VIDEO_FRAME *f,
+			   HD_VIDEO_FRAME *outf);
+HD_RESULT hd_osg_vout_pull(unsigned int dev, unsigned long queue, HD_VIDEO_FRAME *f, INT32 wait_ms);
+void hd_osg_vout_uninit(void);
+/* videoenc: a channel's stamps and masks (the encoder's own OSD) */
+HD_RESULT hd_osg_venc_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *path);
+HD_RESULT hd_osg_venc_close(HD_PATH_ID path);
+HD_RESULT hd_osg_venc_start(HD_PATH_ID path, int start);
+HD_RESULT hd_osg_venc_set(HD_PATH_ID path, HD_VIDEOENC_PARAM_ID id, void *p);
+HD_RESULT hd_osg_venc_get(HD_PATH_ID path, HD_VIDEOENC_PARAM_ID id, void *p);
+HD_RESULT hd_chip_venc_osd(const struct hd_enc_cfg *c, unsigned int idx, int enable, const HD_OSG_STAMP_IMG *img,
+			   const HD_OSG_STAMP_ATTR *at);
+HD_RESULT hd_chip_venc_mask(const struct hd_enc_cfg *c, unsigned int idx, int enable, const HD_OSG_MASK_ATTR *m,
+			    const HD_OSG_MOSAIC_ATTR *z);
+HD_RESULT hd_chip_venc_mask_pal(const struct hd_enc_cfg *c, HD_OSG_PALETTE_TBL *t, int set);
+
+/* a graphic window and a mask / mosaic window as the OSG takes them */
+struct hd_osg_graph {
+	UINT32 type;			/* hd_chip_osg_type() */
+	UINT32 w, h;
+	UINTPTR pa;
+	unsigned int ddr;
+	UINT32 x, y, alpha, align;
+};
+struct hd_osg_mwin {
+	int mosaic, hollow;
+	UINT32 pos[4][2];		/* top left, top right, bottom right, bottom left */
+	UINT32 alpha;			/* 0..255 */
+	UINT32 pal, border, blk;
+};
+int hd_chip_osg_type(HD_VIDEO_PXLFMT f);
+HD_RESULT hd_chip_osg_windows(unsigned int chip, unsigned int minor, const struct hd_osg_graph *g, unsigned int n);
+HD_RESULT hd_chip_osg_masks(unsigned int chip, unsigned int minor, const struct hd_osg_mwin *m, unsigned int n);
+HD_RESULT hd_chip_osg_palette(int mask, int set, HD_PALETTE_TBL *t);
+HD_RESULT hd_chip_osg_push(unsigned int chip, unsigned int minor, unsigned long queue, const HD_VIDEO_FRAME *f,
+			   UINTPTR user);
+HD_RESULT hd_chip_osg_pull(unsigned long queue, INT32 wait_ms, HD_VIDEO_FRAME *f, UINTPTR *user);
+/* a videoproc output's VPE mask windows */
+HD_RESULT hd_chip_vpe_mask_set(unsigned int dev, unsigned int out, const HD_VIDEOPROC_VPEMASK_ONEINFO *m);
+HD_RESULT hd_chip_vpe_mask_get(unsigned int dev, unsigned int out, HD_VIDEOPROC_VPEMASK_ONEINFO *m);
 
 #endif

@@ -920,6 +920,51 @@ KAPI_SIZE(vcap_ioc_norm_t, 0x50, 0x50);
 #define VCAP_LIMIT_SC_W_MAX	0x60
 #define VCAP_LIMIT_SC_H_MAX	0x62
 
+/* privacy masks: an entity fd to its capture ids, a mask window and its enable per path, the palette */
+typedef struct {
+	uint32_t version;
+	uint32_t fd;			/* in: a capture path's entity fd */
+	unsigned char chip, vcap, vi, ch;	/* out */
+	unsigned char path, pad[3];
+} vcap_ioc_vg_fd_t;
+KAPI_SIZE(vcap_ioc_vg_fd_t, 0x10, 0x10);
+
+typedef struct {
+	uint32_t version;
+	unsigned char chip, vcap, vi, ch;
+	unsigned char path, pad[3];
+	uint32_t win_idx, win_enb;
+	uint32_t reserved[4];
+} vcap_ioc_mask_ctrl_t;
+KAPI_SIZE(vcap_ioc_mask_ctrl_t, 0x24, 0x24);
+
+typedef struct {
+	uint32_t version;
+	unsigned char chip, vcap, vi, ch;
+	uint32_t win_idx;
+	uint32_t x, y, w, h;
+	uint32_t bg_w, bg_h;		/* the channel's input */
+	uint32_t color;			/* palette entry */
+	uint32_t alpha;			/* 0..7 */
+	uint32_t reserved[4];
+} vcap_ioc_mask_win_t;
+KAPI_SIZE(vcap_ioc_mask_win_t, 0x3c, 0x3c);
+
+typedef struct {
+	uint32_t version;
+	unsigned char chip, vcap, pad[2];
+	uint32_t p_id;
+	uint32_t color;			/* cr << 16 | cb << 8 | y */
+	uint32_t reserved;
+} vcap_ioc_palette_t;
+KAPI_SIZE(vcap_ioc_palette_t, 0x14, 0x14);
+
+#define VCAP_IOC_VG_FD_CONVERT		_IOR('V', 5, vcap_ioc_vg_fd_t)
+#define VCAP_IOC_PALETTE_GET_COLOR	_IOR('V', 32, vcap_ioc_palette_t)
+#define VCAP_IOC_PALETTE_SET_COLOR	_IOW('V', 33, vcap_ioc_palette_t)
+#define VCAP_IOC_MASK_CTRL		_IOW('V', 70, vcap_ioc_mask_ctrl_t)
+#define VCAP_IOC_MASK_SET_WIN		_IOW('V', 72, vcap_ioc_mask_win_t)
+
 #define VCAP_IOC_HOST_INIT		_IOW('V', 2, vcap_ioc_host_t)
 #define VCAP_IOC_HOST_UNINIT		_IOW('V', 3, uint32_t[2])
 #define VCAP_IOC_HW_ABILITY		_IOC(_IOC_READ, 'V', 7, VCAP_ABILITY_SIZE)
@@ -1458,5 +1503,180 @@ KAPI_SIZE(gfx_syscaps_t, 28, 28);
 #define IOCTL_GFX_AGE_DRAW_LINE		_IOWR('G', 4, gfx_age_ioc_t)
 #define IOCTL_GFX_AGE_ROTATE		_IOWR('G', 5, gfx_age_ioc_t)
 #define IOCTL_GFX_GET_SYSCAPS		_IOWR('G', 6, gfx_syscaps_t)
+
+/* ------------------------------------------------------------------ */
+/* /dev/kflow_osg: stamps (graphic windows), masks and mosaics, drawn  */
+/* by the OSG engine into the pictures of an osg entity (type 0x41)    */
+
+typedef struct {
+	uint8_t enable;
+	unsigned int osg_idx;
+	struct {			/* the graphic */
+		uint8_t type;		/* 0 ARGB1555, 1 ARGB8888, 2/3/4 1/2/4-bit palette */
+		unsigned int width, height;
+		kulong pa_addr;
+		unsigned int ddr_id;
+	} grap;
+	struct {			/* where */
+		unsigned int pos_x, pos_y;
+		uint8_t bg_alpha, fg_alpha;	/* 0..7 */
+		unsigned int align_type;	/* OSG_ALIGN_* */
+	} disp;
+	struct {			/* colour key */
+		unsigned int enable, ref_alpha, pal_sel;
+	} ckey;
+} osg_window_info_t;
+KAPI_SIZE(osg_window_info_t, 56, 72);
+KAPI_OFFS(osg_window_info_t, disp, 0x1c, 0x28);
+
+typedef struct {
+	unsigned int fd;		/* the osg entity: 0x41 << 24 | chip << 20 | minor */
+	int num;
+	kulong p_win;			/* osg_window_info_t[num] */
+} osg_multi_window_t;
+KAPI_SIZE(osg_multi_window_t, 12, 16);
+
+typedef struct {
+	uint8_t enable;
+	uint8_t mosaic_en;
+	uint8_t rsv0[2];
+	unsigned int mask_idx;
+	unsigned int pos[4][2];		/* top left, top right, bottom right, bottom left: x, y */
+	unsigned int align_type;
+	unsigned int alpha;		/* 0..255 */
+	uint8_t line_hit_opt;		/* 1: hollow */
+	uint8_t pal_sel;		/* mask palette entry */
+	uint8_t border;			/* 0..3: 2/4/6/8 pixels */
+	uint8_t blk_w, blk_h;		/* mosaic blocks: 8, 16, 32, 64 */
+	uint8_t rsv1[3];
+} osg_mask_win_t;
+KAPI_SIZE(osg_mask_win_t, 56, 56);
+
+typedef struct {
+	unsigned int fd;
+	int num;
+	kulong p_win;			/* osg_mask_win_t[num] */
+} osg_multi_mask_t;
+KAPI_SIZE(osg_multi_mask_t, 12, 16);
+
+typedef struct {
+	int v[16][4];			/* graphic: a r g b; mask: y0 y1 cb cr */
+} osg_table_t;
+KAPI_SIZE(osg_table_t, 256, 256);
+
+#define OSG_ALIGN_TOP_LEFT		0
+#define OSG_ALIGN_TOP_CENTER		1
+#define OSG_ALIGN_TOP_RIGHT		2
+#define OSG_ALIGN_BOTTOM_LEFT		3
+#define OSG_ALIGN_BOTTOM_CENTER		4
+#define OSG_ALIGN_BOTTOM_RIGHT		5
+#define OSG_ALIGN_CENTER		6
+
+#define IOCTL_OSG_SET_MULTI_WINDOW	_IOWR('K', 2, osg_multi_window_t)
+#define IOCTL_OSG_SET_MULTI_MASK	_IOWR('K', 3, osg_multi_mask_t)
+#define IOCTL_OSG_SET_GRAPH_PALETTE	_IOWR('K', 4, osg_table_t)
+#define IOCTL_OSG_SET_MASK_PALETTE	_IOWR('K', 6, osg_table_t)
+#define IOCTL_OSG_GET_GRAPH_PALETTE	_IOWR('K', 104, osg_table_t)
+#define IOCTL_OSG_GET_MASK_PALETTE	_IOWR('K', 106, osg_table_t)
+
+/* the OSG user trigger: the windows of the fd's channel drawn into the picture, in place */
+typedef struct {
+	uint32_t fd;
+	usr_buf_t in;
+	usr_frame_info_t info;
+	uint32_t direction;		/* 0 */
+	kulong queue_handle;
+	kulong p_user_data;
+} KAPI_PACKED usr_trigger_osg_t;
+KAPI_SIZE(usr_trigger_osg_t, 144, 176);	/* v2.132: the same size, the fields from info on 4 bytes earlier */
+KAPI_OFFS(usr_trigger_osg_t, direction, 132, 156);
+
+typedef struct {
+	kulong queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	kulong addr_pa;
+	int32_t status;			/* 1: done */
+	kulong p_user_data;
+} KAPI_PACKED usr_recv_osg_t;
+KAPI_SIZE(usr_recv_osg_t, 24, 40);
+
+#define USR_PROC_TRIGGER_OSG		_IOWR('U', 15, usr_trigger_osg_t)
+#define USR_PROC_RECV_DATA_OSG		_IOWR('U', 35, usr_recv_osg_t)
+
+/* /dev/kflow_vpe: a videoproc output's privacy masks (VPE mask windows 0..7) */
+typedef struct {
+	int32_t fd;			/* the vpe entity: 0x40 << 24 | chip << 20 | minor */
+	int32_t mask_idx;
+	int32_t enable;
+	int32_t mask_area;		/* 0 inside, 1 outside, 2 the line */
+	int32_t point[4][2];
+} vpe_mask_win_t;
+KAPI_SIZE(vpe_mask_win_t, 48, 48);
+
+typedef struct {
+	int32_t fd, mask_idx, mosaic_en, alpha, pal_sel;
+} vpe_mask_param_t;
+KAPI_SIZE(vpe_mask_param_t, 20, 20);
+
+typedef struct {
+	int32_t fd, blk_w, blk_h;
+} vpe_mask_mosaic_t;
+
+/* the numbers encode a pointer-sized argument; the structure is behind it */
+#define VPE_IOC_GET_MASK_WIN_INFO	_IOWR('v', 201, kulong)
+#define VPE_IOC_SET_MASK_WIN_INFO	_IOW('v', 201, kulong)
+#define VPE_IOC_GET_MASK_PARAM_INFO	_IOWR('v', 202, kulong)
+#define VPE_IOC_SET_MASK_PARAM_INFO	_IOW('v', 202, kulong)
+#define VPE_IOC_SET_MASK_MOSAIC_SIZE	_IOW('v', 204, kulong)
+
+/* /dev/videoenc: the H.26x encoder's own OSD (stamps) and masks, a channel's (its em fd) */
+typedef struct {
+	uint32_t fd;
+	uint8_t osg_idx, enable;
+	struct {
+		uint8_t type;		/* 0 ARGB1555, 1 ARGB8888, 2 ARGB4444, 3 RGB565, 4..6 1/2/4-bit */
+		uint32_t width, height, pa_addr;
+		uint16_t line_offset;
+	} grap;
+	struct {
+		uint8_t mode;		/* 0 OSD */
+		uint32_t pos_x, pos_y;
+		uint8_t bg_alpha, fg_alpha;	/* 0..7 */
+	} disp;
+	struct {
+		uint8_t enable, blk_w, blk_h;
+	} gcac;
+} venc_osg_win_t;
+KAPI_SIZE(venc_osg_win_t, 48, 48);
+KAPI_OFFS(venc_osg_win_t, disp, 28, 28);
+
+typedef struct {
+	uint32_t fd;
+	uint8_t mask_idx, enable, mosaic_en, line_hit_opt;	/* line_hit_opt: 0 inside, 1 outside, 2 the border */
+	uint32_t alpha;
+	uint32_t pos[4][2];
+	uint8_t pal_sel;
+} venc_mask_win_t;
+KAPI_SIZE(venc_mask_win_t, 48, 48);
+
+typedef struct {
+	uint32_t fd;
+	uint8_t pal_y[8], pal_cb[8], pal_cr[8];
+} venc_mask_pal_t;
+KAPI_SIZE(venc_mask_pal_t, 28, 28);
+
+typedef struct {
+	uint32_t fd;
+	uint8_t blk_w, blk_h;
+} venc_mosaic_t;
+KAPI_SIZE(venc_mosaic_t, 8, 8);
+
+#define H26X_ENC_IOC_SET_MASK_WIN	_IOW('e', 120, venc_mask_win_t)
+#define H26X_ENC_IOC_SET_MASK_PAL	_IOW('e', 121, venc_mask_pal_t)
+#define H26X_ENC_IOC_GET_MASK_PAL	_IOWR('e', 121, venc_mask_pal_t)
+#define H26X_ENC_IOC_SET_MASK_MOSAIC	_IOW('e', 122, venc_mosaic_t)
+#define H26X_ENC_IOC_SET_OSG_WIN	_IOW('e', 131, venc_osg_win_t)
+#define JPEG_ENC_IOC_SET_OSG_WIN	_IOW('e', 150, venc_osg_win_t)
 
 #endif

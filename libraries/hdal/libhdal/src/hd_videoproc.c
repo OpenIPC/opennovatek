@@ -85,6 +85,12 @@ HD_RESULT hd_videoproc_close(HD_PATH_ID path_id)
 	if (r == HD_OK && proc_path(path_id, &dev, &out) == 0 && out != ~0u) {
 		struct hd_proc_cfg *c = &proc_cfg[dev];
 
+		/* its VPE mask off (the vendor turns off mask window 7 whatever the path's was) */
+		if (c->vpemask[out].index) {
+			c->vpemask[out].index = 0;
+			hd_chip_vpe_mask_set(dev, out, &c->vpemask[out]);
+		}
+		memset(&c->vpemask[out], 0, sizeof(c->vpemask[out]));
 		c->out_set[out] = 0;
 		hd_chip_usr_stop(c->usr_fd[out], 0);
 		hd_chip_usr_queue_free(c->usr_queue[out]);
@@ -177,6 +183,19 @@ HD_RESULT hd_videoproc_set(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 	case HD_VIDEOPROC_PARAM_OUT_EX:
 	case HD_VIDEOPROC_PARAM_OUT_EX_CROP:
 		return HD_ERR_NG;	/* NA51103: no extension outputs (the vendor's -10) */
+	case HD_VIDEOPROC_PARAM_VPEMASK_ATTR:
+		/* a mask window of the output's scaler; at once */
+		if (out == ~0u)
+			return HD_ERR_NG;
+		c->vpemask[out] = *(HD_VIDEOPROC_VPEMASK_ONEINFO *)p;
+		return hd_chip_vpe_mask_set(dev, out, &c->vpemask[out]);
+	case HD_VIDEOPROC_PARAM_IN_STAMP_BUF:
+	case HD_VIDEOPROC_PARAM_IN_STAMP_IMG:
+	case HD_VIDEOPROC_PARAM_IN_STAMP_ATTR:
+	case HD_VIDEOPROC_PARAM_IN_MASK_ATTR:
+	case HD_VIDEOPROC_PARAM_IN_MOSAIC_ATTR:
+	case HD_VIDEOPROC_PARAM_IN_PALETTE_TABLE:
+		return HD_ERR_NG;	/* NA51103: no OSG on a videoproc (the vendor's -10): VPEMASK_ATTR */
 	case HD_VIDEOPROC_PARAM_CTRL:
 	case HD_VIDEOPROC_PARAM_IN_FRC:
 	case HD_VIDEOPROC_PARAM_OUT_FRC:
@@ -238,6 +257,21 @@ HD_RESULT hd_videoproc_get(HD_PATH_ID path_id, HD_VIDEOPROC_PARAM_ID id, VOID *p
 		return HD_OK;
 	case HD_VIDEOPROC_PARAM_OUT_EX:
 	case HD_VIDEOPROC_PARAM_OUT_EX_CROP:
+		return HD_ERR_NG;
+	case HD_VIDEOPROC_PARAM_VPEMASK_ATTR: {
+		HD_VIDEOPROC_VPEMASK_ONEINFO *m = p;
+
+		/* the window the caller names (mask_idx), as the driver has it */
+		if (out == ~0u || (m->mask_idx & 0xffff) >= 9)
+			return HD_ERR_NG;
+		return hd_chip_vpe_mask_get(dev, out, m);
+	}
+	case HD_VIDEOPROC_PARAM_IN_STAMP_BUF:
+	case HD_VIDEOPROC_PARAM_IN_STAMP_IMG:
+	case HD_VIDEOPROC_PARAM_IN_STAMP_ATTR:
+	case HD_VIDEOPROC_PARAM_IN_MASK_ATTR:
+	case HD_VIDEOPROC_PARAM_IN_MOSAIC_ATTR:
+	case HD_VIDEOPROC_PARAM_IN_PALETTE_TABLE:
 		return HD_ERR_NG;
 	default:
 		return HD_ERR_NOT_SUPPORT;

@@ -165,6 +165,8 @@ static const struct v2132 tables[] = {
 	/* the same number: 188 bytes padded to 192 */
 	{ USR_PROC_TRIGGER_LCD, USR_PROC_TRIGGER_LCD, sizeof(usr_trigger_lcd_t), 192,
 	  N(BUF(usr_trigger_lcd_t, in)) },
+	{ USR_PROC_TRIGGER_OSG, USR_PROC_TRIGGER_OSG, sizeof(usr_trigger_osg_t), 144,
+	  N(BUF(usr_trigger_osg_t, in)) },
 	/* v2.133's padding after p_user_data left out too */
 	{ USR_PROC_TRIGGER_CAPTURE, IOC_SIZE(USR_PROC_TRIGGER_CAPTURE, 216), sizeof(usr_trigger_cap_t), 216,
 	  N(BUF(usr_trigger_cap_t, out), offsetof(usr_trigger_cap_t, p_user_data) + 4) },

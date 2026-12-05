@@ -69,6 +69,15 @@ V_OFFS(k132_lcd_t, lcd_ch, 128);
 V_OFFS(k132_lcd_t, queue_handle, 180);
 
 typedef struct {
+	uint32_t fd;
+	k132_buf_t in;
+	usr_frame_info_t info;
+	uint32_t direction, queue_handle, p_user_data;
+} V_PACKED k132_osg_t;
+V_SIZE(k132_osg_t, 144);
+V_OFFS(k132_osg_t, direction, 128);
+
+typedef struct {
 	uint32_t bind_fd, entity_type, entity_fd;
 	k132_buf_t buf;
 	usr_frame_info_t info;

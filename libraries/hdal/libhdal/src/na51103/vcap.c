@@ -404,3 +404,131 @@ HD_RESULT hd_chip_cap_pull(const struct hd_trig_cap *t, HD_VIDEO_FRAME *f, INT32
 		f->pxlfmt = nvt_pxlfmt(k.fmt);
 	return HD_OK;
 }
+
+/* ---- privacy masks (VCAP316's mask windows, drawn into every path of a channel) ---- */
+
+/* the capture ids (chip, vcap, vi, ch) and the paths of videocap device dev */
+static int cap_ids(unsigned int dev, vcap_ioc_vg_fd_t *a, struct hd_cap_info *ci)
+{
+	if (hd_chip_cap_info(dev, ci, 0) < 0)
+		return -1;
+	memset(a, 0, sizeof(*a));
+	a->version = VCAP_IOC_VERSION;
+	a->fd = 0x10000000 | ci->chip << 20 | (ci->fd & 0xff000) | (ci->fd & 0xfff);	/* path 0's entity */
+	return vcap_ioctl(VCAP_IOC_VG_FD_CONVERT, a) == HD_OK ? 0 : -1;
+}
+
+static HD_RESULT mask_ctrl(const vcap_ioc_vg_fd_t *id, unsigned int path, unsigned int win, int en)
+{
+	vcap_ioc_mask_ctrl_t c;
+
+	memset(&c, 0, sizeof(c));
+	c.version = VCAP_IOC_VERSION;
+	c.chip = id->chip;
+	c.vcap = id->vcap;
+	c.vi = id->vi;
+	c.ch = id->ch;
+	c.path = (unsigned char)path;
+	c.win_idx = win;
+	c.win_enb = en != 0;
+	return vcap_ioctl(VCAP_IOC_MASK_CTRL, &c);
+}
+
+/* the mask window on every path of the channel: off or on */
+HD_RESULT hd_chip_cap_mask_enable(unsigned int dev, unsigned int win, int en)
+{
+	vcap_ioc_vg_fd_t id;
+	struct hd_cap_info ci;
+	unsigned int k;
+	HD_RESULT r;
+
+	if (cap_ids(dev, &id, &ci) < 0)
+		return HD_ERR_SYS;
+	for (k = 0; k < ci.paths; k++)
+		if ((r = mask_ctrl(&id, k, win, en)) != HD_OK)
+			return r;
+	return HD_OK;
+}
+
+/* alpha 0..255 as the mask's 0..7 (0, 12.5 .. 100 %) */
+static uint32_t mask_alpha(UINT32 a)
+{
+	static const UINT32 top[] = { 0, 64, 95, 127, 159, 191, 223 };
+	uint32_t i;
+
+	for (i = 0; i < 7; i++)
+		if (a <= top[i])
+			return i;
+	return 7;
+}
+
+/*
+ * Mask window win of channel dev: the rectangle from corner 0 to corners
+ * 1 (width) and 3 (height), in the channel's input; then on, on every
+ * path (as the vendor's: a mask shows as soon as it is set).
+ */
+HD_RESULT hd_chip_cap_mask_set(unsigned int dev, unsigned int win, const HD_OSG_MASK_ATTR *m)
+{
+	vcap_ioc_vg_fd_t id;
+	vcap_ioc_mask_win_t w;
+	struct hd_cap_info ci;
+	HD_RESULT r;
+
+	if (cap_ids(dev, &id, &ci) < 0)
+		return HD_ERR_SYS;
+	if ((m->position[0].x & 1) || m->position[1].x <= m->position[0].x || m->position[3].y <= m->position[0].y ||
+	    (ci.w & 3) || m->color >= 8)
+		return HD_ERR_NG;
+	if ((r = hd_chip_cap_mask_enable(dev, win, 0)) != HD_OK)
+		return r;
+	memset(&w, 0, sizeof(w));
+	w.version = VCAP_IOC_VERSION;
+	w.chip = id.chip;
+	w.vcap = id.vcap;
+	w.vi = id.vi;
+	w.ch = id.ch;
+	w.win_idx = win;
+	w.x = m->position[0].x;
+	w.y = m->position[0].y;
+	w.w = m->position[1].x - m->position[0].x;
+	w.h = m->position[3].y - m->position[0].y;
+	w.bg_w = ci.w;
+	w.bg_h = ci.h;
+	w.color = m->color;
+	w.alpha = mask_alpha(m->alpha);
+	if ((r = vcap_ioctl(VCAP_IOC_MASK_SET_WIN, &w)) != HD_OK)
+		return r;
+	return hd_chip_cap_mask_enable(dev, win, 1);
+}
+
+/* the capture's mask palette (8 colours), set or read back */
+HD_RESULT hd_chip_cap_palette(unsigned int dev, HD_OSG_PALETTE_TBL *t, int set)
+{
+	vcap_ioc_vg_fd_t id;
+	vcap_ioc_palette_t p;
+	struct hd_cap_info ci;
+	unsigned int i;
+	HD_RESULT r;
+
+	if (cap_ids(dev, &id, &ci) < 0)
+		return HD_ERR_SYS;
+	for (i = 0; i < 8; i++) {
+		memset(&p, 0, sizeof(p));
+		p.version = VCAP_IOC_VERSION;
+		p.chip = id.chip;
+		p.vcap = id.vcap;
+		p.p_id = i;
+		if (set) {
+			p.color = (uint32_t)t->pal_cr[i] << 16 | (uint32_t)t->pal_cb[i] << 8 | t->pal_y[i];
+			r = vcap_ioctl(VCAP_IOC_PALETTE_SET_COLOR, &p);
+		} else {
+			r = vcap_ioctl(VCAP_IOC_PALETTE_GET_COLOR, &p);
+			t->pal_y[i] = (UINT8)p.color;
+			t->pal_cb[i] = (UINT8)(p.color >> 8);
+			t->pal_cr[i] = (UINT8)(p.color >> 16);
+		}
+		if (r != HD_OK)
+			return r;
+	}
+	return HD_OK;
+}

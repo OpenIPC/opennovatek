@@ -52,6 +52,8 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/tve100")) return 18;
 	if (!strcmp(path, "/dev/kflow_audioio")) return fk.no_audio ? -1 : 26;
 	if (!strcmp(path, "/dev/kflow_gfx")) return fk.no_gfx ? -1 : 27;
+	if (!strcmp(path, "/dev/kflow_osg")) return 28;
+	if (!strcmp(path, "/dev/kflow_vpe")) return 29;
 	if (!strncmp(path, "/dev/i2c-", 9)) return atoi(path + 9) == fk.vga_bus ? 19 : -1;
 	if (!strncmp(path, "/dev/fb", 7)) {
 		int n = path[7] - '0';
@@ -281,6 +283,21 @@ static int ioctl_v2132(unsigned long cmd, void *arg, int *ret)
 		buf_in(&w->out, &n->out);
 		memcpy(&w->in_info, &n->in_info, sizeof(*n) - offsetof(k132_vpe_t, in_info));
 		fk.nr_trig_vpe++;
+		return 1;
+	}
+	case USR_PROC_TRIGGER_OSG: {		/* the same number, the fields after the buffer earlier */
+		const k132_osg_t *n = arg;
+		usr_trigger_osg_t *w = &fk.trig_osg;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->in, &n->in);
+		w->info = n->info;
+		w->direction = n->direction;
+		w->queue_handle = n->queue_handle;
+		w->p_user_data = n->p_user_data;
+		fk.nr_trig_osg++;
 		return 1;
 	}
 	case USR_PROC_TRIGGER_LCD: {		/* the same number, the fields after the buffer earlier */
@@ -658,6 +675,43 @@ static int audio_ioctl(unsigned long cmd, void *arg)
 	}
 }
 
+/* /dev/kflow_osg: keeps the sets and the palettes */
+static int osg_ioctl(unsigned long cmd, void *arg)
+{
+	switch (cmd) {
+	case IOCTL_OSG_SET_MULTI_WINDOW: {
+		osg_multi_window_t *a = arg;
+
+		fk.nr_osg_win++;
+		fk.osg_win_fd = a->fd;
+		fk.osg_win_num = a->num;
+		memset(fk.osg_win, 0, sizeof(fk.osg_win));
+		memcpy(fk.osg_win, (void *)(uintptr_t)a->p_win, (a->num < 16 ? a->num : 16) * sizeof(osg_window_info_t));
+		return 0;
+	}
+	case IOCTL_OSG_SET_MULTI_MASK: {
+		osg_multi_mask_t *a = arg;
+
+		fk.nr_osg_mask++;
+		fk.osg_mask_fd = a->fd;
+		fk.osg_mask_num = a->num;
+		memset(fk.osg_mask, 0, sizeof(fk.osg_mask));
+		memcpy(fk.osg_mask, (void *)(uintptr_t)a->p_win, (a->num < 16 ? a->num : 16) * sizeof(osg_mask_win_t));
+		return 0;
+	}
+	case IOCTL_OSG_SET_GRAPH_PALETTE:
+	case IOCTL_OSG_SET_MASK_PALETTE:
+		fk.nr_osg_pal_set++;
+		memcpy(&fk.osg_pal[cmd == IOCTL_OSG_SET_MASK_PALETTE], arg, sizeof(osg_table_t));
+		return 0;
+	case IOCTL_OSG_GET_GRAPH_PALETTE:
+	case IOCTL_OSG_GET_MASK_PALETTE:
+		memcpy(arg, &fk.osg_pal[cmd == IOCTL_OSG_GET_MASK_PALETTE], sizeof(osg_table_t));
+		return 0;
+	}
+	return errno = ENOTTY, -1;
+}
+
 /* /dev/kflow_gfx: keeps the arrays, does nothing to the pictures */
 static int gfx_ioctl(unsigned long cmd, void *arg)
 {
@@ -721,6 +775,8 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return audio_ioctl(cmd, arg);
 	if (fd == 27)
 		return gfx_ioctl(cmd, arg);
+	if (fd == 28)
+		return osg_ioctl(cmd, arg);
 	switch (cmd) {
 	case VPD_GET_CLEAR_STATE: {
 		vpd_get_clr_win_t *g = arg;
@@ -827,6 +883,106 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		memcpy(&fk.trig_vpe, arg, sizeof(fk.trig_vpe));
 		fk.nr_trig_vpe++;
 		return 0;
+	case USR_PROC_TRIGGER_OSG:
+		raw(cmd, arg, sizeof(fk.trig_osg));
+		memcpy(&fk.trig_osg, arg, sizeof(fk.trig_osg));
+		fk.nr_trig_osg++;
+		return 0;
+	case USR_PROC_RECV_DATA_OSG: {	/* the last pushed picture, done */
+		usr_recv_osg_t *r = arg;
+
+		r->fd = fk.trig_osg.fd;
+		r->addr_pa = fk.trig_osg.in.addr_pa;
+		r->status = 1;
+		r->p_user_data = fk.trig_osg.p_user_data;
+		fk.nr_recv++;
+		return 0;
+	}
+	case VCAP_IOC_VG_FD_CONVERT: {	/* the entity fd's channel (platform: engine 4n = channel n): vi n, ch 0 */
+		vcap_ioc_vg_fd_t *v = arg;
+
+		v->chip = 0;
+		v->vcap = 0;
+		v->vi = (unsigned char)(((v->fd >> 12) & 0xff) / 4);
+		v->ch = 0;
+		v->path = (unsigned char)(v->fd & 0xfff);
+		return 0;
+	}
+	case H26X_ENC_IOC_SET_OSG_WIN:
+		memcpy(&fk.venc_osd, arg, sizeof(fk.venc_osd));
+		fk.nr_venc_osd++;
+		return 0;
+	case H26X_ENC_IOC_SET_MASK_WIN:
+		memcpy(&fk.venc_mask, arg, sizeof(fk.venc_mask));
+		fk.nr_venc_mask++;
+		return 0;
+	case H26X_ENC_IOC_SET_MASK_MOSAIC:
+		memcpy(&fk.venc_mosaic, arg, sizeof(fk.venc_mosaic));
+		return 0;
+	case H26X_ENC_IOC_SET_MASK_PAL:
+		memcpy(&fk.venc_pal, arg, sizeof(fk.venc_pal));
+		return 0;
+	case H26X_ENC_IOC_GET_MASK_PAL:
+		memcpy((char *)arg + 4, (char *)&fk.venc_pal + 4, sizeof(fk.venc_pal) - 4);
+		return 0;
+	case VPE_IOC_SET_MASK_WIN_INFO: {
+		vpe_mask_win_t *w = arg;
+
+		if (w->mask_idx < 0 || w->mask_idx > 7)
+			return errno = EINVAL, -1;
+		fk.vpe_win[w->mask_idx] = *w;
+		fk.nr_vpe_mask++;
+		return 0;
+	}
+	case VPE_IOC_SET_MASK_PARAM_INFO: {
+		vpe_mask_param_t *q = arg;
+
+		if (q->mask_idx < 0 || q->mask_idx > 7)
+			return errno = EINVAL, -1;
+		fk.vpe_param[q->mask_idx] = *q;
+		return 0;
+	}
+	case VPE_IOC_SET_MASK_MOSAIC_SIZE:
+		return 0;
+	case VPE_IOC_GET_MASK_WIN_INFO: {
+		vpe_mask_win_t *w = arg;
+
+		if (w->mask_idx < 0 || w->mask_idx > 7)
+			return errno = EINVAL, -1;
+		*w = fk.vpe_win[w->mask_idx];
+		return 0;
+	}
+	case VPE_IOC_GET_MASK_PARAM_INFO: {
+		vpe_mask_param_t *q = arg;
+
+		if (q->mask_idx < 0 || q->mask_idx > 7)
+			return errno = EINVAL, -1;
+		*q = fk.vpe_param[q->mask_idx];
+		return 0;
+	}
+	case VCAP_IOC_MASK_CTRL:
+		memcpy(&fk.vcap_mask_ctrl[fk.nr_vcap_mask_ctrl++ % 8], arg, sizeof(vcap_ioc_mask_ctrl_t));
+		return 0;
+	case VCAP_IOC_MASK_SET_WIN:
+		memcpy(&fk.vcap_mask_win, arg, sizeof(fk.vcap_mask_win));
+		fk.nr_vcap_mask_win++;
+		return 0;
+	case VCAP_IOC_PALETTE_SET_COLOR: {
+		vcap_ioc_palette_t *q = arg;
+
+		if (q->p_id >= 8)
+			return errno = EINVAL, -1;
+		fk.vcap_pal[q->p_id] = q->color;
+		return 0;
+	}
+	case VCAP_IOC_PALETTE_GET_COLOR: {
+		vcap_ioc_palette_t *q = arg;
+
+		if (q->p_id >= 8)
+			return errno = EINVAL, -1;
+		q->color = fk.vcap_pal[q->p_id];
+		return 0;
+	}
 	case USR_PROC_TRIGGER_LCD:
 		raw(cmd, arg, sizeof(fk.trig_lcd));
 		memcpy(&fk.trig_lcd, arg, sizeof(fk.trig_lcd));

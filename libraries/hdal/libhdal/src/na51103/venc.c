@@ -872,3 +872,122 @@ HD_RESULT hd_chip_venc_free_bs(const HD_VIDEOENC_BS *bs)
 	/* the first pack starts the buffer (the sequence header or the picture at 0) */
 	return hd_mem_free_blk(bs->video_pack[0].phy_addr, bs->ddr_id) < 0 ? HD_ERR_NG : HD_OK;
 }
+
+/* ---- the encoder's own stamps and masks (internal OSG) ---- */
+
+static int venc_osd_type(HD_VIDEO_PXLFMT f)
+{
+	switch ((UINT32)f) {
+	case HD_VIDEO_PXLFMT_ARGB1555: return 0;
+	case HD_VIDEO_PXLFMT_ARGB8888: return 1;
+	case HD_VIDEO_PXLFMT_ARGB4444: return 2;
+	case HD_VIDEO_PXLFMT_RGB565: return 3;
+	case HD_VIDEO_PXLFMT_I1: return 4;
+	case HD_VIDEO_PXLFMT_I2: return 5;
+	case HD_VIDEO_PXLFMT_I4: return 6;
+	}
+	return -1;
+}
+
+/*
+ * Stamp idx of the channel: on with its picture and place, or off. The
+ * line offset is the vendor library's: ARGB1555 two bytes a pixel, every
+ * other format four.
+ */
+HD_RESULT hd_chip_venc_osd(const struct hd_enc_cfg *c, unsigned int idx, int enable, const HD_OSG_STAMP_IMG *img,
+			   const HD_OSG_STAMP_ATTR *at)
+{
+	venc_osg_win_t w;
+	int t = enable ? venc_osd_type(img->fmt) : 0;
+
+	if (t < 0)
+		return HD_ERR_SYS;
+	memset(&w, 0, sizeof(w));
+	w.fd = (uint32_t)c->h26x_fd;
+	w.osg_idx = (uint8_t)idx;
+	w.enable = enable != 0;
+	if (enable) {
+		w.grap.type = (uint8_t)t;
+		w.grap.width = img->dim.w;
+		w.grap.height = img->dim.h;
+		w.grap.pa_addr = (uint32_t)img->p_addr;
+		w.grap.line_offset = (uint16_t)(t == 0 ? (img->dim.w & 0x7ffe) * 2 : (img->dim.w & 0x3fff) * 4);
+		w.disp.pos_x = (uint32_t)at->position.x;
+		w.disp.pos_y = (uint32_t)at->position.y;
+		w.disp.fg_alpha = (uint8_t)at->alpha;
+		w.gcac.enable = at->gcac_enable;
+		w.gcac.blk_w = at->gcac_blk_width;
+		w.gcac.blk_h = at->gcac_blk_height;
+	}
+	if (c->out.codec_type == HD_CODEC_TYPE_JPEG) {
+		w.fd = (uint32_t)c->jpeg_fd;
+		return venc_fd() >= 0 && hd_sys_ioctl(venc.fd, JPEG_ENC_IOC_SET_OSG_WIN, &w, 0) == 0 ? HD_OK : HD_ERR_SYS;
+	}
+	return venc_fd() >= 0 && hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_OSG_WIN, &w, 0) == 0 ? HD_OK : HD_ERR_SYS;
+}
+
+/*
+ * Mask idx of the channel (H.26x), on or off: a mask (alpha 0..255, its
+ * palette entry, SOLID inside, INVERSE outside, HOLLOW the border) or a
+ * mosaic (its block size first; alpha as the vendor's: 255 - alpha).
+ */
+HD_RESULT hd_chip_venc_mask(const struct hd_enc_cfg *c, unsigned int idx, int enable, const HD_OSG_MASK_ATTR *m,
+			    const HD_OSG_MOSAIC_ATTR *z)
+{
+	venc_mask_win_t w;
+	const HD_UPOINT *p = z ? z->position : m->position;
+	unsigned int k;
+	HD_RESULT r = HD_OK;
+
+	if (venc_fd() < 0)
+		return HD_ERR_SYS;
+	if (z) {
+		venc_mosaic_t b = { (uint32_t)c->h26x_fd, (uint8_t)(enable ? z->mosaic_blk_w : 8),
+				    (uint8_t)(enable ? z->mosaic_blk_h : 8) };
+
+		if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_MASK_MOSAIC, &b, 0) < 0)
+			r = HD_ERR_SYS;
+	}
+	memset(&w, 0, sizeof(w));
+	w.fd = (uint32_t)c->h26x_fd;
+	w.mask_idx = (uint8_t)idx;
+	w.enable = enable != 0;
+	w.mosaic_en = z != NULL;
+	if (enable) {
+		HD_OSG_MASK_TYPE t = z ? z->type : m->type;
+
+		w.line_hit_opt = t == HD_OSG_MASK_TYPE_INVERSE ? 1 : (!z && t == HD_OSG_MASK_TYPE_HOLLOW) ? 2 : 0;
+		w.alpha = z ? (z->alpha < 256 ? 255 - z->alpha : 0) : (m->alpha > 255 ? 255 : m->alpha);
+		for (k = 0; k < 4; k++) {
+			w.pos[k][0] = p[k].x;
+			w.pos[k][1] = p[k].y;
+		}
+		w.pal_sel = z ? 0 : (uint8_t)(m->color & 7);
+	}
+	if (hd_sys_ioctl(venc.fd, H26X_ENC_IOC_SET_MASK_WIN, &w, 0) < 0)
+		r = HD_ERR_SYS;
+	return r;
+}
+
+HD_RESULT hd_chip_venc_mask_pal(const struct hd_enc_cfg *c, HD_OSG_PALETTE_TBL *t, int set)
+{
+	venc_mask_pal_t p;
+
+	if (venc_fd() < 0)
+		return HD_ERR_SYS;
+	memset(&p, 0, sizeof(p));
+	p.fd = (uint32_t)c->h26x_fd;
+	if (set) {
+		memcpy(p.pal_y, t->pal_y, 8);
+		memcpy(p.pal_cb, t->pal_cb, 8);
+		memcpy(p.pal_cr, t->pal_cr, 8);
+	}
+	if (hd_sys_ioctl(venc.fd, set ? H26X_ENC_IOC_SET_MASK_PAL : H26X_ENC_IOC_GET_MASK_PAL, &p, 0) < 0)
+		return HD_ERR_SYS;
+	if (!set) {
+		memcpy(t->pal_y, p.pal_y, 8);
+		memcpy(t->pal_cb, p.pal_cb, 8);
+		memcpy(t->pal_cr, p.pal_cr, 8);
+	}
+	return HD_OK;
+}

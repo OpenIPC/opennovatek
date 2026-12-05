@@ -57,6 +57,41 @@ void hd_cap_lv_applied(const struct hd_line *l)
 	c->applied = c->out.dim;
 }
 
+/*
+ * Privacy masks: a channel's mask paths HD_VIDEOCAP_OUT(dev, HD_MASK(i))
+ * (output bytes 0xc2..), VCAP316's mask windows. A mask shows as soon as
+ * its attributes are set (as the vendor's); stop / start turn it off and
+ * on, close off.
+ */
+#define CAP_MASKS	16
+#define CAP_MASK_PORT0	0xc2
+
+static struct {
+	unsigned char opened;
+	HD_OSG_MASK_ATTR attr;
+} cap_mask[HD_VIDEOCAP_DEVS][CAP_MASKS];
+
+/* a mask path: device and window */
+static int cap_mask_of(HD_PATH_ID path, unsigned int *dev, unsigned int *win)
+{
+	unsigned int out = HD_GET_OUT(path);
+
+	if (HD_GET_CTRL(path) == HD_CTRL || out < CAP_MASK_PORT0 || out >= CAP_MASK_PORT0 + CAP_MASKS ||
+	    hd_unit_dev(HD_UNIT_VIDEOCAP, HD_GET_DEV(path), dev) < 0 || *dev >= HD_VIDEOCAP_DEVS)
+		return -1;
+	*win = out - CAP_MASK_PORT0;
+	return 0;
+}
+
+static HD_RESULT cap_mask_start(HD_PATH_ID path, int start)
+{
+	unsigned int dev, win;
+
+	if (cap_mask_of(path, &dev, &win) < 0 || !cap_mask[dev][win].opened)
+		return HD_ERR_PATH;
+	return hd_chip_cap_mask_enable(dev, win, start);
+}
+
 /* path -> device, output (out = ~0u: the control path) */
 static int cap_path_of(HD_PATH_ID path, unsigned int *dev, unsigned int *out)
 {
@@ -168,6 +203,15 @@ HD_RESULT hd_videocap_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *p_path_
 		return HD_ERR_UNINIT;
 	if (hd_unit_dev(HD_UNIT_VIDEOCAP, HD_GET_DEV(out_id), &dev) < 0)
 		return HD_ERR_DEV;
+	if (cap_mask_of(out_id, &dev, &out) == 0) {
+		if (hd_chip_cap_info(dev, &ci, 1) < 0)
+			return HD_ERR_NOT_AVAIL;
+		*p_path_id = (HD_GET_DEV(out_id) << 16) | (HD_GET_IN(in_id) << 8) | HD_GET_OUT(out_id);
+		if (cap_mask[dev][out].opened)
+			return HD_ERR_ALREADY_OPEN;
+		cap_mask[dev][out].opened = 1;
+		return HD_OK;
+	}
 	memset(&ci, 0, sizeof(ci));
 	if (HD_GET_CTRL(out_id) != HD_CTRL) {
 		if (hd_chip_cap_info(dev, &ci, 1) < 0)
@@ -195,6 +239,13 @@ HD_RESULT hd_videocap_close(HD_PATH_ID path_id)
 
 	if (!cap_paths)
 		return HD_ERR_UNINIT;
+	if (cap_mask_of(path_id, &dev, &out) == 0) {
+		if (!cap_mask[dev][out].opened)
+			return HD_ERR_NOT_OPEN;
+		hd_chip_cap_mask_enable(dev, out, 0);
+		memset(&cap_mask[dev][out], 0, sizeof(cap_mask[dev][out]));
+		return HD_OK;
+	}
 	if (cap_path_of(path_id, &dev, &out) < 0)
 		return HD_ERR_PATH;
 	if (out != ~0u && hd_cap_path(dev, out)->pull_busy)
@@ -220,14 +271,39 @@ HD_RESULT hd_videocap_unbind(HD_OUT_ID out_id)
 	return hd_bind_unbind(HD_UNIT_VIDEOCAP, out_id);
 }
 
+/* the channels' paths through the graph, the mask paths straight to the capture */
+static HD_RESULT start_stop(HD_PATH_ID *path_id, UINT num, int start)
+{
+	HD_PATH_ID *lines;
+	unsigned int dev, win;
+	UINT i, n = 0;
+	HD_RESULT r = HD_OK, rm;
+
+	if (!path_id)
+		return HD_ERR_NULL_PTR;
+	lines = malloc((num ? num : 1) * sizeof(*lines));
+	if (!lines)
+		return HD_ERR_NOMEM;
+	for (i = 0; i < num; i++)
+		if (cap_mask_of(path_id[i], &dev, &win) < 0)
+			lines[n++] = path_id[i];
+	if (n || !num)
+		r = start ? hd_bind_start(HD_UNIT_VIDEOCAP, lines, n) : hd_bind_stop(HD_UNIT_VIDEOCAP, lines, n);
+	free(lines);
+	for (i = 0; i < num && r == HD_OK; i++)
+		if (cap_mask_of(path_id[i], &dev, &win) == 0 && (rm = cap_mask_start(path_id[i], start)) != HD_OK)
+			r = rm;
+	return r;
+}
+
 HD_RESULT hd_videocap_start_list(HD_PATH_ID *path_id, UINT num)
 {
-	return hd_bind_start(HD_UNIT_VIDEOCAP, path_id, num);
+	return start_stop(path_id, num, 1);
 }
 
 HD_RESULT hd_videocap_stop_list(HD_PATH_ID *path_id, UINT num)
 {
-	return hd_bind_stop(HD_UNIT_VIDEOCAP, path_id, num);
+	return start_stop(path_id, num, 0);
 }
 
 HD_RESULT hd_videocap_start(HD_PATH_ID path_id)
@@ -270,6 +346,16 @@ HD_RESULT hd_videocap_set(HD_PATH_ID path_id, HD_VIDEOCAP_PARAM_ID id, VOID *p)
 		return HD_ERR_NULL_PTR;
 	if (!cap_paths)
 		return HD_ERR_UNINIT;
+	if (cap_mask_of(path_id, &dev, &out) == 0) {
+		HD_RESULT r;
+
+		if (!cap_mask[dev][out].opened || id != HD_VIDEOCAP_PARAM_OUT_MASK_ATTR)
+			return HD_ERR_NG;
+		r = hd_chip_cap_mask_set(dev, out, p);
+		if (r == HD_OK)
+			cap_mask[dev][out].attr = *(HD_OSG_MASK_ATTR *)p;
+		return r;
+	}
 	if (cap_path_of(path_id, &dev, &out) < 0)
 		return HD_ERR_NG;
 	if (!cap_opened(dev, out))
@@ -343,9 +429,10 @@ HD_RESULT hd_videocap_set(HD_PATH_ID path_id, HD_VIDEOCAP_PARAM_ID id, VOID *p)
 			return HD_ERR_NG;
 		md_status[dev] = *(const HD_VIDEOCAP_MD_STATUS *)p;
 		return HD_OK;
+	case HD_VIDEOCAP_PARAM_IN_PALETTE_TABLE:	/* the channel's mask palette */
+		return hd_chip_cap_palette(dev, p, 1);
 	case HD_VIDEOCAP_PARAM_OUT_MASK_ATTR:
-	case HD_VIDEOCAP_PARAM_IN_PALETTE_TABLE:
-		return HD_ERR_NOT_SUPPORT;
+		return HD_ERR_NG;	/* on a mask path */
 	case HD_VIDEOCAP_PARAM_OUT_CROP:
 		HDAL_ERR("videocap: HD_VIDEOCAP_PARAM_OUT_CROP: use HD_VIDEOCAP_PARAM_IN_CROP");
 		return HD_ERR_NG;
@@ -364,6 +451,12 @@ HD_RESULT hd_videocap_get(HD_PATH_ID path_id, HD_VIDEOCAP_PARAM_ID id, VOID *p)
 		return HD_ERR_NULL_PTR;
 	if (!cap_paths)
 		return HD_ERR_UNINIT;
+	if (cap_mask_of(path_id, &dev, &out) == 0) {
+		if (!cap_mask[dev][out].opened || id != HD_VIDEOCAP_PARAM_OUT_MASK_ATTR)
+			return HD_ERR_NG;
+		*(HD_OSG_MASK_ATTR *)p = cap_mask[dev][out].attr;
+		return HD_OK;
+	}
 	if (cap_path_of(path_id, &dev, &out) < 0)
 		return HD_ERR_NG;
 	if (!cap_opened(dev, out))
@@ -427,9 +520,10 @@ HD_RESULT hd_videocap_get(HD_PATH_ID path_id, HD_VIDEOCAP_PARAM_ID id, VOID *p)
 			return HD_ERR_NG;
 		*(HD_VIDEOCAP_OUT *)p = c->out;
 		return HD_OK;
-	case HD_VIDEOCAP_PARAM_OUT_MASK_ATTR:
 	case HD_VIDEOCAP_PARAM_IN_PALETTE_TABLE:
-		return HD_ERR_NOT_SUPPORT;
+		return hd_chip_cap_palette(dev, p, 0);
+	case HD_VIDEOCAP_PARAM_OUT_MASK_ATTR:
+		return HD_ERR_NG;	/* on a mask path */
 	default:
 		return HD_ERR_PARAM;
 	}

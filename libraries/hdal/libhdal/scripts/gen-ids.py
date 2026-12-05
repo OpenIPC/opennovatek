@@ -29,7 +29,8 @@ OUT = {
     'AUDIOCAP': [(0, 3, 16)], 'AUDIOOUT': [(0, 3, 1)], 'AUDIOENC': [(0, 0, 32)],
     'AUDIODEC': [(0, 0, 32)],
 }
-OSG = [('STAMP', 32), ('STAMP_EX', 64), ('MASK', 8), ('MASK_EX', 16)]
+# NA51103's OSG ports (the vendor library takes stamps at 0x81.., masks at 0xC1..)
+OSG = [('STAMP', 32), ('STAMP_EX', 32), ('MASK', 16), ('MASK_EX', 16)]
 
 # Compatibility quirk kept on purpose: in Novatek's HDAL the name
 # HD_AUDIODEC_0_IN_20 carries the value of input 10, and applications built

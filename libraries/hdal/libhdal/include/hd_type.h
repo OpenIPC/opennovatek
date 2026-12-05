@@ -836,17 +836,22 @@ typedef struct _HD_AUDIO_BS {
 } HD_AUDIO_BS;
 
 /*
- * On-screen graphics ports: they follow the input ports of a videoproc or
- * videoenc device (stamps, extended stamps, masks, extended masks).
+ * On-screen graphics ports: they follow the 128 ports of a unit device.
+ * Stamps and masks of a videoenc input (HD_VIDEOENC_IN(dev, HD_STAMP(i)),
+ * HD_MASK(i)), of a videoout window (HD_VIDEOOUT_OUT(dev, HD_STAMP_EX(i)),
+ * HD_MASK_EX(i)) and of a videocap channel (HD_VIDEOCAP_OUT(dev,
+ * HD_MASK(i))). The counts are NA51103's (Novatek's NA51103 library takes
+ * exactly these ports); the NA51068 headers have 64 extended stamps and 8
+ * masks, which moves the masks.
  */
 #define HD_STAMP_BASE		(HD_IN_MAX + 1)
 #define HD_STAMP_MAX		(HD_STAMP_BASE + 32 - 1)
 #define HD_STAMP(i)		(HD_STAMP_BASE + (i))
 #define HD_STAMP_EX_BASE	(HD_STAMP_MAX + 1)
-#define HD_STAMP_EX_MAX		(HD_STAMP_EX_BASE + 64 - 1)
+#define HD_STAMP_EX_MAX		(HD_STAMP_EX_BASE + 32 - 1)
 #define HD_STAMP_EX(i)		(HD_STAMP_EX_BASE + (i))
 #define HD_MASK_BASE		(HD_STAMP_EX_MAX + 1)
-#define HD_MASK_MAX		(HD_MASK_BASE + 8 - 1)
+#define HD_MASK_MAX		(HD_MASK_BASE + 16 - 1)
 #define HD_MASK(i)		(HD_MASK_BASE + (i))
 #define HD_MASK_EX_BASE		(HD_MASK_MAX + 1)
 #define HD_MASK_EX_MAX		(HD_MASK_EX_BASE + 16 - 1)
