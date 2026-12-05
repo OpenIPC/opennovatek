@@ -155,8 +155,14 @@ void h264d_build_rpic_dpb(u32 tbl[H264D_RPIC_ENTRIES * 5], const struct h264d_re
 			break;
 		r = &refs[i < n ? i : n - 1];
 		lt = r->long_term ? 0x80000000u : 0;
-		tbl[5 * i + 0] = (u32)r->top_poc;
-		tbl[5 * i + 1] = (u32)r->bottom_poc;
+		/*
+		 * the vendor's layout (H264DecModifyDPBFrmBuf, setup_rpic_register):
+		 * word 0 the picture's number (its bits 23:16 a flag of the vendor's
+		 * picture list, left 0 here: unverified), word 1 the POCs, top in
+		 * bits 15:0 and bottom in 31:16
+		 */
+		tbl[5 * i + 0] = r->frame_num;
+		tbl[5 * i + 1] = ((u32)r->top_poc & 0xffff) | (u32)r->bottom_poc << 16;
 		tbl[5 * i + 2] = lt | r->y >> 3;
 		tbl[5 * i + 3] = lt | r->uv >> 3;
 		tbl[5 * i + 4] = lt | r->col >> 3;

@@ -789,6 +789,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 		refs[nref].uv = pic->uv;
 		refs[nref].col = pic->col;
 		refs[nref].long_term = pic->ref == H264_REF_LONG;
+		refs[nref].frame_num = refs[nref].long_term ? pic->long_term_frame_idx : pic->frame_num;
 		nref++;
 	}
 	cur = h264_dpb_free_slot(&c->dpb);
@@ -815,6 +816,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	refs[nref].uv = c->dpb.pic[cur].uv;
 	refs[nref].col = c->dpb.pic[cur].col;
 	refs[nref].long_term = 0;
+	refs[nref].frame_num = sh->frame_num;
 
 	n0 = 1;
 	list[0] = nref;
