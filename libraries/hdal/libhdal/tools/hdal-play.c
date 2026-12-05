@@ -222,8 +222,16 @@ static int init_pools(void)
 	next = hb.base[0];
 	memset(&cfg, 0, sizeof(cfg));
 	for (i = 0; i < sizeof(pools) / sizeof(pools[0]); i++) {
+		UINT32 size = ALIGN_CEIL(pools[i].kb * KB, 4096);
+
+		/* the last pool (user blocks) takes what is left of a smaller HDAL memory, 8 MiB at least */
+		if (i == sizeof(pools) / sizeof(pools[0]) - 1 && next + size - hb.base[0] > hb.size[0] &&
+		    hb.base[0] + hb.size[0] >= next + 8 * KB * KB) {
+			size = ALIGN_FLOOR(hb.base[0] + hb.size[0] - next, 4096);
+			LOG("user block pool: %u KiB", size / KB);
+		}
 		cfg.pool_info[i].type = pools[i].type;
-		cfg.pool_info[i].blk_size = ALIGN_CEIL(pools[i].kb * KB, 4096);
+		cfg.pool_info[i].blk_size = size;
 		cfg.pool_info[i].blk_cnt = 1;
 		cfg.pool_info[i].ddr_id = DDR_ID0;
 		cfg.pool_info[i].start_addr = next;

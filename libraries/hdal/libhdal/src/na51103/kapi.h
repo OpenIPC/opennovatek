@@ -142,6 +142,13 @@ KAPI_SIZE(vdodec_buffer_info_t, 16, 24);
 /* /dev/vpd: platform, memory, graphs, bitstreams, user triggers        */
 
 #define VPD_GMLIB_VERSION	0x010e	/* gmlib "1.14": the only version accepted */
+/*
+ * The user ABI of the vpd (its build, as its module version says): AArch32
+ * v2.132 or v2.133, chosen at run time (abi.c); AArch64 always v2.136.
+ */
+#define VPD_ABI_V2132		132
+#define VPD_ABI_V2133		133
+#define VPD_ABI_V2136		136
 #define VPD_NULL		0xfefefefeu	/* "not set" in entity data */
 #define VPD_ENTITY_MAGIC	0x454e5459u	/* "ENTY" */
 #define VPD_LINE_MAGIC		0x4c494e45u	/* "LINE" */
@@ -493,15 +500,18 @@ typedef struct {
 KAPI_SIZE(vpd_disp_entity_t, 56, 56);
 
 /*
- * Bitstreams into datain entities (VPD_PUT_COPY_MULTI_DIN). The entry is the
- * v2.132 one (the vendor library of these boards and Herospeed's both use
- * it; AArch64 v2.136 has the same fields at native width): the library's
- * private words, then what vpd reads.
+ * Bitstreams into datain entities (VPD_PUT_COPY_MULTI_DIN): the library's
+ * private words, then what vpd reads. AArch32 the v2.133 entry (192 bytes:
+ * the buffer has a second fragment, va2 .. total; v2.132 has not, 176 bytes,
+ * see abi.c); AArch64 v2.136 has the v2.132 fields at native width.
  */
 typedef struct {
 	kulong va;
 	kulong pa;
 	unsigned int size;
+#if !KAPI_LP64
+	uint32_t va2, pa2, size2, total;	/* v2.133 */
+#endif
 	unsigned int used_size;
 	unsigned int user_flag;
 	int fail_job_count;		/* out */
@@ -511,7 +521,7 @@ typedef struct {
 	uint64_t ap_timestamp __attribute__((packed, aligned(4)));
 	kulong priv;
 } __attribute__((packed, aligned(4))) vpd_din_buf_t;
-KAPI_SIZE(vpd_din_buf_t, 52, 64);
+KAPI_SIZE(vpd_din_buf_t, 68, 64);
 
 typedef struct {
 	vpd_channel_fd_t channel_fd;
@@ -522,13 +532,15 @@ typedef struct {
 	vpd_din_buf_t din_buf;
 	unsigned int reserved[10];
 } KAPI_PACKED vpd_put_copy_din_t;
-KAPI_SIZE(vpd_put_copy_din_t, 128, 152);
+KAPI_SIZE(vpd_put_copy_din_t, 144, 152);
 
 typedef struct {
 	int lib_private[KAPI_LP64 ? 14 : 12];
 	vpd_put_copy_din_t din;
 } vpd_multi_din_t;
-KAPI_SIZE(vpd_multi_din_t, 176, 208);
+KAPI_SIZE(vpd_multi_din_t, 192, 208);	/* v2.132: 176 */
+KAPI_OFFS(vpd_multi_din_t, din.din_buf.used_size, 112, 120);
+
 
 typedef struct {
 	int nr_bs;
@@ -586,32 +598,33 @@ KAPI_SIZE(vpd_clr_win_t, 80, 88);
 /* ------------------------------------------------------------------ */
 /* /dev/vpd: user triggers and buffers of running lines                */
 /*
- * AArch32: the vpd v2.132 layouts (the NBD80N32RA-KL-V3 vendor library and
- * vpd, and open_vpd with vendor_build=v2.132): a buffer description is 60
- * bytes. AArch64: the vpd v2.136 layouts (NBD80N36RA-KL-V3 aarch64 vpd,
- * the open AArch64 open_vpd): longs for addresses, queue handles and user
- * data, a buffer description of 88 bytes with one word more after size (as
- * v2.133 has it), a word more in the VG buffer and the encoder trigger.
+ * AArch32: the vpd v2.133 layouts (the AHB80N04R-MH-V3 vendor vpd and App,
+ * open_vpd with vendor_build=v2.133): a buffer description is 64 bytes, a
+ * word after its size. The older v2.132 layouts (the NBD80N32RA-KL-V3 and
+ * Herospeed vendor libraries and vpds, open_vpd with vendor_build=v2.132:
+ * that word missing, 60 bytes) are these with words left out: abi.c turns
+ * one into the other when the kernel speaks v2.132 (chosen at run time).
+ * AArch64: the vpd v2.136 layouts (NBD80N36RA-KL-V3 aarch64 vpd, the open
+ * AArch64 open_vpd): the v2.133 ones with longs for addresses, queue
+ * handles and user data (a buffer description of 88 bytes).
  * The structures the kernel declares packed are packed here too.
  */
 
-/* a buffer (usr_buffer_info_t): 60 / 88 bytes */
+/* a buffer (usr_buffer_info_t): 64 / 88 bytes */
 typedef struct {
 	int ddr_id;
 	kulong addr_pa;
 	kulong addr_va;
 	int size;
-#if KAPI_LP64
-	unsigned int reserved;		/* v2.136 (and v2.133) */
-#endif
+	unsigned int reserved;		/* v2.133, v2.136 (not in v2.132) */
 	kulong addr_pa2;
 	kulong addr_va2;
 	int size2;
 	char pool_name[32];
 } usr_buf_t;
-KAPI_SIZE(usr_buf_t, 60, 88);
+KAPI_SIZE(usr_buf_t, 64, 88);
 KAPI_OFFS(usr_buf_t, size, 12, 24);
-KAPI_OFFS(usr_buf_t, addr_pa2, 16, 32);
+KAPI_OFFS(usr_buf_t, addr_pa2, 20, 32);
 
 /* a picture's description (usr_video_frame_info_t, 64 bytes both) */
 typedef struct {
@@ -664,9 +677,9 @@ typedef struct {
 	kulong queue_handle;
 	kulong p_user_data;
 } KAPI_PACKED usr_trigger_decode_t;
-KAPI_SIZE(usr_trigger_decode_t, 440, 616);
-KAPI_OFFS(usr_trigger_decode_t, info, 364, 532);
-KAPI_OFFS(usr_trigger_decode_t, queue_handle, 428, 596);
+KAPI_SIZE(usr_trigger_decode_t, 464, 616);
+KAPI_OFFS(usr_trigger_decode_t, info, 388, 532);
+KAPI_OFFS(usr_trigger_decode_t, queue_handle, 452, 596);
 
 typedef struct {
 	uint32_t x, y, w, h;
@@ -687,13 +700,13 @@ typedef struct {
 	uint32_t sub_ratio_thld;
 	uint32_t side_info_ofs;
 	uint32_t side_info_size;
-	uint32_t tail;			/* v2.132: (unknown), v2.136: vpe_slice; "not set" both */
+	uint32_t tail;			/* v2.132 / v2.133: (padding), v2.136: vpe_slice; "not set" all */
 } KAPI_PACKED usr_trigger_vpe_t;
-KAPI_SIZE(usr_trigger_vpe_t, 352, 424);
-KAPI_OFFS(usr_trigger_vpe_t, src_rect, 252, 308);
-KAPI_OFFS(usr_trigger_vpe_t, queue_handle, 316, 372);
-KAPI_OFFS(usr_trigger_vpe_t, p_next, 324, 388);
-KAPI_OFFS(usr_trigger_vpe_t, side_info_size, 344, 412);
+KAPI_SIZE(usr_trigger_vpe_t, 360, 424);
+KAPI_OFFS(usr_trigger_vpe_t, src_rect, 260, 308);
+KAPI_OFFS(usr_trigger_vpe_t, queue_handle, 324, 372);
+KAPI_OFFS(usr_trigger_vpe_t, p_next, 332, 388);
+KAPI_OFFS(usr_trigger_vpe_t, side_info_size, 352, 412);
 
 typedef struct {
 	uint32_t fd;
@@ -705,8 +718,8 @@ typedef struct {
 	kulong queue_handle;
 	kulong p_user_data;
 } KAPI_PACKED usr_trigger_lcd_t;
-KAPI_SIZE(usr_trigger_lcd_t, 192, 224);
-KAPI_OFFS(usr_trigger_lcd_t, queue_handle, 180, 208);
+KAPI_SIZE(usr_trigger_lcd_t, 192, 224);	/* v2.132: the same size, the fields from lcd_ch on 4 bytes earlier */
+KAPI_OFFS(usr_trigger_lcd_t, queue_handle, 184, 208);
 
 /* results (USR_PROC_RECV_DATA_*): queue_handle and wait_ms in */
 typedef struct {
@@ -737,7 +750,7 @@ typedef struct {
 } KAPI_PACKED usr_recv_vpe_t;
 KAPI_SIZE(usr_recv_vpe_t, 32, 40);
 
-/* VPD_GET/RELEASE_VG_BUFFER: 248 / 280 bytes */
+/* VPD_GET/RELEASE_VG_BUFFER: 256 / 280 bytes (v2.132: 248) */
 typedef struct {
 	uint32_t bind_fd;
 	uint32_t entity_type;
@@ -747,17 +760,15 @@ typedef struct {
 	uint32_t enc_info[26];
 	uint32_t post_handling;
 	int32_t timeout_ms;
-#if KAPI_LP64
 	uint32_t reserved;
-#endif
 } KAPI_PACKED vpd_vg_buffer_t;
-KAPI_SIZE(vpd_vg_buffer_t, 248, 280);
-KAPI_OFFS(vpd_vg_buffer_t, info, 72, 100);
-KAPI_OFFS(vpd_vg_buffer_t, post_handling, 240, 268);
+KAPI_SIZE(vpd_vg_buffer_t, 256, 280);
+KAPI_OFFS(vpd_vg_buffer_t, info, 76, 100);
+KAPI_OFFS(vpd_vg_buffer_t, post_handling, 244, 268);
 
 /*
  * USR_PROC_TRIGGER_CAPTURE: one picture of a capture path into a buffer,
- * 216 / 256 bytes. dst_bg_w/h is the buffer's picture size (the capture
+ * 224 / 256 bytes (v2.132: 216). dst_bg_w/h is the buffer's picture size (the capture
  * refuses a job whose picture does not fit it); ext_manual_h/v the border
  * left and right / above and below. AArch64: the size is the aarch64 vendor
  * vpd's ioctl number; the fields as its other v2.136 structures lay them out.
@@ -777,10 +788,10 @@ typedef struct {
 	kulong queue_handle;
 	kulong p_user_data;
 } KAPI_PACKED usr_trigger_cap_t;
-KAPI_SIZE(usr_trigger_cap_t, 216, 256);
-KAPI_OFFS(usr_trigger_cap_t, src_bg_w, 128, 156);
-KAPI_OFFS(usr_trigger_cap_t, cap_method, 196, 224);
-KAPI_OFFS(usr_trigger_cap_t, queue_handle, 208, 236);
+KAPI_SIZE(usr_trigger_cap_t, 224, 256);
+KAPI_OFFS(usr_trigger_cap_t, src_bg_w, 132, 156);
+KAPI_OFFS(usr_trigger_cap_t, cap_method, 200, 224);
+KAPI_OFFS(usr_trigger_cap_t, queue_handle, 212, 236);
 
 /* USR_PROC_RECV_DATA_CAPTURE: 48 / 56 bytes */
 typedef struct {
@@ -935,9 +946,9 @@ KAPI_SIZE(h26x_ref_buffer_t, 20, 24);
 #define VPD_H26X_DATA_SIZE	(0x108 + H26X_SET_SIZE)
 
 /*
- * USR_PROC_TRIGGER_ADV_ENCODE: 744 / 856 bytes. v2.132 has no
- * force_keyframe word after enc_type (v2.136 does); the word before the
- * frame rate ratio is the source frame rate.
+ * USR_PROC_TRIGGER_ADV_ENCODE: 760 / 856 bytes. v2.132 (744 bytes) has no
+ * force_keyframe word after enc_type (v2.133 and v2.136 do); the word before
+ * the frame rate ratio is the source frame rate.
  */
 typedef struct {
 	uint32_t fd;
@@ -945,9 +956,7 @@ typedef struct {
 	usr_frame_info_t info;
 	usr_buf_t ref;
 	uint32_t enc_type;		/* 0 JPEG, 1 H.264, 2 H.265 */
-#if KAPI_LP64
-	uint32_t force_keyframe;
-#endif
+	uint32_t force_keyframe;	/* not in v2.132 */
 	uint32_t src_frame_rate;
 	uint32_t fps_ratio;		/* num[15:0] den[31:16] */
 	unsigned char param[H26X_SET_SIZE];	/* h26x_param_set or the JPEG block */
@@ -956,11 +965,11 @@ typedef struct {
 	kulong queue_handle;
 	kulong p_user_data;
 } KAPI_PACKED usr_trigger_enc_t;
-KAPI_SIZE(usr_trigger_enc_t, 744, 856);
-KAPI_OFFS(usr_trigger_enc_t, info, 124, 180);
-KAPI_OFFS(usr_trigger_enc_t, enc_type, 248, 332);
-KAPI_OFFS(usr_trigger_enc_t, param, 260, 348);
-KAPI_OFFS(usr_trigger_enc_t, queue_handle, 736, 836);
+KAPI_SIZE(usr_trigger_enc_t, 760, 856);
+KAPI_OFFS(usr_trigger_enc_t, info, 132, 180);
+KAPI_OFFS(usr_trigger_enc_t, enc_type, 260, 332);
+KAPI_OFFS(usr_trigger_enc_t, param, 276, 348);
+KAPI_OFFS(usr_trigger_enc_t, queue_handle, 752, 836);
 
 /* USR_PROC_RECV_DATA_ADV_ENC: 152 / 160 bytes */
 typedef struct {
@@ -1008,10 +1017,13 @@ typedef struct {
 KAPI_SIZE(vpd_poll_t, 12, 16);
 
 /*
- * A dataout bitstream's description: v2.132 168 bytes (a 10-word head:
- * extra va / length, va, length, new_bs, codec, slice type, ref frame,
- * reserved, checksum), v2.136 200 bytes (another head, the physical
- * address with the DDR id in [3:0] at 48). From the time stamp on alike.
+ * A dataout bitstream's description: v2.133 192 bytes (a 16-word head:
+ * extra va / length, DDR id, va, pa, length, a second part's va / pa /
+ * length where the buffer wrapped, new_bs, codec, slice type, ref frame,
+ * reserved, checksum, reserved), v2.136 200 bytes (another head, the
+ * physical address with the DDR id in [3:0] at 48). v2.132 (168 bytes) has
+ * the v2.133 head without DDR id, pa, the second part and the last word.
+ * From the time stamp on alike.
  */
 typedef struct {
 #if KAPI_LP64
@@ -1031,14 +1043,20 @@ typedef struct {
 #else
 	uint32_t extra_va;
 	uint32_t extra_len;
+	uint32_t ddr_id;
 	uint32_t bs_va;
+	uint32_t bs_pa;
 	uint32_t bs_len;
+	uint32_t bs2_va;
+	uint32_t bs2_pa;
+	uint32_t bs2_len;
 	uint32_t new_bs;
 	uint32_t codec;
 	uint32_t bitstream_type;
 	uint32_t ref_frame;
-	uint32_t reserved8;
+	uint32_t reserved13;
 	uint32_t checksum;
+	uint32_t reserved15;
 #endif
 	uint32_t timestamp[2];
 	uint32_t slice_offset[4];
@@ -1050,12 +1068,12 @@ typedef struct {
 	kulong priv;
 	kulong reserved;
 } vpd_dout_bs_t;
-KAPI_SIZE(vpd_dout_bs_t, 168, 200);
-KAPI_OFFS(vpd_dout_bs_t, timestamp, 40, 64);
-KAPI_OFFS(vpd_dout_bs_t, sps_offset, 64, 88);
-KAPI_OFFS(vpd_dout_bs_t, motion_ratio, 156, 180);
+KAPI_SIZE(vpd_dout_bs_t, 192, 200);
+KAPI_OFFS(vpd_dout_bs_t, timestamp, 64, 64);
+KAPI_OFFS(vpd_dout_bs_t, sps_offset, 88, 88);
+KAPI_OFFS(vpd_dout_bs_t, motion_ratio, 180, 180);
 
-/* VPD_GET_COPY_MULTI_DOUT: one dataout's next bitstream, copied (232 / 280 bytes) */
+/* VPD_GET_COPY_MULTI_DOUT: one dataout's next bitstream, copied (256 / 280 bytes; v2.132 232) */
 typedef struct {
 	vpd_channel_fd_t channel_fd;	/* line_idx, id in */
 	vpd_dout_bs_t bs;		/* out */
@@ -1068,15 +1086,15 @@ typedef struct {
 	int32_t priv;
 	uint32_t reserved[4];
 } KAPI_PACKED vpd_dout_t;
-KAPI_SIZE(vpd_dout_t, 232, 280);
-KAPI_OFFS(vpd_dout_t, bs_buf_len, 188, 224);
-KAPI_OFFS(vpd_dout_t, retval, 208, 252);
+KAPI_SIZE(vpd_dout_t, 256, 280);
+KAPI_OFFS(vpd_dout_t, bs_buf_len, 212, 224);
+KAPI_OFFS(vpd_dout_t, retval, 232, 252);
 
 typedef struct {
 	int32_t user_private[KAPI_W(56, 60)];	/* gmlib's */
 	vpd_dout_t dout;
 } vpd_multi_dout_t;
-KAPI_SIZE(vpd_multi_dout_t, 456, 520);
+KAPI_SIZE(vpd_multi_dout_t, 480, 520);	/* v2.132: 456 */
 
 typedef struct {
 	uint32_t nr_bs;
@@ -1087,26 +1105,35 @@ KAPI_SIZE(vpd_get_copy_multi_bs_t, 8, 16);
 /*
  * VPD_PULL_OUT_BUFFER: the next bitstream of a dataout, by address, until
  * VPD_RELEASE_OUT_BUFFER (with the dout part). The numbers carry the VG
- * buffer's size (248 / 280); the kernel reads and writes 456 / 544 bytes.
+ * buffer's size (256 / 280; v2.132 248); the kernel reads and writes 520 /
+ * 544 bytes (v2.132 456: the shorter description, no second part, no
+ * reserved words before the dout).
  */
 typedef struct {
 	vpd_channel_fd_t channel_fd;
 	uint32_t reserved1[KAPI_W(7, 8)];
-	unsigned char bs[KAPI_W(160, 184)];	/* out: vpd_dout_bs_t to motion_ratio, addresses 0 */
+	unsigned char bs[184];		/* out: vpd_dout_bs_t to motion_ratio, addresses 0 */
 	uint32_t ddr_id;
 #if KAPI_LP64
 	uint32_t reserved3;
 #endif
 	kulong bs_pa;
 	uint32_t bs_len;
+#if !KAPI_LP64
+	uint32_t bs2_pa;		/* v2.133: the rest, where the buffer wrapped */
+	uint32_t bs2_len;
+#endif
 	int32_t timeout_ms;
+#if !KAPI_LP64
+	uint32_t reserved2[2];
+#endif
 	vpd_dout_t dout;
 } KAPI_PACKED vpd_pull_t;
-KAPI_SIZE(vpd_pull_t, 456, 544);
+KAPI_SIZE(vpd_pull_t, 520, 544);
 KAPI_OFFS(vpd_pull_t, bs, 48, 56);
-KAPI_OFFS(vpd_pull_t, ddr_id, 208, 240);
-KAPI_OFFS(vpd_pull_t, timeout_ms, 220, 260);
-KAPI_OFFS(vpd_pull_t, dout, 224, 264);
+KAPI_OFFS(vpd_pull_t, ddr_id, 232, 240);
+KAPI_OFFS(vpd_pull_t, timeout_ms, 252, 260);
+KAPI_OFFS(vpd_pull_t, dout, 264, 264);
 
 #define VPD_POLL		_IOWR('V', 3, vpd_poll_t)
 #define VPD_GET_COPY_MULTI_DOUT	_IOWR('V', 4, vpd_get_copy_multi_bs_t)

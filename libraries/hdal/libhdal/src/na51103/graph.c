@@ -1534,7 +1534,7 @@ HD_RESULT hd_chip_send_bs(struct hd_chip_bs *bs, unsigned int n, INT32 wait_ms)
 	h.nr_bs = n;
 	h.timeout_ms = wait_ms;
 	h.multi_bs = (kulong)(uintptr_t)e;
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_PUT_COPY_MULTI_DIN, &h, 0);
+	r = nvt_vpd_ioctl(VPD_PUT_COPY_MULTI_DIN, &h, 0);
 	if (r < 0) {
 		int err = errno;
 

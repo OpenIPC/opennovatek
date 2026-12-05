@@ -599,14 +599,20 @@ static void test_user(void)
 	CHECK_EQ(fk.trig_cap.dst_rect.h, 360);
 	CHECK_EQ(fk.trig_cap.dst_bg_w, 640);	/* the vendor library's 0 is refused by every capture */
 	CHECK_EQ(fk.trig_cap.dst_bg_h, 360);
+	CHECK_EQ(fk.trig_cap.info.pathid, cap[0]);	/* the buffer's owner when the frame names none */
 	CHECK(fk.trig_cap.queue_handle != 0);
 	CHECK_EQ(fk.recv_cap.wait_ms, 1000);
 	CHECK_EQ(f.phy_addr[0], 0x1d7a5a00);
 	CHECK_EQ(f.timestamp, 23215000);
 	if (!KAPI_LP64) {
-		/* the v2.132 offsets */
-		CHECK_EQ(offsetof(usr_trigger_cap_t, src_crop), 0x98);
-		CHECK_EQ(offsetof(usr_trigger_cap_t, dst_bg_w), 0xc8);
+		/* the words as they came: the v2.132 trigger (216 bytes) or the v2.133 one (224) */
+		unsigned int s = fake_build() == VPD_ABI_V2132 ? 0 : 4;
+
+		CHECK_EQ(fk.raw_cmd, fake_build() == VPD_ABI_V2132 ? 0xc0d8550e : 0xc0e0550e);
+		CHECK_EQ(*(uint32_t *)(fk.raw + 0x04 + 4), 0x1d7a5a00);	/* out.addr_pa */
+		CHECK_EQ(*(uint32_t *)(fk.raw + 0x98 + s + 8), 640);	/* src_crop.w */
+		CHECK_EQ(*(uint32_t *)(fk.raw + 0xc8 + s), 640);		/* dst_bg_w */
+		CHECK_EQ(*(uint32_t *)(fk.raw + 0xd0 + s), fk.trig_cap.queue_handle);
 	}
 	/* a failed job, and no buffer at all */
 	fk.recv_cap.status = -1;

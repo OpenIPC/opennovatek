@@ -3,6 +3,8 @@
 #ifndef HDAL_NA51103_H
 #define HDAL_NA51103_H
 
+#include <stddef.h>
+
 #include "kapi.h"
 
 struct na51103 {
@@ -16,11 +18,17 @@ struct na51103 {
 	int module_init_done;
 	unsigned char vdec_spec[160];	/* KFLOW_VIDEODEC_HW_SPEC_INFO */
 	int vdec_spec_valid;
+	int vpd_abi;			/* VPD_ABI_V21xx: the vpd's user ABI (abi.c) */
 };
 
 extern struct na51103 g_nvt;
 
 int nvt_env_update(void);
+
+/* the vpd's user ABI (abi.c): found at init; an ioctl of /dev/vpd in it */
+int nvt_vpd_abi_detect(void);
+const char *nvt_vpd_abi_name(void);
+int nvt_vpd_ioctl(unsigned long cmd, void *arg, size_t dump_len);
 unsigned int nvt_chip_num(void);
 int nvt_pool_exists(unsigned int vpd_type, unsigned int ddr);
 int nvt_graph_apply_empty(int id);
