@@ -469,9 +469,25 @@ HD_RESULT hd_videoenc_set(HD_PATH_ID path_id, HD_VIDEOENC_PARAM_ID id, VOID *p)
 	case HD_VIDEOENC_PARAM_IN:
 		store(c, &c->in, p, sizeof(c->in), HD_ENC_SET_IN);
 		return HD_OK;
-	case HD_VIDEOENC_PARAM_OUT_ENC_PARAM:
-		store(c, &c->out, p, sizeof(c->out), HD_ENC_SET_OUT);
+	case HD_VIDEOENC_PARAM_OUT_ENC_PARAM: {
+		const HD_VIDEOENC_OUT *o = p;
+		struct hd_enc_out t = c->out;
+
+#if HD_CHIP == HD_CHIP_NA51068
+		/* a union: the codec's part only */
+		t.codec_type = o->codec_type;
+		if (o->codec_type == HD_CODEC_TYPE_JPEG)
+			t.jpeg = o->jpeg;
+		else
+			t.h26x = o->h26x;
+#else
+		t.codec_type = o->codec_type;
+		t.h26x = o->h26x;
+		t.jpeg = o->jpeg;
+#endif
+		store(c, &c->out, &t, sizeof(c->out), HD_ENC_SET_OUT);
 		return HD_OK;
+	}
 	case HD_VIDEOENC_PARAM_OUT_VUI:
 		store(c, &c->vui, p, sizeof(c->vui), HD_ENC_SET_VUI);
 		return HD_OK;
@@ -579,7 +595,22 @@ HD_RESULT hd_videoenc_get(HD_PATH_ID path_id, HD_VIDEOENC_PARAM_ID id, VOID *p)
 	}
 	case HD_VIDEOENC_PARAM_PATH_CONFIG:	memcpy(p, &c->path, sizeof(c->path)); return HD_OK;
 	case HD_VIDEOENC_PARAM_IN:		memcpy(p, &c->in, sizeof(c->in)); return HD_OK;
-	case HD_VIDEOENC_PARAM_OUT_ENC_PARAM:	memcpy(p, &c->out, sizeof(c->out)); return HD_OK;
+	case HD_VIDEOENC_PARAM_OUT_ENC_PARAM: {
+		HD_VIDEOENC_OUT *o = p;
+
+		memset(o, 0, sizeof(*o));
+		o->codec_type = c->out.codec_type;
+#if HD_CHIP == HD_CHIP_NA51068
+		if (c->out.codec_type == HD_CODEC_TYPE_JPEG)
+			o->jpeg = c->out.jpeg;
+		else
+			o->h26x = c->out.h26x;
+#else
+		o->h26x = c->out.h26x;
+		o->jpeg = c->out.jpeg;
+#endif
+		return HD_OK;
+	}
 	case HD_VIDEOENC_PARAM_OUT_VUI:		memcpy(p, &c->vui, sizeof(c->vui)); return HD_OK;
 	case HD_VIDEOENC_PARAM_OUT_DEBLOCK:	memcpy(p, &c->deblock, sizeof(c->deblock)); return HD_OK;
 	case HD_VIDEOENC_PARAM_OUT_RATE_CONTROL:

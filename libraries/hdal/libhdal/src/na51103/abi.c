@@ -123,6 +123,14 @@ const char *nvt_vpd_abi_name(void)
 	}
 }
 
+/* NA51103: only the vpd's ABI differs between kernels */
+int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
+{
+	if (fd >= 0 && fd == g_nvt.vpd_fd)
+		return nvt_vpd_ioctl(cmd, arg, dump_len);
+	return hd_sys_ioctl(fd, cmd, arg, dump_len);
+}
+
 #if KAPI_LP64
 
 int nvt_vpd_ioctl(unsigned long cmd, void *arg, size_t dump_len)

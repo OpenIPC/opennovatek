@@ -166,11 +166,21 @@ struct hd_jpeg_rc {
 	UINT32 vbr_mode, quality, min_quality, max_quality, bitrate, frame_rate_base, frame_rate_incr;
 };
 
+/*
+ * HD_VIDEOENC_PARAM_OUT_ENC_PARAM as the library keeps it: the H.26x and the
+ * JPEG settings apart (NA51103's HD_VIDEOENC_OUT; NA51068's has a union)
+ */
+struct hd_enc_out {
+	HD_VIDEO_CODEC codec_type;
+	HD_H26X_CONFIG h26x;
+	HD_JPEG_CONFIG jpeg;
+};
+
 struct hd_enc_cfg {
 	int opened;
 	HD_VIDEOENC_PATH_CONFIG path;
 	HD_VIDEOENC_IN in;
-	HD_VIDEOENC_OUT out;
+	struct hd_enc_out out;
 	HD_H26XENC_VUI vui;
 	HD_H26XENC_DEBLOCK deblock;
 	HD_H26XENC_RATE_CONTROL2 rc;
@@ -317,12 +327,16 @@ UINT32 hd_dec_side_size(UINT32 w, UINT32 h);
 
 /* ---- the chip layer (src/<chiparch>) ---- */
 
+/* an ioctl of one of the chip's HDAL devices, in the ABI of the running kernel */
+int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len);
+
 /* start-up: devices, version check, platform information */
 HD_RESULT hd_chip_init(int secondary);
 void hd_chip_uninit(void);
 int hd_chip_vpd_fd(void);
 int hd_chip_ms_fd(void);
 HD_RESULT hd_chip_mem_init(const HD_COMMON_MEM_INIT_CONFIG *cfg);
+HD_RESULT hd_chip_mem_uninit(void);
 HD_RESULT hd_chip_pool_info(HD_COMMON_MEM_POOL_INFO *info);
 int hd_chip_pool_name(HD_COMMON_MEM_POOL_TYPE type, unsigned int ddr, char *buf, size_t len);
 int hd_chip_ddr_of_pa(UINTPTR pa, unsigned int *ddr);

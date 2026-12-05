@@ -33,7 +33,7 @@ int hd_chip_gfx_open(void)
 	if (gfx_fd < 0)
 		return -1;
 	memset(&caps, 0, sizeof(caps));
-	if (hd_sys_ioctl(gfx_fd, IOCTL_GFX_GET_SYSCAPS, &caps, 0) < 0) {
+	if (hd_chip_ioctl(gfx_fd, IOCTL_GFX_GET_SYSCAPS, &caps, 0) < 0) {
 		hd_sys_close(gfx_fd);
 		gfx_fd = -1;
 		return -1;
@@ -108,7 +108,7 @@ static HD_RESULT gfx_ioctl(unsigned long cmd, void *arg)
 {
 	if (gfx_fd < 0)
 		return HD_ERR_INIT;
-	if (hd_sys_ioctl(gfx_fd, cmd, arg, 0) < 0) {
+	if (hd_chip_ioctl(gfx_fd, cmd, arg, 0) < 0) {
 		HDAL_ERR("kflow_gfx %#lx: %s", cmd, strerror(errno));
 		return HD_ERR_NG;
 	}

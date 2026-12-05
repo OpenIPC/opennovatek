@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "hdal.h"
+#include "hdal-base.h"
 
 #define KB	1024u
 #define R(what, r, fmt, ...)	printf("R %-24s = %d" fmt "\n", what, (int)(r), ##__VA_ARGS__)
@@ -48,12 +49,6 @@
 #define DH	72
 #define BUF	(128 * KB)
 
-struct nvtmem_hdal_base {
-	uintptr_t ddr_id[8];
-	uintptr_t base[8];
-	unsigned long size[8];
-};
-#define NVTMEM_GET_DTS_HDAL_BASE	_IOR('M', 8, struct nvtmem_hdal_base)
 
 static int init_pools(void)
 {
@@ -64,7 +59,7 @@ static int init_pools(void)
 
 	memset(&hb, 0, sizeof(hb));
 	fd = open("/dev/nvtmem0", O_RDWR);
-	if (fd < 0 || ioctl(fd, NVTMEM_GET_DTS_HDAL_BASE, &hb) < 0) {
+	if (fd < 0 || hdal_base_ioctl(fd, &hb) < 0) {
 		printf("hdal-gfx: no HDAL memory base: %s\n", strerror(errno));
 		return -1;
 	}

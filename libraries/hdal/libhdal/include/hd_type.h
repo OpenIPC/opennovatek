@@ -26,6 +26,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "hd_chip.h"
+
 #ifndef TRUE
 #define TRUE	1
 #endif
@@ -840,18 +842,25 @@ typedef struct _HD_AUDIO_BS {
  * Stamps and masks of a videoenc input (HD_VIDEOENC_IN(dev, HD_STAMP(i)),
  * HD_MASK(i)), of a videoout window (HD_VIDEOOUT_OUT(dev, HD_STAMP_EX(i)),
  * HD_MASK_EX(i)) and of a videocap channel (HD_VIDEOCAP_OUT(dev,
- * HD_MASK(i))). The counts are NA51103's (Novatek's NA51103 library takes
- * exactly these ports); the NA51068 headers have 64 extended stamps and 8
- * masks, which moves the masks.
+ * HD_MASK(i))). The counts are the chip's (hd_chip.h; each vendor library
+ * takes exactly these ports): NA51103 32 extended stamps and 16 masks,
+ * NA51068 64 and 8, which moves the masks.
  */
+#if HD_CHIP == HD_CHIP_NA51068
+#define HD_STAMP_EX_NUM		64
+#define HD_MASK_NUM		8
+#else
+#define HD_STAMP_EX_NUM		32
+#define HD_MASK_NUM		16
+#endif
 #define HD_STAMP_BASE		(HD_IN_MAX + 1)
 #define HD_STAMP_MAX		(HD_STAMP_BASE + 32 - 1)
 #define HD_STAMP(i)		(HD_STAMP_BASE + (i))
 #define HD_STAMP_EX_BASE	(HD_STAMP_MAX + 1)
-#define HD_STAMP_EX_MAX		(HD_STAMP_EX_BASE + 32 - 1)
+#define HD_STAMP_EX_MAX		(HD_STAMP_EX_BASE + HD_STAMP_EX_NUM - 1)
 #define HD_STAMP_EX(i)		(HD_STAMP_EX_BASE + (i))
 #define HD_MASK_BASE		(HD_STAMP_EX_MAX + 1)
-#define HD_MASK_MAX		(HD_MASK_BASE + 16 - 1)
+#define HD_MASK_MAX		(HD_MASK_BASE + HD_MASK_NUM - 1)
 #define HD_MASK(i)		(HD_MASK_BASE + (i))
 #define HD_MASK_EX_BASE		(HD_MASK_MAX + 1)
 #define HD_MASK_EX_MAX		(HD_MASK_EX_BASE + 16 - 1)

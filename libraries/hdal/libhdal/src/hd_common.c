@@ -79,7 +79,7 @@ static HD_RESULT module_info(unsigned int cmd, unsigned int a0, int pid)
 	m.cmd = cmd;
 	m.arg[0] = a0;
 	m.arg[3] = pid;
-	return hd_sys_ioctl(pid_fd, VPD_SET_HDAL_MODULE_INFO, &m, 0) < 0 ? HD_ERR_SYS : HD_OK;
+	return hd_chip_ioctl(pid_fd, VPD_SET_HDAL_MODULE_INFO, &m, 0) < 0 ? HD_ERR_SYS : HD_OK;
 }
 
 HD_RESULT hd_common_share_init(UINT32 enable)
@@ -121,7 +121,7 @@ HD_RESULT hd_common_get_checkvpd(UINT32 *p_flag)
 	if (pid_fd < 0)
 		return HD_OK;
 	memset(&m, 0, sizeof(m));
-	if (hd_sys_ioctl(pid_fd, VPD_GET_HDAL_MODULE_INFO, &m, 0) == 0)
+	if (hd_chip_ioctl(pid_fd, VPD_GET_HDAL_MODULE_INFO, &m, 0) == 0)
 		*p_flag = m.arg[VPD_HDAL_INFO_SHARE];
 	return HD_OK;
 }
@@ -138,7 +138,7 @@ HD_RESULT hd_common_check_pid(UINT32 reserved, UINT32 *p_shared)
 	if (!flag)
 		return HD_OK;
 	memset(&m, 0, sizeof(m));
-	if (hd_sys_ioctl(pid_fd, VPD_GET_HDAL_MODULE_INFO, &m, 0) < 0)
+	if (hd_chip_ioctl(pid_fd, VPD_GET_HDAL_MODULE_INFO, &m, 0) < 0)
 		return HD_ERR_SYS;
 	*p_shared = m.arg[VPD_HDAL_INFO_PIDS] & 1;
 	return HD_OK;
@@ -214,8 +214,7 @@ HD_RESULT hd_common_mem_init(HD_COMMON_MEM_INIT_CONFIG *cfg)
 
 HD_RESULT hd_common_mem_uninit(void)
 {
-	/* as the vendor's: the pools stay for the next process */
-	return HD_OK;
+	return hd_chip_mem_uninit();
 }
 
 HD_RESULT hd_common_mem_get(HD_COMMON_MEM_PARAM_ID id, VOID *p)
@@ -234,7 +233,7 @@ HD_RESULT hd_common_mem_get(HD_COMMON_MEM_PARAM_ID id, VOID *p)
 
 		memset(&q, 0, sizeof(q));
 		q.va = (kulong)(uintptr_t)vi->va;
-		if (hd_sys_ioctl(hd_chip_vpd_fd(), VPD_GET_USR_VA_INFO, &q, 0) < 0)
+		if (hd_chip_ioctl(hd_chip_vpd_fd(), VPD_GET_USR_VA_INFO, &q, 0) < 0)
 			return HD_ERR_NG;
 		vi->pa = q.pa;
 		vi->cached = q.cached;
@@ -259,7 +258,7 @@ int hd_mem_alloc_blk(const char *pool_name, UINT32 size, unsigned int ddr, UINTP
 	a.info.size = size;
 	snprintf(a.info.pool_name, sizeof(a.info.pool_name), "%s", pool_name);
 	a.info.alloc_tag = MS_ALLOC_TAG_HDAL;
-	if (hd_sys_ioctl(fd, USR_MS_ALLOC_BUFFER, &a, 0) < 0) {
+	if (hd_chip_ioctl(fd, USR_MS_ALLOC_BUFFER, &a, 0) < 0) {
 		HDAL_ERR("no %u bytes in pool %s (errno %d)", (unsigned)size, pool_name, errno);
 		return -1;
 	}
@@ -278,7 +277,7 @@ int hd_mem_free_blk(UINTPTR pa, unsigned int ddr)
 	a.info.ddr_id = ddr;
 	a.info.addr_pa = pa;
 	a.info.alloc_tag = MS_ALLOC_TAG_HDAL;
-	return hd_sys_ioctl(fd, USR_MS_FREE_BUFFER, &a, 0) < 0 ? -1 : 0;
+	return hd_chip_ioctl(fd, USR_MS_FREE_BUFFER, &a, 0) < 0 ? -1 : 0;
 }
 
 HD_COMMON_MEM_VB_BLK hd_common_mem_get_block(HD_COMMON_MEM_POOL_TYPE type, UINT32 blk_size,
@@ -335,7 +334,7 @@ void *hd_mem_map(int cached, UINTPTR pa, UINT32 size)
 		goto out;
 	}
 	type |= NVTMEM_ALLOC_MAP_ONLY;
-	if (hd_sys_ioctl(nvtmem_fd, NVTMEM_ALLOC_TYPE, &type, 0) < 0)
+	if (hd_chip_ioctl(nvtmem_fd, NVTMEM_ALLOC_TYPE, &type, 0) < 0)
 		goto out;
 	maps[i].base = hd_sys_mmap(len, nvtmem_fd, base);
 	if (!maps[i].base)
@@ -396,7 +395,7 @@ static HD_RESULT cache_sync(void *va, unsigned int size, unsigned int dir)
 	v.vaddr = (uintptr_t)va;
 	v.length = size;
 	v.dir = dir;
-	return hd_sys_ioctl(nvtmem_fd, NVTMEM_MEMORY_SYNC, &v, 0) < 0 ? HD_ERR_SYS : HD_OK;
+	return hd_chip_ioctl(nvtmem_fd, NVTMEM_MEMORY_SYNC, &v, 0) < 0 ? HD_ERR_SYS : HD_OK;
 }
 
 HD_RESULT hd_common_mem_flush_cache(void *va, unsigned int size)
@@ -458,7 +457,7 @@ HD_RESULT hd_common_dmacopy(HD_COMMON_MEM_DDR_ID src_ddr, UINTPTR src_pa,
 	fd = hd_sys_open("/dev/dma_util", O_WRONLY);
 	if (fd < 0)
 		return HD_ERR_SYS;
-	r = hd_sys_ioctl(fd, _IOW('h', 1, c), &c, 0);
+	r = hd_chip_ioctl(fd, _IOW('h', 1, c), &c, 0);
 	hd_sys_close(fd);
 	return r ? HD_ERR_SYS : HD_OK;
 }
@@ -591,7 +590,7 @@ HD_RESULT hd_common_clear_all_blk(void)
 {
 	int z = 0;
 
-	hd_sys_ioctl(hd_chip_vpd_fd(), VPD_CLEAR_ALL_BLK, &z, 0);
+	hd_chip_ioctl(hd_chip_vpd_fd(), VPD_CLEAR_ALL_BLK, &z, 0);
 	return HD_OK;
 }
 
@@ -610,7 +609,7 @@ HD_RESULT hd_common_clear_pool_blk(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_D
 		return HD_ERR_NG;
 	if (type == HD_COMMON_MEM_COMMON_POOL)
 		return HD_ERR_SYS;	/* as the vendor's: the common pool has no name here */
-	return hd_sys_ioctl(hd_chip_vpd_fd(), VPD_CLEAR_BLK_BY_POOL, &c, 0) < 0 ? HD_ERR_SYS : HD_OK;
+	return hd_chip_ioctl(hd_chip_vpd_fd(), VPD_CLEAR_BLK_BY_POOL, &c, 0) < 0 ? HD_ERR_SYS : HD_OK;
 }
 
 HD_RESULT hd_common_get_pool_size(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DDR_ID ddr, UINT32 *size)
@@ -628,7 +627,7 @@ HD_RESULT hd_common_get_pool_size(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DD
 		return HD_ERR_NG;
 	if (type == HD_COMMON_MEM_COMMON_POOL)
 		return HD_OK;	/* as the vendor's: 0 (the common pool has no name here) */
-	if (hd_sys_ioctl(hd_chip_ms_fd(), USR_MS_GET_POOL_SIZE, &q, 0) == 0)
+	if (hd_chip_ioctl(hd_chip_ms_fd(), USR_MS_GET_POOL_SIZE, &q, 0) == 0)
 		*size = q.free_size;
 	return HD_OK;
 }
@@ -658,7 +657,7 @@ HD_RESULT hd_common_pool_layout(HD_COMMON_MEM_POOL_TYPE type, INT32 attr_nr,
 	l.layout_attr = (kulong)(uintptr_t)attr;
 	l.layout_attr_nr = attr_nr;
 	l.user_del_layout = user_del;
-	return hd_sys_ioctl(hd_chip_ms_fd(), USR_MS_POOL_LAYOUT, &l, 0) < 0 ? HD_ERR_NG : HD_OK;
+	return hd_chip_ioctl(hd_chip_ms_fd(), USR_MS_POOL_LAYOUT, &l, 0) < 0 ? HD_ERR_NG : HD_OK;
 }
 
 /*
@@ -679,7 +678,7 @@ HD_RESULT hd_common_get_pool_usedbuf_info(HD_COMMON_MEM_POOL_TYPE type, INT32 *p
 		return HD_OK;
 	q.buf_info_nr = *p_nr;
 	q.buf_info = (kulong)(uintptr_t)buf;
-	if (hd_sys_ioctl(hd_chip_ms_fd(), USR_MS_GET_POOL_BUF_INFO, &q, 0) < 0)
+	if (hd_chip_ioctl(hd_chip_ms_fd(), USR_MS_GET_POOL_BUF_INFO, &q, 0) < 0)
 		return HD_ERR_NG;
 	*p_nr = q.buf_info_nr;
 	return HD_OK;
@@ -692,7 +691,7 @@ HD_RESULT hd_common_set_chk_trigger_buf(UINT32 type, UINT32 chk_in, UINT32 chk_o
 
 	if (type >= 16 || chk_in > 1 || chk_out > 1)
 		return HD_ERR_NG;
-	return hd_sys_ioctl(hd_chip_vpd_fd(), VPD_SET_CHK_TRI_BUF_INFO, &c, 0) < 0 ? HD_ERR_NG : HD_OK;
+	return hd_chip_ioctl(hd_chip_vpd_fd(), VPD_SET_CHK_TRI_BUF_INFO, &c, 0) < 0 ? HD_ERR_NG : HD_OK;
 }
 
 /* p[0] the type, p[1] / p[2] filled in: its in / out checks */
@@ -704,7 +703,7 @@ HD_RESULT hd_common_get_chk_trigger_buf(UINT32 *p)
 		return HD_ERR_NG;
 	memset(&c, 0, sizeof(c));
 	c.type = p[0];
-	if (hd_sys_ioctl(hd_chip_vpd_fd(), VPD_GET_CHK_TRI_BUF_INFO, &c, 0) < 0)
+	if (hd_chip_ioctl(hd_chip_vpd_fd(), VPD_GET_CHK_TRI_BUF_INFO, &c, 0) < 0)
 		return HD_ERR_NG;
 	p[1] = c.chk_in;
 	p[2] = c.chk_out;

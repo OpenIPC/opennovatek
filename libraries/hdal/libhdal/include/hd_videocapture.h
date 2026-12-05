@@ -3,7 +3,7 @@
  * Open HDAL: video capture unit (VCAP: the camera/AHD inputs of a DVR).
  *
  * NA51103 layouts (the vendor library of these chips): a host takes up to
- * 32 VIs (HD_VIDEOCAP_HOST 300 bytes; the NA51068 headers say 16), the VI
+ * 32 VIs (HD_VIDEOCAP_HOST 300 bytes; NA51068 16, 172 bytes: hd_chip.h), the VI
  * formats and sources include CSI, and a channel's norm has a second form
  * with the data source (HD_VIDEOCAP_DRV_PARAM_VI_CH_NORM3).
  */
@@ -25,7 +25,11 @@ extern "C" {
 #define HD_VIDEOCAP_RATIO(w, h) (((UINT32)(UINT16)(w) << 16) | (UINT32)(UINT16)(h))
 #define HD_VIDEOCAP_SET_COUNT(a, b) ((a)*10)+(b)
 
+#if HD_CHIP == HD_CHIP_NA51068
+#define HD_VIDEOCAP_VI_MAX 16
+#else
 #define HD_VIDEOCAP_VI_MAX 32
+#endif
 #define HD_VIDEOCAP_VI_VPORT_MAX 2
 
 typedef enum _HD_VIDEOCAP_VI_MODE {

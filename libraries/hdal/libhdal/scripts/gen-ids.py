@@ -29,8 +29,9 @@ OUT = {
     'AUDIOCAP': [(0, 3, 16)], 'AUDIOOUT': [(0, 3, 1)], 'AUDIOENC': [(0, 0, 32)],
     'AUDIODEC': [(0, 0, 32)],
 }
-# NA51103's OSG ports (the vendor library takes stamps at 0x81.., masks at 0xC1..)
-OSG = [('STAMP', 32), ('STAMP_EX', 32), ('MASK', 16), ('MASK_EX', 16)]
+# OSG ports: (kind, NA51103's count, NA51068's) (hd_chip.h; hd_type.h places them:
+# the NA51103 vendor library takes stamps at 0x81.., masks at 0xC1..; NA51068's masks at 0xE1..)
+OSG = [('STAMP', 32, 32), ('STAMP_EX', 32, 64), ('MASK', 16, 8), ('MASK_EX', 16, 16)]
 
 # Compatibility quirk kept on purpose: in Novatek's HDAL the name
 # HD_AUDIODEC_0_IN_20 carries the value of input 10, and applications built
@@ -75,8 +76,13 @@ def main():
     out += enum('HD_IN_ID', ports('IN', IN))
     out += enum('HD_OUT_ID', ports('OUT', OUT))
     osg = []
-    for kind, n in OSG:
+    for kind, n103, n68 in OSG:
+        n = min(n103, n68)
         osg += ['\tHD_%s_%d = HD_%s(%d),' % (kind, i, kind, i) for i in range(n)]
+        if n103 != n68:
+            osg += ['#if HD_CHIP == HD_CHIP_%s' % ('NA51068' if n68 > n else 'NA51103')]
+            osg += ['\tHD_%s_%d = HD_%s(%d),' % (kind, i, kind, i) for i in range(n, max(n103, n68))]
+            osg += ['#endif']
     out += enum('HD_OSG_ID', osg)
     out += ['#endif', '']
     print('\n'.join(out), end='')
