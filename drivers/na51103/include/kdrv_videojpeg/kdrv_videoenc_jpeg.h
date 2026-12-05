@@ -42,7 +42,10 @@ typedef struct {
 /*
  * NA51103 layout (108 bytes, 27 words), as the vendor kflow_videoenc.ko
  * fills it and kdrv_jpg.ko reads it; every NA51068 member name is kept.
- * Words 1, 9, 24 and 26 are not filled by the vendor kflow.
+ * Words 1, 9, 24 and 26 are not filled by the vendor kflow. The kernel
+ * virtual addresses are longs (AArch64: 0x78 bytes; the offsets in the
+ * comments are the AArch32 ones); physical addresses stay 32 bits (the
+ * engine's DMA addresses are).
  */
 typedef struct {
 	UINT32 job_id;					///< [w] 0x00
@@ -55,8 +58,8 @@ typedef struct {
 	UINT32 bs_addr_pa;				///< [w] 0x1c bitstream buffer physical address
 	UINT32 bs_addr_pa2;				///< [w] 0x20 second (ring) buffer, not supported
 	UINT32 encode_time;				///< [r] 0x24 (vendor: unused) HW encode time, us
-	UINT32 bs_addr_va;				///< [w] 0x28 bitstream buffer kernel virtual address
-	UINT32 bs_addr_va2;				///< [w] 0x2c
+	unsigned long bs_addr_va;			///< [w] 0x28 bitstream buffer kernel virtual address
+	unsigned long bs_addr_va2;			///< [w] 0x2c
 	UINT32 bs_size;					///< [w] 0x30 bitstream buffer size (> 849 bytes)
 	UINT32 bs_size2;				///< [w] 0x34
 	UINT32 bs_hdr_size;				///< [r] 0x38 header bytes the driver wrote
@@ -180,18 +183,20 @@ INT32 kdrv_videoenc_jpeg_set(UINT32 id, KDRV_VDOJPGE_SET_PARAM_ID parm_id, VOID 
 
 /*
  * The engine-level exports of kdrv_jpg.ko (vendor signatures; io_addr is
- * the engine's mapped register base, see jpeg_get_config(JPEG_CONFIG_ID_IOADDR)).
+ * the engine's mapped register base, a pointer-sized value as in the
+ * vendor AArch64 build, see jpeg_get_config(JPEG_CONFIG_ID_IOADDR), which
+ * can only answer it in AArch32: 0 in AArch64).
  * Return 0 / E_OK on success, negative (E_SYS -5, E_NOSPT -17) on error.
  */
 #define JPEG_CONFIG_ID_CHECK_DMA_IDLE	0	/* 1: check DMA idle before a reset */
 #define JPEG_CONFIG_ID_FREQ		1	/* engine clock, MHz (240 / 320) */
 #define JPEG_CONFIG_ID_IOADDR		2	/* open_kdrv_jpg only: the register base */
-INT32 jpeg_open(UINT32 chip, UINT32 engine, UINT32 io_addr);
-INT32 jpeg_close(UINT32 chip, UINT32 engine, UINT32 io_addr);
-UINT32 jpeg_get_bssize(UINT32 io_addr);
+INT32 jpeg_open(UINT32 chip, UINT32 engine, unsigned long io_addr);
+INT32 jpeg_close(UINT32 chip, UINT32 engine, unsigned long io_addr);
+UINT32 jpeg_get_bssize(unsigned long io_addr);
 INT32 jpeg_set_config(UINT32 cfg_id, UINT32 value);
 UINT32 jpeg_get_config(UINT32 cfg_id);
 /* the engine's 7 rho counters (zero coefficients at Q/8 .. 8Q) */
-void jpeg_get_brcinfo(UINT32 *p_rho, UINT32 io_addr);
+void jpeg_get_brcinfo(UINT32 *p_rho, unsigned long io_addr);
 
 #endif

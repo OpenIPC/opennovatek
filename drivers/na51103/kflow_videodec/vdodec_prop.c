@@ -173,25 +173,25 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 	room = out->size > mb_off ? out->size - mb_off : 0;
 	area = w * h;
 	prm->in_bs_buffer.ddr_id = (int)in->ddr_id;
-	prm->in_bs_buffer.addr_pa = (int)in->addr_pa;
-	prm->in_bs_buffer.addr_va = (int)in->addr_va;
+	prm->in_bs_buffer.addr_pa = in->addr_pa;
+	prm->in_bs_buffer.addr_va = in->addr_va;
 	prm->in_bs_buffer.size = (int)in->size;
 
 	prm->out_frame_buffer.ddr_id = (int)out->ddr_id;
-	prm->out_frame_buffer.addr_pa = (int)out->addr_pa;
+	prm->out_frame_buffer.addr_pa = out->addr_pa;
 	prm->out_frame_buffer.size = (int)(area * 3 / 2);
 
 	prm->mbinfo_buffer.ddr_id = (int)out->ddr_id;
+	/* below 4 GiB, checked above */
 	prm->mbinfo_buffer.addr_pa =
-		(int)ALIGN_UP((unsigned int)prm->out_frame_buffer.addr_pa +
-			      (unsigned int)prm->out_frame_buffer.size, 16);
+		ALIGN_UP(prm->out_frame_buffer.addr_pa + (unsigned long)prm->out_frame_buffer.size, 16);
 	prm->mbinfo_buffer.size = (int)(mb_size < room ? mb_size : room);
 
 	if (sub) {
 		const struct video_buf_t *s = &job->out_buf.buf[1];
 
 		prm->sub_out_frame_buffer.ddr_id = (int)s->ddr_id;
-		prm->sub_out_frame_buffer.addr_pa = (int)s->addr_pa;
+		prm->sub_out_frame_buffer.addr_pa = s->addr_pa;
 		prm->sub_out_frame_buffer.size = (int)s->size;
 		prm->sub_out_pack = sub_pack <= 1;
 	} else {
@@ -214,8 +214,8 @@ int vdodec_h26x_parse(KDRV_VDODEC_H26X_PARAM *prm, const struct video_entity_job
 		if (!in2->addr_pa || prm->bs_size - in->size > in2->size)
 			return VDODEC_ERR_SPLIT_BS;
 		prm->in_bs_buffer2.ddr_id = (int)in2->ddr_id;
-		prm->in_bs_buffer2.addr_pa = (int)in2->addr_pa;
-		prm->in_bs_buffer2.addr_va = (int)in2->addr_va;
+		prm->in_bs_buffer2.addr_pa = in2->addr_pa;
+		prm->in_bs_buffer2.addr_va = in2->addr_va;
 		prm->in_bs_buffer2.size = (int)in2->size;
 	}
 	return 0;

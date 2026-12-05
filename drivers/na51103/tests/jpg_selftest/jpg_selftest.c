@@ -93,7 +93,7 @@ static void set_param(UINT32 id, UINT32 job, UINT32 quality, UINT32 rot)
 	p.y_line_offset = W;
 	p.c_line_offset = W;
 	p.bs_addr_pa = virt_to_phys(bsbuf);
-	p.bs_addr_va = (UINT32)(uintptr_t)bsbuf;
+	p.bs_addr_va = (uintptr_t)bsbuf;
 	p.bs_size = BS_SIZE;
 	p.quality = quality;
 	p.encode_width = W;
@@ -353,11 +353,11 @@ static void dec_param(KDRV_VDOJPGD_PARAM *dp, u32 job, const u8 *jpeg, u32 len)
 {
 	memset(dp, 0, sizeof(*dp));
 	dp->job_id = job;
-	dp->bs_addr_va = (UINT32)(uintptr_t)jpeg;
+	dp->bs_addr_va = (uintptr_t)jpeg;
 	dp->bs_addr[0] = virt_to_phys(jpeg);
 	dp->bs_size[0] = len;
 	dp->y_addr = virt_to_phys(obuf);
-	dp->y_addr_va = (UINT32)(uintptr_t)obuf;
+	dp->y_addr_va = (uintptr_t)obuf;
 	dp->raw_size = OUT_SIZE;
 }
 
@@ -478,7 +478,7 @@ static void test_decoder(INT32 eid)
 	ST_EQ(ci.engine, 1);
 	/* bsbuf holds the last JPEG encoded: its scan starts word aligned */
 	memset(&sh, 0, sizeof(sh));
-	sh.bs_addr_va = (UINT32)(uintptr_t)bsbuf;
+	sh.bs_addr_va = (uintptr_t)bsbuf;
 	sh.bs_addr_pa = virt_to_phys(bsbuf);
 	sh.bs_size = BS_SIZE;
 	sh.offset = 99;
