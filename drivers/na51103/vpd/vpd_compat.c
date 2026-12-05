@@ -108,53 +108,92 @@ static long kcall(struct file *f, unsigned int cmd, void *k)
 
 /* ---- one structure ---- */
 
-static long conv_cmd(struct file *f, const struct vpd_compat_cmd *c, void __user *u)
+/* a v2.132 structure (x) into the v2.133 image b32 */
+static void v2132_in(const struct vpd_compat_v2132 *x, const void *raw, void *b32, size_t n32)
 {
-	size_t n32 = c->size32, n64 = vpd_seg_size(c->seg, 1);
+	if (x->flags & VPD_CV_ENC)
+		vpd_enc_from_v2132(b32, raw);
+	else
+		vpd_usr_from_v2132(b32, n32, raw, x->size, x->bufs, x->nbuf);
+}
+
+/*
+ * c: the command (v2.133 layout); x: NULL, or the v2.132 layout the caller
+ * sent instead (expanded to the v2.133 image first, and back).
+ */
+static long conv_cmd(struct file *f, const struct vpd_compat_cmd *c,
+		     const struct vpd_compat_v2132 *x, void __user *u)
+{
+	size_t n32 = c->size32, n64 = vpd_seg_size(c->seg, 1), nraw = x ? x->size : n32;
 	unsigned int groups = c->flags & VPD_CC_VPE ? VPD32_VPE_GROUP : 1, i = 0;
-	unsigned char *b32, *b64;
+	unsigned char *b32, *b64, *raw;
 	long r = -ENOMEM;
 
 	b32 = kzalloc(n32, GFP_KERNEL);
+	raw = x ? kzalloc(nraw, GFP_KERNEL) : b32;
 	b64 = kcalloc(groups, n64, GFP_KERNEL);
-	if (!b32 || !b64)
+	if (!b32 || !raw || !b64)
 		goto out;
 	if (c->flags & VPD_CC_VPE) {
-		/* the job group: the first trigger and the ones its p_next names */
+		/*
+		 * The job group: the first trigger and the ones its p_next
+		 * names, or (p_next 0, vpe_num > 1) the vpe_num entries that
+		 * follow it, as libhdal sends them (the native handler's rule)
+		 */
 		void __user *src = u;
 		usr_proc_trigger_vpe_t *t = (void *)b64;
 		unsigned long next;
+		int consecutive = 0;
 
-		do {
+		for (;;) {
 			r = -EFAULT;
-			if (copy_from_user(b32, src, n32))
+			if (copy_from_user(raw, src, nraw))
 				goto out;
+			if (x)
+				v2132_in(x, raw, b32, n32);
 			vpd_seg_in(c->seg, b32, &t[i]);
 			t[i].vpe_slice = VPLIB_NULL_VALUE;	/* not in the AArch32 layout */
 			next = t[i].p_next;
-			src = compat_ptr(next);
 			i++;
-		} while (next && i < groups &&
-			 (c->cmd != USR_PROC_PUSH_LIST_VPE || i < t[0].vpe_num));
+			if (i == 1)
+				consecutive = !next && t[0].vpe_num > 1;
+			if (i >= groups)
+				break;
+			if (consecutive ? i >= t[0].vpe_num :
+					  !next || (c->cmd == USR_PROC_PUSH_LIST_VPE && i >= t[0].vpe_num))
+				break;
+			src = consecutive ? (char __user *)u + i * nraw : compat_ptr(next);
+		}
 		for (groups = 0; groups < i; groups++)
 			t[groups].p_next = groups + 1 < i ? (unsigned long)&t[groups + 1] : 0;
 		r = kcall(f, c->cmd, b64);
-		failed(vpd_compat_cmd32(c), r, b32, n32);	/* the last job read */
+		failed(x ? vpd_compat_v2132_cmd32(x) : vpd_compat_cmd32(c), r, raw, nraw);	/* the last job read */
 		goto out;	/* nothing comes back */
 	}
 	r = -EFAULT;
-	if (copy_from_user(b32, u, n32))
+	if (copy_from_user(raw, u, nraw))
 		goto out;
+	if (x)
+		v2132_in(x, raw, b32, n32);
 	vpd_seg_in(c->seg, b32, b64);
 	r = kcall(f, c->cmd, b64);
-	failed(vpd_compat_cmd32(c), r, b32, n32);	/* before it is overwritten */
-	if ((_IOC_DIR(c->cmd) & _IOC_READ) || (c->flags & VPD_CC_OUT)) {
+	failed(x ? vpd_compat_v2132_cmd32(x) : vpd_compat_cmd32(c), r, raw, nraw);	/* before it is overwritten */
+	if (x && (x->flags & VPD_CV_ENC)) {
+		/* the synchronous result only: bitstream length and slice type (as the AArch32 build) */
 		vpd_seg_out(c->seg, b64, b32);
-		if (copy_to_user(u, b32, n32))
+		if (copy_to_user((char __user *)u + VPD_V2132_ENC_OUT_OFS, b32 + VPD32_ENC_OUT, 8))
+			r = -EFAULT;
+	} else if ((_IOC_DIR(c->cmd) & _IOC_READ) || (c->flags & VPD_CC_OUT)) {
+		vpd_seg_out(c->seg, b64, b32);
+		if (x)
+			vpd_usr_to_v2132(raw, nraw, b32, n32, x->bufs, x->nbuf);
+		if (copy_to_user(u, raw, nraw))
 			r = -EFAULT;
 	}
 out:
 	kfree(b64);
+	if (raw != b32)
+		kfree(raw);
 	kfree(b32);
 	return r;
 }
@@ -218,7 +257,7 @@ out:
 }
 
 /*
- * AArch32: magic 0, len 4, id 8, channel_fd 12, entity 32, entity_offs 564,
+ * AArch32: magic 0, len 4, channel_fd 8, id 28, entity 32, entity_offs 564,
  * the entity data at entity_offs. The AArch32 build's checks, at the
  * caller's sizes; the native handler checks magic and type again.
  */
@@ -319,12 +358,19 @@ out:
 	return r;
 }
 
-/* VPD_GET_COPY_MULTI_DOUT: { nr_bs, multi_bs } and nr_bs 480-byte entries */
+/*
+ * VPD_GET_COPY_MULTI_DOUT: { nr_bs, multi_bs } and nr_bs entries of the
+ * AArch32 build vendor_build names (v2.133: 480 bytes; v2.132: 456, its
+ * 232-byte dout after the same 224 private bytes, vpd_dout_*_v2132)
+ */
 static long getcp32(struct file *f, void __user *u)
 {
 	u32 h[2];
 	vpd_get_copy_multi_bs_t g;
-	unsigned char *a32 = NULL, *a64 = NULL;
+	int v2132 = vpd_compat_din_v2132;
+	unsigned int es = v2132 ? VPD_V2132_MULTI_DOUT : VPD32_MULTI_DOUT;
+	unsigned int po = VPD32_MULTI_DOUT - VPD32_DOUT;	/* the private part */
+	unsigned char *a32 = NULL, *a64 = NULL, e[VPD32_MULTI_DOUT];
 	unsigned int i;
 	long r;
 
@@ -333,21 +379,38 @@ static long getcp32(struct file *f, void __user *u)
 	if (!h[0] || h[0] > VPD32_MAX_MULTI)
 		return compat_dbg ? refuse("get_copy_multi_dout", "nr_bs", 0, h[0],
 					   VPD32_MAX_MULTI, h, sizeof(h), -1) : -1;
-	a32 = kvmalloc_array(h[0], VPD32_MULTI_DOUT, GFP_KERNEL);
+	a32 = kvmalloc_array(h[0], es, GFP_KERNEL);
 	a64 = kvcalloc(h[0], sizeof(vpd_multi_dout_t), GFP_KERNEL);
 	r = -1;
-	if (!a32 || !a64 || copy_from_user(a32, compat_ptr(h[1]), h[0] * VPD32_MULTI_DOUT))
+	if (!a32 || !a64 || copy_from_user(a32, compat_ptr(h[1]), h[0] * es))
 		goto out;
-	for (i = 0; i < h[0]; i++)
-		vpd_seg_in(vpd_seg_mdout, a32 + i * VPD32_MULTI_DOUT,
-			   a64 + i * sizeof(vpd_multi_dout_t));
+	for (i = 0; i < h[0]; i++) {
+		const unsigned char *s32 = a32 + i * es;
+
+		if (v2132) {
+			memcpy(e, s32, po);
+			vpd_dout_from_v2132(e + po, s32 + po);
+			s32 = e;
+		}
+		vpd_seg_in(vpd_seg_mdout, s32, a64 + i * sizeof(vpd_multi_dout_t));
+	}
 	g.nr_bs = h[0];
 	g.multi_bs = (unsigned long)a64;
 	r = kcall(f, VPD_GET_COPY_MULTI_DOUT, &g);
-	for (i = 0; i < h[0]; i++)
-		vpd_seg_out(vpd_seg_mdout, a64 + i * sizeof(vpd_multi_dout_t),
-			    a32 + i * VPD32_MULTI_DOUT);
-	if (copy_to_user(compat_ptr(h[1]), a32, h[0] * VPD32_MULTI_DOUT))
+	for (i = 0; i < h[0]; i++) {
+		unsigned char *d32 = a32 + i * es;
+
+		if (v2132) {
+			memcpy(e, d32, po);
+			vpd_dout_from_v2132(e + po, d32 + po);
+			vpd_seg_out(vpd_seg_mdout, a64 + i * sizeof(vpd_multi_dout_t), e);
+			memcpy(d32, e, po);
+			vpd_dout_to_v2132(d32 + po, e + po);
+		} else {
+			vpd_seg_out(vpd_seg_mdout, a64 + i * sizeof(vpd_multi_dout_t), d32);
+		}
+	}
+	if (copy_to_user(compat_ptr(h[1]), a32, h[0] * es))
 		r = -1;
 out:
 	kvfree(a64);
@@ -422,6 +485,62 @@ out:
 	return r;
 }
 
+/*
+ * v2.132: VPD_PULL_OUT_BUFFER / VPD_RELEASE_OUT_BUFFER under numbers of
+ * their own (both say 248 bytes); the pull's buffer is 456 bytes, its
+ * release takes the 232-byte dout (vpd_lib.h). Through the v2.133 images
+ * of both, as the AArch32 build serves them.
+ */
+#define VPD32_PULL_OUT_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248)
+#define VPD32_RELEASE_OUT_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248)
+
+static long pull32_v2132(struct file *f, void __user *u)
+{
+	unsigned char *p32, *o;
+	vpd_pull_t *n;
+	long r = -ENOMEM;
+
+	p32 = kzalloc(VPD32_PULL, GFP_KERNEL);
+	o = kzalloc(VPD_V2132_PULL_SIZE, GFP_KERNEL);
+	n = kmalloc(sizeof(*n), GFP_KERNEL);
+	if (!p32 || !o || !n)
+		goto out;
+	r = 0;			/* as the AArch32 build: nothing read, nothing done */
+	if (copy_from_user(o, u, VPD_V2132_PULL_SIZE))
+		goto out;
+	vpd_compat_pull_from_v2132(o, p32);
+	vpd_compat_pull_in(p32, n);
+	r = kcall(f, VPD_PULL_OUT_BUFFER, n);
+	failed(VPD32_PULL_OUT_BUFFER_V2132, r, p32, VPD32_PULL);
+	if (r)
+		goto out;
+	vpd_compat_pull_out(n, p32);
+	vpd_compat_pull_to_v2132(p32, o);
+	if (copy_to_user(u, o, VPD_V2132_PULL_SIZE))
+		r = -EFAULT;
+out:
+	kfree(n);
+	kfree(o);
+	kfree(p32);
+	return r;
+}
+
+static long release32_v2132(struct file *f, void __user *u)
+{
+	unsigned char d132[VPD_V2132_DOUT_SIZE], d32[VPD32_DOUT];
+	vpd_get_copy_dout_t d;
+	long r;
+
+	if (copy_from_user(d132, u, sizeof(d132)))
+		return 0;	/* as the AArch32 build */
+	vpd_dout_from_v2132(d32, d132);
+	memset(&d, 0, sizeof(d));
+	vpd_seg_in(vpd_seg_dout, d32, &d);
+	r = kcall(f, VPD_RELEASE_OUT_BUFFER, &d);
+	failed(VPD32_RELEASE_OUT_BUFFER_V2132, r, d132, sizeof(d132));
+	return r;
+}
+
 /* VPD_GET_HDAL_DDR_INFO: the 32 words of VPD_SET_MEM_INIT's tail */
 static long ddr_info32(struct file *f, void __user *u)
 {
@@ -445,9 +564,12 @@ long vpd_compat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	void __user *u = compat_ptr(arg);
 	const struct vpd_compat_cmd *c;
+	const struct vpd_compat_v2132 *x;
 	long r;
 
 	switch (cmd) {
+	case VPD32_PULL_OUT_BUFFER_V2132:	return pull32_v2132(f, u);
+	case VPD32_RELEASE_OUT_BUFFER_V2132:	return release32_v2132(f, u);
 	case VPD32_SET_GRAPH:			return set_graph32(f, u);
 	case VPD32_UPDATE_ENTITY_SETTING:	return update_entity32(f, u);
 	case VPD32_POLL:			return poll32(f, u);
@@ -456,9 +578,14 @@ long vpd_compat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	case VPD32_PULL_OUT_BUFFER:		return pull32(f, u);
 	case VPD32_GET_HDAL_DDR_INFO:		return ddr_info32(f, u);
 	}
+	x = vpd_compat_find_v2132(cmd, vpd_compat_din_v2132);
+	if (x) {
+		c = vpd_compat_find_native(x->cmd);
+		return c ? conv_cmd(f, c, x, u) : -ENOTTY;
+	}
 	c = vpd_compat_find(cmd);
 	if (c)
-		return conv_cmd(f, c, u);
+		return conv_cmd(f, c, NULL, u);
 	r = vpd_native_ioctl(f, cmd, (unsigned long)u);	/* laid out alike */
 	if (compat_dbg >= 2 && r < 0 && r != -4 && r != -EAGAIN && (_IOC_DIR(cmd) & _IOC_WRITE)) {
 		unsigned char b[DUMP_MAX];
@@ -484,6 +611,18 @@ int vpd_compat_check(void)
 			pr_err("open_vpd: 32-bit layout of %#x: %zu/%zu, want %u/%u\n", c->cmd,
 			       vpd_seg_size(c->seg, 0), vpd_seg_size(c->seg, 1), c->size32,
 			       _IOC_SIZE(c->cmd));
+			bad = 1;
+		}
+	}
+	for (i = 0; i < vpd_compat_v2132_ncmds; i++) {
+		const struct vpd_compat_v2132 *x = &vpd_compat_v2132_cmds[i];
+		const struct vpd_compat_cmd *c = vpd_compat_find_native(x->cmd);
+
+		/* the v2.133 entry it expands to, a word less per buffer (+ force_keyframe) */
+		if (!c || (x->flags & VPD_CV_SAME ? x->size != c->size32 :
+			   x->size + x->nbuf * 4 + (x->flags & VPD_CV_ENC ? 4 : 0) > c->size32 ||
+			   vpd_compat_v2132_cmd32(x) == vpd_compat_cmd32(c))) {
+			pr_err("open_vpd: v2.132 layout of %#x does not match\n", x->cmd);
 			bad = 1;
 		}
 	}

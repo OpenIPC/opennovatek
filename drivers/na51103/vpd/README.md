@@ -168,8 +168,12 @@ no wrapped second part. v2.136 adds `vpe_slice` to the vpe trigger
 
 With CONFIG_COMPAT the AArch64 module also serves the AArch32 libhdal:
 its numbers and layouts (the 32-bit pins above, v2.133 or, with
-`vendor_build=v2.132`, the v2.132 datain entries; native callers always
-get v2.136). `vpd_compat.c` converts every command whose layout differs
+`vendor_build=v2.132`, the v2.132 ones as the AArch32 build serves them;
+native callers always get v2.136). A v2.132 structure (60-byte buffers:
+U10, U11, U12, U14, U17, U18, U19, V22, V23; U15 and U16 under the
+v2.133 numbers, V4 entries, V24 and V25) is first made the v2.133 image
+(`vpd_usr_from_v2132`, `vpd_enc_from_v2132`, `vpd_dout_from_v2132`) and
+then converted like that one, and back the same way. `vpd_compat.c` converts every command whose layout differs
 into the native structure in a kernel buffer, runs it through the native
 handler with the address limit raised (as NA51068's front does) and
 converts the result back; the layouts are segment lists in
@@ -179,7 +183,8 @@ longer, the h26x parameter set 480 bytes, offsets remapped), accepting
 what the AArch32 build's check accepts (size limit at the caller's size,
 line links to entities off the chain too); poll,
 dataout and datain lists are converted entry by entry; vpe job chains
-become one kernel array; `read()` hands a 32-bit caller the 64-byte
+(p_next, or vpe_num consecutive entries as libhdal sends them) become one
+kernel array; `read()` hands a 32-bit caller the 64-byte
 notification. Result queue handles are small numbers for every caller.
 A pulled bitstream describes no wrapped second part there. It relies on
 `set_fs()` and on no PAN (CONFIG_ARM64_PAN off; the NA51103 Cortex-A53

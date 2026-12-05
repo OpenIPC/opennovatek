@@ -323,6 +323,50 @@ const struct vpd_compat_cmd *vpd_compat_find(unsigned int cmd32)
 	return NULL;
 }
 
+/* the v2.132 build's commands (vpd_compat_lib.h) */
+const struct vpd_compat_v2132 vpd_compat_v2132_cmds[] = {
+	{ USR_PROC_TRIGGER_VPE, 352, 0, 2, { VPD32_VPE_BUFS } },
+	{ USR_PROC_PUSH_LIST_VPE, 352, 0, 2, { VPD32_VPE_BUFS } },
+	{ USR_PROC_TRIGGER_DECODE, 440, 0, 6, { VPD32_DEC_BUFS } },
+	{ USR_PROC_TRIGGER_CAPTURE, 216, 0, 1, { VPD32_ONE_BUF } },
+	{ USR_PROC_TRIGGER_AU_GRAB, 96, 0, 1, { VPD32_ONE_BUF } },
+	{ USR_PROC_TRIGGER_AU_RENDER, 96, 0, 1, { VPD32_ONE_BUF } },
+	{ USR_PROC_TRIGGER_ADV_ENCODE, VPD_V2132_ENC_SIZE, VPD_CV_ENC, 3, { VPD32_ENC_BUFS } },
+	{ USR_PROC_TRIGGER_OSG, 144, VPD_CV_SAME, 1, { VPD32_ONE_BUF } },
+	{ USR_PROC_TRIGGER_LCD, 192, VPD_CV_SAME, 1, { VPD32_ONE_BUF } },
+	{ VPD_GET_VG_BUFFER, 248, 0, 1, { VPD32_VG_BUF } },
+	{ VPD_RELEASE_VG_BUFFER, 248, 0, 1, { VPD32_VG_BUF } },
+};
+const unsigned int vpd_compat_v2132_ncmds = sizeof(vpd_compat_v2132_cmds) / sizeof(vpd_compat_v2132_cmds[0]);
+
+unsigned int vpd_compat_v2132_cmd32(const struct vpd_compat_v2132 *x)
+{
+	return _IOC(_IOC_DIR(x->cmd), _IOC_TYPE(x->cmd), _IOC_NR(x->cmd), x->size);
+}
+
+const struct vpd_compat_v2132 *vpd_compat_find_v2132(unsigned int cmd32, int v2132)
+{
+	unsigned int i;
+
+	for (i = 0; i < vpd_compat_v2132_ncmds; i++) {
+		const struct vpd_compat_v2132 *x = &vpd_compat_v2132_cmds[i];
+
+		if (vpd_compat_v2132_cmd32(x) == cmd32 && (v2132 || !(x->flags & VPD_CV_SAME)))
+			return x;
+	}
+	return NULL;
+}
+
+const struct vpd_compat_cmd *vpd_compat_find_native(unsigned int cmd)
+{
+	unsigned int i;
+
+	for (i = 0; i < vpd_compat_ncmds; i++)
+		if (vpd_compat_cmds[i].cmd == cmd)
+			return &vpd_compat_cmds[i];
+	return NULL;
+}
+
 /* ---- graph descriptions ---- */
 
 int vpd_compat_entity_size(unsigned int type)
@@ -601,6 +645,30 @@ void vpd_compat_pull_out(const vpd_pull_t *n, void *p32)
 	c_wr32(p + 248, 0);
 	c_wr32(p + 252, (unsigned int)n->timeout_ms);
 	vpd_seg_out(vpd_seg_dout, &n->dout, p + 264);
+}
+
+void vpd_compat_pull_from_v2132(const void *o, void *p32)
+{
+	memset(p32, 0, VPD32_PULL);
+	memcpy(p32, o, VPD32_CHFD);
+	memcpy((unsigned char *)p32 + 252, (const unsigned char *)o + 220, 4);
+}
+
+void vpd_compat_pull_to_v2132(const void *p32, void *o)
+{
+	const unsigned char *p = p32;
+	unsigned char *d = o, bs32[VPD32_BS];
+	unsigned int k[42];
+
+	memset(d, 0, VPD_V2132_PULL_SIZE);
+	memcpy(d, p, VPD32_CHFD);
+	memset(bs32, 0, sizeof(bs32));
+	memcpy(bs32, p + 48, 184);		/* up to motion_ratio */
+	vpd_bs_to_v2132(k, bs32);
+	memcpy(d + 48, k, 160);
+	memcpy(d + 208, p + 232, 12);		/* ddr_id, bs_pa, bs_len */
+	memcpy(d + 220, p + 252, 4);		/* timeout_ms */
+	vpd_dout_to_v2132(d + 224, p + 264);
 }
 
 #undef SR

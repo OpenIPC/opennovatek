@@ -72,6 +72,31 @@ unsigned int vpd_compat_cmd32(const struct vpd_compat_cmd *c);
 /* the entry for an AArch32 number, NULL if it is not converted this way */
 const struct vpd_compat_cmd *vpd_compat_find(unsigned int cmd32);
 
+/*
+ * The 32-bit callers of the v2.132 build (vendor_build=v2.132; vpd_lib.h):
+ * structures with buffers one word shorter, mostly under numbers of their
+ * own. Each is expanded to the v2.133 image (vpd_usr_from_v2132, or
+ * vpd_enc_from_v2132) and converted from there like the v2.133 command
+ * with the same native number; what comes back goes the other way.
+ */
+#define VPD_CV_SAME	1	/* same number as v2.133: only when vendor_build says v2.132 */
+#define VPD_CV_ENC	2	/* the encoder trigger: force_keyframe too; only its result back */
+struct vpd_compat_v2132 {
+	unsigned int cmd;		/* the native number */
+	unsigned short size;		/* the v2.132 size */
+	unsigned char flags;
+	unsigned char nbuf;
+	unsigned short bufs[6];		/* the v2.133 (AArch32) offsets of its buffers */
+};
+extern const struct vpd_compat_v2132 vpd_compat_v2132_cmds[];
+extern const unsigned int vpd_compat_v2132_ncmds;
+/* the AArch32 v2.132 number of an entry */
+unsigned int vpd_compat_v2132_cmd32(const struct vpd_compat_v2132 *x);
+/* the entry for an AArch32 number (v2132: vendor_build is v2.132), or NULL */
+const struct vpd_compat_v2132 *vpd_compat_find_v2132(unsigned int cmd32, int v2132);
+/* the v2.133 entry with this native number, or NULL */
+const struct vpd_compat_cmd *vpd_compat_find_native(unsigned int cmd);
+
 /* lists used by the special cases (vpd_compat.c) */
 extern const struct vpd_seg vpd_seg_graph[], vpd_seg_entity[], vpd_seg_chfd[],
 	vpd_seg_h26x[], vpd_seg_dout[], vpd_seg_mdout[], vpd_seg_pollobj[],
@@ -131,6 +156,13 @@ void vpd_compat_din_out(const vpd_multi_din_v2132_t *n, int v2132, void *e32);
 /* VPD_PULL_OUT_BUFFER (520 bytes for the caller, number size 256) */
 void vpd_compat_pull_in(const void *p32, vpd_pull_t *n);
 void vpd_compat_pull_out(const vpd_pull_t *n, void *p32);
+/*
+ * v2.132's 456-byte pull buffer (vpd_lib.h) from and to the v2.133 image
+ * p32: in, channel_fd and timeout_ms; out, the bitstream words, ddr_id,
+ * bs_pa, bs_len and the dout (the AArch32 build's pull_to_v2132)
+ */
+void vpd_compat_pull_from_v2132(const void *o, void *p32);
+void vpd_compat_pull_to_v2132(const void *p32, void *o);
 
 #endif /* NVT_ABI_64 */
 #endif
