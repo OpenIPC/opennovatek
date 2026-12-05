@@ -45,9 +45,9 @@ static void expect(const char *what, int got, int want)
 		fails++;
 }
 
-static struct ssca_img img(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt)
+static struct gfx_ssca_img img(uint32_t addr, uint32_t w, uint32_t h, uint32_t fmt)
 {
-	struct ssca_img m;
+	struct gfx_ssca_img m;
 
 	memset(&m, 0, sizeof(m));
 	m.addr[0] = addr;
@@ -86,8 +86,8 @@ static void t_caps(void)
 
 static void t_scale(void)
 {
-	struct ssca_img in[3], out[3];
-	struct gfx_ssca_ioc a = { 1, (uint32_t)(uintptr_t)in, (uint32_t)(uintptr_t)out };
+	struct gfx_ssca_img in[3], out[3];
+	struct gfx_ssca_ioc a = { 1, (uintptr_t)in, (uintptr_t)out };
 
 	/* the OSD title's case: a picture down to a small one */
 	in[0] = img(base, 704, 576, SSCA_FMT_420SP_UV);
@@ -117,8 +117,8 @@ static void t_copy(void)
 	struct gfx_age_src2 s2;
 	struct gfx_age_blend bl;
 	struct gfx_age_dst d;
-	struct gfx_age_ioc a = { 1, (uint32_t)(uintptr_t)&s1, (uint32_t)(uintptr_t)&s2,
-				 (uint32_t)(uintptr_t)&bl, (uint32_t)(uintptr_t)&d };
+	struct gfx_age_ioc a = { 1, (uintptr_t)&s1, (uintptr_t)&s2,
+				 (uintptr_t)&bl, (uintptr_t)&d };
 
 	memset(&s1, 0, sizeof(s1));
 	memset(&s2, 0, sizeof(s2));
@@ -140,7 +140,7 @@ static void t_fill(void)
 {
 	struct gfx_age_src2 s2[4];
 	struct gfx_age_dst d[4];
-	struct gfx_age_ioc a = { 4, 0, (uint32_t)(uintptr_t)s2, 0, (uint32_t)(uintptr_t)d };
+	struct gfx_age_ioc a = { 4, 0, (uintptr_t)s2, 0, (uintptr_t)d };
 	int i;
 
 	memset(s2, 0, sizeof(s2));
@@ -167,7 +167,7 @@ static void t_rotate(void)
 {
 	struct gfx_age_src1 s1;
 	struct gfx_age_dst d;
-	struct gfx_age_ioc a = { 1, (uint32_t)(uintptr_t)&s1, 0, 0, (uint32_t)(uintptr_t)&d };
+	struct gfx_age_ioc a = { 1, (uintptr_t)&s1, 0, 0, (uintptr_t)&d };
 
 	memset(&s1, 0, sizeof(s1));
 	memset(&d, 0, sizeof(d));
@@ -191,12 +191,12 @@ static void t_rotate(void)
 
 static void t_bad(void)
 {
-	struct ssca_img in = img(base, 704, 576, SSCA_FMT_420SP_UV);
-	struct ssca_img out = img(base + 0x100000, 352, 288, SSCA_FMT_420SP_UV);
-	struct gfx_ssca_ioc a = { 0, (uint32_t)(uintptr_t)&in, (uint32_t)(uintptr_t)&out };
+	struct gfx_ssca_img in = img(base, 704, 576, SSCA_FMT_420SP_UV);
+	struct gfx_ssca_img out = img(base + 0x100000, 352, 288, SSCA_FMT_420SP_UV);
+	struct gfx_ssca_ioc a = { 0, (uintptr_t)&in, (uintptr_t)&out };
 	struct gfx_age_dst d;
 	struct gfx_age_src2 s2;
-	struct gfx_age_ioc g = { 1, 0, (uint32_t)(uintptr_t)&s2, 0, (uint32_t)(uintptr_t)&d };
+	struct gfx_age_ioc g = { 1, 0, (uintptr_t)&s2, 0, (uintptr_t)&d };
 
 	expect("SCA job_num 0 (-4)", gfx(IOCTL_GFX_SCA, &a), -4);
 	a.job_num = 257;
@@ -277,9 +277,9 @@ static int age_job(unsigned long cmd, struct gfx_age_src1 *s1, struct gfx_age_sr
 	static struct gfx_age_src1 z1;
 	static struct gfx_age_src2 z2;
 	static struct gfx_age_blend zb;
-	struct gfx_age_ioc a = { 1, (uint32_t)(uintptr_t)(s1 ? s1 : &z1),
-				 (uint32_t)(uintptr_t)(s2 ? s2 : &z2),
-				 (uint32_t)(uintptr_t)(bl ? bl : &zb), (uint32_t)(uintptr_t)d };
+	struct gfx_age_ioc a = { 1, (uintptr_t)(s1 ? s1 : &z1),
+				 (uintptr_t)(s2 ? s2 : &z2),
+				 (uintptr_t)(bl ? bl : &zb), (uintptr_t)d };
 
 	return gfx(cmd, &a);
 }
@@ -510,8 +510,8 @@ static void t_age_pixels(int mfd)
 
 static void t_pixels(void)
 {
-	struct ssca_img in, out;
-	struct gfx_ssca_ioc a = { 1, (uint32_t)(uintptr_t)&in, (uint32_t)(uintptr_t)&out };
+	struct gfx_ssca_img in, out;
+	struct gfx_ssca_ioc a = { 1, (uintptr_t)&in, (uintptr_t)&out };
 	const uint32_t dst = base + 0x400000;
 	uint8_t *src, *o;
 	uint32_t x, y;
