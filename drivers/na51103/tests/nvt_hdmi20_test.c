@@ -159,7 +159,7 @@ static void test_edid(void)
 	CHECK_EQ(n, 9);				/* 1080p60 and 720p60 not twice */
 	CHECK(c.hdmi && c.ycbcr444 && c.underscan);
 	CHECK_EQ(c.nsvd, 4);
-	CHECK_EQ(c.svd[0], 16);
+	CHECK_EQ(c.svd[0], 0x80 | 16);		/* the native flag kept (HDMI_IOC_GET_SVD, as the vendor) */
 	CHECK_EQ(c.max_tmds_khz, 300000);
 	/* a DVI monitor: the extension's checksum broken, so ignored */
 	raw[200] ^= 1;

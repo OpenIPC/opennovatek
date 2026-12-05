@@ -21,7 +21,7 @@ struct hdmi_edid_caps {
 	int ycbcr444, ycbcr422;
 	int underscan;
 	int nsvd;
-	unsigned char svd[32];		/* CEA VICs, native bit cleared */
+	unsigned char svd[32];		/* CEA short video descriptors (native bit as read) */
 	unsigned int max_tmds_khz;	/* from the HDMI VSDB, 0 if not given */
 };
 
@@ -191,10 +191,11 @@ static inline int hdmi_edid_parse(const unsigned char *edid, unsigned int len,
 					unsigned int vic = x[p + k];
 					const struct cea_vic *c;
 
-					if (vic >= 129 && vic <= 192)
-						vic &= 0x7F;	/* native flag */
+					/* HDMI_IOC_GET_SVD: the bytes as the EDID has them (the vendor's) */
 					if (caps->nsvd < 32)
 						caps->svd[caps->nsvd++] = vic;
+					if (vic >= 129 && vic <= 192)
+						vic &= 0x7F;	/* native flag */
 					c = cea_vic_find(vic);
 					if (c)
 						edid_add(e, c->w, c->h, c->hz, c->progressive,
