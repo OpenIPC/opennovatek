@@ -46,6 +46,17 @@ static int jpeg_start(struct venc_job *j)
 	int r;
 
 	venc_jpeg_parse_props(&c->jin, job->in_prop.p, job->in_prop.max_p_num);
+	/*
+	 * A graph's bitstream buffer (enc_out, a variable pool) exists only
+	 * after the preprocess: read the job's buffers after it, as h26x does.
+	 */
+	memset(pre, 0, sizeof(pre));
+	if (video_preprocess(job, pre) < 0) {
+		venc_err(c->eng, "{chn%u} video preprocess fail\n", c->minor);
+		return -EIO;
+	}
+	j->preprocessed = 1;
+	j->post_param = 1024;		/* until it is coded */
 	if (venc_jpeg_param(&c->jin, job, &j->jparam, &why) < 0) {
 		venc_err(c->eng, "{chn%u} job %u: %s (fmt %#x)\n", c->minor, job->id, why,
 			 c->jin.src_fmt);
@@ -67,12 +78,6 @@ static int jpeg_start(struct venc_job *j)
 		}
 	}
 #endif
-	memset(pre, 0, sizeof(pre));
-	if (video_preprocess(job, pre) < 0) {
-		venc_err(c->eng, "{chn%u} video preprocess fail\n", c->minor);
-		return -EIO;
-	}
-	j->preprocessed = 1;
 	venc_log(c->eng, 2, "@@ param: jid(%u) addr(%#x,%#x) bs(%#x) bs_sz(%u) quality(%u) wh(%u,%u)\n",
 		 job->id, j->jparam.y_addr, j->jparam.c_addr, j->jparam.bs_addr_pa,
 		 j->jparam.bs_size, j->jparam.quality, j->jparam.encode_width,
@@ -116,6 +121,7 @@ static INT32 jpeg_cb(VOID *info, VOID *user_data)
 	if (job->out_prop.p)
 		venc_jpeg_result_props(res, job->out_prop.p, job->out_prop.max_p_num);
 	j->chn->last_bs_len = ok ? res->bs_len : 0;
+	j->post_param = ok && res->bs_len ? res->bs_len : 1024;	/* what of the buffer is used */
 	out = &job->out_buf.buf[0];
 	if (ok && res->bs_len && out->addr_va) {
 		vos_cpu_dcache_sync(out->addr_va, res->bs_len, VOS_DMA_FROM_DEVICE_NON_ALIGN);
