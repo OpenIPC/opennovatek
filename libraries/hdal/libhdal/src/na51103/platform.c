@@ -350,8 +350,12 @@ HD_RESULT hd_chip_mem_init(const HD_COMMON_MEM_INIT_CONFIG *cfg)
 			}
 			continue;
 		}
-		if (p->type == HD_COMMON_MEM_ENC_REF_POOL)
-			continue;	/* encoder reference buffers: the encoder is not supported yet */
+		if (p->type == HD_COMMON_MEM_ENC_REF_POOL) {
+			/* not a pool: the H.26x encoder's reference buffers (as many as blocks) */
+			if (nvt_venc_ref_pool(p, 0) != HD_OK)
+				r = HD_ERR_NG;
+			continue;
+		}
 		if (n >= VPD_MAX_POOL_NUM) {
 			r = HD_ERR_NG;
 			break;

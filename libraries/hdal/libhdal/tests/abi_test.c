@@ -4,7 +4,8 @@
  * member and size), as Novatek's 32-bit HDAL has it. Built and run for 32-bit
  * ARM only (make test HOSTCC="arm-linux-gnueabihf-gcc -static"); on other
  * targets it only checks that the headers compile.
- * NA51103 differs from the NA51068 headers in HD_VIDEOOUT_SYSCAPS (128 inputs).
+ * NA51103 differs from the NA51068 headers in HD_VIDEOOUT_SYSCAPS (128 inputs) and
+ * HD_VIDEOENC_OUT / OUT2 (no union) and HD_VIDEOENC_SYSCAPS (128 ports).
  */
 #include <stddef.h>
 #include <stdio.h>
@@ -656,18 +657,18 @@ L(offsetof(HD_VIDEODEC_STATUS, left_frames), 0)
 L(offsetof(HD_VIDEODEC_STATUS, reserved_ref_frame), 4)
 L(offsetof(HD_VIDEODEC_STATUS, done_frames), 8)
 L(offsetof(HD_VIDEODEC_STATUS, reserved), 12)
-L(sizeof(HD_VIDEOENC_SYSCAPS), 548)
+L(sizeof(HD_VIDEOENC_SYSCAPS), 0x424)	/* NA51103: 128 in, 128 out */
 L(offsetof(HD_VIDEOENC_SYSCAPS, dev_id), 0)
 L(offsetof(HD_VIDEOENC_SYSCAPS, chip_id), 4)
 L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_count), 8)
 L(offsetof(HD_VIDEOENC_SYSCAPS, max_out_count), 12)
 L(offsetof(HD_VIDEOENC_SYSCAPS, dev_caps), 16)
 L(offsetof(HD_VIDEOENC_SYSCAPS, in_caps), 20)
-L(offsetof(HD_VIDEOENC_SYSCAPS, out_caps), 276)
-L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_stamp), 532)
-L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_stamp_ex), 536)
-L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_mask), 540)
-L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_mask_ex), 544)
+L(offsetof(HD_VIDEOENC_SYSCAPS, out_caps), 0x214)
+L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_stamp), 0x414)
+L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_stamp_ex), 0x418)
+L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_mask), 0x41c)
+L(offsetof(HD_VIDEOENC_SYSCAPS, max_in_mask_ex), 0x420)
 L(sizeof(HD_VIDEOENC_BUFINFO), 8)
 L(offsetof(HD_VIDEOENC_BUFINFO, buf_info), 0)
 L(sizeof(HD_VIDEOENC_MAXMEM), 36)
@@ -720,10 +721,14 @@ L(offsetof(HD_JPEG_CONFIG2, image_quality), 4)
 L(offsetof(HD_JPEG_CONFIG2, bitrate), 8)
 L(offsetof(HD_JPEG_CONFIG2, frame_rate_base), 12)
 L(offsetof(HD_JPEG_CONFIG2, frame_rate_incr), 16)
-L(sizeof(HD_VIDEOENC_OUT), 44)
+/* NA51103: h26x and jpeg one after the other, not a union (the vendor library copies 52 bytes) */
+L(sizeof(HD_VIDEOENC_OUT), 52)
 L(offsetof(HD_VIDEOENC_OUT, codec_type), 0)
-L(sizeof(HD_VIDEOENC_OUT2), 44)
+L(offsetof(HD_VIDEOENC_OUT, h26x), 4)
+L(offsetof(HD_VIDEOENC_OUT, jpeg), 44)
+L(sizeof(HD_VIDEOENC_OUT2), 64)
 L(offsetof(HD_VIDEOENC_OUT2, codec_type), 0)
+L(offsetof(HD_VIDEOENC_OUT2, jpeg), 44)
 L(sizeof(HD_H26XENC_VUI), 24)
 L(offsetof(HD_H26XENC_VUI, vui_en), 0)
 L(offsetof(HD_H26XENC_VUI, sar_width), 4)

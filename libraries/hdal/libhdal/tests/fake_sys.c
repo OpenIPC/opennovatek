@@ -21,6 +21,7 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/ms")) return 11;
 	if (!strcmp(path, "/dev/nvtmem0")) return 12;
 	if (!strcmp(path, "/dev/hdal_lcd300_0")) return 13;
+	if (!strcmp(path, "/dev/videoenc")) return 14;
 	if (!strncmp(path, "/dev/fb", 7)) return fk.mp_done ? 20 + (path[7] - '0') : -1;
 	return -1;
 }
@@ -163,6 +164,70 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 23, 248):
 		memcpy(fk.vg_rel, arg, 248);
 		fk.nr_vg_rel++;
+		return 0;
+	case VPD_GET_POOL_INFO:			/* every pool exists */
+		((vpd_pool_size_info_t *)arg)->size = 0x100000;
+		return 0;
+	case _IOC(_IOC_READ | _IOC_WRITE, 'e', 102, 288): {	/* encoder limits, as open_kflow_videoenc's */
+		static const uint32_t spec[] = { 208, 144, 4096, 4096, 16, 8, 32, 8,
+						 208, 144, 4096, 4096, 16, 8, 32, 8, 0x30000 };
+
+		memset(arg, 0, 288);
+		memcpy(arg, spec, sizeof(spec));
+		return 0;
+	}
+	case _IOW('e', 140, uint32_t[5]):
+		if (fk.nr_ref < 8)
+			memcpy(fk.ref_bufs[fk.nr_ref], arg, 20);
+		fk.nr_ref++;
+		return 0;
+	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 17, 744):
+		memcpy(fk.trig_enc, arg, 744);
+		fk.nr_trig_enc++;
+		return 0;
+	case _IOC(_IOC_READ | _IOC_WRITE, 'U', 33, 152):
+		memcpy((char *)arg + 8, fk.recv_enc + 8, 144);
+		fk.nr_recv++;
+		return 0;
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248):	/* v2.132 pull: 456 bytes */
+		memcpy(fk.pull_in, arg, 456);
+		memcpy((char *)arg + 48, fk.pull + 48, 456 - 48);
+		fk.nr_pull++;
+		return 0;
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248):	/* v2.132 release: 232 */
+		memcpy(fk.release, arg, 232);
+		fk.nr_release++;
+		return 0;
+	case _IOWR('V', 3, uint32_t[3]): {			/* VPD_POLL */
+		uint32_t *h = arg, i;
+		unsigned char *o = (unsigned char *)(uintptr_t)h[2];
+
+		fk.nr_poll++;
+		for (i = 0; i < h[1] && i < 4; i++) {
+			memcpy(fk.poll_objs + 56 * i, o + 56 * i, 56);
+			if (fk.poll_ready && ((uint32_t *)(o + 56 * i))[6] == 1) {
+				((uint32_t *)(o + 56 * i))[7] = 1;
+				((uint32_t *)(o + 56 * i))[8] = 1234;
+				((uint32_t *)(o + 56 * i))[10] = 1;
+			}
+		}
+		if (!fk.poll_ready) {
+			errno = EINTR;
+			return -1;
+		}
+		return 0;
+	}
+	case _IOWR('V', 4, uint32_t[2]): {			/* VPD_GET_COPY_MULTI_DOUT */
+		uint32_t *h = arg;
+
+		fk.nr_getcp++;
+		if (fk.dout)
+			memcpy((void *)(uintptr_t)h[1], fk.dout, h[0] * 456);
+		return h[0];
+	}
+	case _IOW('V', 20, vpd_channel_fd_t):
+		memcpy(fk.keyframe, arg, 20);
+		fk.nr_keyframe++;
 		return 0;
 	case VPD_UPDATE_ENTITY_SETTING: {
 		int len = ((int *)arg)[1];
