@@ -35,6 +35,7 @@
 #include <videoout/vg_lcdinfo.h>
 #include "flcd300_pip.h"
 #include <nvt_abi.h>
+#include <nvt_compat.h>
 
 /*
  * The user ABI in both widths: the sizes the vendor's AArch32 (2.1.27)
@@ -370,6 +371,25 @@ int pip_get_device_capability(struct edid_info *info)
 
 /* ---- /dev/hdal_lcd300_0 ---- */
 
+/* LCD300_IOC_SET_MP_INIT with the argument copied in */
+static long hdal_mp_init(struct pip *p, const struct lcd300_mp *mp)
+{
+	int ret;
+
+	mutex_lock(&p->lock);
+	p->mp_init_done = 0;
+	ret = pip_mp_init(p, mp);
+	mutex_unlock(&p->lock);
+	if (ret)
+		return -EFAULT;		/* the vendor's error for any failure */
+	suspend_state = 1;
+	/* outside p->lock: registering may call set_par */
+	ret = pip_fb_init(p);
+	if (ret)
+		pr_warn("flcd300-pip: framebuffers: %d\n", ret);
+	return 0;
+}
+
 static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct pip *p = &pip0;
@@ -386,19 +406,9 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			kfree(mp);
 			return -EFAULT;
 		}
-		mutex_lock(&p->lock);
-		p->mp_init_done = 0;
-		ret = pip_mp_init(p, mp);
-		mutex_unlock(&p->lock);
+		ret = hdal_mp_init(p, mp);
 		kfree(mp);
-		if (ret)
-			return -EFAULT;		/* the vendor's error for any failure */
-		suspend_state = 1;
-		/* outside p->lock: registering may call set_par */
-		ret = pip_fb_init(p);
-		if (ret)
-			pr_warn("flcd300-pip: framebuffers: %d\n", ret);
-		return 0;
+		return ret;
 	case LCD300_IOC_SET_MP_UNINIT:
 		mutex_lock(&p->lock);
 		pip_mp_uninit(p);
@@ -422,9 +432,108 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: struct lcd300_mp is 208 bytes there (32-bit buffer
+ * addresses), converted both ways; the other commands take ints.
+ */
+NVT_COMPAT_SIZE(struct lcd300_mp32, 0xd0);
+NVT_COMPAT_OFFSET(struct lcd300_mp32, plane[1].buf_paddr, 0x58);
+NVT_COMPAT_OFFSET(struct lcd300_mp32, reserved, 0xbc);
+
+static void mp_from32(struct lcd300_mp *m, const struct lcd300_mp32 *c)
+{
+	int i, j;
+
+	memset(m, 0, sizeof(*m));
+	m->indim = c->indim;
+	m->otype = c->otype;
+	for (i = 0; i < LCD300_PLANES; i++) {
+		m->plane[i].max_w = c->plane[i].max_w;
+		m->plane[i].max_h = c->plane[i].max_h;
+		m->plane[i].max_bpp = c->plane[i].max_bpp;
+		m->plane[i].gui_rld_enable = c->plane[i].gui_rld_enable;
+		m->plane[i].gui_pan_display = c->plane[i].gui_pan_display;
+		m->plane[i].buf_paddr = c->plane[i].buf_paddr;
+		m->plane[i].buf_len = c->plane[i].buf_len;
+		m->plane[i].rle_buf_paddr = c->plane[i].rle_buf_paddr;
+		m->plane[i].rle_buf_len = c->plane[i].rle_buf_len;
+		m->plane[i].rle_buf_ratio = c->plane[i].rle_buf_ratio;
+		m->plane[i].src_width = c->plane[i].src_width;
+		m->plane[i].src_height = c->plane[i].src_height;
+		for (j = 0; j < 3; j++)
+			m->plane[i].reserved[j] = c->plane[i].reserved[j];
+	}
+	for (j = 0; j < 5; j++)
+		m->reserved[j] = c->reserved[j];
+}
+
+static void mp_to32(struct lcd300_mp32 *c, const struct lcd300_mp *m)
+{
+	int i, j;
+
+	memset(c, 0, sizeof(*c));
+	c->indim = m->indim;
+	c->otype = m->otype;
+	for (i = 0; i < LCD300_PLANES; i++) {
+		c->plane[i].max_w = m->plane[i].max_w;
+		c->plane[i].max_h = m->plane[i].max_h;
+		c->plane[i].max_bpp = m->plane[i].max_bpp;
+		c->plane[i].gui_rld_enable = m->plane[i].gui_rld_enable;
+		c->plane[i].gui_pan_display = m->plane[i].gui_pan_display;
+		c->plane[i].buf_paddr = m->plane[i].buf_paddr;	/* a 32-bit caller's own */
+		c->plane[i].buf_len = m->plane[i].buf_len;
+		c->plane[i].rle_buf_paddr = m->plane[i].rle_buf_paddr;
+		c->plane[i].rle_buf_len = m->plane[i].rle_buf_len;
+		c->plane[i].rle_buf_ratio = m->plane[i].rle_buf_ratio;
+		c->plane[i].src_width = m->plane[i].src_width;
+		c->plane[i].src_height = m->plane[i].src_height;
+		for (j = 0; j < 3; j++)
+			c->plane[i].reserved[j] = m->plane[i].reserved[j];
+	}
+	for (j = 0; j < 5; j++)
+		c->reserved[j] = m->reserved[j];
+}
+
+static long hdal_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct pip *p = &pip0;
+	void __user *up = compat_ptr(arg);
+	struct lcd300_mp32 *c;
+	struct lcd300_mp *mp;
+	long ret;
+
+	switch (cmd) {
+	case LCD300_IOC_SET_MP_INIT32:
+	case LCD300_IOC_GET_MP32:
+		c = kmalloc(sizeof(*c), GFP_KERNEL);
+		mp = kmalloc(sizeof(*mp), GFP_KERNEL);
+		if (!c || !mp) {
+			ret = -ENOMEM;
+		} else if (cmd == LCD300_IOC_GET_MP32) {
+			mutex_lock(&p->lock);
+			mp_to32(c, &p->mp);
+			mutex_unlock(&p->lock);
+			ret = copy_to_user(up, c, sizeof(*c)) ? -EFAULT : 0;
+		} else if (copy_from_user(c, up, sizeof(*c))) {
+			ret = -EFAULT;
+		} else {
+			mp_from32(mp, c);
+			ret = hdal_mp_init(p, mp);
+		}
+		kfree(mp);
+		kfree(c);
+		return ret;
+	}
+	/* UNINIT, INIT_DONE, the clock: ints */
+	return hdal_ioctl(file, cmd, (unsigned long)up);
+}
+#endif
+
 static const struct file_operations hdal_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= hdal_ioctl,
+	NVT_COMPAT_IOCTL(hdal_compat_ioctl)
 };
 
 static struct miscdevice hdal_misc = {

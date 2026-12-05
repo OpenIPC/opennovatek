@@ -427,4 +427,91 @@ struct lcd300_scaleout {			/* 20 bytes */
 #define LCD300_IOC_SET_CLK		_IOWR(LCD300_IOC_MAGIC, 54, int)	/* kHz in, kHz set out */
 #define LCD300_IOC_GET_CLK		_IOR(LCD300_IOC_MAGIC, 55, int)
 
+/*
+ * The AArch32 layouts of the structures that differ, for 32-bit callers
+ * of the AArch64 kernel (compat_ioctl; nvt_compat.h): the same fields,
+ * addresses and user pointers 32 bits. Plain C, so the host tests check
+ * them too; the commands are the AArch32 build's numbers.
+ */
+struct lcd300_mp32 {				/* 208 bytes */
+	int indim;
+	int otype;
+	struct {
+		int max_w, max_h, max_bpp;
+		int gui_rld_enable;
+		int gui_pan_display;
+		unsigned int buf_paddr;
+		unsigned int buf_len;
+		unsigned int rle_buf_paddr;
+		unsigned int rle_buf_len;
+		int rle_buf_ratio;
+		int src_width, src_height;
+		int reserved[3];
+	} plane[LCD300_PLANES];
+	int reserved[5];
+};
+
+struct lcd300_fhd_wb32 {			/* 32 bytes */
+	int enable;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	unsigned int wb_ba;
+};
+
+struct lcd300_write_back_xm32 {			/* 52 bytes */
+	int enable;
+	int reserved[2];
+	int ctrl3, ctrl4;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	int fmt;
+	unsigned int wb_paddr;
+};
+
+struct lcd300_wb_job32 {			/* 44 bytes */
+	int width, height;
+	int ctrl3;
+	int reserved;
+	int fmt;
+	int valid;
+	unsigned int paddr;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+};
+
+struct lcd300_wbaddr_ex32 {			/* 64 bytes */
+	int enable;
+	int wb_lx, wb_ty, wb_rx, wb_by;
+	int wb_width, wb_height;
+	unsigned int wb_ba[5];
+	unsigned int piece_buffer_sz;
+	unsigned int num_of_piece;
+	unsigned int share_mem_ba;
+	unsigned int share_mem_sz;
+};
+
+struct lcd300_fb_cursor32 {			/* 72 bytes: a 32-bit struct fb_cursor */
+	unsigned short set, enable, rop, pad;
+	unsigned int mask;
+	unsigned short hot_x, hot_y;
+	struct {
+		unsigned int dx, dy, width, height, fg_color, bg_color;
+		unsigned char depth;
+		unsigned int data;
+		struct {
+			unsigned int start, len;
+			unsigned int red, green, blue, transp;
+		} cmap;
+	} image;
+};
+
+#define LCD300_IOC_SET_MP_INIT32	_IOW(LCD300_IOC_MAGIC, 35, struct lcd300_mp32)	/* 0x40d06723 */
+#define LCD300_IOC_GET_MP32		_IOR(LCD300_IOC_MAGIC, 37, struct lcd300_mp32)	/* 0x80d06725 */
+#define LCD300_IOC_SET_WRITEBACK32	_IOW(LCD300_IOC_MAGIC, 22, struct lcd300_write_back_xm32)
+#define LCD300_IOC_GET_FHD_WB32		_IOR(LCD300_IOC_MAGIC, 42, struct lcd300_fhd_wb32)
+#define LCD300_IOC_SET_FHD_WB32		_IOW(LCD300_IOC_MAGIC, 43, struct lcd300_fhd_wb32)
+#define LCD300_IOC_SET_WBADDR_EX32	_IOW(LCD300_IOC_MAGIC, 50, struct lcd300_wbaddr_ex32)
+#define LCD300_IOC_GET_WBADDR_EX32	_IOR(LCD300_IOC_MAGIC, 51, struct lcd300_wbaddr_ex32)
+#define LCD300_IOC_WB_52_32		_IOW(LCD300_IOC_MAGIC, 52, struct lcd300_wb_job32)
+#define LCD300_IOC_WB_53_32		_IOW(LCD300_IOC_MAGIC, 53, struct lcd300_wb_job32)
+
 #endif /* _VIDEOOUT_LCD300_H_ */

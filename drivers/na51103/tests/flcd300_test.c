@@ -22,6 +22,24 @@ NVT_ABI_VALUE(LCD300_IOC_SET_WBADDR_EX, 0x40406732, 0x40606732);
 NVT_ABI_VALUE(LCD300_IOC_WB_53, 0x402c6735, 0x40306735);
 NVT_ABI_VALUE(LCD300_IOC_SET_SCALEOUT, 0x4014673d, 0x4014673d);
 
+/* the AArch32 layouts a 32-bit caller of the AArch64 kernel uses (compat) */
+static_assert(sizeof(struct lcd300_mp32) == 0xd0, "mp32");
+static_assert(offsetof(struct lcd300_mp32, plane[1].buf_paddr) == 0x58, "mp32 plane 1");
+static_assert(sizeof(struct lcd300_fhd_wb32) == 0x20, "fhd_wb32");
+static_assert(sizeof(struct lcd300_write_back_xm32) == 0x34, "write_back_xm32");
+static_assert(sizeof(struct lcd300_wb_job32) == 0x2c, "wb_job32");
+static_assert(sizeof(struct lcd300_wbaddr_ex32) == 0x40, "wbaddr_ex32");
+static_assert(offsetof(struct lcd300_wbaddr_ex32, share_mem_sz) == 0x3c, "wbaddr_ex32 shm");
+static_assert(sizeof(struct lcd300_fb_cursor32) == 72, "fb_cursor32");
+static_assert(offsetof(struct lcd300_fb_cursor32, image.data) == 44, "fb_cursor32 data");
+static_assert(offsetof(struct lcd300_fb_cursor32, image.cmap.red) == 56, "fb_cursor32 red");
+static_assert(LCD300_IOC_SET_MP_INIT32 == 0x40d06723, "SET_MP_INIT32");
+static_assert(LCD300_IOC_GET_MP32 == 0x80d06725, "GET_MP32");
+static_assert(LCD300_IOC_SET_WRITEBACK32 == 0x40346716, "SET_WRITEBACK32");
+static_assert(LCD300_IOC_GET_FHD_WB32 == 0x8020672a, "GET_FHD_WB32");
+static_assert(LCD300_IOC_SET_WBADDR_EX32 == 0x40406732, "SET_WBADDR_EX32");
+static_assert(LCD300_IOC_WB_53_32 == 0x402c6735, "WB_53_32");
+
 static unsigned int regs[0x1000 / 4 * 4];	/* 16 KiB window */
 static unsigned int writes;
 
