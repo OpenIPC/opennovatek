@@ -32,6 +32,7 @@
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include "dei_eng_logic.h"
+#include <nvt_compat.h>
 
 #define DEI_VERSION		"1.00.01"
 #define DEI_MAX_ENG		2	/* "nvt,dei", "nvt,dei2" */
@@ -380,6 +381,7 @@ static long dei_misc_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 static const struct file_operations dei_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = dei_misc_ioctl,
+	NVT_COMPAT_PTR_IOCTL	/* no commands: AArch32 callers alike */
 };
 
 static struct miscdevice dei_misc = {

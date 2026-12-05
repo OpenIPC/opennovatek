@@ -58,6 +58,9 @@ unchanged (checked in the vendor's `vdodec_ioctl`: copy sizes 0x18 / 8,
 fields at 0 / 8 / 16 / 20, and the App's callers). The kdrv blocks follow
 the vendor's 64-bit ones: `KDRV_VDODEC_BUFFER_INFO` 32 bytes (addresses
 as longs), `KDRV_VDODEC_H26X_PARAM` 0xc0, the CABAC block 40.
+AArch32 callers on the AArch64 kernel (`compat_ioctl`): the 16-byte
+buffer structure and its `0x401064xx` numbers are converted; the other
+commands are laid out alike.
 
 ## /proc/videograph/kflow_videodec
 
