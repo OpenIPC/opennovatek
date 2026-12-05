@@ -95,7 +95,7 @@ returns for most failures.
 | U15 | `USR_PROC_TRIGGER_OSG` | 144 | `usr_trigger_osg` (App) |
 | U16 | `USR_PROC_TRIGGER_LCD` | 192 | `usr_trigger_lcd` (always asynchronous) (App) |
 | U17 | `USR_PROC_TRIGGER_ADV_ENCODE` | 760 | implemented (App) |
-| U18, 19 | `USR_PROC_TRIGGER_AU_GRAB/RENDER` | 104 | `usr_trigger_au_grab/render` (App) |
+| U18, 19 | `USR_PROC_TRIGGER_AU_GRAB/RENDER` | 104 | `usr_trigger_au_grab/render` (App); a render job with a result queue holds its buffer in ms (a pool block) until it is played, as the vendor's (-2 when ms will not); a record job's buffer gets its kernel address from ms |
 | U30..37 | `USR_PROC_RECV_DATA_*` | 24..280 | one result of the queue (waits `wait_ms`); -15 when none (App) |
 
 Sizes are the AHB build's (v2.133, Aug 2023). The NBD build (v2.132, Feb
