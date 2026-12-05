@@ -260,9 +260,12 @@ void vpd_au_info_build(unsigned char *au, const char *text);
 #define VPD_BUILD_V2132		1
 #define VPD_BUILD_V2136		2	/* the aarch64 build: the only one in AArch64 */
 extern int vpd_build;
+/* AArch64: 32-bit callers' datain entries are v2.132's (1) or v2.133's (0) */
+extern int vpd_compat_din_v2132;
 /*
- * AArch32: "v2.133" or "v2.132" (NULL or "": v2.133); AArch64: "v2.136"
- * (NULL or "" too). 0, -1 for anything else.
+ * AArch32: "v2.133" or "v2.132" (NULL or "": v2.133). AArch64: native
+ * callers always v2.136; the name says what 32-bit callers get ("v2.132",
+ * "v2.133"; NULL, "" or "v2.136": v2.133). 0, -1 for anything else.
  */
 int vpd_set_vendor_build(const char *name);
 const char *vpd_vendor_build_name(void);

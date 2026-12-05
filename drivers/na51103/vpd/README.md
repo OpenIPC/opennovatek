@@ -164,6 +164,25 @@ no wrapped second part. v2.136 adds `vpe_slice` to the vpe trigger
 (sent on as the em property `vpe_slice`) and a word to the vpe entity
 (268 bytes, use unknown).
 
+### 32-bit callers on the AArch64 kernel
+
+With CONFIG_COMPAT the AArch64 module also serves the AArch32 libhdal:
+its numbers and layouts (the 32-bit pins above, v2.133 or, with
+`vendor_build=v2.132`, the v2.132 datain entries; native callers always
+get v2.136). `vpd_compat.c` converts every command whose layout differs
+into the native structure in a kernel buffer, runs it through the native
+handler with the address limit raised (as NA51068's front does) and
+converts the result back; the layouts are segment lists in
+`vpd_compat_lib.c` (both sizes checked at load and by the host test).
+Graph descriptions are rebuilt entity by entity (vpe data one word
+longer, the h26x parameter set 480 bytes, offsets remapped); poll,
+dataout and datain lists are converted entry by entry; vpe job chains
+become one kernel array; `read()` hands a 32-bit caller the 64-byte
+notification. Result queue handles are small numbers for every caller.
+A pulled bitstream describes no wrapped second part there. It relies on
+`set_fs()` and on no PAN (CONFIG_ARM64_PAN off; the NA51103 Cortex-A53
+has none), checked at build time.
+
 ### Graphs (what apply does)
 
 For each graph named in the mask, in slot order:

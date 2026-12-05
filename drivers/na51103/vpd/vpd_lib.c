@@ -1616,11 +1616,20 @@ void vpd_au_info_build(unsigned char *au, const char *text)
 
 #if NVT_ABI_64
 int vpd_build = VPD_BUILD_V2136;
+int vpd_compat_din_v2132;
 
-/* AArch64: only the aarch64 build exists (v2.136) */
+/*
+ * AArch64: native callers get the aarch64 build's ABI (v2.136); the name
+ * picks what 32-bit callers get: v2.133 (also for "" and "v2.136") or
+ * v2.132, as in the AArch32 build.
+ */
 int vpd_set_vendor_build(const char *name)
 {
-	if (name && *name && strcmp(name, "v2.136"))
+	if (!name || !*name || !strcmp(name, "v2.136") || !strcmp(name, "v2.133"))
+		vpd_compat_din_v2132 = 0;
+	else if (!strcmp(name, "v2.132"))
+		vpd_compat_din_v2132 = 1;
+	else
 		return -1;
 	vpd_build = VPD_BUILD_V2136;
 	return 0;
@@ -1628,7 +1637,8 @@ int vpd_set_vendor_build(const char *name)
 
 const char *vpd_vendor_build_name(void)
 {
-	return "v2.136";
+	return vpd_compat_din_v2132 ? "v2.136, 32-bit callers v2.132" :
+				      "v2.136, 32-bit callers v2.133";
 }
 #else
 int vpd_build = VPD_BUILD_V2133;
