@@ -229,6 +229,14 @@ struct gs_clk {				/* a reference clock (gs_set_reference_clock) */
 	unsigned long long time_ms;	/* tick time */
 	unsigned long long next_ms;	/* sim: next tick */
 	unsigned int ticks;
+	/*
+	 * entity clock (video_process_tick, e.g. every display frame): gs
+	 * ticks at fps of it, as the vendor's fn_entity_clock_tick
+	 */
+	int ent_seen;			/* ent_last is set */
+	unsigned int ent_last;		/* the entity's time of its last report (ms) */
+	unsigned int ent_acc;		/* ms * fps since the last gs tick */
+	unsigned int ent_calls;
 };
 
 struct gs_counters {
@@ -257,6 +265,7 @@ struct gs_enode {
 	int grp_turn;			/* group member: had its turn in this scheduling run */
 	unsigned int oldest_jiffies;
 	struct gs_rb *keep;		/* flow-by-tick: last frame, repeated */
+	int ts_ready;			/* flow-by-tick: had an input frame (or a failed one) */
 	struct gs_counters cnt;
 };
 
@@ -275,6 +284,9 @@ struct gs_bnode {
 	struct gs_list rbs;		/* alive run buffers, in production order */
 	int nrb;
 	unsigned int seq;
+	/* its tick sources wait for MODE_NEED_INBUF ones without a first frame */
+	unsigned long long tick_wait_ms, tick_wait_logged;
+	unsigned int tick_waits;
 };
 
 struct gs_ver {
@@ -359,6 +371,8 @@ struct gs_state {
 	int next_ver_id;
 	unsigned int next_job_id, next_rb_id, apply_id;
 	int draining;
+	int kicking, kick_again;	/* gs_kick() running on some CPU; go round once more */
+	int notify_wanted;		/* a version became notify_pending */
 	struct gs_clk clk[GS_MAX_CLOCKS];
 	struct {
 		ENTITY_FD fd;
@@ -384,7 +398,7 @@ void gsp_api_unlock(void);
 unsigned int gsp_jiffies(void);			/* ms-based tick count */
 unsigned long long gsp_now_ms(void);
 void gsp_wake_notify(void);			/* deliver graph notifications soon */
-void gsp_service_later(void);			/* call gs_service() in GS_RETRY_MS */
+void gsp_service_later(unsigned int ms);	/* call gs_service() in ms (or sooner) */
 void gsp_module_hold(int get);			/* a module reference: jobs at entities */
 void gsp_log(int level, const char *fmt, ...);	/* 0 errors, 1 flow, 2 detail */
 

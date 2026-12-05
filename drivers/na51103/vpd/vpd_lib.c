@@ -712,6 +712,15 @@ int vpd_build_em_data(vpd_entity_t *e, struct vpd_em_data *d)
 
 /* ---- entity features to gs ---- */
 
+int vpd_reference_clock_fps(vpd_entity_t *e)
+{
+	if (e->type == VPD_DISP_ENTITY_TYPE)
+		return (int)((vpd_disp_entity_t *)vpd_entity_data(e))->src_frame_rate;
+	if (e->type == VPD_DOUT_ENTITY_TYPE)
+		return (int)((vpd_dout_entity_t *)vpd_entity_data(e))->src_frame_rate;
+	return 0;
+}
+
 int vpd_feature_modes(int f, struct vpd_gs_mode *m)
 {
 	int n = 0;

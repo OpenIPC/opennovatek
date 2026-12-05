@@ -138,10 +138,27 @@ void gsp_module_hold(int get)
 		module_put(THIS_MODULE);
 }
 
-void gsp_service_later(void)
+/*
+ * gs_service() in ms, or sooner when it is already due sooner: a pending
+ * run is moved earlier, never later.
+ */
+static DEFINE_SPINLOCK(svc_spin);
+static unsigned long svc_due;
+
+void gsp_service_later(unsigned int ms)
 {
-	if (gs_running)
-		schedule_delayed_work(&service_work, msecs_to_jiffies(GS_RETRY_MS));
+	unsigned long due, now, flags;
+
+	if (!gs_running)
+		return;
+	now = jiffies;
+	due = now + msecs_to_jiffies(ms);
+	spin_lock_irqsave(&svc_spin, flags);
+	if (!delayed_work_pending(&service_work) || time_before(due, svc_due)) {
+		svc_due = due;
+		mod_delayed_work(system_wq, &service_work, due - now);
+	}
+	spin_unlock_irqrestore(&svc_spin, flags);
 }
 
 void gsp_log(int level, const char *fmt, ...)

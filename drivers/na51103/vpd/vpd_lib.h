@@ -95,6 +95,12 @@ struct vpd_gs_mode {
  * order; returns the count (at most 16).
  */
 int vpd_feature_modes(int feature, struct vpd_gs_mode *modes);
+/*
+ * VPD_FLAG_REFERENCE_CLOCK: the fps of the entity's clock, as the vendor's
+ * vplib_get_reference_clock_fps_by_fd (a display's or a dataout's
+ * src_frame_rate; 0 for other types: gs then ticks at 100)
+ */
+int vpd_reference_clock_fps(vpd_entity_t *e);
 /* whether vpd applies an entity's features on a link from (as_out = 0) or to (1) it */
 int vpd_feature_on_link(unsigned int type, int as_out);
 /* gs group priority of an entity with VPD_FLAG_GROUP */
