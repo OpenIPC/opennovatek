@@ -1058,6 +1058,34 @@ static int tick_gate_open(struct gs_enode *e)
 	return 1;
 }
 
+/*
+ * A tick while the gate waits: e's older input frames are dropped, the
+ * newest kept for its first job (the vendor's return_inbuf_for_timesync on
+ * every tick, before the TICK_WAIT check), so its producer (a decoder) and
+ * the datain before it keep going instead of filling up.
+ */
+static void ts_drop_stale(struct gs_enode *e)
+{
+	struct gs_rb *newest = NULL;
+	struct gs_list *l, *nx;
+	unsigned long long bit;
+
+	if (!e->in || e->dst_idx < 0)
+		return;
+	bit = BIT64(e->dst_idx);
+	gs_for_each_safe(l, nx, &e->in->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state != RB_READY || !(rb->pending & bit))
+			continue;
+		if (newest) {
+			e->cnt.skip++;
+			consume(newest, e);
+		}
+		newest = rb;
+	}
+}
+
 static void sched_enode(struct gs_enode *e)
 {
 	int ticked = 0;
@@ -1072,8 +1100,10 @@ static void sched_enode(struct gs_enode *e)
 		if (!e->tick_due)
 			return;
 		e->tick_due = 0;
-		if (!tick_gate_open(e))
+		if (!tick_gate_open(e)) {
+			ts_drop_stale(e);
 			return;
+		}
 		if ((e->flags & EN_TICK_ONE_JOB) && e->jobs)
 			return;
 		ticked = 1;

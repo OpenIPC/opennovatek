@@ -135,7 +135,10 @@ Per running version:
   with this mode had a first input frame (or a failed one), as the
   vendor's `TICK_WAIT`; one still without a frame 2 s after the first
   tick counts as failed (a window without a camera), as the vendor's
-  ("display waits buffer for 2 sec", "Set ... failed and start")
+  ("display waits buffer for 2 sec", "Set ... failed and start"); while
+  it waits, each tick drops the sources' older input frames and keeps
+  the newest (`return_inbuf_for_timesync`), so decoders and datains
+  upstream do not fill up
   (`tick_waits` and `timeouts` in `/proc/videograph/graph`);
 - nodes of one group (`gs_set_entity_group_action`, same id, same entity
   type) that take the same frame in one pass go to em as one chain
