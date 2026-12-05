@@ -163,6 +163,37 @@ int main(void)
 	CHECK_EQ(hd_videoproc_set(c, HD_VIDEOPROC_PARAM_SCA_WK_BUF, &sca), HD_ERR_NG);
 	fk.sca_refuse_minor = 0;
 
+	/* an unbound push with DI and SHARP: to the output's di, quality words on */
+	{
+		HD_VIDEO_FRAME in, o;
+
+		ctrl.func = HD_VIDEOPROC_FUNC_DI | HD_VIDEOPROC_FUNC_SHARP;
+		CHECK_EQ(hd_videoproc_set(p, HD_VIDEOPROC_PARAM_CTRL, &ctrl), HD_OK);
+		memset(&in, 0, sizeof(in));
+		in.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+		in.dim.w = 640;
+		in.dim.h = 360;
+		in.phy_addr[0] = 0x11900000;
+		memset(&o, 0, sizeof(o));
+		o.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+		o.dim.w = 640;
+		o.dim.h = 360;
+		o.phy_addr[0] = 0x11a00000;
+		CHECK_EQ(hd_videoproc_push_in_buf(p, &in, &o, 1000), HD_OK);
+		CHECK_EQ(fk.trig_vpe.fd >> 24, 0x42);
+		CHECK_EQ(fk.trig_vpe.quality_enable, 1);
+		CHECK_EQ(fk.trig_vpe.di_mode, 3);
+		CHECK_EQ(fk.trig_vpe.dn_mode, 3);
+		CHECK_EQ(fk.trig_vpe.shrp_mode, 1);
+		ctrl.func = HD_VIDEOPROC_FUNC_SHARP;
+		CHECK_EQ(hd_videoproc_set(p, HD_VIDEOPROC_PARAM_CTRL, &ctrl), HD_OK);
+		CHECK_EQ(hd_videoproc_push_in_buf(p, &in, &o, 1000), HD_OK);
+		CHECK_EQ(fk.trig_vpe.fd >> 24, 0x40);
+		CHECK_EQ(fk.trig_vpe.di_mode, 0);
+		CHECK_EQ(fk.trig_vpe.shrp_mode, 1);
+		CHECK_EQ(fk.trig_vpe.quality_enable, 1);
+	}
+
 	/* close: the vpe's UV swap off */
 	fk.nr_uv_swap = 0;
 	CHECK_EQ(hd_videoproc_close(p), HD_OK);
