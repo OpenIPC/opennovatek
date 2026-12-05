@@ -33,38 +33,47 @@ not exported.
 |---|---|---|---|
 | 0x40544401 | `XM_DEMUX_REQUEST` | `struct xm_demux_request` (in) | `XmDemuxApi_request(req, 0)` |
 | 0x40544402 | `XM_DEMUX_CANCEL_REQUEST` | `struct xm_demux_request` (in) | `XmDemuxApi_cancelRequest(req)`; -ENOENT if not recorded |
-| 0x40444403 | `XM_DEMUX_REGISTER_FIXED` | `struct xm_demux_fixed` (in) | accepted, does nothing (as in the vendor module) |
+| 0x40444403 / 0x40484403 | `XM_DEMUX_REGISTER_FIXED` | `struct xm_demux_fixed` (in) | accepted, does nothing (as in the vendor module) |
 | 0x40044404 | `XM_DEMUX_PRINT` | int (unused) | log all records |
-| 0xc09c4405 | `XM_DEMUX_GET_INFO` | `struct xm_demux_info_mgr` (in/out) | see below |
+| 0xc09c4405 / 0xc0a84405 | `XM_DEMUX_GET_INFO` | `struct xm_demux_info_mgr` (in/out) | see below |
 | 0x40044406 | `XM_DEMUX_CLEAR` | int (unused) | drop the records made from user space (`fixed == 0`); pins unchanged |
 | 0x400444c8 | `XM_DEMUX_IS_SUPPORTED` | int (unused) | returns **1** |
 
-Other numbers: -ENOTTY. Bad user pointers: -EFAULT.
+Other numbers: -ENOTTY. Bad user pointers: -EFAULT. Two numbers: AArch32 /
+AArch64 (the vendor's AArch64 module and libXmDvr.so of NBD80N36RA-KL-V3);
+offsets below likewise.
 
-    struct xm_demux_request {        /* 0x54 */
+    struct xm_demux_request {        /* 0x54 (both) */
         char func_name[64];   0x00   "GPIO3_15" or "UART:0x1|0x2"
         char owner[16];       0x40
         u32  ctrl_mask;       0x50   XM_DEMUX_CTRL_* (GPIO names)
     };
-    struct xm_demux_fixed {          /* 0x44 */
+    struct xm_demux_fixed {          /* 0x44 / 0x48 */
         char func_name[64];   0x00
-        u32  ctrl_mask;       0x40
+        unsigned long ctrl_mask; 0x40
     };
-    struct xm_demux_info_mgr {       /* 0x48 */
+    struct xm_demux_info_mgr {       /* 0x48 / 0x50 */
         char pattern[64];     0x00   name, may contain * and ?
         s32  entries;         0x40   in: capacity of infos; out: filled
-        struct xm_demux_info *infos; 0x44   user array
+        struct xm_demux_info *infos; 0x44 / 0x48   user array
     };
-    struct xm_demux_info {           /* 0x9c */
+    struct xm_demux_info {           /* 0x9c / 0xa8 */
         char func_name[64];   0x00
         char owner[16];       0x40   owner of a record for this name, or ""
-        struct xm_demux_func_info {  /* 0x50 */
-            s32  id;          0x50   always -1
-            u32  state;       0x54
-            char desc[64];    0x58
-            u32  reserved;    0x98   0
+        struct xm_demux_func_info {  /* 0x50; 0x4c / 0x58 */
+            long id;          +0x00         always -1
+            u32  state;       +0x04 / +0x08
+            char desc[64];    +0x08 / +0x0c
+            unsigned long reserved; +0x48 / +0x50   0
         } info;
     };
+
+The AArch64 layout is the vendor AArch64 module's: its GET_INFO copies a
+0x50-byte manager in and out, takes the user pointer from +0x48 and writes
+entries of 0xa8 bytes with the state block at +0x50, storing `id` (-1) and
+`reserved` as 64-bit values at +0x00 and +0x50 of it; REGISTER_FIXED copies
+0x48 bytes and loads the mask from +0x40 as 64 bits. `libXmDvr.so` (lib64)
+uses the same numbers.
 
 `XM_DEMUX_GET_INFO`: if the pattern has no `*`/`?`, exactly one entry is
 returned for it. Otherwise the 13 function group names and then
@@ -77,8 +86,9 @@ level, bit 8 pull-up, bit 9 pull-down, and `desc` is the name or
 The ioctl writes back the manager (with `entries` updated) and then the
 entries.
 
-The size field of `XM_DEMUX_GET_INFO` is that of one entry (0x9c) although
-the argument is the 0x48-byte manager: that is the vendor's number.
+The size field of `XM_DEMUX_GET_INFO` is that of one entry (0x9c / 0xa8)
+although the argument is the manager (0x48 / 0x50): that is the vendor's
+number.
 
 ## Exported API (`include/xm/xm_demux.h`)
 
