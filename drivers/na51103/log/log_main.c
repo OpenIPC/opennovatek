@@ -15,6 +15,7 @@
 #include <linux/sched.h>
 #include <linux/uaccess.h>
 #include <comm/log.h>
+#include <nvt_compat.h>
 #include "log_int.h"
 
 char *crash_notify = "/mnt/mtd/crash.sh";
@@ -82,7 +83,8 @@ static int log_mmap(struct file *file, struct vm_area_struct *vma)
 static const struct file_operations log_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = log_ioctl,
-	.compat_ioctl = log_ioctl,
+	/* the arguments (text, u32) are alike in both widths */
+	NVT_COMPAT_PTR_IOCTL
 	.mmap = log_mmap,
 };
 

@@ -13,6 +13,7 @@
 #include <linux/mutex.h>
 #include <linux/uaccess.h>
 #include <nvt_abi.h>
+#include <nvt_compat.h>
 #include <linux/soc/nvt/nvtmem.h>
 #include <comm/hwcopy.h>
 #include <comm/nvt_dmasys.h>
@@ -142,15 +143,55 @@ int nvtmem_dma_memset(int ddr_id, phys_addr_t paddr, int size, u32 pattern)
 }
 EXPORT_SYMBOL(nvtmem_dma_memset);
 
+static long dma_util_do(unsigned int cmd, dma_util_t p);
+
 static long dma_util_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	dma_util_t p;
-	int ret;
 
 	if (cmd != DMA_UTIL_DO_DMA_MEMCPY && cmd != DMA_UTIL_DO_DMA_MEMSET)
 		return -ENOTTY;
 	if (copy_from_user(&p, (void __user *)(uintptr_t)arg, sizeof(p)))
 		return -EFAULT;
+	return dma_util_do(cmd, p);
+}
+
+#if NVT_HAVE_COMPAT
+/* a 32-bit caller: the AArch32 dma_util_t (24 bytes, 0x40186801/2) */
+struct dma_util32 {
+	u32 dst_ddr_id, dst_addr, src_ddr_id, src_addr;
+	int size;
+	u32 pattern;
+};
+NVT_COMPAT_SIZE(struct dma_util32, 0x18);
+
+static long dma_util_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct dma_util32 s;
+	dma_util_t p;
+
+	if (cmd == _IOW(DMA_UTIL_IOC_MAGIC, 1, struct dma_util32))
+		cmd = DMA_UTIL_DO_DMA_MEMCPY;
+	else if (cmd == _IOW(DMA_UTIL_IOC_MAGIC, 2, struct dma_util32))
+		cmd = DMA_UTIL_DO_DMA_MEMSET;
+	else
+		return -ENOTTY;
+	if (copy_from_user(&s, compat_ptr(arg), sizeof(s)))
+		return -EFAULT;
+	p.dst_ddr_id = s.dst_ddr_id;
+	p.dst_addr = s.dst_addr;
+	p.src_ddr_id = s.src_ddr_id;
+	p.src_addr = s.src_addr;
+	p.size = s.size;
+	p.pattern = s.pattern;
+	return dma_util_do(cmd, p);
+}
+#endif
+
+static long dma_util_do(unsigned int cmd, dma_util_t p)
+{
+	int ret;
+
 	if (p.size <= 0 || (p.size & (DMASYS_UTIL_ALIGN - 1))) {
 		pr_err("dma_util_ioctl: size: %d is not %d alignment!\n",
 		       p.size, DMASYS_UTIL_ALIGN);
@@ -178,6 +219,7 @@ static long dma_util_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations dma_util_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = dma_util_ioctl,
+	NVT_COMPAT_IOCTL(dma_util_compat_ioctl)
 };
 
 static struct miscdevice dma_util_dev = {
