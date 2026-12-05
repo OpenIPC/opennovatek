@@ -123,6 +123,27 @@ V_SIZE(k132x_enc_t, 752);
 V_OFFS(k132x_enc_t, param, 264);
 V_OFFS(k132x_enc_t, queue_handle, 740);
 
+/* the audio triggers: 96 bytes (the buffer 4 bytes shorter, no padding) */
+typedef struct {
+	uint32_t fd;
+	k132_buf_t in;
+	usr_au_render_param_t param;
+	uint32_t queue_handle, p_user_data;
+	int32_t is_cb_put_queue;
+} V_PACKED k132_au_render_t;
+V_SIZE(k132_au_render_t, 96);
+V_OFFS(k132_au_render_t, param, 64);
+V_OFFS(k132_au_render_t, queue_handle, 84);
+
+typedef struct {
+	uint32_t fd;
+	k132_buf_t out;
+	usr_au_grab_param_t param;
+	uint32_t queue_handle, p_user_data;
+} V_PACKED k132_au_grab_t;
+V_SIZE(k132_au_grab_t, 96);
+V_OFFS(k132_au_grab_t, queue_handle, 88);
+
 /* VPD_PUT_COPY_MULTI_DIN entry */
 typedef struct {
 	int lib_private[12];
@@ -184,6 +205,8 @@ V_OFFS(k132_pull_t, dout, 224);
 #define K132_GET_VG_BUFFER	K132_IOC(VPD_GET_VG_BUFFER, 248)
 #define K132_RELEASE_VG_BUFFER	K132_IOC(VPD_RELEASE_VG_BUFFER, 248)
 #define K132_PULL_OUT_BUFFER	K132_IOC(VPD_PULL_OUT_BUFFER, 248)
+#define K132_TRIGGER_AU_RENDER	K132_IOC(USR_PROC_TRIGGER_AU_RENDER, 96)
+#define K132_TRIGGER_AU_GRAB	K132_IOC(USR_PROC_TRIGGER_AU_GRAB, 96)
 #define K132_RELEASE_OUT_BUFFER	K132_IOC(VPD_RELEASE_OUT_BUFFER, 248)
 
 #endif

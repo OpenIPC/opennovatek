@@ -9,7 +9,8 @@
  * v2.133 has a word more in a buffer description (usr_buffer_info_t 64
  * bytes, 60 in v2.132), a force_keyframe word in the encoder trigger, a
  * second fragment in the datain buffer and a longer dataout bitstream head
- * (DDR id, physical address, a second part). Their ioctl numbers carry the
+ * (DDR id, physical address, a second part); the audio triggers are 96
+ * bytes there, 104 in v2.133. Their ioctl numbers carry the
  * sizes, except the display trigger (192 bytes in both, its fields after
  * the buffer 4 bytes apart) and the two list ioctls (whose numbers carry
  * only their header). Within v2.132 the encoder trigger differs once more:
@@ -182,6 +183,11 @@ static const struct v2132 tables[] = {
 	/* the dout (232 bytes) under a 248-byte number: padded to that */
 	{ VPD_RELEASE_OUT_BUFFER, IOC_SIZE(VPD_RELEASE_OUT_BUFFER, 248), sizeof(vpd_dout_t), 248,
 	  N(DOUT_BS(offsetof(vpd_dout_t, bs))) },
+	/* the audio triggers: the buffer description and v2.133's padding */
+	{ USR_PROC_TRIGGER_AU_RENDER, IOC_SIZE(USR_PROC_TRIGGER_AU_RENDER, 96), sizeof(usr_trigger_au_render_t), 96,
+	  N(BUF(usr_trigger_au_render_t, in), offsetof(usr_trigger_au_render_t, pad)) },
+	{ USR_PROC_TRIGGER_AU_GRAB, IOC_SIZE(USR_PROC_TRIGGER_AU_GRAB, 96), sizeof(usr_trigger_au_grab_t), 96,
+	  N(BUF(usr_trigger_au_grab_t, out), offsetof(usr_trigger_au_grab_t, pad)) },
 	/* the list ioctls: their entries (the numbers stay) */
 	{ VPD_PUT_COPY_MULTI_DIN, VPD_PUT_COPY_MULTI_DIN, sizeof(vpd_multi_din_t), 176,
 	  N(offsetof(vpd_multi_din_t, din.din_buf.va2), offsetof(vpd_multi_din_t, din.din_buf.pa2),

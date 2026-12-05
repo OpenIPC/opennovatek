@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: audio capture unit.
- * Declared for API compatibility; not implemented yet (HD_ERR_NOT_SUPPORT).
  */
 #ifndef _HD_AUDIOCAPTURE_H_
 #define _HD_AUDIOCAPTURE_H_

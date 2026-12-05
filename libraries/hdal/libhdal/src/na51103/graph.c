@@ -12,6 +12,9 @@
  *   videocap -> videoproc -> videoout   capture, vpe, osg, display
  *   videocap -> videoproc -> videoenc   capture, [vpe], h26x / mjpeg, dataout
  *   videocap -> videoenc                capture, h26x / mjpeg, dataout
+ *   audiocap -> audioenc                au_grab, dataout            (type 3)
+ *   audiodec -> audioout                datain, au_render           (type 4)
+ *   audiocap -> audioout                no graph: live sound        (type 5)
  *
  * the osg and display shared by all lines of a display; a capture line into
  * an encoder has a vpe only when the videoproc changes the picture. The
@@ -44,6 +47,7 @@ struct desc {
 	int line_idx[HD_GROUP_LINES];
 	int nlines;
 	unsigned int groupfd;
+	unsigned int type;		/* graph type: 2 video, 3 audio record, 4 audio playback */
 };
 
 /* ---- formats ---- */
@@ -278,7 +282,8 @@ static unsigned int ceil10(unsigned int c)
 static HD_PATH_ID path_of(enum hd_unit u, unsigned int dev, unsigned int in, unsigned int out)
 {
 	static const HD_DAL base[] = { HD_DAL_VIDEODEC_BASE, HD_DAL_VIDEOPROC_BASE, HD_DAL_VIDEOOUT_BASE,
-				       HD_DAL_VIDEOENC_BASE, HD_DAL_VIDEOCAP_BASE };
+				       HD_DAL_VIDEOENC_BASE, HD_DAL_VIDEOCAP_BASE, HD_DAL_AUDIOCAP_BASE,
+				       HD_DAL_AUDIOOUT_BASE, HD_DAL_AUDIOENC_BASE, HD_DAL_AUDIODEC_BASE };
 
 	return ((base[u] + dev) << 16) | ((in + 1) << 8) | (out + 1);
 }
@@ -1135,7 +1140,208 @@ static unsigned int add_dout(struct desc *d, const struct hd_line_member *m)
 	return o;
 }
 
+static int add_video_line(struct desc *d, const struct hd_line *l);
+
+/* ---- entities of audio lines ---- */
+
+/* a line that runs as live sound (audiocap -> audioout): no graph */
+static int au_live_line(const struct hd_line *l)
+{
+	return l->nr == 2 && l->m[0].unit == HD_UNIT_AUDIOCAP && l->m[1].unit == HD_UNIT_AUDIOOUT;
+}
+
+/* the vpd's encode type of an audio codec: grab entities HDAL's numbers, render ones U-law / A-law swapped */
+static unsigned int au_enc_type(HD_AUDIO_CODEC c, int render)
+{
+	switch (c) {
+	case HD_AUDIO_CODEC_AAC: return 2;
+	case HD_AUDIO_CODEC_ADPCM: return 3;
+	case HD_AUDIO_CODEC_ULAW: return render ? 5 : 4;
+	case HD_AUDIO_CODEC_ALAW: return render ? 4 : 5;
+	default: return 1;
+	}
+}
+
+/* a data pool of an audio entity, from the unit's HD_AUDIO*_POOL ({ddr, frame size, counts, max, min, mode}) */
+static void au_pool(vpd_pool_t *p, unsigned int type, const char *prefix, int sn, unsigned int vch, int ddr,
+		    unsigned int size, unsigned int counts, unsigned int max_counts, unsigned int min_counts)
+{
+	char name[64];
+
+	snprintf(name, sizeof(name), "%s_%#x", prefix, sn);
+	pool_common(p, type, name, 0, 0, 30, vch, VPD_BUF_DATA, size);
+	p->ddr_id = ddr;
+	p->count_decuple = counts;
+	p->max_counts = (max_counts ? max_counts : counts) / 10;
+	p->min_counts = min_counts / 10;
+}
+
+/*
+ * The record entity of an audiocap device: one for all its lines; every
+ * line adds its channel (the audiocap output) to the channel bitmap and a
+ * channel record (its audioenc output, codec, its part of the frame).
+ */
+static unsigned int add_au_grab(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *end)
+{
+	struct hd_acap_cfg *c = hd_acap_cfg(m->dev);
+	struct hd_aenc_cfg *ec = hd_aenc_cfg(end->out);
+	unsigned int tracks = c->in.mode == HD_AUDIO_SOUND_MODE_STEREO ? 2 : 1;
+	unsigned int bytes = c->in.sample_bit / 8, chans = c->hw.tdm ? c->hw.chnum : 1;
+	unsigned int ch_size = c->in.frame_sample * tracks * bytes, o, k;
+	int sn = 0x81000000 | c->hw.chip << 20 | c->hw.dev << 12;
+	vpd_au_grab_entity_t *g;
+
+	o = ent_find(d, VPD_AU_GRAB_ENTITY, sn);
+	if (!o) {
+		o = ent_add(d, VPD_AU_GRAB_ENTITY, sn, path_of(HD_UNIT_AUDIOCAP, m->dev, m->in, m->out), sizeof(*g));
+		if (!o)
+			return 0;
+		for (k = 0; k < 4; k++) {
+			const HD_AUDIOCAP_POOL *dp = &c->dev.data_pool[k];
+			vpd_pool_t *p = &ent_at(d, o)->pool[k];
+
+			if (dp->mode == HD_AUDIOCAP_POOL_DISABLE || (dp->mode == HD_AUDIOCAP_POOL_AUTO && k))
+				continue;
+			if (dp->mode == HD_AUDIOCAP_POOL_ENABLE)
+				au_pool(p, VPD_POOL_AU_ENC_GRAB_OUT, "aud_enc", sn, m->out, dp->ddr_id,
+					dp->frame_sample_size * tracks * chans, dp->counts, dp->max_counts,
+					dp->min_counts);
+			else
+				au_pool(p, VPD_POOL_AU_ENC_GRAB_OUT, "aud_enc", sn, m->out, 0,
+					bytes * c->in.frame_sample * tracks * chans, 200, 200, 0);
+		}
+		g = ent_data(d, o);
+		g->ch_bmp = VPD_NULL;
+		g->pch_count = (int32_t)VPD_NULL;
+	}
+	ent_at(d, o)->feature |= VPD_FLAG_OUTBUF_MAX_CNT;
+	g = ent_data(d, o);
+	if (g->ch_bmp != VPD_NULL && (g->ch_bmp & 1u << m->out))
+		return o;
+	g->ch_bmp = (g->ch_bmp == VPD_NULL ? 0 : g->ch_bmp) | 1u << m->out;
+	g->ch_bmp2 = 0;
+	g->sample_rate = c->in.sample_rate;
+	g->sample_bits = c->in.sample_bit;
+	g->tracks = tracks;
+	g->frame_samples = c->in.frame_sample;
+	k = g->pch_count == (int32_t)VPD_NULL ? 0 : (unsigned int)g->pch_count;
+	if (k >= VPD_AU_MAX_PCH)
+		return 0;
+	g->pch_param[k].pch = end->out;
+	g->pch_param[k].vch = m->out;
+	g->pch_param[k].enc_type = au_enc_type(ec->out.codec_type, 0);
+	g->pch_param[k].buf_offset = k * ch_size;
+	g->pch_param[k].buf_size = ch_size;
+	g->pch_count = k + 1;
+	return o;
+}
+
+/* the dataout of an audioenc output (sn 0x71000100 + output) */
+static unsigned int add_au_dout(struct desc *d, const struct hd_line_member *src, const struct hd_line_member *m)
+{
+	int sn = 0x71000000 | (0x100 + m->out);
+	unsigned int o;
+	uint32_t *w;
+
+	if ((o = ent_find(d, VPD_DOUT_ENTITY, sn)))
+		return o;
+	o = ent_add(d, VPD_DOUT_ENTITY, sn, path_of(HD_UNIT_AUDIOENC, m->dev, m->in, m->out), VPD_DOUT_DATA_SIZE);
+	if (!o)
+		return 0;
+	pool_common(&ent_at(d, o)->pool[0], VPD_POOL_END, "", 0, 0, 30, 0, 0, 0);
+	w = ent_data(d, o);
+	w[0] = src->out;		/* id: the audiocap channel */
+	w[1] = 0;			/* is_raw_out */
+	return o;
+}
+
+/* the datain of an audiodec path (sn 0x700000c0 + output); its channel the audioout's kflow device */
+static unsigned int add_au_din(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *end)
+{
+	struct hd_adec_cfg *c = hd_adec_cfg(m->out);
+	unsigned int vch = hd_aout_cfg(end->dev)->hw.dev;
+	const HD_AUDIODEC_POOL *dp = &c->path.data_pool[0];
+	int sn = 0x70000000 | (0xc0 + m->out);
+	vpd_din_entity_t *din;
+	unsigned int o;
+
+	if ((o = ent_find(d, VPD_DIN_ENTITY, sn)))
+		return o;
+	o = ent_add(d, VPD_DIN_ENTITY, sn, path_of(HD_UNIT_AUDIODEC, m->dev, m->in, m->out), sizeof(*din));
+	if (!o)
+		return 0;
+	ent_at(d, o)->feature = VPD_FLAG_OUTBUF_MAX_CNT | VPD_FLAG_STOP_WHEN_APPLY;
+	au_pool(&ent_at(d, o)->pool[0], VPD_POOL_AU_DEC_RENDER_IN, "aud_dec", sn, vch, dp->ddr_id,
+		dp->frame_sample_size, dp->counts, dp->max_counts, dp->min_counts);
+	din = ent_data(d, o);
+	din->pch = m->out;
+	din->fmt = VPD_BUF_DATA;
+	din->attr_vch = vch;
+	din->is_audio = 1;
+	return o;
+}
+
+/* the playback entity of an audioout device, set as the audiodec of the line decodes */
+static unsigned int add_au_render(struct desc *d, const struct hd_line_member *src, const struct hd_line_member *m)
+{
+	struct hd_aout_cfg *c = hd_aout_cfg(m->dev);
+	struct hd_adec_cfg *dc = hd_adec_cfg(src->out);
+	int sn = 0x80000000 | c->hw.chip << 20 | c->hw.dev << 12;
+	vpd_au_render_entity_t *r;
+	unsigned int o;
+
+	if ((o = ent_find(d, VPD_AU_RENDER_ENTITY, sn)))
+		return o;
+	o = ent_add(d, VPD_AU_RENDER_ENTITY, sn, path_of(HD_UNIT_AUDIOOUT, m->dev, m->in, m->out), sizeof(*r));
+	if (!o)
+		return 0;
+	pool_common(&ent_at(d, o)->pool[0], VPD_POOL_END, "", 0, 0, 30, 0, 0, 0);
+	ent_at(d, o)->feature |= VPD_FLAG_SYNC_TUNING;
+	r = ent_data(d, o);
+	r->ch_bmp = 1u << c->hw.dev;
+	r->src_vch = c->hw.dev;
+	r->ch_bmp2 = 0;
+	r->resample_ratio = 100;
+	r->encode_type = au_enc_type(dc->in.codec_type, 1);
+	r->block_size = dc->in.codec_type == HD_AUDIO_CODEC_ADPCM ?
+			(dc->in.mode == HD_AUDIO_SOUND_MODE_MONO ? 0x203 : 0x207) : 0x400;
+	r->sync_with_lcd_vch = 0;
+	r->sample_rate = dc->in.sample_rate;
+	r->sample_bits = dc->in.sample_bit;
+	r->tracks = dc->in.mode;
+	return o;
+}
+
 static int add_line(struct desc *d, const struct hd_line *l)
+{
+	if (l->nr == 2 && l->m[0].unit == HD_UNIT_AUDIOCAP && l->m[1].unit == HD_UNIT_AUDIOENC) {
+		int n = d->nlines;
+
+		if (!(d->ent[n][0] = add_au_grab(d, &l->m[0], &l->m[1])) ||
+		    !(d->ent[n][1] = add_au_dout(d, &l->m[0], &l->m[1])))
+			return -1;
+		d->nent[n] = 2;
+		d->line_idx[n] = l->idx;
+		d->nlines++;
+		d->type = 3;
+		return 0;
+	}
+	if (l->nr == 2 && l->m[0].unit == HD_UNIT_AUDIODEC && l->m[1].unit == HD_UNIT_AUDIOOUT) {
+		int n = d->nlines;
+
+		if (!(d->ent[n][0] = add_au_din(d, &l->m[0], &l->m[1])) ||
+		    !(d->ent[n][1] = add_au_render(d, &l->m[0], &l->m[1])))
+			return -1;
+		d->nent[n] = 2;
+		d->line_idx[n] = l->idx;
+		d->nlines++;
+		d->type = 4;
+		return 0;
+	}
+	return add_video_line(d, l);
+}
+
+static int add_video_line(struct desc *d, const struct hd_line *l)
 {
 	const struct hd_line_member *src = &l->m[0], *end = &l->m[l->nr - 1];
 	const struct hd_line_member *proc = l->nr == 3 ? &l->m[1] : NULL;
@@ -1258,7 +1464,7 @@ static int set_and_apply(unsigned char *buf, int *id)
 	return 0;
 }
 
-static int apply_empty(int id, size_t buf_size)
+static int apply_empty(int id, size_t buf_size, unsigned int type)
 {
 	union {
 		vpd_graph_t g;
@@ -1270,13 +1476,13 @@ static int apply_empty(int id, size_t buf_size)
 	u.g.len = sizeof(vpd_graph_t);
 	u.g.buf_size = buf_size;
 	u.g.id = id;
-	u.g.type = 2;
+	u.g.type = type;
 	return set_and_apply(u.b, &id);
 }
 
 int nvt_graph_apply_empty(int id)
 {
-	return apply_empty(id, DESC_STEP);
+	return apply_empty(id, DESC_STEP, 2);
 }
 
 /*
@@ -1324,6 +1530,7 @@ static void clear_disp_pool(unsigned int lcd, unsigned int w, unsigned int h, un
  * library's buffer it only grows (buf_size in the header says it).
  */
 static size_t desc_size[256];
+static unsigned int graph_type[256];	/* the type of a group's last graph, for its empty one */
 
 /* the whole description of a group, from the current settings */
 static int build_desc(struct desc *d, const struct hd_group_desc *gd)
@@ -1337,8 +1544,9 @@ static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 		      desc_size[gd->groupfd & 0xff] : sizeof(vpd_graph_t)) < 0)
 		return -1;
 	d->len = sizeof(vpd_graph_t);
+	d->type = 2;
 	for (i = 0; i < gd->nr_lines; i++)
-		if (add_line(d, &gd->lines[i]) < 0)
+		if (!au_live_line(&gd->lines[i]) && add_line(d, &gd->lines[i]) < 0)
 			return -1;
 	lines = add_line_records(d, &line_first);
 	if (lines < 0)
@@ -1350,7 +1558,8 @@ static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 	g->len = d->len;
 	g->id = gd->graph_id;
 	g->buf_size = d->cap;
-	g->type = 2;	/* display (playback / liveview) */
+	g->type = d->type;
+	graph_type[gd->groupfd & 0xff] = d->type;
 	g->entity_nr = d->nr_ent;
 	g->line_nr = lines;
 	g->entity_offs = d->nr_ent ? sizeof(vpd_graph_t) : 0;
@@ -1358,11 +1567,55 @@ static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 	return 0;
 }
 
+/* is live-sound line l among lines[n] */
+static int has_line(const struct hd_line *lines, int n, const struct hd_line *l)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		if (!memcmp(lines[i].m, l->m, sizeof(l->m)) && lines[i].nr == l->nr)
+			return 1;
+	return 0;
+}
+
+/* live sound: on for the lines that came in, off for those gone (KFLOW_AUDIOIO_IOC_LIVESOUND) */
+static int live_update(const struct hd_line *lines, int nr, const struct hd_line *prev, int nprev)
+{
+	int i, r = 0;
+
+	for (i = 0; i < nprev; i++)
+		if (au_live_line(&prev[i]) && !has_line(lines, nr, &prev[i]) &&
+		    hd_chip_au_livesound(&hd_acap_cfg(prev[i].m[0].dev)->hw, prev[i].m[0].out,
+					 &hd_aout_cfg(prev[i].m[1].dev)->hw, 0) != HD_OK)
+			r = -1;
+	for (i = 0; i < nr; i++)
+		if (au_live_line(&lines[i]) && !has_line(prev, nprev, &lines[i]) &&
+		    hd_chip_au_livesound(&hd_acap_cfg(lines[i].m[0].dev)->hw, lines[i].m[0].out,
+					 &hd_aout_cfg(lines[i].m[1].dev)->hw, 1) != HD_OK)
+			r = -1;
+	return r;
+}
+
 HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
 {
-	struct desc *d = calloc(1, sizeof(*d));
-	int r = -1, i;
+	struct desc *d;
+	int r = -1, i, graph_lines = 0;
 
+	for (i = 0; i < gd->nr_lines; i++)
+		graph_lines += !au_live_line(&gd->lines[i]);
+	/* live sound only: no graph (the vendor's graph type 5); one that was there goes */
+	if (!graph_lines) {
+		if (live_update(gd->lines, gd->nr_lines, gd->prev, gd->nr_prev) < 0)
+			return HD_ERR_NG;
+		if (gd->graph_id) {
+			struct hd_group_desc e = *gd;
+
+			e.nr_lines = e.nr_prev = 0;
+			return hd_chip_graph_release(&e);
+		}
+		return HD_OK;
+	}
+	d = calloc(1, sizeof(*d));
 	if (!d)
 		return HD_ERR_NOMEM;
 	/* a display coming into the graph gets its plane painted black first */
@@ -1389,6 +1642,8 @@ HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
 		r = 0;
 	free(d->buf);
 	free(d);
+	if (r == 0 && live_update(gd->lines, gd->nr_lines, gd->prev, gd->nr_prev) < 0)
+		r = -1;
 	return r ? HD_ERR_NG : HD_OK;
 }
 
@@ -1496,9 +1751,12 @@ int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, stru
 
 HD_RESULT hd_chip_graph_release(struct hd_group_desc *gd)
 {
+	if (live_update(NULL, 0, gd->prev, gd->nr_prev) < 0)
+		return HD_ERR_NG;
 	if (!gd->graph_id)
 		return HD_OK;
-	if (apply_empty(gd->graph_id, desc_size[gd->groupfd & 0xff] ? desc_size[gd->groupfd & 0xff] : DESC_STEP) < 0)
+	if (apply_empty(gd->graph_id, desc_size[gd->groupfd & 0xff] ? desc_size[gd->groupfd & 0xff] : DESC_STEP,
+			graph_type[gd->groupfd & 0xff] ? graph_type[gd->groupfd & 0xff] : 2) < 0)
 		return HD_ERR_NG;
 	gd->graph_id = 0;
 	return HD_OK;

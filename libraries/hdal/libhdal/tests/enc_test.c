@@ -66,6 +66,7 @@ static void setup(void)
 	HD_VIDEOPROC_DEV_CONFIG pc;
 	HD_VIDEOPROC_OUT po;
 
+	fk.mem_state = 1;	/* the pools laid (by a board's module_init) */
 	CHECK_EQ(hd_common_init(1), HD_OK);
 	CHECK_EQ(hd_videodec_init(), HD_OK);
 	CHECK_EQ(hd_videoproc_init(), HD_OK);
@@ -395,7 +396,8 @@ int main(void)
 	CHECK_EQ(hd_videoenc_close(enc), HD_OK);
 	CHECK_EQ(hd_videoenc_uninit(), HD_OK);
 
-	/* the reference pool: one encoder buffer a block, not a vpd pool */
+	/* the reference pool: one encoder buffer a block, not a vpd pool (pools not laid yet) */
+	fk.mem_state = 0;
 	memset(&mc, 0, sizeof(mc));
 	mc.pool_info[0].type = HD_COMMON_MEM_COMMON_POOL;
 	mc.pool_info[0].blk_size = 0x100000;

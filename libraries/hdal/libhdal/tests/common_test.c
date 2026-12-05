@@ -53,7 +53,8 @@ int main(void)
 	CHECK_EQ(fk.mem.pool_info[3].size, 0);
 	CHECK_EQ(fk.mem.ddr_info[1], 0x11800000);
 	CHECK_EQ(fk.mem.ddr_info[2], 0x40000000);
-	/* misaligned pool start: refused */
+	/* misaligned pool start: refused (on a kernel whose pools are not laid yet) */
+	fk.mem_init = 0;
 	cfg.pool_info[0].start_addr = 0x11800010;
 	CHECK_EQ(hd_common_mem_init(&cfg), HD_ERR_NOT_AVAIL);
 
