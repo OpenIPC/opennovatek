@@ -28,8 +28,9 @@
  *   -C SECS    bound: SECS seconds into playback, crop every window's input to
  *              its left half while the lines run (HD_VIDEOPROC_PARAM_IN_CROP)
  *   -P SECS    bound: every SECS seconds pull the current picture of window 0
- *              from videodec, videoproc and videoout (pull_out_buf), report
- *              its colour bars, release it
+ *              from videodec, videoproc and videoout (pull_out_buf, from a
+ *              thread of its own while the stream goes on), report its
+ *              colour bars, release it
  *   -Q N       start batching: max_queue_pathid N, start_wait 200 ms, every
  *              path started on its own (hd_*_start)
  *   -q         quiet
@@ -709,10 +710,32 @@ static void crop_left_half(void)
 	}
 }
 
+/*
+ * -P: the pulls run beside the feeding (an application pulls while its
+ * stream goes on; a pull blocking the feeder could wait for a picture that
+ * only the next bitstream brings)
+ */
+static volatile int pull_go;
+
+static void *pull_thread(void *arg)
+{
+	(void)arg;
+	while (!stop_flag) {
+		if (pull_go) {
+			pull_check();
+			pull_go = 0;
+		}
+		usleep(20000);
+	}
+	return NULL;
+}
+
 /* The bound flow: bitstreams in, the rest runs in the kernel. */
 static int play_bound(void)
 {
 	unsigned long long t0 = now_ms(), next = t0, sent = 0;
+	pthread_t pt;
+	int pull_thr = 0;
 	struct buf bsbuf = { 0 };
 	size_t k = 0;
 	unsigned int i;
@@ -720,6 +743,8 @@ static int play_bound(void)
 
 	if (opt.blk && buf_get(&bsbuf, HD_COMMON_MEM_USER_BLK, ALIGN_CEIL(opt.w * opt.h * 3 / 2, 4096)) < 0)
 		FAIL("bitstream block", -1);
+	if (opt.pull_every && pthread_create(&pt, NULL, pull_thread, NULL) == 0)
+		pull_thr = 1;
 	while (!stop_flag && (!opt.secs || now_ms() - t0 < opt.secs * 1000ull)) {
 		struct au *a = &aus[k];
 		unsigned long long now = now_ms();
@@ -771,7 +796,14 @@ static int play_bound(void)
 		if (opt.crop_at && sent == opt.crop_at * opt.fps)
 			crop_left_half();
 		if (opt.pull_every && sent % (opt.pull_every * opt.fps) == opt.fps)
-			pull_check();
+			pull_go = 1;
+	}
+	if (pull_thr) {
+		while (pull_go)
+			usleep(20000);
+		stop_flag = 1;
+		pthread_join(pt, NULL);
+		stop_flag = 0;
 	}
 	if (opt.blk)
 		buf_put(&bsbuf);
