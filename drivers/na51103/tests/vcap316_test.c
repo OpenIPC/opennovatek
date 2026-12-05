@@ -606,7 +606,13 @@ static void test_abi(void)
 	CHECK_EQ(offsetof(struct vcap_ioc_host_scaler_rule_t, rule), 0x06);
 	CHECK_EQ(offsetof(struct vcap_ioc_md_buf_t, sta), 0x10);
 	CHECK_EQ(offsetof(struct vcap_ioc_path_param_t, pid), 0x0c);
-	CHECK_EQ(offsetof(struct vcap_ioc_md_info_t, level_pa), 0x34);
+	CHECK_EQ(offsetof(struct vcap_ioc_md_info_t, level_pa), NVT_ABI(0x34, 0x40));
+	CHECK_EQ(offsetof(struct vcap_ioc_md_info_t, mb_y_size), 0x20);	/* the 64-bit App reads these */
+	CHECK_EQ(sizeof(struct vcap_ioc_md_info_t), NVT_ABI(0x64, 0x80));
+	CHECK_EQ(sizeof(struct vcap_ioc_md_buf_t), NVT_ABI(0x58, 0x70));
+	CHECK_EQ(offsetof(struct vcap_ioc_md_buf_t, event), NVT_ABI(0x1c, 0x20));
+	CHECK_EQ(VCAP_IOC_MD_GET_INFO, NVT_ABI(0x80645633, 0x80805633));
+	CHECK_EQ(VCAP_IOC_MD_BUFFER_ASSIGN, NVT_ABI(0x40585637, 0x40705637));
 	CHECK_EQ(offsetof(struct vcap_input_dev_t, ch), 0x80);
 	CHECK_EQ(offsetof(struct vcap_input_dev_t, vi_idx), 0x40);
 	CHECK_EQ(sizeof(struct vcap_input_ch_t), 0x4c);

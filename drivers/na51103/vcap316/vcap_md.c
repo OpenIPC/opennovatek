@@ -267,11 +267,11 @@ int vcap_md_info(struct vcap_host *h, int ch, struct vcap_ioc_md_info_t *p)
 	p->mb_x_size = p->mb_y_size = c->md_rgn.size ? c->md_rgn.size :
 				      (c->md_size_user ? c->md_size_user : 16);
 	p->event_pa = c->md_evt.pa;
-	p->event_va = (u32)(unsigned long)c->md_evt.va;
+	p->event_va = (unsigned long)c->md_evt.va;
 	p->event_size = c->md_evt.size;
 	p->event_ddrid = c->md_evt.ddr_id;
 	p->level_pa = c->md_lvl.pa;
-	p->level_va = (u32)(unsigned long)c->md_lvl.va;
+	p->level_va = (unsigned long)c->md_lvl.va;
 	p->level_size = c->md_lvl.size;
 	p->level_ddrid = c->md_lvl.ddr_id;
 	spin_unlock_irqrestore(&h->lock, flags);

@@ -195,7 +195,7 @@ static int capture(int path, u32 fmt, u32 w, u32 h, u32 bgw, u32 bgh, u32 x, u32
 	wk->engine = 0;				/* vi 0 ch 0 */
 	wk->minor = path;
 	wk->out_addr_pa = b->pa;
-	wk->out_addr_va = (u32)(unsigned long)b->va;
+	wk->out_addr_va = (unsigned long)b->va;
 	wk->out_size = b->size;
 	param(wk, 0, "dst_fmt", fmt);
 	param(wk, 1, "dst_dim", w << 16 | h);

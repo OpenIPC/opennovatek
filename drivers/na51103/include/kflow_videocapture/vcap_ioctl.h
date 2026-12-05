@@ -8,11 +8,22 @@
  * section 4), which differ from the SDK in the version (0x301 against
  * 0x203), the HOST_INIT size (32 VIs) and a few new enumerators. Plain C
  * types: the header also builds on the host; sizes are pinned below.
+ *
+ * AArch64: there is no vendor vcap316 module for it (the NBD80N36RA-KL-V3
+ * has no capture), but its App's HDAL issues these numbers on /dev/vcap0
+ * and all of them keep their AArch32 sizes except the two MD commands
+ * whose structures hold buffer addresses: MD_BUFFER_ASSIGN 0x58 -> 0x70
+ * (the App fills each DMA buffer as {long paddr; size; ddr_id}) and
+ * MD_GET_INFO 0x64 -> 0x80 (the event / level addresses are longs here;
+ * the App reads only enable and the MB geometry, at their AArch32 offsets,
+ * and sets the word at 0x70 to 1 before the call; the vendor's 64-bit
+ * layout of the rest is not known: reserved is sized to make up 0x80).
  */
 #ifndef _KFLOW_VIDEOCAPTURE_VCAP_IOCTL_H_
 #define _KFLOW_VIDEOCAPTURE_VCAP_IOCTL_H_
 
 #include <kflow_videocapture/vcap316_chip.h>	/* VCAP_IOC_VERSION and the chip's ABI choices */
+#include <nvt_abi.h>
 
 /* ioctl numbers: 'V', _IOR/_IOW with the structure size in [29:16] */
 #define VCAP_IOC_VER			0x80045601
@@ -40,11 +51,11 @@
 #define VCAP_IOC_SCALER_GET_PARAM	0x80245628
 #define VCAP_IOC_SCALER_SET_PARAM	0x40245629
 #define VCAP_IOC_MD_CTRL		0x401c5632
-#define VCAP_IOC_MD_GET_INFO		0x80645633
+#define VCAP_IOC_MD_GET_INFO		NVT_ABI(0x80645633, 0x80805633)
 #define VCAP_IOC_MD_GET_PARAM		0x80245634
 #define VCAP_IOC_MD_SET_PARAM		0x40245635
 #define VCAP_IOC_MD_SET_MB_LEVEL	0x402c5636
-#define VCAP_IOC_MD_BUFFER_ASSIGN	0x40585637
+#define VCAP_IOC_MD_BUFFER_ASSIGN	NVT_ABI(0x40585637, 0x40705637)
 #define VCAP_IOC_MD_BUFFER_RELEASE	0x40085638
 #define VCAP_IOC_MD_RESET		0x401c5639
 #define VCAP_IOC_MD_GET_MB_SIZE		0x8018563a
@@ -364,14 +375,16 @@ struct vcap_ioc_md_ctrl_t {			/* 0x1c; MD_RESET has the same shape */
 	unsigned int reserved[4];
 };
 
-struct vcap_ioc_md_info_t {			/* 0x64 */
+struct vcap_ioc_md_info_t {			/* 0x64 (AArch64: 0x80) */
 	unsigned int version;
 	unsigned char chip, vcap, vi, ch;
 	unsigned int enable;
 	unsigned int mb_x_start, mb_y_start, mb_x_num, mb_y_num, mb_x_size, mb_y_size;
-	unsigned int event_pa, event_va, event_size, event_ddrid;
-	unsigned int level_pa, level_va, level_size, level_ddrid;
-	unsigned int reserved[8];
+	unsigned long event_pa, event_va;	/* event_va: kernel virtual */
+	unsigned int event_size, event_ddrid;
+	unsigned long level_pa, level_va;
+	unsigned int level_size, level_ddrid;
+	unsigned int reserved[NVT_ABI(8, 10)];
 };
 
 struct vcap_ioc_md_param_t {			/* 0x24 */
@@ -390,12 +403,13 @@ struct vcap_ioc_md_mb_level_t {			/* 0x2c */
 	unsigned int reserved[4];
 };
 
-struct vcap_ioc_md_buf_t {			/* 0x58 */
+struct vcap_ioc_md_buf_t {			/* 0x58 (AArch64: 0x70) */
 	unsigned int version;
 	unsigned char chip, vcap, vi, ch;
 	unsigned int mb_x_num_max, mb_y_num_max;
 	struct {
-		unsigned int paddr, size, ddr_id;
+		unsigned long paddr;
+		unsigned int size, ddr_id;
 	} sta, event, level, ep_sta, ep_event, ep_level;
 };
 
