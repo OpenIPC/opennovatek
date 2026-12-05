@@ -40,6 +40,7 @@ enum hd_unit {
 	HD_UNIT_VIDEOPROC,
 	HD_UNIT_VIDEOOUT,
 	HD_UNIT_VIDEOENC,
+	HD_UNIT_VIDEOCAP,
 	HD_UNIT_COUNT,
 };
 
@@ -53,7 +54,11 @@ struct hd_port {
 	HD_OUT_ID bound_from;
 };
 
-/* One bound chain, start (videodec) to end (a videoout or videoenc input). */
+/*
+ * One bound chain, from its start (a videodec or videocap output) to its
+ * end (a videoout or videoenc input): [start, videoproc, end], or
+ * [videocap, videoenc] with nothing between.
+ */
 #define HD_LINE_MAX_MEMBERS	4
 struct hd_line_member {
 	enum hd_unit unit;
@@ -183,10 +188,31 @@ struct hd_enc_cfg {
 #define HD_VIDEOOUT_PORTS	64
 #define HD_VIDEOENC_DEVS	4
 #define HD_VIDEOENC_PORTS	128
-/* groups: one per end device, the videoouts then the videoencs */
-#define HD_GROUPS		(HD_VIDEOOUT_DEVS + HD_VIDEOENC_DEVS)
-#define HD_GROUP_LINES		128
+#define HD_VIDEOCAP_DEVS	64
+#define HD_VIDEOCAP_PORTS	8
+/*
+ * groups (kernel graphs), as the vendor library's: every video end device
+ * (videoout, videoenc) takes a slot of the first group in use that has one
+ * free, from the moment its first line runs until its last stops; line
+ * index = slot * 64 + the end device's input
+ */
+#define HD_GROUPS		8
+#define HD_GROUP_SLOTS		6
+#define HD_GROUP_LINES		416
 
+/* a videocap output path's settings (hd_videocap_set) and user-trigger state */
+struct hd_cap_path {
+	HD_VIDEOCAP_POOL pool[HD_VIDEOCAP_MAX_DATA_TYPE];
+	int pool_set;
+	HD_VIDEOCAP_OUT out;
+	int out_set;
+	HD_VIDEOCAP_CROP crop;		/* HD_VIDEOCAP_PARAM_IN_CROP */
+	int usr_fd;
+	unsigned long usr_queue;
+	unsigned char pull_busy;
+};
+
+struct hd_cap_path *hd_cap_path(unsigned int dev, unsigned int out);
 struct hd_dec_cfg *hd_dec_cfg(unsigned int out);
 struct hd_enc_cfg *hd_enc_cfg(unsigned int dev, unsigned int port);
 struct hd_proc_cfg *hd_proc_cfg(unsigned int dev);
@@ -233,16 +259,54 @@ void hd_chip_vout_plane_dim(unsigned int dev, UINT32 *w, UINT32 *h);
 
 /* graphs: build and apply the description of one group (an end device) */
 struct hd_group_desc {
-	enum hd_unit end_unit;		/* HD_UNIT_VIDEOOUT or HD_UNIT_VIDEOENC */
-	unsigned int end_dev;		/* its device */
 	unsigned int groupfd;		/* vpd group number (1..) */
 	int graph_id;			/* 0: none yet */
 	const struct hd_line *lines;
 	int nr_lines;
+	const struct hd_line *prev;	/* the lines it was last applied with */
+	int nr_prev;
 };
+/* the member of unit u of a line, or NULL */
+const struct hd_line_member *hd_line_member(const struct hd_line *l, enum hd_unit u);
 HD_RESULT hd_chip_graph_apply(struct hd_group_desc *g);
 HD_RESULT hd_chip_graph_release(struct hd_group_desc *g);
 void hd_chip_graph_forget_dev(enum hd_unit u, unsigned int dev, unsigned int out);
+
+/* capture: the host (/dev/vcap0) and the platform's capture channels */
+HD_RESULT hd_chip_cap_open(void);
+void hd_chip_cap_close(void);
+HD_RESULT hd_chip_cap_drv(HD_VIDEOCAP_DRV_PARAM_ID id, void *p, int set);
+
+struct hd_cap_info {			/* videocap device n = the platform's capture channel n */
+	unsigned int chip, paths, fps;	/* paths: output paths it has */
+	unsigned int w, h;		/* its input */
+	unsigned int fd;		/* the em fd of its path 0 */
+	unsigned int max_w;		/* the scaler's largest output width */
+};
+/* 0 and *ci if device dev is a capture channel; refresh: read the platform information first */
+int hd_chip_cap_info(unsigned int dev, struct hd_cap_info *ci, int refresh);
+/* the highest capture channel index there is, 0 if none (refresh: as above) */
+unsigned int hd_chip_cap_last(int refresh);
+
+struct hd_cap_limits {
+	unsigned int ratio_h, ratio_v;	/* down-scaling */
+	unsigned int crop_wmin, crop_hmin, crop_wmax, crop_hmax;
+	unsigned int fmt_ability;	/* VCAP_ABILITY_DMA_FMT bits */
+};
+void hd_chip_cap_limits(struct hd_cap_limits *l);
+/* is a pixel format one the capture can write */
+int hd_chip_cap_fmt_ok(HD_VIDEO_PXLFMT fmt);
+
+/* one picture of a capture path into f's buffer (user trigger), and its result */
+struct hd_trig_cap {
+	int fd;
+	unsigned long queue;
+	unsigned int dev, out;
+	const struct hd_cap_path *cfg;
+	UINT32 path_id;
+};
+HD_RESULT hd_chip_cap_push(const struct hd_trig_cap *t, const HD_VIDEO_FRAME *f);
+HD_RESULT hd_chip_cap_pull(const struct hd_trig_cap *t, HD_VIDEO_FRAME *f, INT32 wait_ms);
 
 /* bitstreams into bound decoders */
 struct hd_chip_bs {

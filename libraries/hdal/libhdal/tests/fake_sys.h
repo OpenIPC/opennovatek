@@ -41,6 +41,16 @@ struct fake_kernel {
 	h26x_ref_buffer_t ref_bufs[8];	/* H26X_ENC_IOC_SET_BUFFER_INFO */
 	int nr_ref;
 	vpd_channel_fd_t keyframe;
+	/* capture: channels 0..caps-1 in the platform information; the last /dev/vcap0 arguments */
+	int caps;
+	vcap_ioc_host_t vcap_host;
+	vcap_ioc_vi_t vcap_vi;
+	vcap_ioc_norm_t vcap_norm;	/* what GET_NORM answers and SET_NORM stores */
+	vcap_ioc_param_t vcap_param;
+	int nr_vcap, nr_env;
+	usr_trigger_cap_t trig_cap;
+	usr_recv_cap_t recv_cap;	/* what RECV_DATA_CAPTURE answers */
+	int nr_trig_cap;
 };
 
 extern struct fake_kernel fk;

@@ -2,15 +2,23 @@
 /*
  * NA51103: kernel graphs (vpd) for bound flows.
  *
- * A group (all lines into one videoout device) becomes one description for
- * VPD_SET_GRAPH: a vpd_graph_t header, then the entities ("ENTY" records:
- * vpd_entity_t + the type's data) and the lines ("LINE" records: links
- * between entity records). A playback line videodec -> videoproc ->
- * videoout gives datain -> decoder -> vpe -> osg -> display, the last two
- * shared by all lines of the display. The description is rebuilt from the
- * current settings on every apply and set again under the group's graph id;
- * VPD_APPLY then switches the kernel to it. Field values follow the vendor
- * library (see docs in this directory's README).
+ * A group (the lines of the video end devices that share it) becomes one
+ * description for VPD_SET_GRAPH: a vpd_graph_t header, then the entities
+ * ("ENTY" records: vpd_entity_t + the type's data) and the lines ("LINE"
+ * records: links between entity records). The lines:
+ *
+ *   videodec -> videoproc -> videoout   datain, decoder, vpe, osg, display
+ *   videodec -> videoproc -> videoenc   datain, decoder, vpe, h26x / mjpeg, dataout
+ *   videocap -> videoproc -> videoout   capture, vpe, osg, display
+ *   videocap -> videoproc -> videoenc   capture, [vpe], h26x / mjpeg, dataout
+ *   videocap -> videoenc                capture, h26x / mjpeg, dataout
+ *
+ * the osg and display shared by all lines of a display; a capture line into
+ * an encoder has a vpe only when the videoproc changes the picture. The
+ * description is rebuilt from the current settings on every apply and set
+ * again under the group's graph id; VPD_APPLY then switches the kernel to
+ * it. Field values follow the vendor library (see docs in this directory's
+ * README).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -270,7 +278,7 @@ static unsigned int ceil10(unsigned int c)
 static HD_PATH_ID path_of(enum hd_unit u, unsigned int dev, unsigned int in, unsigned int out)
 {
 	static const HD_DAL base[] = { HD_DAL_VIDEODEC_BASE, HD_DAL_VIDEOPROC_BASE, HD_DAL_VIDEOOUT_BASE,
-				       HD_DAL_VIDEOENC_BASE };
+				       HD_DAL_VIDEOENC_BASE, HD_DAL_VIDEOCAP_BASE };
 
 	return ((base[u] + dev) << 16) | ((in + 1) << 8) | (out + 1);
 }
@@ -419,6 +427,194 @@ static unsigned int add_decoder(struct desc *d, const struct hd_line_member *m)
 	return o;
 }
 
+/* ---- the capture entity ---- */
+
+/* a capture path's em fd: the channel's (path 0) plus the path */
+static unsigned int cap_sn(const struct hd_cap_info *ci, unsigned int out)
+{
+	return 0x10000000 | ci->chip << 20 | (ci->fd & 0xff000) | ((ci->fd & 0xfff) + out);
+}
+
+static unsigned int disp_fps(unsigned int lcd)
+{
+	return nvt_lcd_fps(lcd) > 30 ? 30 : nvt_lcd_fps(lcd);
+}
+
+static unsigned int enc_fps(const struct hd_enc_cfg *c);
+
+/*
+ * The rate a capture path delivers at: a display's (its LCD's tick, 30 at
+ * most), an encoder's (the lower of its rate and the channel's).
+ */
+static unsigned int cap_target_fps(const struct hd_line_member *end, const struct hd_cap_info *ci)
+{
+	unsigned int ef;
+
+	if (end->unit == HD_UNIT_VIDEOOUT)
+		return disp_fps(end->dev);
+	ef = enc_fps(hd_enc_cfg(end->dev, end->in));
+	return ef && ef < ci->fps ? ef : ci->fps;
+}
+
+/* a capture output's picture and format; -1 when HD_VIDEOCAP_PARAM_OUT / PATH_CONFIG are missing */
+static int cap_out(const struct hd_line_member *m, unsigned int *w, unsigned int *h, unsigned int *fmt)
+{
+	const struct hd_cap_path *c = hd_cap_path(m->dev, m->out);
+
+	if (!c->out_set || !c->out.dim.w || !c->out.dim.h) {
+		HDAL_ERR("videocap %u out %u: HD_VIDEOCAP_PARAM_OUT not set", m->dev, m->out);
+		return -1;
+	}
+	if (!c->pool_set) {
+		HDAL_ERR("videocap %u out %u: HD_VIDEOCAP_PARAM_PATH_CONFIG not set", m->dev, m->out);
+		return -1;
+	}
+	*w = c->out.dim.w;
+	*h = c->out.dim.h;
+	*fmt = nvt_buf_type(c->out.pxlfmt);
+	return 0;
+}
+
+/* the alignment of a picture of a vpd buffer type: width, height */
+static void type_align(unsigned int t, unsigned int *aw, unsigned int *ah)
+{
+	switch (t) {
+	case 0x11: case 0x21: *aw = 32; *ah = 2; break;		/* SCE */
+	case 0x12: case 0x22: *aw = 16; *ah = 16; break;		/* MB */
+	case 0x13: *aw = 16; *ah = 4; break;
+	case 0x20: *aw = 8; *ah = 2; break;
+	default: *aw = 16; *ah = 2; break;
+	}
+}
+
+static unsigned int dir_flip(HD_VIDEO_DIR dir)
+{
+	return (dir & HD_VIDEO_DIR_MIRRORX ? 1 : 0) | (dir & HD_VIDEO_DIR_MIRRORY ? 2 : 0);
+}
+
+/*
+ * The capture of a line: its output pool (disp<lcd>_cap_out for a display,
+ * enc_cap_out for an encoder), the picture, the input crop, the rate.
+ */
+static unsigned int add_cap(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *end)
+{
+	const struct hd_cap_path *c = hd_cap_path(m->dev, m->out);
+	int lv = end->unit == HD_UNIT_VIDEOOUT;
+	unsigned int o, k, w, h, fmt, fps, sn, frc, aw, ah;
+	struct hd_cap_info ci;
+	vpd_cap_entity_t *e;
+	struct hd_out_win *ow = lv ? hd_out_win(end->dev, end->in) : NULL;
+
+	if (cap_out(m, &w, &h, &fmt) < 0)
+		return 0;
+	if (hd_chip_cap_info(m->dev, &ci, 0) < 0) {
+		HDAL_ERR("videocap %u: not a capture channel", m->dev);
+		return 0;
+	}
+	sn = cap_sn(&ci, m->out);
+	if ((o = ent_find(d, VPD_CAP_ENTITY, sn)))
+		return o;
+	o = ent_add(d, VPD_CAP_ENTITY, sn, path_of(HD_UNIT_VIDEOCAP, m->dev, 0, m->out), sizeof(*e));
+	if (!o)
+		return 0;
+	/* a window not shown gets its pictures called back without the display */
+	ent_at(d, o)->feature = VPD_FLAG_OUTBUF_MAX_CNT | VPD_FLAG_HIGH_PRIORITY |
+				(ow && ow->win_set && !ow->win.visible ? VPD_FLAG_DIR_CB : VPD_FLAG_ENODE_ENABLE);
+	fps = cap_target_fps(end, &ci);
+	for (k = 0; k < 4; k++) {
+		const HD_VIDEOCAP_POOL *cp = &c->pool[k];
+		vpd_pool_t *p = &ent_at(d, o)->pool[k];
+		unsigned int n, pw = HD_ALIGN_UP(w, 16), ph = HD_ALIGN_UP(h, 16);
+		char name[64];
+
+		if (cp->mode == HD_VIDEOCAP_POOL_DISABLE || (cp->mode == HD_VIDEOCAP_POOL_AUTO && k))
+			continue;
+		if (cp->mode == HD_VIDEOCAP_POOL_ENABLE) {
+			/* a display keeps one picture of the count to itself */
+			n = ceil10(cp->counts);
+			if (n > 2 && lv)
+				n--;
+			if (n < 2) {
+				HDAL_ERR("videocap %u out %u: pool %u: at least 2 buffers", m->dev, m->out, k);
+				return 0;
+			}
+			p->ddr_id = cp->ddr_id;
+			p->count_decuple = cp->counts;
+			p->max_counts = n;
+		} else {
+			p->count_decuple = 30;
+			p->max_counts = 3;
+		}
+		if (lv)
+			snprintf(name, sizeof(name), "disp%u_cap_out_%#x", end->dev, sn);
+		else
+			snprintf(name, sizeof(name), "enc_cap_out_%#x", sn);
+		pool_common(p, lv ? VPD_POOL_DISP_CAP_OUT(end->dev) : VPD_POOL_ENC_CAP_OUT, name, pw, ph, fps, m->dev,
+			    fmt, nvt_buf_type_size(pw, ph, fmt));
+	}
+	e = ent_data(d, o);
+	e->pch = m->dev;
+	e->cap_vch = m->dev;
+	e->path = m->out;
+	e->buf_size = ent_at(d, o)->pool[0].size;
+	e->dst_fmt = fmt;
+	e->src_bg_dim.w = ci.w;
+	e->src_bg_dim.h = ci.h;
+	/* the picture's buffer (its size aligned up), the picture (aligned down) in it */
+	type_align(fmt, &aw, &ah);
+	e->dst_bg_dim.w = HD_ALIGN_UP(w, aw);
+	e->dst_bg_dim.h = HD_ALIGN_UP(h, ah);
+	e->dst_rect.x = e->dst_rect.y = 0;
+	e->dst_rect.w = HD_ALIGN_DOWN(w, aw);
+	e->dst_rect.h = HD_ALIGN_DOWN(h, ah);
+	if (c->crop.mode == HD_CROP_ON) {
+		e->crop_rect.x = c->crop.win.rect.x;
+		e->crop_rect.y = c->crop.win.rect.y;
+		e->crop_rect.w = c->crop.win.rect.w;
+		e->crop_rect.h = c->crop.win.rect.h;
+	}
+	e->target_fps = fps;
+	/* HD_VIDEO_FRC_RATIO(num, den): kept num of den input pictures */
+	frc = c->out.frc;
+	e->fps_ratio = (frc >> 16) && (frc & 0xffff) && (frc >> 16) <= (frc & 0xffff) ? frc : FLOW_1_1;
+	e->method = 0;
+	/* the capture's two DMA channels take the paths in turn */
+	e->dma_number = m->out & 1;
+	e->drc_mode = c->out.depth <= 2 ? (int)c->out.depth : 0;
+	e->auto_aspect_ratio = 0;
+	e->dummy_skip = 0;
+	e->frame_retrieve_when_overrun = 0;
+	e->flip_mode = dir_flip(c->out.dir);
+	e->is_right_extend = 1;
+	e->palette_idx = 0;
+	e->ext_manual_h = e->dst_bg_dim.w - HD_ALIGN_UP(w, 4);
+	e->ext_manual_v = e->dst_bg_dim.h - h;
+	return o;
+}
+
+/*
+ * Does a capture line into an encoder need its videoproc's scaler: not
+ * when the videoproc leaves the picture as it is (no crop, output = the
+ * capture's picture, or no output set), as the vendor library decides.
+ */
+static int cap_enc_needs_vpe(const struct hd_line_member *cap, const struct hd_line_member *proc)
+{
+	struct hd_proc_cfg *pc = hd_proc_cfg(proc->dev);
+	const HD_VIDEOPROC_OUT *po = &pc->out[proc->out];
+	unsigned int w, h, fmt;
+
+	if (cap_out(cap, &w, &h, &fmt) < 0)
+		return 1;
+	if (pc->in_crop.mode == HD_CROP_ON)
+		return 1;
+	if (!pc->out_set[proc->out])
+		return 0;
+	if (!po->rect.w && !po->rect.h && !po->bg.w && !po->bg.h)
+		return 0;
+	return po->rect.x || po->rect.y || po->rect.w != w || po->rect.h != h || po->bg.w != w || po->bg.h != h ||
+	       (po->pxlfmt && nvt_buf_type(po->pxlfmt) != fmt) || (po->dir & 0xffff);
+}
+
 /* vpe minors: handed out in order of first use, per (device, output) */
 static unsigned int vpe_keys[256];
 static int vpe_used[256];
@@ -456,13 +652,34 @@ void hd_chip_graph_forget_dev(enum hd_unit u, unsigned int dev, unsigned int out
 			vpe_used[i] = 0;
 }
 
-static unsigned int add_vpe(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *dec,
+/* what a vpe reads: the decoder's frames, or a capture's pictures (their size, format) */
+static int vpe_source(struct desc *d, const struct hd_line_member *src, vpd_vpe_entity_t *v)
+{
+	if (src->unit == HD_UNIT_VIDEODEC) {
+		struct hd_dec_cfg *dc = hd_dec_cfg(src->out);
+
+		v->buf_size = nvt_buf_type_size(HD_ALIGN_UP(dc->path.max_mem.dim.w, 16),
+						HD_ALIGN_UP(dc->path.max_mem.dim.h, 16),
+						nvt_buf_type(dec_main_fmt(dc->path.max_mem.codec_type)));
+	} else {
+		unsigned int w, h, fmt;
+
+		if (cap_out(src, &w, &h, &fmt) < 0)
+			return -1;
+		v->src_fmt = fmt;
+		v->src_bg_dim.w = w;
+		v->src_bg_dim.h = h;
+		v->buf_size = nvt_buf_type_size(w, h, fmt);
+	}
+	return 0;
+}
+
+static unsigned int add_vpe(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *src,
 			    const struct hd_line_member *vo)
 {
 	struct hd_proc_cfg *c = hd_proc_cfg(m->dev);
 	const HD_VIDEOPROC_OUT *po = &c->out[m->out];
 	struct hd_out_win *ow = hd_out_win(vo->dev, vo->in);
-	struct hd_dec_cfg *dc = hd_dec_cfg(dec->out);
 	unsigned int lcd = vo->dev, o, k, fmt, bgw, bgh, visible;
 	int minor = vpe_minor(m->dev, m->out), sn;
 	const vpd_lcd_sys_info_t *li = nvt_lcd(lcd);
@@ -523,8 +740,8 @@ static unsigned int add_vpe(struct desc *d, const struct hd_line_member *m, cons
 		v->crop_bg_dim.w = c->in_crop.win.coord.w;
 		v->crop_bg_dim.h = c->in_crop.win.coord.h;
 	}
-	v->buf_size = nvt_buf_type_size(HD_ALIGN_UP(dc->path.max_mem.dim.w, 16), HD_ALIGN_UP(dc->path.max_mem.dim.h, 16),
-					nvt_buf_type(dec_main_fmt(dc->path.max_mem.codec_type)));
+	if (vpe_source(d, src, v) < 0)
+		return 0;
 	v->dst_fmt = fmt;
 	v->dst_bg_dim.w = li->fb0_win.width;
 	v->dst_bg_dim.h = li->fb0_win.height;
@@ -597,7 +814,8 @@ static unsigned int add_osg(struct desc *d, unsigned int lcd, const struct hd_li
 	return o;
 }
 
-static unsigned int add_display(struct desc *d, unsigned int lcd, const struct hd_line_member *proc)
+/* live: 1 for a display whose (first) line comes from a capture */
+static unsigned int add_display(struct desc *d, unsigned int lcd, const struct hd_line_member *proc, int live)
 {
 	struct hd_proc_cfg *c = hd_proc_cfg(proc->dev);
 	const vpd_lcd_sys_info_t *li = nvt_lcd(lcd);
@@ -628,7 +846,7 @@ static unsigned int add_display(struct desc *d, unsigned int lcd, const struct h
 	de->disp1_rect.w = li->desk_res.width;
 	de->disp1_rect.h = li->desk_res.height;
 	de->src_frame_rate = fps;
-	de->feature = 0;
+	de->feature = live ? 1 : 0;
 	return o;
 }
 
@@ -683,13 +901,13 @@ static unsigned int dir_rotate(HD_VIDEO_DIR dir)
 }
 
 /* the scaler feeding an encoder: its output is the encoder's input picture */
-static unsigned int add_vpe_enc(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *dec,
+static unsigned int add_vpe_enc(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *src,
 				const struct hd_line_member *ve)
 {
 	struct hd_proc_cfg *c = hd_proc_cfg(m->dev);
 	const HD_VIDEOPROC_OUT *po = &c->out[m->out];
 	struct hd_enc_cfg *ec = hd_enc_cfg(ve->dev, ve->in);
-	struct hd_dec_cfg *dc = hd_dec_cfg(dec->out);
+	int from_cap = src->unit == HD_UNIT_VIDEOCAP;
 	unsigned int o, k, fmt, ow, oh, fps = 30, flow = FLOW_1_1, in_fps, out_fps;
 	int minor = vpe_minor(m->dev, m->out), sn;
 	HD_VIDEO_PXLFMT pf;
@@ -724,14 +942,27 @@ static unsigned int add_vpe_enc(struct desc *d, const struct hd_line_member *m, 
 	o = ent_add(d, VPD_VPE_1_ENTITY, sn, path_of(HD_UNIT_VIDEOPROC, m->dev, m->in, m->out), sizeof(*v));
 	if (!o)
 		return 0;
-	ent_at(d, o)->feature = 0x8605;
+	/* a decoder's frames are its input buffers too (NEED_INBUF); a capture's not */
+	ent_at(d, o)->feature = from_cap ? 0x8601 : 0x8605;
 	ent_at(d, o)->group_id = 0xf1000000;
-	/* transcode: the encoder's rate if it is the decoder's or lower */
-	in_fps = dc->path.max_mem.frame_rate;
-	out_fps = enc_fps(ec);
-	if (in_fps && out_fps && out_fps <= in_fps) {
-		fps = out_fps;
-		flow = out_fps < in_fps ? in_fps | out_fps << 16 : FLOW_1_1;
+	if (from_cap) {
+		/* the capture's rate in, the encoder's out */
+		struct hd_cap_info ci;
+
+		if (hd_chip_cap_info(src->dev, &ci, 0) < 0)
+			return 0;
+		in_fps = cap_target_fps(ve, &ci);
+		out_fps = enc_fps(ec) ? enc_fps(ec) : in_fps;
+		fps = out_fps < in_fps ? out_fps : in_fps;
+		flow = in_fps | out_fps << 16;
+	} else {
+		/* transcode: the encoder's rate if it is the decoder's or lower */
+		in_fps = hd_dec_cfg(src->out)->path.max_mem.frame_rate;
+		out_fps = enc_fps(ec);
+		if (in_fps && out_fps && out_fps <= in_fps) {
+			fps = out_fps;
+			flow = out_fps < in_fps ? in_fps | out_fps << 16 : FLOW_1_1;
+		}
 	}
 	snprintf(name, sizeof(name), "enc_scl_out_%#x", sn);
 	for (k = 0; k < 4; k++) {
@@ -765,8 +996,8 @@ static unsigned int add_vpe_enc(struct desc *d, const struct hd_line_member *m, 
 		v->crop_bg_dim.w = c->in_crop.win.coord.w;
 		v->crop_bg_dim.h = c->in_crop.win.coord.h;
 	}
-	v->buf_size = nvt_buf_type_size(HD_ALIGN_UP(dc->path.max_mem.dim.w, 16), HD_ALIGN_UP(dc->path.max_mem.dim.h, 16),
-					nvt_buf_type(dec_main_fmt(dc->path.max_mem.codec_type)));
+	if (vpe_source(d, src, v) < 0)
+		return 0;
 	v->dst_fmt = fmt;
 	v->dst_bg_dim.w = ow;
 	v->dst_bg_dim.h = oh;
@@ -789,7 +1020,8 @@ static unsigned int add_vpe_enc(struct desc *d, const struct hd_line_member *m, 
 }
 
 /* the H.26x or JPEG encoder: its bitstream pool and settings */
-static unsigned int add_venc(struct desc *d, const struct hd_line_member *m)
+/* flow: the bitstream pool's rate ratio (0: the encoder's own, 30:30) */
+static unsigned int add_venc(struct desc *d, const struct hd_line_member *m, unsigned int flow)
 {
 	struct hd_enc_cfg *c = hd_enc_cfg(m->dev, m->in);
 	HD_VIDEO_CODEC codec;
@@ -855,7 +1087,7 @@ static unsigned int add_venc(struct desc *d, const struct hd_line_member *m)
 		}
 		pool_common(p, VPD_POOL_ENC_OUT, name, HD_ALIGN_UP(w, 16), HD_ALIGN_UP(h, 16), fps, m->in, VPD_BUF_DATA,
 			    size);
-		p->gs_flow_rate = 0x001e001e;
+		p->gs_flow_rate = flow ? flow : 0x001e001e;
 		p->ddr_id = ep->mode == HD_VIDEOENC_POOL_ENABLE ? (unsigned int)ep->ddr_id : 0;
 		p->win_size = frame;
 		p->count_decuple = cnt10;
@@ -905,29 +1137,51 @@ static unsigned int add_dout(struct desc *d, const struct hd_line_member *m)
 
 static int add_line(struct desc *d, const struct hd_line *l)
 {
-	const struct hd_line_member *dec = &l->m[0], *proc = &l->m[1], *vo = &l->m[2];
-	unsigned int e[5];
-	int i, n = d->nlines;
+	const struct hd_line_member *src = &l->m[0], *end = &l->m[l->nr - 1];
+	const struct hd_line_member *proc = l->nr == 3 ? &l->m[1] : NULL;
+	unsigned int e[MAX_ENT_PER_LINE];
+	int i, ne = 0, n = d->nlines;
 
-	if (l->nr != 3 || dec->unit != HD_UNIT_VIDEODEC || proc->unit != HD_UNIT_VIDEOPROC)
+	if (l->nr < 2 || l->nr > 3 || (proc && proc->unit != HD_UNIT_VIDEOPROC))
 		return -1;
-	if (vo->unit == HD_UNIT_VIDEOENC) {
-		/* transcode: datain -> decoder -> vpe -> h26x / mjpeg -> dataout */
-		if (!(e[0] = add_datain(d, dec)) || !(e[1] = add_decoder(d, dec)) ||
-		    !(e[2] = add_vpe_enc(d, proc, dec, vo)) || !(e[3] = add_venc(d, vo)) || !(e[4] = add_dout(d, vo)))
+	if (src->unit == HD_UNIT_VIDEODEC) {
+		if (!proc || !(e[ne++] = add_datain(d, src)) || !(e[ne++] = add_decoder(d, src)))
 			return -1;
-		goto links;
+	} else if (src->unit == HD_UNIT_VIDEOCAP) {
+		if (!(e[ne++] = add_cap(d, src, end)))
+			return -1;
+	} else {
+		return -1;
 	}
-	if (vo->unit != HD_UNIT_VIDEOOUT)
+	if (end->unit == HD_UNIT_VIDEOENC) {
+		unsigned int flow = 0;
+
+		/* decode -> vpe -> encode; capture -> [vpe] -> encode */
+		if (proc && (src->unit == HD_UNIT_VIDEODEC || cap_enc_needs_vpe(src, proc))) {
+			if (!(e[ne++] = add_vpe_enc(d, proc, src, end)))
+				return -1;
+		} else {
+			/* straight from the capture: its rate in, the encoder's out */
+			struct hd_cap_info ci;
+			unsigned int in;
+
+			if (hd_chip_cap_info(src->dev, &ci, 0) < 0)
+				return -1;
+			in = cap_target_fps(end, &ci);
+			flow = in | (enc_fps(hd_enc_cfg(end->dev, end->in)) ? enc_fps(hd_enc_cfg(end->dev, end->in)) : in) << 16;
+		}
+		if (!(e[ne++] = add_venc(d, end, flow)) || !(e[ne++] = add_dout(d, end)))
+			return -1;
+	} else if (end->unit == HD_UNIT_VIDEOOUT && proc) {
+		if (!(e[ne++] = add_vpe(d, proc, src, end)) || !(e[ne++] = add_osg(d, end->dev, proc)) ||
+		    !(e[ne++] = add_display(d, end->dev, proc, src->unit == HD_UNIT_VIDEOCAP)))
+			return -1;
+	} else {
 		return -1;
-	if (!(e[0] = add_datain(d, dec)) || !(e[1] = add_decoder(d, dec)) ||
-	    !(e[2] = add_vpe(d, proc, dec, vo)) || !(e[3] = add_osg(d, vo->dev, proc)) ||
-	    !(e[4] = add_display(d, vo->dev, proc)))
-		return -1;
-links:
-	for (i = 0; i < 5; i++)
+	}
+	for (i = 0; i < ne; i++)
 		d->ent[n][i] = e[i];
-	d->nent[n] = 5;
+	d->nent[n] = ne;
 	d->line_idx[n] = l->idx;
 	d->nlines++;
 	return 0;
@@ -1004,7 +1258,7 @@ static int set_and_apply(unsigned char *buf, int *id)
 	return 0;
 }
 
-int nvt_graph_apply_empty(int id)
+static int apply_empty(int id, size_t buf_size)
 {
 	union {
 		vpd_graph_t g;
@@ -1014,10 +1268,15 @@ int nvt_graph_apply_empty(int id)
 	memset(&u, 0, sizeof(u));
 	u.g.valid = 1;
 	u.g.len = sizeof(vpd_graph_t);
-	u.g.buf_size = DESC_STEP;
+	u.g.buf_size = buf_size;
 	u.g.id = id;
 	u.g.type = 2;
 	return set_and_apply(u.b, &id);
+}
+
+int nvt_graph_apply_empty(int id)
+{
+	return apply_empty(id, DESC_STEP);
 }
 
 /*
@@ -1052,6 +1311,12 @@ static void clear_disp_pool(unsigned int lcd, unsigned int w, unsigned int h, un
 	hd_mem_unmap(p);
 }
 
+/*
+ * The description buffer's size per vpd group number: as the vendor
+ * library's buffer it only grows (buf_size in the header says it).
+ */
+static size_t desc_size[256];
+
 /* the whole description of a group, from the current settings */
 static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 {
@@ -1060,7 +1325,8 @@ static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 	int i, lines;
 
 	d->groupfd = gd->groupfd;
-	if (desc_grow(d, sizeof(vpd_graph_t)) < 0)
+	if (desc_grow(d, desc_size[gd->groupfd & 0xff] > sizeof(vpd_graph_t) ?
+		      desc_size[gd->groupfd & 0xff] : sizeof(vpd_graph_t)) < 0)
 		return -1;
 	d->len = sizeof(vpd_graph_t);
 	for (i = 0; i < gd->nr_lines; i++)
@@ -1070,6 +1336,7 @@ static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 	if (lines < 0)
 		return -1;
 	desc_fix_pointers(d);
+	desc_size[gd->groupfd & 0xff] = d->cap;
 	g = (vpd_graph_t *)d->buf;
 	g->valid = 1;
 	g->len = d->len;
@@ -1086,14 +1353,29 @@ static int build_desc(struct desc *d, const struct hd_group_desc *gd)
 HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
 {
 	struct desc *d = calloc(1, sizeof(*d));
-	int r = -1;
+	int r = -1, i;
 
 	if (!d)
 		return HD_ERR_NOMEM;
-	if (!gd->graph_id && gd->end_unit == HD_UNIT_VIDEOOUT) {
-		const vpd_lcd_sys_info_t *li = nvt_lcd(gd->end_dev);
+	/* a display coming into the graph gets its plane painted black first */
+	for (i = 0; i < gd->nr_lines; i++) {
+		const struct hd_line *l = &gd->lines[i];
+		unsigned int lcd = l->m[l->nr - 1].dev;
+		int k, seen = 0;
 
-		clear_disp_pool(gd->end_dev, li->fb0_win.width, li->fb0_win.height, li->lcd_fmt);
+		if (l->m[l->nr - 1].unit != HD_UNIT_VIDEOOUT)
+			continue;
+		for (k = 0; k < i && !seen; k++)
+			seen = gd->lines[k].m[gd->lines[k].nr - 1].unit == HD_UNIT_VIDEOOUT &&
+			       gd->lines[k].m[gd->lines[k].nr - 1].dev == lcd;
+		for (k = 0; k < gd->nr_prev && !seen; k++)
+			seen = gd->prev[k].m[gd->prev[k].nr - 1].unit == HD_UNIT_VIDEOOUT &&
+			       gd->prev[k].m[gd->prev[k].nr - 1].dev == lcd;
+		if (!seen) {
+			const vpd_lcd_sys_info_t *li = nvt_lcd(lcd);
+
+			clear_disp_pool(lcd, li->fb0_win.width, li->fb0_win.height, li->lcd_fmt);
+		}
 	}
 	if (build_desc(d, gd) == 0 && set_and_apply(d->buf, &gd->graph_id) == 0)
 		r = 0;
@@ -1125,12 +1407,14 @@ HD_RESULT hd_chip_graph_update_vpe(struct hd_group_desc *gd, const struct hd_lin
 	for (i = 0; i < d->nlines; i++)
 		if (d->line_idx[i] == l->idx)
 			n = i;
-	if (n < 0 || d->nent[n] < 3) {
+	if (n < 0) {
 		r = HD_ERR_NOT_FOUND;
 		goto out;
 	}
-	o = d->ent[n][2];
-	if (ent_at(d, o)->type != VPD_VPE_1_ENTITY) {
+	for (i = 0, o = 0; i < d->nent[n] && !o; i++)
+		if (ent_at(d, d->ent[n][i])->type == VPD_VPE_1_ENTITY)
+			o = d->ent[n][i];
+	if (!o) {
 		r = HD_ERR_NOT_FOUND;
 		goto out;
 	}
@@ -1158,22 +1442,30 @@ out:
 /* the em fd, type and line fd of a unit's entity in a running line */
 int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, struct hd_line_buf *lb)
 {
-	const struct hd_line_member *m;
+	const struct hd_line_member *m = hd_line_member(l, u);
 	unsigned int groupfd = l->groupfd;
+	struct hd_cap_info ci;
 	int minor;
 
 	memset(lb, 0, sizeof(*lb));
-	/* group fd, line index, first and "end 1" entity of the line (decoder line: 0 and 2) */
+	if (!m)
+		return -1;
+	/* group fd, line index, first and "end 1" entity of the line (decoder and capture lines: 0 and 2) */
 	lb->linefd = groupfd << 24 | (l->idx & 0xff) << 16 | 2;
 	switch (u) {
+	case HD_UNIT_VIDEOCAP:
+		if (hd_chip_cap_info(m->dev, &ci, 0) < 0)
+			return -1;
+		lb->entity_type = VPD_CAP_ENTITY;
+		lb->entity_fd = cap_sn(&ci, m->out);
+		lb->output = 1;
+		return 0;
 	case HD_UNIT_VIDEODEC:
-		m = &l->m[0];
 		lb->entity_type = VPD_DEC_ENTITY;
 		lb->entity_fd = 0x20000000 | (m->dev << 20) | m->out;
 		lb->output = 1;
 		return 0;
 	case HD_UNIT_VIDEOPROC:
-		m = &l->m[1];
 		minor = vpe_minor(m->dev, m->out);
 		if (minor < 0)
 			return -1;
@@ -1182,7 +1474,7 @@ int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, stru
 		lb->output = 1;
 		return 0;
 	case HD_UNIT_VIDEOOUT: {
-		const vpd_lcd_sys_info_t *li = nvt_lcd(l->m[l->nr - 1].dev);
+		const vpd_lcd_sys_info_t *li = nvt_lcd(m->dev);
 
 		lb->entity_type = VPD_DISP_ENTITY;
 		lb->entity_fd = (((li->word[0] >> 16) & 0xff) << 24) | (((li->word[0] >> 4) & 3) << 20);
@@ -1198,7 +1490,7 @@ HD_RESULT hd_chip_graph_release(struct hd_group_desc *gd)
 {
 	if (!gd->graph_id)
 		return HD_OK;
-	if (nvt_graph_apply_empty(gd->graph_id) < 0)
+	if (apply_empty(gd->graph_id, desc_size[gd->groupfd & 0xff] ? desc_size[gd->groupfd & 0xff] : DESC_STEP) < 0)
 		return HD_ERR_NG;
 	gd->graph_id = 0;
 	return HD_OK;

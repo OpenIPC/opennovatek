@@ -327,6 +327,7 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 /* entity types */
 #define VPD_DEC_ENTITY		2
 #define VPD_VPE_1_ENTITY	3
+#define VPD_CAP_ENTITY		1
 #define VPD_DISP_ENTITY		7
 #define VPD_H26X_ENTITY		5
 #define VPD_MJPEG_ENTITY	6
@@ -353,9 +354,11 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 
 /* vpd pool types of graph pools */
 #define VPD_POOL_DISP_IN(n)	(n)	/* disp0_in .. disp5_in */
+#define VPD_POOL_DISP_CAP_OUT(n)	(6 + (n))	/* disp0_cap_out .. disp5_cap_out */
 #define VPD_POOL_DISP_DEC_IN	24
 #define VPD_POOL_DISP_DEC_OUT	25
 #define VPD_POOL_DISP_DEC_OUT_RATIO 26
+#define VPD_POOL_ENC_CAP_OUT	27
 #define VPD_POOL_ENC_SCL_OUT	28
 #define VPD_POOL_ENC_OUT	29
 #define VPD_POOL_COMMON		33
@@ -368,6 +371,35 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 typedef struct { int x, y; } kapi_pos_t;
 typedef struct { int w, h; } kapi_dim_t;
 typedef struct { int x, y, w, h; } kapi_rect_t;
+
+/* the capture entity's data (128 bytes) */
+typedef struct {
+	unsigned int pch;
+	unsigned int cap_vch;
+	unsigned int path;
+	unsigned int buf_offset;
+	unsigned int buf_size;
+	unsigned int dst_fmt;
+	kapi_dim_t src_bg_dim;		/* the channel's input */
+	kapi_dim_t dst_bg_dim;		/* the picture */
+	kapi_rect_t dst_rect;
+	kapi_rect_t crop_rect;		/* of the input */
+	unsigned int target_fps;
+	unsigned int fps_ratio;		/* den [15:0] num [31:16] */
+	unsigned int method;
+	int dma_number;
+	int drc_mode;
+	int auto_aspect_ratio;
+	int dummy_skip;
+	int frame_retrieve_when_overrun;
+	unsigned int flip_mode;
+	int is_right_extend;
+	int palette_idx;
+	unsigned int ext_manual_h;
+	unsigned int ext_manual_v;
+	unsigned int md_offset;
+} vpd_cap_entity_t;
+KAPI_SIZE(vpd_cap_entity_t, 128, 128);
 
 typedef struct {
 	int pch;
@@ -723,6 +755,47 @@ KAPI_SIZE(vpd_vg_buffer_t, 248, 280);
 KAPI_OFFS(vpd_vg_buffer_t, info, 72, 100);
 KAPI_OFFS(vpd_vg_buffer_t, post_handling, 240, 268);
 
+/*
+ * USR_PROC_TRIGGER_CAPTURE: one picture of a capture path into a buffer,
+ * 216 / 256 bytes. dst_bg_w/h is the buffer's picture size (the capture
+ * refuses a job whose picture does not fit it); ext_manual_h/v the border
+ * left and right / above and below. AArch64: the size is the aarch64 vendor
+ * vpd's ioctl number; the fields as its other v2.136 structures lay them out.
+ */
+typedef struct {
+	uint32_t fd;
+	usr_buf_t out;
+	usr_frame_info_t info;		/* type, w, h (the picture), pathid */
+	uint32_t src_bg_w, src_bg_h;	/* the channel's input */
+	uint32_t ch, path, frame_rate;
+	uint32_t scale_enable;		/* 1: src_crop / dst_rect apply */
+	usr_rect_t src_crop, dst_rect;
+	uint32_t flip_mode;
+	uint32_t ext_manual_h, ext_manual_v;
+	uint32_t cap_method;
+	uint32_t dst_bg_w, dst_bg_h;
+	kulong queue_handle;
+	kulong p_user_data;
+} KAPI_PACKED usr_trigger_cap_t;
+KAPI_SIZE(usr_trigger_cap_t, 216, 256);
+KAPI_OFFS(usr_trigger_cap_t, src_bg_w, 128, 156);
+KAPI_OFFS(usr_trigger_cap_t, cap_method, 196, 224);
+KAPI_OFFS(usr_trigger_cap_t, queue_handle, 208, 236);
+
+/* USR_PROC_RECV_DATA_CAPTURE: 48 / 56 bytes */
+typedef struct {
+	kulong queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	int32_t status;
+	uint64_t timestamp;		/* ms */
+	kulong addr_pa;
+	uint32_t w, h, fmt;
+	kulong p_user_data;
+} KAPI_PACKED usr_recv_cap_t;
+KAPI_SIZE(usr_recv_cap_t, 48, 56);
+KAPI_OFFS(usr_recv_cap_t, addr_pa, 24, 28);
+
 #define VPD_ALLOC_USR_PROC_FD		_IOWR('V', 73, usr_proc_fd_t)
 #define VPD_GET_VG_BUFFER		_IOWR('V', 22, vpd_vg_buffer_t)
 #define VPD_RELEASE_VG_BUFFER		_IOWR('V', 23, vpd_vg_buffer_t)
@@ -730,12 +803,103 @@ KAPI_OFFS(vpd_vg_buffer_t, post_handling, 240, 268);
 #define USR_PROC_DESTROY_CB_QUEUE	_IOWR('U', 5, usr_proc_queue_info_t)
 #define USR_PROC_STOP_TRIGGER		_IOWR('U', 6, usr_proc_stop_trigger_t)
 #define USR_PROC_QUERY_STATUS		_IOWR('U', 7, usr_proc_queue_status_t)
+#define USR_PROC_TRIGGER_CAPTURE	_IOWR('U', 14, usr_trigger_cap_t)
+#define USR_PROC_RECV_DATA_CAPTURE	_IOWR('U', 30, usr_recv_cap_t)
 #define USR_PROC_TRIGGER_VPE		_IOWR('U', 10, usr_trigger_vpe_t)
 #define USR_PROC_TRIGGER_DECODE		_IOWR('U', 11, usr_trigger_decode_t)
 #define USR_PROC_PUSH_LIST_VPE		_IOWR('U', 12, usr_trigger_vpe_t)
 #define USR_PROC_TRIGGER_LCD		_IOWR('U', 16, usr_trigger_lcd_t)
 #define USR_PROC_RECV_DATA_VPE		_IOWR('U', 31, usr_recv_vpe_t)
 #define USR_PROC_RECV_DATA_DEC		_IOWR('U', 32, usr_recv_dec_t)
+
+/* ------------------------------------------------------------------ */
+/* /dev/vcap0: the capture host (vcap316)                               */
+
+/*
+ * Every structure starts with the interface version 0x301; the rest is the
+ * HDAL structure of the same name (HD_VIDEOCAP_HOST, _VI, _VI_VPORT,
+ * _VI_CH_PARAM, _VI_CH_NORM3), so the library copies those after it. No
+ * pointers or longs: the same in AArch32 and AArch64.
+ */
+#define VCAP_IOC_VERSION	0x301
+
+typedef struct {
+	uint32_t version;
+	unsigned char host, pad[3];
+	uint32_t nr_of_vi;
+	struct {
+		unsigned char chip, vcap, vi, mode;
+		uint32_t reserved;
+	} vi[32];
+	uint32_t md;			/* enable [0], mb_x_num_max [12:1], mb_y_num_max [24:13], buf_src [25] */
+	uint32_t reserved[8];
+} vcap_ioc_host_t;
+KAPI_SIZE(vcap_ioc_host_t, 0x130, 0x130);
+
+typedef struct {
+	uint32_t version;
+	unsigned char host, pad[3];
+} vcap_ioc_host_id_t;
+
+typedef struct {
+	uint32_t version;
+	unsigned char chip, vcap, vi, pad;
+	uint32_t src, format, tdm, id_extract, latch_edge;
+	uint32_t reserved[4];
+	struct {
+		uint32_t data_swap, clk_pin, clk_inv, clk_dly, clk_pdly;
+		uint32_t reserved[4];
+	} vport[2];
+} vcap_ioc_vi_t;
+KAPI_SIZE(vcap_ioc_vi_t, 0x74, 0x74);
+
+typedef struct {
+	uint32_t version;
+	unsigned char chip, vcap, vi, pad;
+} vcap_ioc_vi_id_t;
+
+/* VI_VPORT_*_PARAM and VI_CH_*_PARAM: {chip, vcap, vi, vport / ch}, pid, value */
+typedef struct {
+	uint32_t version;
+	unsigned char chip, vcap, vi, port;
+	uint32_t pid, value;
+	uint32_t reserved[4];
+} vcap_ioc_param_t;
+KAPI_SIZE(vcap_ioc_param_t, 0x20, 0x20);
+
+typedef struct {
+	uint32_t version;
+	unsigned char chip, vcap, vi, ch;
+	uint32_t cap_width, cap_height, org_width, org_height, fps;
+	uint32_t format, prog, data_rate, data_latch, horiz_dup, data_src;
+	uint32_t reserved[7];
+} vcap_ioc_norm_t;
+KAPI_SIZE(vcap_ioc_norm_t, 0x50, 0x50);
+
+/* HW_ABILITY (0x58) and HW_LIMIT (0x124): read as words / halfwords */
+#define VCAP_ABILITY_SIZE	0x58
+#define VCAP_ABILITY_SC_H_RATIO	0x14	/* u32: the scaler's down-scale ratio limits */
+#define VCAP_ABILITY_SC_V_RATIO	0x18
+#define VCAP_ABILITY_DMA_FMT	0x3c	/* u32: 1 YUV422, 2 YUV420, 4 YUV422 SCE, 8 YUV420 SCE, 0x10/0x20 MB */
+#define VCAP_LIMIT_SIZE		0x124
+#define VCAP_LIMIT_SC_W_MIN	0x5c	/* u16: source crop width / height limits */
+#define VCAP_LIMIT_SC_H_MIN	0x5e
+#define VCAP_LIMIT_SC_W_MAX	0x60
+#define VCAP_LIMIT_SC_H_MAX	0x62
+
+#define VCAP_IOC_HOST_INIT		_IOW('V', 2, vcap_ioc_host_t)
+#define VCAP_IOC_HOST_UNINIT		_IOW('V', 3, uint32_t[2])
+#define VCAP_IOC_HW_ABILITY		_IOC(_IOC_READ, 'V', 7, VCAP_ABILITY_SIZE)
+#define VCAP_IOC_HW_LIMIT		_IOC(_IOC_READ, 'V', 8, VCAP_LIMIT_SIZE)
+#define VCAP_IOC_VI_REGISTER		_IOW('V', 10, vcap_ioc_vi_t)
+#define VCAP_IOC_VI_DEREGISTER		_IOW('V', 11, uint32_t[2])
+#define VCAP_IOC_VI_VPORT_GET_PARAM	_IOR('V', 12, vcap_ioc_param_t)
+#define VCAP_IOC_VI_VPORT_SET_PARAM	_IOW('V', 13, vcap_ioc_param_t)
+#define VCAP_IOC_VI_GET_INFO		_IOR('V', 14, vcap_ioc_vi_t)
+#define VCAP_IOC_VI_CH_GET_NORM		_IOR('V', 20, vcap_ioc_norm_t)
+#define VCAP_IOC_VI_CH_SET_NORM		_IOW('V', 21, vcap_ioc_norm_t)
+#define VCAP_IOC_VI_CH_GET_PARAM	_IOR('V', 22, vcap_ioc_param_t)
+#define VCAP_IOC_VI_CH_SET_PARAM	_IOW('V', 23, vcap_ioc_param_t)
 
 /* ------------------------------------------------------------------ */
 /* the encoder: /dev/videoenc, and its user trigger and bitstreams      */

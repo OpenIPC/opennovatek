@@ -23,6 +23,7 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/nvtmem0")) return 12;
 	if (!strcmp(path, "/dev/hdal_lcd300_0")) return 13;
 	if (!strcmp(path, "/dev/videoenc")) return 14;
+	if (!strcmp(path, "/dev/vcap0")) return 15;
 	if (!strncmp(path, "/dev/fb", 7)) return fk.mp_done ? 20 + (path[7] - '0') : -1;
 	return -1;
 }
@@ -45,6 +46,7 @@ static void platform_info(vpd_sys_info_t *si)
 {
 	vpd_lcd_sys_info_t l;
 	unsigned char *b = (unsigned char *)si;
+	int i;
 
 	memset(si, 0, sizeof(*si));
 	memset(&l, 0, sizeof(l));
@@ -54,6 +56,23 @@ static void platform_info(vpd_sys_info_t *si)
 	l.lcd_fmt = 0x10;
 	memcpy(b + offsetof(vpd_sys_info_t, lcd_info), &l, sizeof(l));
 	b[KAPI_LP64 ? 0x2066 + 72 : 0x2066] = 1;	/* one chip */
+	/* the capture channels: unused (vcapch -1), then channel n = VI n, 4 paths, 25 fps, 1280x720 */
+	for (i = 0; i < 128; i++) {
+		vpd_cap_sys_info_t c;
+
+		memset(&c, 0, sizeof(c));
+		c.word[0] = 0x1ff;
+		c.word[1] = 0x1ff;
+		if (i < fk.caps) {
+			c.word[0] = (4 * i) | 4 << 11 | 1 << 15 | 25 << 18;
+			c.word[1] = i;
+			c.word[2] = 1280 | 720 << 16;
+			c.engine_minor = 0x10000000 | (4 * i) << 12;
+			c.ability[0] = 0x8c210;
+			c.ability[1] = 4088;
+		}
+		memcpy(b + offsetof(vpd_sys_info_t, cap_info) + i * sizeof(c), &c, sizeof(c));
+	}
 }
 
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
@@ -234,6 +253,67 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		memcpy(&fk.keyframe, arg, sizeof(fk.keyframe));
 		fk.nr_keyframe++;
 		return 0;
+	case VPD_ENV_UPDATE:
+		fk.nr_env++;
+		return 0;
+	case VCAP_IOC_HW_ABILITY:
+		memset(arg, 0, VCAP_ABILITY_SIZE);
+		((uint32_t *)arg)[VCAP_ABILITY_SC_H_RATIO / 4] = 16;
+		((uint32_t *)arg)[VCAP_ABILITY_SC_V_RATIO / 4] = 16;
+		((uint32_t *)arg)[VCAP_ABILITY_DMA_FMT / 4] = 0xf;
+		return 0;
+	case VCAP_IOC_HW_LIMIT:
+		memset(arg, 0, VCAP_LIMIT_SIZE);
+		((uint16_t *)arg)[VCAP_LIMIT_SC_W_MIN / 2] = 64;
+		((uint16_t *)arg)[VCAP_LIMIT_SC_H_MIN / 2] = 1;
+		((uint16_t *)arg)[VCAP_LIMIT_SC_W_MAX / 2] = 4096;
+		((uint16_t *)arg)[VCAP_LIMIT_SC_H_MAX / 2] = 4096;
+		return 0;
+	case VCAP_IOC_HOST_INIT:
+		memcpy(&fk.vcap_host, arg, sizeof(fk.vcap_host));
+		fk.nr_vcap++;
+		return 0;
+	case VCAP_IOC_VI_REGISTER:
+		memcpy(&fk.vcap_vi, arg, sizeof(fk.vcap_vi));
+		fk.nr_vcap++;
+		return 0;
+	case VCAP_IOC_VI_GET_INFO:
+		fk.vcap_vi.chip = ((vcap_ioc_vi_t *)arg)->chip;
+		memcpy(arg, &fk.vcap_vi, sizeof(fk.vcap_vi));
+		return 0;
+	case VCAP_IOC_VI_CH_GET_NORM: {
+		vcap_ioc_norm_t *n = arg;
+
+		memcpy(&n->cap_width, &fk.vcap_norm.cap_width, sizeof(*n) - 8);
+		return 0;
+	}
+	case VCAP_IOC_VI_CH_SET_NORM:
+		memcpy(&fk.vcap_norm, arg, sizeof(fk.vcap_norm));
+		fk.nr_vcap++;
+		return 0;
+	case VCAP_IOC_VI_CH_SET_PARAM:
+	case VCAP_IOC_VI_VPORT_SET_PARAM:
+		memcpy(&fk.vcap_param, arg, sizeof(fk.vcap_param));
+		fk.nr_vcap++;
+		return 0;
+	case VCAP_IOC_VI_CH_GET_PARAM:
+	case VCAP_IOC_VI_VPORT_GET_PARAM:
+		((vcap_ioc_param_t *)arg)->value = fk.vcap_param.value;
+		return 0;
+	case USR_PROC_TRIGGER_CAPTURE:
+		memcpy(&fk.trig_cap, arg, sizeof(fk.trig_cap));
+		fk.nr_trig_cap++;
+		return 0;
+	case USR_PROC_RECV_DATA_CAPTURE: {
+		usr_recv_cap_t *r = arg;
+
+		fk.recv_cap.queue_handle = r->queue_handle;
+		fk.recv_cap.wait_ms = r->wait_ms;
+		fk.recv_cap.fd = r->fd;
+		memcpy(r, &fk.recv_cap, sizeof(*r));
+		fk.nr_recv++;
+		return 0;
+	}
 	case VPD_UPDATE_ENTITY_SETTING: {
 		int len = ((int *)arg)[1];
 

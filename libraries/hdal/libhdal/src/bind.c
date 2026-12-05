@@ -3,13 +3,16 @@
  * Open HDAL: unit devices, their ports, bindings and the start/stop logic.
  *
  * As in Novatek's HDAL, binding sends nothing to the kernel. A *line* is a
- * bound chain from a videodec output through a videoproc device to a
- * videoout or videoenc input; it runs when every port on it is started. All
- * lines that end at the same videoout (or videoenc) device form one *group*,
- * which is one kernel graph: whenever a start or stop changes a group's running lines (or a
- * running path is started again, which is how applications apply new
- * settings), the whole group's graph is rebuilt and applied; when its last
- * line stops, the graph is released.
+ * bound chain from a videodec or videocap output through a videoproc device
+ * to a videoout or videoenc input (or from a videocap output straight into
+ * a videoenc); it runs when every port on it is started. A *group* is one
+ * kernel graph; as in the vendor library, the video end devices (videoout,
+ * videoenc) share it: an end device takes a slot of the first group in use
+ * with one free when its first line starts, keeps it while any of its lines
+ * runs, and its lines are numbered slot * 64 + input. Whenever a start or
+ * stop changes a group's running lines (or a running path is started again,
+ * which is how applications apply new settings), the whole group's graph is
+ * rebuilt and applied; when its last line stops, the graph is released.
  */
 #include <pthread.h>
 #include <stdlib.h>
@@ -26,6 +29,7 @@ static const struct unit_desc {
 	[HD_UNIT_VIDEOPROC] = { HD_DAL_VIDEOPROC_BASE, HD_VIDEOPROC_DEVS, 1, HD_VP_MAX_OUT },
 	[HD_UNIT_VIDEOOUT] = { HD_DAL_VIDEOOUT_BASE, HD_VIDEOOUT_DEVS, HD_VIDEOOUT_PORTS, 1 },
 	[HD_UNIT_VIDEOENC] = { HD_DAL_VIDEOENC_BASE, HD_VIDEOENC_DEVS, HD_VIDEOENC_PORTS, HD_VIDEOENC_PORTS },
+	[HD_UNIT_VIDEOCAP] = { HD_DAL_VIDEOCAP_BASE, HD_VIDEOCAP_DEVS, 1, HD_VIDEOCAP_PORTS },
 };
 
 static pthread_mutex_t bind_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -33,21 +37,38 @@ static struct hd_port *ports_in[HD_UNIT_COUNT], *ports_out[HD_UNIT_COUNT];
 static struct hd_port ctrl_open[HD_UNIT_COUNT][HD_VIDEOPROC_DEVS];
 static int unit_inited[HD_UNIT_COUNT];
 
-/*
- * per end device (the videoouts, then the videoencs): the group's graph, its
- * vpd group number and the lines it was built with
- */
+/* the groups: graph, vpd group number, end-device slots, the lines it was built with */
+struct slot {
+	int used;
+	enum hd_unit unit;
+	unsigned int dev;
+};
+
 static struct group {
 	int graph_id;
 	unsigned int groupfd;
+	struct slot slot[HD_GROUP_SLOTS];
 	struct hd_line lines[HD_GROUP_LINES];
 	int nr;
 } groups[HD_GROUPS];
 
-static void group_end(unsigned int g, enum hd_unit *u, unsigned int *dev)
+/* the video end devices: the videoouts, then the videoencs */
+#define END_DEVS	(HD_VIDEOOUT_DEVS + HD_VIDEOENC_DEVS)
+
+static void end_dev(unsigned int e, enum hd_unit *u, unsigned int *dev)
 {
-	*u = g < HD_VIDEOOUT_DEVS ? HD_UNIT_VIDEOOUT : HD_UNIT_VIDEOENC;
-	*dev = g < HD_VIDEOOUT_DEVS ? g : g - HD_VIDEOOUT_DEVS;
+	*u = e < HD_VIDEOOUT_DEVS ? HD_UNIT_VIDEOOUT : HD_UNIT_VIDEOENC;
+	*dev = e < HD_VIDEOOUT_DEVS ? e : e - HD_VIDEOOUT_DEVS;
+}
+
+const struct hd_line_member *hd_line_member(const struct hd_line *l, enum hd_unit u)
+{
+	int k;
+
+	for (k = 0; k < l->nr; k++)
+		if (l->m[k].unit == u)
+			return &l->m[k];
+	return NULL;
 }
 
 /* vpd group numbers: the first free one, from 1, as the vendor library */
@@ -287,8 +308,12 @@ HD_RESULT hd_bind_bind(enum hd_unit u, HD_OUT_ID out_id, HD_IN_ID dest)
 	out = HD_GET_OUT(out_id) - 1;
 	if (dest_unit(dest, &du, &ddev, &din) < 0)
 		return HD_ERR_DEV;
-	/* the flows this library builds: videodec -> videoproc -> videoout / videoenc */
-	if (!((u == HD_UNIT_VIDEODEC && du == HD_UNIT_VIDEOPROC) ||
+	/*
+	 * the flows this library builds: videodec / videocap -> videoproc ->
+	 * videoout / videoenc, videocap -> videoenc
+	 */
+	if (!(((u == HD_UNIT_VIDEODEC || u == HD_UNIT_VIDEOCAP) && du == HD_UNIT_VIDEOPROC) ||
+	      (u == HD_UNIT_VIDEOCAP && du == HD_UNIT_VIDEOENC) ||
 	      (u == HD_UNIT_VIDEOPROC && (du == HD_UNIT_VIDEOOUT || du == HD_UNIT_VIDEOENC))))
 		return HD_ERR_NOT_SUPPORT;
 	hd_bind_lock();
@@ -343,38 +368,51 @@ out:
 /*
  * The line ending at input ein of end device edev (a videoout or videoenc),
  * if it is complete: 1 if it runs (every member's port started), 0 if not,
- * -1 if there is no complete line.
+ * -1 if there is no complete line. l->idx is left 0.
  */
 static int line_of(enum hd_unit eu, unsigned int edev, unsigned int ein, struct hd_line *l)
 {
 	struct hd_port *e_in = hd_port_in(eu, edev, ein);
 	struct hd_port *e_out = hd_port_out(eu, edev, eu == HD_UNIT_VIDEOOUT ? 0 : ein);
-	unsigned int pdev, pin = 0, pout, ddev, dout;
-	struct hd_port *p_out, *p_in, *d_out;
+	HD_OUT_ID src;
+	enum hd_unit su;
+	unsigned int sdev, sout, pdev = 0, pout = 0;
+	struct hd_port *s_out, *p_out = NULL, *p_in;
+	int run;
 
 	if (!e_in || !e_out || !e_in->opened || !e_in->bound_from)
 		return -1;
-	if (hd_unit_dev(HD_UNIT_VIDEOPROC, HD_GET_DEV(e_in->bound_from), &pdev) < 0)
+	src = e_in->bound_from;
+	if (hd_unit_dev(HD_UNIT_VIDEOPROC, HD_GET_DEV(src), &pdev) == 0) {
+		pout = HD_GET_OUT(src) - 1;
+		p_out = hd_port_out(HD_UNIT_VIDEOPROC, pdev, pout);
+		p_in = hd_port_in(HD_UNIT_VIDEOPROC, pdev, 0);
+		if (!p_out || !p_in || !p_in->bound_from)
+			return -1;
+		src = p_in->bound_from;
+	}
+	if (hd_unit_dev(HD_UNIT_VIDEODEC, HD_GET_DEV(src), &sdev) == 0)
+		su = HD_UNIT_VIDEODEC;
+	else if (hd_unit_dev(HD_UNIT_VIDEOCAP, HD_GET_DEV(src), &sdev) == 0)
+		su = HD_UNIT_VIDEOCAP;
+	else
 		return -1;
-	pout = HD_GET_OUT(e_in->bound_from) - 1;
-	p_out = hd_port_out(HD_UNIT_VIDEOPROC, pdev, pout);
-	p_in = hd_port_in(HD_UNIT_VIDEOPROC, pdev, pin);
-	if (!p_out || !p_in || !p_in->bound_from)
+	/* videocap -> videoenc is the only line without a videoproc */
+	if (!p_out && !(su == HD_UNIT_VIDEOCAP && eu == HD_UNIT_VIDEOENC))
 		return -1;
-	if (hd_unit_dev(HD_UNIT_VIDEODEC, HD_GET_DEV(p_in->bound_from), &ddev) < 0)
-		return -1;
-	dout = HD_GET_OUT(p_in->bound_from) - 1;
-	d_out = hd_port_out(HD_UNIT_VIDEODEC, ddev, dout);
-	if (!d_out)
+	sout = HD_GET_OUT(src) - 1;
+	s_out = hd_port_out(su, sdev, sout);
+	if (!s_out)
 		return -1;
 	memset(l, 0, sizeof(*l));
-	l->nr = 3;
-	l->idx = ein;
-	l->m[0] = (struct hd_line_member){ HD_UNIT_VIDEODEC, ddev, dout, dout };
-	l->m[1] = (struct hd_line_member){ HD_UNIT_VIDEOPROC, pdev, pin, pout };
-	l->m[2] = (struct hd_line_member){ eu, edev, ein, eu == HD_UNIT_VIDEOOUT ? 0 : ein };
+	l->m[l->nr++] = (struct hd_line_member){ su, sdev, su == HD_UNIT_VIDEODEC ? sout : 0, sout };
+	if (p_out)
+		l->m[l->nr++] = (struct hd_line_member){ HD_UNIT_VIDEOPROC, pdev, 0, pout };
+	l->m[l->nr++] = (struct hd_line_member){ eu, edev, ein, eu == HD_UNIT_VIDEOOUT ? 0 : ein };
 	/* a videoout path's state is its input's, the others' their output's */
-	return d_out->started && p_out->started && (eu == HD_UNIT_VIDEOOUT ? e_in->started : e_out->started);
+	run = s_out->started && (!p_out || p_out->started) &&
+	      (eu == HD_UNIT_VIDEOOUT ? e_in->started : e_out->started);
+	return run;
 }
 
 static int line_has(const struct hd_line *l, enum hd_unit u, unsigned int dev, unsigned int port)
@@ -388,6 +426,63 @@ static int line_has(const struct hd_line *l, enum hd_unit u, unsigned int dev, u
 	return 0;
 }
 
+/* the group and slot of an end device, or -1 */
+static int slot_of(enum hd_unit u, unsigned int dev, unsigned int *g, unsigned int *k)
+{
+	unsigned int i, j;
+
+	for (i = 0; i < HD_GROUPS; i++)
+		for (j = 0; j < HD_GROUP_SLOTS; j++)
+			if (groups[i].slot[j].used && groups[i].slot[j].unit == u && groups[i].slot[j].dev == dev) {
+				*g = i;
+				*k = j;
+				return 0;
+			}
+	return -1;
+}
+
+/* a slot for an end device: the first group in use with one free, else the first unused group */
+static int slot_take(enum hd_unit u, unsigned int dev)
+{
+	unsigned int i, j, pass;
+
+	for (pass = 0; pass < 2; pass++) {
+		for (i = 0; i < HD_GROUPS; i++) {
+			int in_use = 0;
+
+			for (j = 0; j < HD_GROUP_SLOTS; j++)
+				in_use |= groups[i].slot[j].used;
+			if (in_use != !pass)
+				continue;
+			for (j = 0; j < HD_GROUP_SLOTS; j++) {
+				if (!groups[i].slot[j].used) {
+					groups[i].slot[j] = (struct slot){ 1, u, dev };
+					return 0;
+				}
+			}
+		}
+	}
+	return -1;
+}
+
+/* does end device e have a running line (one with the port of path p, if p) */
+static int end_runs(unsigned int e, const HD_PATH_ID *p)
+{
+	enum hd_unit eu, pu;
+	unsigned int edev, i, dev, in, out;
+	struct hd_line l;
+
+	end_dev(e, &eu, &edev);
+	if (!ports_in[eu])
+		return 0;
+	if (p && hd_path_split(*p, &pu, &dev, &in, &out) < 0)
+		return 0;
+	for (i = 0; i < units[eu].ins; i++)
+		if (line_of(eu, edev, i, &l) == 1 && (!p || line_has(&l, pu, dev, pu == HD_UNIT_VIDEOOUT ? in : out)))
+			return 1;
+	return 0;
+}
+
 /*
  * Rebuild group g from the current states; apply when its running lines
  * changed, or when forced (a running path of it was started again).
@@ -396,44 +491,48 @@ static HD_RESULT group_update(unsigned int g, const struct hd_port *const *resta
 			      const HD_PATH_ID *paths)
 {
 	struct group *gr = &groups[g];
-	struct hd_line lines[HD_GROUP_LINES];
+	static struct hd_line lines[HD_GROUP_LINES];
 	struct hd_group_desc d;
-	enum hd_unit eu;
-	unsigned int edev, i, ins;
+	unsigned int i, k;
 	HD_RESULT r;
-	int nr = 0, force = 0, k;
+	int nr = 0, force = 0, n;
 
-	group_end(g, &eu, &edev);
-	if (!ports_in[eu])
-		return HD_OK;
-	ins = units[eu].ins;
-	for (i = 0; i < ins && nr < HD_GROUP_LINES; i++)
-		if (line_of(eu, edev, i, &lines[nr]) == 1)
-			nr++;
+	for (k = 0; k < HD_GROUP_SLOTS; k++) {
+		const struct slot *sl = &gr->slot[k];
+
+		if (!sl->used || !ports_in[sl->unit])
+			continue;
+		for (i = 0; i < units[sl->unit].ins && k * 64 + i < HD_GROUP_LINES; i++) {
+			if (line_of(sl->unit, sl->dev, i, &lines[nr]) == 1) {
+				lines[nr].idx = k * 64 + i;
+				nr++;
+			}
+		}
+	}
 	for (i = 0; i < nrestart && !force; i++) {
 		enum hd_unit pu;
 		unsigned int dev, in, out;
 
 		if (!restarted[i] || hd_path_split(paths[i], &pu, &dev, &in, &out) < 0)
 			continue;
-		for (k = 0; k < nr && !force; k++)
-			force = line_has(&lines[k], pu, dev, pu == HD_UNIT_VIDEOOUT ? in : out);
+		for (n = 0; n < nr && !force; n++)
+			force = line_has(&lines[n], pu, dev, pu == HD_UNIT_VIDEOOUT ? in : out);
 	}
-	for (k = 0; k < nr; k++)
-		lines[k].groupfd = gr->groupfd;
+	for (n = 0; n < nr; n++)
+		lines[n].groupfd = gr->groupfd;
 	if (!force && nr == gr->nr && !memcmp(lines, gr->lines, nr * sizeof(lines[0])))
 		return HD_OK;
 	if (nr && !gr->groupfd) {
 		gr->groupfd = groupfd_new();
-		for (k = 0; k < nr; k++)
-			lines[k].groupfd = gr->groupfd;
+		for (n = 0; n < nr; n++)
+			lines[n].groupfd = gr->groupfd;
 	}
-	d.end_unit = eu;
-	d.end_dev = edev;
 	d.groupfd = gr->groupfd;
 	d.graph_id = gr->graph_id;
 	d.lines = lines;
 	d.nr_lines = nr;
+	d.prev = gr->lines;
+	d.nr_prev = gr->nr;
 	if (nr)
 		r = hd_chip_graph_apply(&d);
 	else if (gr->graph_id)
@@ -448,6 +547,44 @@ static HD_RESULT group_update(unsigned int g, const struct hd_port *const *resta
 	memcpy(gr->lines, lines, nr * sizeof(lines[0]));
 	gr->nr = nr;
 	return HD_OK;
+}
+
+/*
+ * The groups after a start or stop: end devices with a running line and no
+ * slot get one (in the order of the paths that started them), the groups
+ * are rebuilt, and end devices left with no running line give theirs up.
+ */
+static HD_RESULT groups_update(const struct hd_port *const *restarted, unsigned int n, const HD_PATH_ID *paths)
+{
+	unsigned int e, i, g, k;
+	HD_RESULT r = HD_OK, r2;
+
+	for (i = 0; i <= n; i++) {
+		for (e = 0; e < END_DEVS; e++) {
+			enum hd_unit eu;
+			unsigned int edev;
+
+			end_dev(e, &eu, &edev);
+			if (slot_of(eu, edev, &g, &k) == 0 || !end_runs(e, i < n ? &paths[i] : NULL))
+				continue;
+			if (slot_take(eu, edev) < 0)
+				HDAL_ERR("no group slot for an end device");
+		}
+	}
+	for (g = 0; g < HD_GROUPS; g++) {
+		r2 = group_update(g, restarted, n, paths);
+		if (r2 != HD_OK)
+			r = r2;
+	}
+	for (e = 0; e < END_DEVS; e++) {
+		enum hd_unit eu;
+		unsigned int edev;
+
+		end_dev(e, &eu, &edev);
+		if (slot_of(eu, edev, &g, &k) == 0 && !end_runs(e, NULL))
+			groups[g].slot[k].used = 0;
+	}
+	return r;
 }
 
 static HD_RESULT start_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n, int start)
@@ -493,11 +630,9 @@ static HD_RESULT start_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n, i
 		if (start && was)
 			restarted[i] = ps;
 	}
-	for (i = 0; i < HD_GROUPS; i++) {
-		r2 = group_update(i, restarted, n, paths);
-		if (r2 != HD_OK)
-			r = r2;
-	}
+	r2 = groups_update(restarted, n, paths);
+	if (r2 != HD_OK)
+		r = r2;
 	hd_bind_unlock();
 	free(restarted);
 	return r;
@@ -697,16 +832,17 @@ HD_RESULT hd_bind_update_crop(unsigned int dev)
 	for (g = 0; g < HD_GROUPS; g++) {
 		struct hd_group_desc d;
 
-		group_end(g, &d.end_unit, &d.end_dev);
 		d.groupfd = groups[g].groupfd;
 		d.graph_id = groups[g].graph_id;
 		d.lines = groups[g].lines;
 		d.nr_lines = groups[g].nr;
+		d.prev = groups[g].lines;
+		d.nr_prev = groups[g].nr;
 		for (i = 0; i < groups[g].nr; i++) {
 			const struct hd_line *l = &groups[g].lines[i];
+			const struct hd_line_member *m = hd_line_member(l, HD_UNIT_VIDEOPROC);
 
-			if (l->nr > 1 && l->m[1].unit == HD_UNIT_VIDEOPROC && l->m[1].dev == dev &&
-			    hd_chip_graph_update_vpe(&d, l) != HD_OK)
+			if (m && m->dev == dev && hd_chip_graph_update_vpe(&d, l) != HD_OK)
 				r = HD_ERR_NG;
 		}
 	}
