@@ -11,12 +11,14 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <nvt_abi.h>
 #include "em_int.h"
 
 /* the em_set_param() data sizes of the vendor's type table, the spec sizes it fills */
 static_assert(sizeof(struct video_data_cap_t) == 0x4c, "cap data");
 static_assert(sizeof(struct video_data_decode_t) == 0x30, "decode data");
-static_assert(sizeof(struct video_data_h26x_enc_t) == 0x234, "h26x data");
+/* the h26x parameter set inside is 468 bytes, 480 in AArch64 (vendor64 em's table: 0x240) */
+NVT_ABI_SIZE(struct video_data_h26x_enc_t, 0x234, 0x240);
 static_assert(sizeof(struct video_data_jpeg_e_t) == 0x3c, "jpeg data");
 static_assert(sizeof(struct video_data_vpe_t) == 0x124, "vpe data");
 static_assert(sizeof(struct video_data_di_t) == 0x2c, "di data");

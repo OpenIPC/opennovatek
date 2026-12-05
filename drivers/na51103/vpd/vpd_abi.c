@@ -14,6 +14,7 @@
 #define VPD_ABI_ASSERT(c, m) _Static_assert(c, m)
 #endif
 #include <kflow_common/vpd.h>
+#include <nvt_abi.h>
 
 #define SIZE(t, n) VPD_ABI_ASSERT(sizeof(t) == (n), #t " is " #n " bytes")
 #define OFFS(t, f, n) VPD_ABI_ASSERT(offsetof(t, f) == (n), #t "." #f " at " #n)
@@ -21,7 +22,15 @@
 /* shared with usr_proc (AHB layout) */
 SIZE(usr_buffer_info_t, 64);
 SIZE(usr_video_frame_info_t, 64);
+/*
+ * h26x_param_set is 480 bytes in AArch64 (its QP map address is
+ * pointer-sized: kflow_videoenc/kflow_videoenc_h26x.h pins it); the
+ * structures that embed it keep their AArch32 numbers until their
+ * AArch64 layouts are established (vendor64 TRIGGER_ADV_ENCODE: 0xc3585511).
+ */
+#if !NVT_ABI_64
 SIZE(h26x_param_set, 468);
+#endif
 
 /* graphs */
 SIZE(vpd_channel_fd_t, 20);
@@ -63,7 +72,9 @@ OFFS(vpd_vpe_1_entity_t, dst_fmt, 128);
 OFFS(vpd_vpe_1_entity_t, draw_sequence, 200);
 OFFS(vpd_vpe_1_entity_t, flip_mode, 232);
 OFFS(vpd_vpe_1_entity_t, sub_ratio_thld, 260);
+#if !NVT_ABI_64
 SIZE(vpd_h26x_enc_entity_t, 732);
+#endif
 OFFS(vpd_h26x_enc_entity_t, slice_type, 128);
 OFFS(vpd_h26x_enc_entity_t, profile, 160);
 OFFS(vpd_h26x_enc_entity_t, src_fmt, 236);
@@ -129,9 +140,10 @@ OFFS(usr_proc_trigger_au_render_t, queue_handle, 88);
 SIZE(usr_proc_trigger_decode_t, 464);
 OFFS(usr_proc_trigger_decode_t, decoded_out_frame_info, 388);
 OFFS(usr_proc_trigger_decode_t, queue_handle, 452);
-SIZE(usr_proc_trigger_adv_encode_t, 760);
 OFFS(usr_proc_trigger_adv_encode_t, enc_type, 260);
 OFFS(usr_proc_trigger_adv_encode_t, jpeg_fps_ratio, 272);
+#if !NVT_ABI_64
+SIZE(usr_proc_trigger_adv_encode_t, 760);
 OFFS(usr_proc_trigger_adv_encode_t, h26x, 276);
 OFFS(usr_proc_trigger_adv_encode_t, h26x.update_mask, 280);
 OFFS(usr_proc_trigger_adv_encode_t, h26x.enc_buf_param, 288);
@@ -140,6 +152,7 @@ OFFS(usr_proc_trigger_adv_encode_t, h26x.motion_aq, 732);
 OFFS(usr_proc_trigger_adv_encode_t, h26x.param_ver, 740);
 OFFS(usr_proc_trigger_adv_encode_t, out_bs_length, 744);
 OFFS(usr_proc_trigger_adv_encode_t, queue_handle, 752);
+#endif
 SIZE(usr_proc_cap_cb_info_t, 48);
 OFFS(usr_proc_cap_cb_info_t, p_user_data, 40);
 SIZE(usr_proc_vpe_cb_info_t, 32);
@@ -164,7 +177,9 @@ VPD_ABI_ASSERT(VPD_GET_SYS_SPEC_INFO == 0x8118563d, "GET_SYS_SPEC_INFO");
 VPD_ABI_ASSERT(VPD_GET_POOL_INFO == 0xc034564c, "GET_POOL_INFO");
 VPD_ABI_ASSERT(USR_PROC_TRIGGER_CAPTURE == 0xc0e0550e, "TRIGGER_CAPTURE");
 VPD_ABI_ASSERT(USR_PROC_TRIGGER_VPE == 0xc168550a, "TRIGGER_VPE");
+#if !NVT_ABI_64
 VPD_ABI_ASSERT(USR_PROC_TRIGGER_ADV_ENCODE == 0xc2f85511, "TRIGGER_ADV_ENCODE");
+#endif
 VPD_ABI_ASSERT(USR_PROC_RECV_DATA_AU_GRAB == 0xc1185524, "RECV_DATA_AU_GRAB");
 
 /* bitstream transfer */

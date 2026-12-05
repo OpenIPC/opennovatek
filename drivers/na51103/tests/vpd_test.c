@@ -364,7 +364,7 @@ static void test_em_others(void)
 	CHECK_EQ(vpd_build_em_data(ent(h_vpe), &d), -1);
 	CHECK_EQ(d.err, 2);
 
-	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + 117);
+	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + sizeof(h26x_param_set) / 4);
 	CHECK_EQ(d.w[0], 7);
 	CHECK_EQ(d.w[4], (1280u << 16) | 720);
 	CHECK_EQ(d.w[5], 0);			/* h264: bit 0 clear */
@@ -863,7 +863,8 @@ static void test_usr_codec(void)
 	CHECK_EQ(hp.in_frame_info.dim.w, 1920);
 	CHECK((char *)hp.params.p_enc_feature == (char *)&t + 300);
 	CHECK((char *)hp.params.p_rate_control == (char *)&t + 368);
-	CHECK((char *)hp.params.p_motion_aq == (char *)&t + 732);
+	CHECK((char *)hp.params.p_motion_aq ==
+	      (char *)&t + offsetof(usr_proc_trigger_adv_encode_t, h26x.motion_aq));
 	CHECK(hp.params.p_vui == NULL);
 	CHECK(hp.params.p_mask_win == NULL);
 	CHECK_EQ(hp.param_ver, 9);

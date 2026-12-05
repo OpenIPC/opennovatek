@@ -10,9 +10,10 @@
 
 #include <kflow_common/usr.h>
 #include <kflow_common/em.h>
+#include <nvt_abi.h>
 
 #define USR_WORK_SIZE		0x898	/* sizeof(struct video_user_work_t) */
-#define USR_H26X_PARAM_SIZE	0x1d4	/* sizeof(h26x_param_set) */
+#define USR_H26X_PARAM_SIZE	NVT_ABI(0x1d4, 0x1e0)	/* sizeof(h26x_param_set) */
 #define USR_MIN_CROP		64	/* smallest vpe source crop */
 
 /* entity type of an em fd */
