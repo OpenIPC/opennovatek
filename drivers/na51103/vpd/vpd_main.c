@@ -607,32 +607,11 @@ static long flush(void __user *arg)
 static long hdal_module_info_set(void __user *arg)
 {
 	vpd_hdal_module_info_t m;
-	unsigned int *pids = &hdal_module_info.arg[4];	/* 8 pids, words 5..12 */
-	unsigned int *count = &hdal_module_info.arg[3];
-	int i;
 
 	if (copy_from_user(&m, arg, sizeof(m)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
-	if (m.cmd == VPD_HDAL_CMD_PID) {
-		if (m.arg[0]) {
-			pids[*count % 8] = m.arg[3];
-			(*count)++;
-			hdal_module_info.arg[2] |= 1;
-		} else {
-			for (i = 0; i < 8; i++)
-				if (pids[i] == m.arg[3] && m.arg[3]) {
-					pids[i] = 0;
-					if (*count)
-						(*count)--;
-					break;
-				}
-			if (!*count)
-				hdal_module_info.arg[2] &= ~1u;
-		}
-	} else if (m.cmd == VPD_HDAL_CMD_FLAG) {
-		hdal_module_info.arg[12] = m.arg[0] ? 1 : 0;
-	}
+	vpd_hdal_info_set(&hdal_module_info, &m);
 	mutex_unlock(&vpd_lock);
 	return 0;
 }

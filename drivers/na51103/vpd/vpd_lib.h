@@ -283,4 +283,10 @@ unsigned int vpd_din_entry_size(void);
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);
 void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs);
 
+/*
+ * VPD_SET_HDAL_MODULE_INFO m into the record VPD_GET_HDAL_MODULE_INFO
+ * returns (layout: VPD_HDAL_INFO_* in vpd.h)
+ */
+void vpd_hdal_info_set(vpd_hdal_module_info_t *rec, const vpd_hdal_module_info_t *m);
+
 #endif
