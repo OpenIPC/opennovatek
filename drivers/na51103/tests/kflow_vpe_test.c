@@ -175,10 +175,11 @@ static void test_job(void)
 	/* the decoder's reduced copy: half size, its format in src_fmt [15:8] */
 	props[0].value = 0x11 << 8 | 0x10;
 	n = add(n, VPE_PROP_SUB_YUV, 1);
-	n = add(n, VPE_PROP_SUB_YUV_FRAC, 2 << 16 | 1);
+	/* as kflow_videodec (and the vendor's) writes a 1/2 copy: 2 | 1 << 16 */
+	n = add(n, VPE_PROP_SUB_YUV_FRAC, 1 << 16 | 2);
 	in1.addr_pa = 0x09800000;
 	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), 0);
-	CHECK_EQ(j.sub_ratio, 512);
+	CHECK_EQ(j.sub_ratio, 128);
 	CHECK_EQ(vpe_flow_build(&j, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
 	CHECK_EQ(c.in.y_addr, 0x09800000);
 	CHECK_EQ(c.in.fmt, VPE_DRV_YUV420_SCE);
@@ -186,6 +187,38 @@ static void test_job(void)
 	CHECK_EQ(c.in.bg.h, 544);
 	CHECK_EQ(c.in.crop.w, 960);
 	CHECK_EQ(c.in.crop.h, 540);
+	/*
+	 * The NBD80N36RA-KL-V3 1+5 split: a 1280x720 stream, its 640x360
+	 * reduced copy (sub_bg_dim given), the whole picture as the window:
+	 * the window goes into the copy as 640x360 (the vendor multiplies by
+	 * sub_ratio / 256; dividing made it 2560x1440, refused by kdrv_vpe).
+	 */
+	{
+		struct vpe_flow_job k = j;
+
+		k.src_bg_w = 1280;
+		k.src_bg_h = 720;
+		k.src_x = 0;
+		k.src_y = 0;
+		k.src_w = 1280;
+		k.src_h = 720;
+		k.sub_bg_w = 640;
+		k.sub_bg_h = 360;
+		CHECK_EQ(vpe_flow_build(&k, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
+		CHECK_EQ(c.in.bg.w, 640);
+		CHECK_EQ(c.in.bg.h, 360);
+		CHECK_EQ(c.in.crop.w, 640);
+		CHECK_EQ(c.in.crop.h, 360);
+		k.src_x = 320;			/* a window: (320,180 640x360) -> (160,90 320x180) */
+		k.src_y = 180;
+		k.src_w = 640;
+		k.src_h = 360;
+		CHECK_EQ(vpe_flow_build(&k, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
+		CHECK_EQ(c.in.crop.x, 160);
+		CHECK_EQ(c.in.crop.y, 90);
+		CHECK_EQ(c.in.crop.w, 320);
+		CHECK_EQ(c.in.crop.h, 180);
+	}
 	props[n - 1].value = 0;			/* den 0 */
 	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), -1);
 	props[n - 1].id = 0;
@@ -467,7 +500,7 @@ static void test_mask_lines(void)
 	/* halved for the decoder's reduced copy */
 	w.point[3].x = 100; w.point[3].y = 200;
 	w.mask_area = VPE_MASK_OUTSIDE;
-	CHECK_EQ(vpe_mask_lines(&w, 512, l), 0);
+	CHECK_EQ(vpe_mask_lines(&w, 128, l), 0);	/* sub_ratio 128: a 1/2 copy */
 	CHECK_EQ(l[0].b, 150 - 50);
 	CHECK_EQ(l[0].outside, 1);
 }
