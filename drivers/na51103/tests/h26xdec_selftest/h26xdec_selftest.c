@@ -68,6 +68,21 @@ static int free_buf(unsigned int pa, unsigned int priv, unsigned int frame_id)
 
 static KDRV_VDODEC_H26X_CB_OPS ops = { cb, reserve, free_buf };
 
+/*
+ * Close a channel and let the driver's close work run: it outputs the
+ * pictures still waiting and releases the references after close returns
+ * (close may be called in atomic context, so it does not wait itself).
+ */
+static void close_settle(int h)
+{
+	int i;
+
+	kdrv_videodec_h26x_close(h);
+	for (i = 0; i < 100 && READ_ONCE(freed) != READ_ONCE(reserved); i++)
+		msleep(10);
+	msleep(20);
+}
+
 static u32 fnv(const u8 *p, int rows, int w, int stride)
 {
 	u32 h = 0x811c9dc5;
@@ -179,7 +194,7 @@ static int run_more(const struct more_stream *m, u8 *bs, u8 **out, u8 *mb, int f
 		msleep(100);
 		off = ALIGN(off + m->lens[i], 64);
 	}
-	kdrv_videodec_h26x_close(h);
+	close_settle(h);
 	for (i = 0; i < n_cb && i < m->n; i++) {
 		KDRV_VDODEC_H26X_CB_DATA *r = &cb_log[i];
 		int k = r->frame_id - fid0;
@@ -261,7 +276,7 @@ static int __init st_init(void)
 	 * half at the end of one buffer and the rest at the start of another
 	 * (in_bs_buffer2), on a fresh channel.
 	 */
-	kdrv_videodec_h26x_close(h);
+	close_settle(h);
 	h = kdrv_videodec_h26x_open(0, KDRV_VDODEC_ENGINE_H264);
 	if (h >= 0) {
 		u32 half = bp_lens[0] / 2, y, uv;
@@ -285,7 +300,7 @@ static int __init st_init(void)
 			half, bp_lens[0] - half, r, last.status, y, bp_y_fnv[0], uv, bp_uv_fnv[0]);
 		if (r || last.status || y != bp_y_fnv[0] || uv != bp_uv_fnv[0])
 			fails++;
-		kdrv_videodec_h26x_close(h);
+		close_settle(h);
 		reserved--;	/* the extra IDR's reference, freed at close */
 		freed--;
 	} else {
@@ -341,7 +356,7 @@ static int __init st_init(void)
 			else
 				okh++;
 		}
-		kdrv_videodec_h26x_close(h);
+		close_settle(h);
 		if (reserved != freed || reserved != HEVC_N)
 			fails++;
 		pr_info("h26xdec_selftest: H.265: %d/%d pictures match ffmpeg (refs %d/%d)\n",
@@ -374,7 +389,7 @@ static int __init st_init(void)
 					fails++;
 				msleep(100);
 			}
-			kdrv_videodec_h26x_close(h);
+			close_settle(h);
 			for (i = 0; i < n_cb && i < HEVCB_N; i++) {
 				int k = cb_log[i].frame_id - 400;
 				u32 y = 0, uv = 0;
@@ -435,7 +450,7 @@ h265_out:
 			msleep(100);
 		}
 		pr_info("h26xdec_selftest: B: %d of %d called back before close\n", n_cb, B_N);
-		kdrv_videodec_h26x_close(h);	/* outputs what is still waiting */
+		close_settle(h);	/* outputs what is still waiting */
 		for (i = 0; i < n_cb && i < B_N; i++) {
 			KDRV_VDODEC_H26X_CB_DATA *r = &cb_log[i];
 			int k = r->frame_id - 200;
