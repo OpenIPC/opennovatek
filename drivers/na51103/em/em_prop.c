@@ -283,7 +283,7 @@ static unsigned int dim_size(unsigned int dim)
 }
 
 static void user_buf(struct video_buf_t *b, int fmt, unsigned int ddr, unsigned int pa,
-		     unsigned int va, unsigned int size, unsigned int dim)
+		     em_va_t va, unsigned int size, unsigned int dim)
 {
 	b->mtype = TYPE_FIX_MEM;
 	b->btype = fmt;

@@ -237,7 +237,7 @@ static void work_head(struct video_user_work_t *w, unsigned int type, unsigned i
 	w->next = NULL;
 }
 
-#define ALIGN32(v)	(((v) + 31) & ~31u)
+#define ALIGN32(v)	(((v) + 31) & ~31ul)
 
 static void set_in(struct video_user_work_t *w, const usr_buffer_info_t *b, int align)
 {
