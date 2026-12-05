@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Open HDAL: hd_videoout. Control paths set up the display and its planes
+ * (chip layer); input paths are windows of the video plane. Window
+ * attributes are only stored: they become the bound videoproc output's
+ * destination rectangle when the line's graph is built.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "hdal_int.h"
+
+static struct hd_out_win *wins;
+
+struct hd_out_win *hd_out_win(unsigned int dev, unsigned int in)
+{
+	return &wins[(dev < HD_VIDEOOUT_DEVS ? dev : 0) * HD_VIDEOOUT_PORTS + (in < HD_VIDEOOUT_PORTS ? in : 0)];
+}
+
+static int out_path(HD_PATH_ID path, unsigned int *dev, unsigned int *in)
+{
+	enum hd_unit u;
+	unsigned int out;
+
+	if (hd_path_split(path, &u, dev, in, &out) < 0 || u != HD_UNIT_VIDEOOUT)
+		return -1;
+	return 0;
+}
+
+HD_RESULT hd_videoout_init(VOID)
+{
+	HD_RESULT r;
+
+	if (!hd_common_ready())
+		return HD_ERR_UNINIT;
+	r = hd_bind_init(HD_UNIT_VIDEOOUT);
+	if (r != HD_OK)
+		return r == HD_ERR_INIT ? HD_ERR_NG : r;
+	wins = calloc(HD_VIDEOOUT_DEVS * HD_VIDEOOUT_PORTS, sizeof(*wins));
+	if (!wins) {
+		hd_bind_uninit(HD_UNIT_VIDEOOUT);
+		return HD_ERR_NOMEM;
+	}
+	return hd_chip_vout_init();
+}
+
+HD_RESULT hd_videoout_uninit(VOID)
+{
+	HD_RESULT r = hd_bind_uninit(HD_UNIT_VIDEOOUT);
+
+	free(wins);
+	wins = NULL;
+	return r;
+}
+
+HD_RESULT hd_videoout_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *p_path_id)
+{
+	HD_RESULT r = hd_bind_open(HD_UNIT_VIDEOOUT, in_id, out_id, p_path_id);
+	unsigned int dev, in;
+
+	if (r == HD_OK && out_path(*p_path_id, &dev, &in) == 0 && in != ~0u)
+		memset(hd_out_win(dev, in), 0, sizeof(*wins));
+	return r;
+}
+
+HD_RESULT hd_videoout_close(HD_PATH_ID path_id)
+{
+	return hd_bind_close(path_id);
+}
+
+HD_RESULT hd_videoout_bind(HD_OUT_ID out_id, HD_IN_ID dest_in_id)
+{
+	return HD_ERR_NOT_SUPPORT;	/* writeback outputs: not done */
+}
+
+HD_RESULT hd_videoout_unbind(HD_OUT_ID out_id)
+{
+	return HD_ERR_NOT_SUPPORT;
+}
+
+HD_RESULT hd_videoout_start_list(HD_PATH_ID *path_id, UINT num)
+{
+	return hd_bind_start(HD_UNIT_VIDEOOUT, path_id, num);
+}
+
+HD_RESULT hd_videoout_stop_list(HD_PATH_ID *path_id, UINT num)
+{
+	return hd_bind_stop(HD_UNIT_VIDEOOUT, path_id, num);
+}
+
+HD_RESULT hd_videoout_start(HD_PATH_ID path_id)
+{
+	return hd_videoout_start_list(&path_id, 1);
+}
+
+HD_RESULT hd_videoout_stop(HD_PATH_ID path_id)
+{
+	return hd_videoout_stop_list(&path_id, 1);
+}
+
+HD_RESULT hd_videoout_set(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
+{
+	unsigned int dev, in;
+
+	if (!p)
+		return HD_ERR_NULL_PTR;
+	if (!wins)
+		return HD_ERR_UNINIT;
+	if (out_path(path_id, &dev, &in) < 0)
+		return HD_ERR_PATH;
+	switch (id) {
+	case HD_VIDEOOUT_PARAM_DEV_CONFIG:
+		return hd_chip_vout_set_dev_config(dev, p);
+	case HD_VIDEOOUT_PARAM_MODE:
+		if (in != ~0u)
+			return HD_ERR_NG;
+		return hd_chip_vout_set_mode(dev, p);
+	case HD_VIDEOOUT_PARAM_FB_FMT:
+		return hd_chip_vout_fb_fmt(dev, p, 1);
+	case HD_VIDEOOUT_PARAM_FB_ENABLE:
+		return hd_chip_vout_fb_enable(dev, p, 1);
+	case HD_VIDEOOUT_PARAM_FB_ATTR:
+		return hd_chip_vout_fb_attr(dev, p, 1);
+	case HD_VIDEOOUT_PARAM_FB_DIM:
+		return hd_chip_vout_fb_dim(dev, p, 1);
+	case HD_VIDEOOUT_PARAM_IN_WIN_ATTR: {
+		HD_VIDEOOUT_WIN_ATTR *w = p;
+		UINT32 pw, ph;
+
+		if (in == ~0u)
+			return HD_ERR_NG;
+		hd_chip_vout_plane_dim(dev, &pw, &ph);
+		if (pw && (w->rect.x + w->rect.w > pw || w->rect.y + w->rect.h > ph))
+			return HD_ERR_LIMIT;
+		if (w->visible && (!w->rect.w || !w->rect.h))
+			return HD_ERR_LIMIT;
+		hd_out_win(dev, in)->win = *w;
+		if (hd_out_win(dev, in)->win.layer >= HD_WIN_LAYER_MAX)
+			hd_out_win(dev, in)->win.layer = HD_LAYER1;
+		hd_out_win(dev, in)->win_set = 1;
+		return HD_OK;
+	}
+	case HD_VIDEOOUT_PARAM_IN_WIN_PSR_ATTR:
+		if (in == ~0u)
+			return HD_ERR_NG;
+		hd_out_win(dev, in)->psr = *(HD_VIDEOOUT_WIN_PSR_ATTR *)p;
+		hd_out_win(dev, in)->psr_set = 1;
+		return HD_OK;
+	case HD_VIDEOOUT_PARAM_IN:
+	case HD_VIDEOOUT_PARAM_FB_PALETTE_TABLE:
+		return HD_OK;	/* accepted with no effect, as the vendor's */
+	default:
+		return HD_ERR_NOT_SUPPORT;
+	}
+}
+
+HD_RESULT hd_videoout_get(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
+{
+	unsigned int dev, in;
+
+	if (!p)
+		return HD_ERR_NULL_PTR;
+	if (id == HD_VIDEOOUT_PARAM_DEVCOUNT) {
+		((HD_DEVCOUNT *)p)->max_dev_count = HD_VIDEOOUT_DEVS;
+		return HD_OK;
+	}
+	if (!wins)
+		return HD_ERR_UNINIT;
+	if (out_path(path_id, &dev, &in) < 0)
+		return HD_ERR_PATH;
+	switch (id) {
+	case HD_VIDEOOUT_PARAM_SYSCAPS:
+		if (in != ~0u)
+			return HD_ERR_NG;
+		return hd_chip_vout_syscaps(dev, p);
+	case HD_VIDEOOUT_PARAM_MODE:
+		return hd_chip_vout_get_mode(dev, p);
+	case HD_VIDEOOUT_PARAM_FB_FMT:
+		return hd_chip_vout_fb_fmt(dev, p, 0);
+	case HD_VIDEOOUT_PARAM_FB_ENABLE:
+		return hd_chip_vout_fb_enable(dev, p, 0);
+	case HD_VIDEOOUT_PARAM_FB_ATTR:
+		return hd_chip_vout_fb_attr(dev, p, 0);
+	case HD_VIDEOOUT_PARAM_IN_WIN_ATTR:
+		if (in == ~0u)
+			return HD_ERR_NG;
+		*(HD_VIDEOOUT_WIN_ATTR *)p = hd_out_win(dev, in)->win;
+		return HD_OK;
+	case HD_VIDEOOUT_PARAM_IN_WIN_PSR_ATTR:
+		if (in == ~0u)
+			return HD_ERR_NG;
+		*(HD_VIDEOOUT_WIN_PSR_ATTR *)p = hd_out_win(dev, in)->psr;
+		return HD_OK;
+	case HD_VIDEOOUT_PARAM_IN:
+		return HD_OK;
+	default:
+		return HD_ERR_NOT_SUPPORT;
+	}
+}
+
+HD_RESULT hd_videoout_push_in_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *in, HD_VIDEO_FRAME *outf, INT32 wait_ms)
+{
+	unsigned int dev, port;
+
+	if (!in)
+		return HD_ERR_NULL_PTR;
+	if (out_path(path_id, &dev, &port) < 0 || port == ~0u)
+		return HD_ERR_PATH;
+	return hd_chip_trigger_lcd(dev, port, in, wait_ms);
+}
+
+HD_RESULT hd_videoout_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32 wait_ms)
+{
+	return HD_ERR_NOT_SUPPORT;
+}
+
+HD_RESULT hd_videoout_release_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f)
+{
+	return HD_ERR_NOT_SUPPORT;
+}

@@ -19,7 +19,12 @@
 extern "C" {
 #endif
 
-#define HD_VIDEOOUT_MAX_IN	32
+/*
+ * NA51103: 128 inputs per device (the NA51068 headers say 32). This sizes
+ * HD_VIDEOOUT_SYSCAPS.in_caps: the NA51103 library writes output_dim at word
+ * 139 = 6 + 128 + 1 + 4.
+ */
+#define HD_VIDEOOUT_MAX_IN	128
 #define HD_VIDEOOUT_MAX_OUT	1
 #define HD_FB_MAX		4
 
