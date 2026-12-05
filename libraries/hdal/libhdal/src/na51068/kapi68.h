@@ -249,6 +249,99 @@ K68_SIZE(k68_clr_win_t, 80);
 #define K68_DEC_DATA_SIZE	44	/* NA51103 52: without dec_out_mode, dec_out_mode2 */
 #define K68_DIN_DATA_SIZE	24	/* NA51103 40: pch, fmt, buf_dim, attr_vch, is_audio */
 #define K68_VPE_DATA_SIZE	264	/* NA51103 268: without the last word */
+#define K68_MJPEG_DATA_SIZE	64	/* NA51103 68: the SDK's rate control block */
+/* the H.26x parameter set: its rate control 64 bytes (NA51103 80, its last 16 left out) */
+#define K68_H26X_RC_OFF		92
+#define K68_H26X_RC_SIZE	64
+#define K68_H26X_SET_SIZE	452
+#define K68_H26X_DATA_SIZE	(0x108 + K68_H26X_SET_SIZE)	/* 716 */
+
+/* USR_PROC_TRIGGER_ADV_ENCODE */
+typedef struct {
+	uint32_t fd;
+	k68_buf_t in, out;
+	k68_frame_t info;
+	k68_buf_t ref;
+	uint32_t enc_type;
+	uint32_t src_frame_rate;
+	uint32_t fps_ratio;
+	unsigned char param[K68_H26X_SET_SIZE];	/* h26x_param_set, or the JPEG's 24 bytes */
+	int32_t out_bs_length;
+	int32_t out_slice_type;
+	uint32_t queue_handle;
+	uint32_t p_user_data;
+} K68_PACKED k68_trig_enc_t;
+K68_SIZE(k68_trig_enc_t, 704);
+
+typedef struct {
+	uint32_t queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	int32_t status;
+	uint32_t addr_pa;
+	uint32_t ddr_id;
+	uint32_t bs_len;
+	uint32_t p_user_data;
+	uint32_t qp, evbr_state, frame_type, slice_type;
+	uint32_t stats[21];		/* sps_offset .. psnr: NA51103's words */
+	uint32_t motion_ratio;
+	uint64_t timestamp;
+} K68_PACKED k68_recv_enc_t;
+K68_SIZE(k68_recv_enc_t, 144);
+
+/* VPD_POLL objects */
+typedef struct {
+	uint32_t fd;
+	uint32_t event;
+	uint32_t r_event, r_bs_len, r_extra_len, r_keyframe;
+	uint32_t channel_fd[5];
+} k68_poll_obj_t;
+K68_SIZE(k68_poll_obj_t, 44);
+
+/* a dataout bitstream's description (NA51103: 192 bytes) */
+typedef struct {
+	uint32_t extra_va, extra_len, bs_va, bs_len, new_bs;
+	uint32_t codec;			/* NA51103's codec word */
+	uint32_t slice_type;		/* NA51103's bitstream_type */
+	uint32_t ref_frame, reserved, checksum;
+	uint32_t timestamp[2];
+	uint32_t rest[28];		/* slice offsets .. motion_ratio: NA51103's words */
+} k68_dout_bs_t;
+K68_SIZE(k68_dout_bs_t, 160);
+
+/* VPD_GET_COPY_MULTI_DOUT's entry part and VPD_RELEASE_OUT_BUFFER's argument */
+typedef struct {
+	k68_dout_bs_t bs;
+	uint32_t priv, reserved;
+	uint32_t channel_fd[5];
+	uint32_t bs_buf_len;
+	uint32_t bs_buf;
+	uint32_t extra_buf_len;
+	uint32_t extra_buf;
+	uint32_t reserved1;
+	int32_t retval;			/* the SDK's priv[0] */
+	int32_t priv2;
+	uint32_t reserved2[4];
+} k68_dout_t;
+K68_SIZE(k68_dout_t, 232);
+
+typedef struct {
+	int32_t user_private[54];
+	k68_dout_t dout;
+} k68_multi_dout_t;
+K68_SIZE(k68_multi_dout_t, 448);
+
+/* VPD_PULL_OUT_BUFFER: the number a VG buffer's (224), 456 bytes passed */
+typedef struct {
+	uint32_t fd, event;
+	uint32_t r_event, r_bs_len, r_extra_len, r_keyframe;
+	uint32_t channel_fd[5];
+	k68_dout_bs_t bs;
+	uint32_t ddr_id, buf_pa, buf_size;
+	int32_t timeout_ms;
+	k68_dout_t dout;
+} K68_PACKED k68_pull_t;
+K68_SIZE(k68_pull_t, 456);
 
 /* ---- ioctl numbers that differ (the NA51103 ones are kapi.h's) ---- */
 
@@ -268,6 +361,10 @@ K68_SIZE(k68_clr_win_t, 80);
 #define K68_USR_PROC_TRIGGER_LCD	_IOWR('U', 16, k68_trig_lcd_t)
 #define K68_USR_PROC_RECV_DATA_VPE	_IOWR('U', 31, k68_recv_vpe_t)
 #define K68_USR_PROC_RECV_DATA_DEC	_IOWR('U', 32, k68_recv_dec_t)
+#define K68_USR_PROC_TRIGGER_ADV_ENCODE	_IOWR('U', 17, k68_trig_enc_t)
+#define K68_USR_PROC_RECV_DATA_ADV_ENC	_IOWR('U', 33, k68_recv_enc_t)
+#define K68_VPD_PULL_OUT_BUFFER		_IOWR('V', 24, k68_vg_buffer_t)
+#define K68_VPD_RELEASE_OUT_BUFFER	_IOWR('V', 25, k68_vg_buffer_t)
 #define K68_USR_MS_ALLOC_BUFFER		_IOWR('M', 1, unsigned char[64])
 #define K68_USR_MS_FREE_BUFFER		_IOWR('M', 2, unsigned char[64])
 #define K68_NVTMEM_GET_DTS_HDAL_BASE	_IOR('M', 8, k68_hdal_base_t)

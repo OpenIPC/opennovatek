@@ -345,6 +345,19 @@ static int set_dec(void)
 	return 0;
 }
 
+/*
+ * the encoder's input format: YUV420, but MB-tiled 4:2:0 for JPEG on
+ * NA51068 (its FTMCP100 takes no other; the vendor library refuses YUV420)
+ */
+static HD_VIDEO_PXLFMT enc_fmt(void)
+{
+#ifdef HDAL_TOOL_CHIP_NA51068
+	if (opt.enc == HD_CODEC_TYPE_JPEG)
+		return HD_VIDEO_PXLFMT_YUV420_MB;
+#endif
+	return HD_VIDEO_PXLFMT_YUV420;
+}
+
 static int set_proc(void)
 {
 	HD_VIDEOPROC_DEV_CONFIG pcfg;
@@ -362,7 +375,7 @@ static int set_proc(void)
 	memset(&pout, 0, sizeof(pout));
 	pout.rect.w = pout.bg.w = opt.ew;
 	pout.rect.h = pout.bg.h = opt.eh;
-	pout.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+	pout.pxlfmt = enc_fmt();
 	pout.dir = HD_VIDEO_DIR_NONE;
 	if ((r = hd_videoproc_set(proc_path, HD_VIDEOPROC_PARAM_OUT, &pout)) != HD_OK)
 		FAIL("hd_videoproc_set(OUT)", r);
@@ -417,7 +430,7 @@ static int set_enc(void)
 	memset(&in, 0, sizeof(in));
 	in.dim.w = opt.ew;
 	in.dim.h = opt.eh;
-	in.pxl_fmt = HD_VIDEO_PXLFMT_YUV420;
+	in.pxl_fmt = enc_fmt();
 	in.dir = HD_VIDEO_DIR_NONE;
 	SET(HD_VIDEOENC_PARAM_IN, &in);
 	READBACK(HD_VIDEOENC_PARAM_IN, &in);
@@ -439,6 +452,20 @@ static int set_enc(void)
 	}
 	SET(HD_VIDEOENC_PARAM_OUT_ENC_PARAM, (HD_VIDEOENC_OUT *)&out);
 	READBACK(HD_VIDEOENC_PARAM_OUT_ENC_PARAM, (HD_VIDEOENC_OUT *)&out);
+#ifdef HDAL_TOOL_CHIP_NA51068
+	if (jpeg) {
+		/* NA51068's vendor library takes a JPEG line's frame rate from the rate control */
+		HD_H26XENC_RATE_CONTROL jrc;
+
+		memset(&jrc, 0, sizeof(jrc));
+		jrc.rc_mode = HD_RC_MODE_CBR;
+		jrc.cbr.bitrate = opt.kbps * 1000;
+		jrc.cbr.frame_rate_base = opt.fps;
+		jrc.cbr.frame_rate_incr = 1;
+		SET(HD_VIDEOENC_PARAM_OUT_RATE_CONTROL, &jrc);
+		return 0;
+	}
+#endif
 	if (jpeg)
 		return 0;
 
@@ -485,8 +512,13 @@ static int set_enc(void)
 		rc.cbr.static_time = 4;
 		break;
 	}
+#ifdef HDAL_TOOL_CHIP_NA51068
+	/* NA51068's vendor library has no RATE_CONTROL2: the first part of it, as RATE_CONTROL */
+	SET(HD_VIDEOENC_PARAM_OUT_RATE_CONTROL, (HD_H26XENC_RATE_CONTROL *)&rc);
+#else
 	SET(HD_VIDEOENC_PARAM_OUT_RATE_CONTROL2, &rc);
 	READBACK(HD_VIDEOENC_PARAM_OUT_RATE_CONTROL2, &rc);
+#endif
 
 	if (opt.slice_rows) {
 		HD_H26XENC_SLICE_SPLIT s = { TRUE, (UINT32)opt.slice_rows };
@@ -899,7 +931,7 @@ static int run_user(void)
 	tmp.dim.h = ALIGN_CEIL(opt.h, 64);
 	dsize = hd_common_mem_calc_buf_size(&tmp);
 	tmp.sign = MAKEFOURCC('V', 'F', 'R', 'M');
-	tmp.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+	tmp.pxlfmt = enc_fmt();
 	tmp.dim.w = opt.ew;
 	tmp.dim.h = opt.eh;
 	fsize = hd_common_mem_calc_buf_size(&tmp);
@@ -949,8 +981,10 @@ static int run_user(void)
 		if (!have_in) {
 			HD_VIDEOPROC_IN pin;
 			HD_VIDEOPROC_CROP crop;
-			unsigned int bw = dec.reserved[0] ? dec.reserved[0] : dec.dim.w;
-			unsigned int bh = dec.reserved[1] ? dec.reserved[1] : dec.dim.h;
+			/* the decoded buffer's size where the library says it (this one: reserved[0..1]; NA51068's vendor library puts a path id there) */
+			int sized = dec.reserved[0] && dec.reserved[0] < 0x10000;
+			unsigned int bw = sized ? dec.reserved[0] : dec.dim.w;
+			unsigned int bh = sized ? dec.reserved[1] : dec.dim.h;
 
 			memset(&pin, 0, sizeof(pin));
 			pin.dim.w = bw;
@@ -973,7 +1007,7 @@ static int run_user(void)
 		memset(&frm, 0, sizeof(frm));
 		frm.sign = MAKEFOURCC('V', 'F', 'R', 'M');
 		frm.ddr_id = DDR_ID0;
-		frm.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+		frm.pxlfmt = enc_fmt();
 		frm.dim.w = opt.ew;
 		frm.dim.h = opt.eh;
 		frm.phy_addr[0] = fb.pa;
