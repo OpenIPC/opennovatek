@@ -643,7 +643,6 @@ static long vpe_misc_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations vpe_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = vpe_misc_ioctl,
-	.compat_ioctl = vpe_misc_ioctl,
 };
 
 static struct miscdevice vpe_misc = {

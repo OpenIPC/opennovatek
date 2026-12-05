@@ -10,13 +10,21 @@
  * each handler copies. NA51103 differences, marked "NA51103":
  *  - no motion detection (MD_*), edge smooth or mask bitmap commands;
  *  - new: MRNR_EDGE_MAP (113), SCA_UV_SWAP (182);
- *  - fd_tmnr_buf_info_t is 16 bytes (one buffer, read and written);
+ *  - fd_tmnr_buf_info_t is one buffer, read and written (16 bytes, 24 in
+ *    the AArch64 build);
  *  - mask_param_t has no bitmap field (20 bytes);
  *  - vpe_hw_info_t is 48 bytes: two "valid" bytes added;
  *  - TMNR_STA_INFO/TMNR_STA_DATA are defined (App uses the names) but the
  *    driver has no handler for them.
- * Like the SDK's, the numbers encode a 4-byte (pointer) argument,
- * except HW_SPEC_INFO, which encodes its 48-byte structure.
+ * Like the SDK's, the numbers encode a pointer argument (4 bytes in the
+ * AArch32 build, 8 in the AArch64 one: 0x4004766f / 0x4008766f), except
+ * HW_SPEC_INFO, which encodes its 48-byte structure; the handlers copy
+ * the structure the comment names.
+ *
+ * AArch64 (NBD80N36RA-KL-V3's kflow_vpe.ko 1.0.13 and its App): the
+ * buffer addresses (TMNR_MTN_BUF and SCA_WK_BUF pbuf_addr, PATTERN_IMAGE
+ * buf_addr) are 8 bytes, so those three structures grow (16 -> 24,
+ * 16 -> 24, 24 -> 32 bytes); the others keep their AArch32 layout.
  *
  * Every fd here is an em fd of TYPE_VPE (0x40 << 24 | chip << 20 |
  * engine << 12 | minor).
@@ -156,11 +164,11 @@ typedef struct fd_tmnr_sta_data {
 	uint32_t *p_stabuf;
 } fd_tmnr_sta_data_t;
 
-/* NA51103: 16 bytes, one motion buffer for reading and writing; size 0 clears */
-typedef struct fd_tmnr_buf_info {	/* 16 */
+/* NA51103: one motion buffer for reading and writing; size 0 clears */
+typedef struct fd_tmnr_buf_info {	/* 16, AArch64 24 */
 	int32_t fd;
 	uint32_t ddr_id;
-	uint32_t pbuf_addr;
+	uintptr_t pbuf_addr;		/* physical */
 	uint32_t pbuf_size;
 } fd_tmnr_buf_info_t;
 
@@ -184,10 +192,10 @@ typedef struct sca_info_set {		/* 148 */
 	sca_param_t sca_param[VPE_SCA_RATIO_NUM];	/* 1.00x 1.25x ... 4.00x 5x 6x 7x 8x */
 } sca_info_set_t;
 
-typedef struct fd_sca_buf_info {	/* 16 */
+typedef struct fd_sca_buf_info {	/* 16, AArch64 24 */
 	int32_t fd;
 	uint32_t ddr_id;
-	uint32_t pbuf_addr;		/* working buffer for scaling beyond 8x */
+	uintptr_t pbuf_addr;		/* physical: working buffer for scaling beyond 8x */
 	uint32_t pbuf_size;
 } fd_sca_buf_info_t;
 
@@ -259,11 +267,11 @@ typedef struct mask_mosaic_block {	/* 12 */
 /* ---- pattern image ---- */
 
 #define MAX_VPE_PATTERN_COUNT	5
-typedef struct pat_img_info {		/* 24 */
+typedef struct pat_img_info {		/* 24, AArch64 32 */
 	uint32_t index;			/* 0 .. MAX_VPE_PATTERN_COUNT - 1 */
 	uint32_t type;
 	uint32_t ddr_id;
-	uint32_t buf_addr;
+	uintptr_t buf_addr;		/* physical */
 	uint32_t buf_size;
 	uint16_t width;
 	uint16_t height;
@@ -344,11 +352,11 @@ typedef struct init_info {		/* 24 */
 
 #define VPE_IOC_MAGIC			'v'
 /*
- * The SDK writes the argument as a pointer to the structure (4 bytes on
- * the boards); spelled as a 32-bit word here so that the numbers are the
- * same in a 64-bit host build. The comment names the structure.
+ * The SDK writes the argument as a pointer to the structure: 4 bytes in
+ * the AArch32 build, 8 in the AArch64 one (and in a 64-bit host build).
+ * The comment names the structure the handler copies.
  */
-#define VPE_IOC_ARG			uint32_t
+#define VPE_IOC_ARG			uintptr_t
 #define VPE_IOC_GET_PIPE_MODE		_VOS_IOWR(VPE_IOC_MAGIC, 100, VPE_IOC_ARG)	/* fd_pipe_mode_t */
 #define VPE_IOC_SET_PIPE_MODE		_VOS_IOW(VPE_IOC_MAGIC, 100, VPE_IOC_ARG)	/* fd_pipe_mode_t */
 #define VPE_IOC_GET_MRNR_ENABLE		_VOS_IOWR(VPE_IOC_MAGIC, 111, VPE_IOC_ARG)	/* fd_en_info_t */
