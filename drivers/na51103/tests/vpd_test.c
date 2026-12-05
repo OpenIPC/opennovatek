@@ -1167,6 +1167,36 @@ static void test_usr_v2132(void)
 	CHECK_EQ(l.lcd_param.src_fps, 30);
 	CHECK_EQ(l.queue_handle, 0xabcdu);
 	CHECK_EQ(l.p_user_data, 0x7bu);
+
+	/* the capture trigger: 216 bytes in v2.132, the fields after the buffer 4 bytes earlier */
+	{
+		static const unsigned short cap_buf[] = { 4 };
+		unsigned int c[216 / 4];
+		usr_proc_trigger_capture_t t;
+
+		memset(c, 0, sizeof(c));
+		c[0] = 0x10004001;			/* fd */
+		c[2] = 0x19000000;			/* addr_pa */
+		c[16 / 4] = 0xbf400;			/* size */
+		c[64 / 4] = 0x10;			/* out_frame_info.type */
+		c[128 / 4] = 1280;			/* src_bg_dim.w */
+		c[148 / 4] = 1;				/* scale.enable */
+		c[184 / 4] = 2;				/* flip_mode */
+		c[196 / 4] = 1;				/* cap_method */
+		c[208 / 4] = 0xabcd;			/* queue_handle */
+		c[212 / 4] = 0x7c;			/* p_user_data */
+		vpd_usr_from_v2132(&t, sizeof(t), c, sizeof(c), cap_buf, 1);
+		CHECK_EQ(t.fd, 0x10004001u);
+		CHECK_EQ(t.out_frame_buffer.addr_pa, 0x19000000u);
+		CHECK_EQ(t.out_frame_buffer.size, 0xbf400);
+		CHECK_EQ(t.out_frame_info.type, 0x10u);
+		CHECK_EQ(t.src_bg_dim.w, 1280);
+		CHECK_EQ(t.scale.enable, 1);
+		CHECK_EQ(t.flip_mode, 2u);
+		CHECK_EQ(t.cap_method, 1u);
+		CHECK_EQ(t.queue_handle, 0xabcdu);
+		CHECK_EQ(t.p_user_data, 0x7cu);
+	}
 }
 
 /* the encoder's v2.132 structures: what the NBD libhdal sends and reads */
