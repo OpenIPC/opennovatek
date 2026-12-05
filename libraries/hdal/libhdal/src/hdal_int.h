@@ -210,9 +210,14 @@ struct hd_cap_path {
 	int usr_fd;
 	unsigned long usr_queue;
 	unsigned char pull_busy;
+	HD_DIM applied;			/* the output size the running graph has */
 };
 
 struct hd_cap_path *hd_cap_path(unsigned int dev, unsigned int out);
+/* a live-view line (videocap -> videoproc -> videoout) whose capture output size changed since applied */
+int hd_cap_lv_line(const struct hd_line *l);
+int hd_cap_lv_changed(const struct hd_line *l);
+void hd_cap_lv_applied(const struct hd_line *l);
 struct hd_dec_cfg *hd_dec_cfg(unsigned int out);
 struct hd_enc_cfg *hd_enc_cfg(unsigned int dev, unsigned int port);
 struct hd_proc_cfg *hd_proc_cfg(unsigned int dev);

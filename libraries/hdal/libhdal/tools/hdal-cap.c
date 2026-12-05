@@ -30,6 +30,9 @@
  *              trigger into the tool's buffers and check them: push_in_buf
  *              of the buffer, then pull_out_buf with the same buffer), none
  *   -n N       channels (videocap devices 0..N-1), 1..4 (default 4)
+ *   -p PATH    the capture output path of each channel (default 0; on the
+ *              NA51103 vendor driver only path 2 scales, lvrec records
+ *              from path 1 or, with -p 1, from path 0)
  *   -S WxH     the channels' input size (default 1280x720), -r FPS (25)
  *   -W WxH     the capture output size (default: the window's size for
  *              live view, the input size for recording)
@@ -38,9 +41,13 @@
  *              need no scaler)
  *   -F FMT     capture output: 420 (YUV420, default) or 422 (YUV422)
  *   -o MODE    display 1080 (HDMI 1920x1080, default), 1024 (1024x768)
- *   -P SECS    bound: every SECS seconds pull the capture picture of every
- *              channel (hd_videocap_pull_out_buf), check it, release it
+ *   -P SECS    bound: every SECS seconds print "=== shot pT" (T: seconds
+ *              since the start; for a harness's screendump), pull the
+ *              capture picture of every channel (hd_videocap_pull_out_buf),
+ *              check it, release it
  *   -C         crop the capture input of channel 0 (IN_CROP: its left half)
+ *   -Z SECS    live view: SECS seconds in, halve channel 0's capture output
+ *              and start its path again (how an application applies it)
  *   -e CODEC   recording: h264 (default), h265, jpeg; -N pictures (30);
  *              -b KBPS (1000); -B NAME print the stream between "=== BS
  *              begin NAME" and "=== BS end NAME" (base64)
@@ -69,6 +76,7 @@ enum { M_NONE, M_LV, M_REC, M_RECD, M_LVREC, M_PULL };
 
 static struct {
 	int init, mode, readback, crop;
+	unsigned int path, resize_at;
 	unsigned int nch, in_w, in_h, fps, cap_w, cap_h, enc_w, enc_h, secs, pull_every, count, kbps, user_pics;
 	HD_VIDEO_PXLFMT fmt;
 	HD_VIDEO_CODEC enc;
@@ -82,6 +90,9 @@ static struct {
 	.hdmi = HD_VIDEOOUT_HDMI_1920X1080P60, .in_dim = HD_VIDEOOUT_IN_1920x1080,
 	.disp_w = 1920, .disp_h = 1080,
 };
+
+/* lvrec: the recording's capture path, beside the live view's */
+#define REC2		(opt.path == 1 ? 0 : 1)
 
 static volatile int stop_flag;
 static unsigned int failures;
@@ -565,7 +576,7 @@ static int open_lv(void)
 		win.visible = 1;
 		if ((r = hd_videoout_set(out_path[i], HD_VIDEOOUT_PARAM_IN_WIN_ATTR, &win)) != HD_OK)
 			FAIL("hd_videoout_set(IN_WIN_ATTR)", r);
-		if ((r = hd_videocap_bind(HD_VIDEOCAP_OUT(i, 0), HD_VIDEOPROC_IN(i, 0))) != HD_OK)
+		if ((r = hd_videocap_bind(HD_VIDEOCAP_OUT(i, opt.path), HD_VIDEOPROC_IN(i, 0))) != HD_OK)
 			FAIL("hd_videocap_bind", r);
 		if ((r = hd_videoproc_bind(HD_VIDEOPROC_OUT(i, 0), HD_VIDEOOUT_IN(0, i))) != HD_OK)
 			FAIL("hd_videoproc_bind", r);
@@ -911,8 +922,8 @@ static int parse_dim(const char *s, unsigned int *w, unsigned int *h)
 
 static void usage(void)
 {
-	printf("usage: hdal-cap [-i] [-m lv|rec|recd|lvrec|pull|none] [-n N] [-S WxH] [-r FPS] [-W WxH] [-E WxH]\n"
-	       "                [-F 420|422] [-o 1080|1024] [-P SECS] [-C] [-e h264|h265|jpeg] [-N N]\n"
+	printf("usage: hdal-cap [-i] [-m lv|rec|recd|lvrec|pull|none] [-n N] [-p PATH] [-S WxH] [-r FPS] [-W WxH] [-E WxH]\n"
+	       "                [-F 420|422] [-o 1080|1024] [-P SECS] [-C] [-Z SECS] [-e h264|h265|jpeg] [-N N]\n"
 	       "                [-b KBPS] [-B NAME] [-k N] [-t SECS] [-R]\n");
 }
 
@@ -923,7 +934,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, rec, lv;
 
-	while ((c = getopt(argc, argv, "im:n:S:r:W:E:F:o:P:Ce:N:b:B:k:t:R")) != -1) {
+	while ((c = getopt(argc, argv, "Z:im:n:p:S:r:W:E:F:o:P:Ce:N:b:B:k:t:R")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'm':
@@ -932,6 +943,7 @@ int main(int argc, char **argv)
 				   !strcmp(optarg, "none") ? M_NONE : M_LV;
 			break;
 		case 'n': opt.nch = atoi(optarg); break;
+		case 'p': opt.path = atoi(optarg); break;
 		case 'S': if (parse_dim(optarg, &opt.in_w, &opt.in_h) < 0) { usage(); return 2; } break;
 		case 'r': opt.fps = atoi(optarg); break;
 		case 'W': if (parse_dim(optarg, &opt.cap_w, &opt.cap_h) < 0) { usage(); return 2; } break;
@@ -947,6 +959,7 @@ int main(int argc, char **argv)
 			break;
 		case 'P': opt.pull_every = atoi(optarg); break;
 		case 'C': opt.crop = 1; break;
+		case 'Z': opt.resize_at = atoi(optarg); break;
 		case 'e':
 			opt.enc = !strcmp(optarg, "h265") ? HD_CODEC_TYPE_H265 :
 				  !strcmp(optarg, "jpeg") ? HD_CODEC_TYPE_JPEG : HD_CODEC_TYPE_H264;
@@ -988,7 +1001,7 @@ int main(int argc, char **argv)
 		return 1;
 
 	for (i = 0; i < opt.nch; i++) {
-		if ((r = hd_videocap_open(HD_VIDEOCAP_IN(i, 0), HD_VIDEOCAP_OUT(i, 0), &cap_path[i])) != HD_OK)
+		if ((r = hd_videocap_open(HD_VIDEOCAP_IN(i, 0), HD_VIDEOCAP_OUT(i, opt.path), &cap_path[i])) != HD_OK)
 			FAIL("hd_videocap_open", r);
 		if (i == 0)
 			show_caps(cap_path[0]);
@@ -998,11 +1011,11 @@ int main(int argc, char **argv)
 	if (lv && opt.crop && set_crop(cap_path[0]) < 0)
 		return 1;
 	if (opt.mode == M_LVREC) {
-		if ((r = hd_videocap_open(HD_VIDEOCAP_IN(0, 0), HD_VIDEOCAP_OUT(0, 1), &cap2_path)) != HD_OK)
+		if ((r = hd_videocap_open(HD_VIDEOCAP_IN(0, 0), HD_VIDEOCAP_OUT(0, REC2), &cap2_path)) != HD_OK)
 			FAIL("hd_videocap_open(out 1)", r);
-		if (open_rec(cap2_path, HD_VIDEOCAP_OUT(0, 1), 0) < 0)
+		if (open_rec(cap2_path, HD_VIDEOCAP_OUT(0, REC2), 0) < 0)
 			return 1;
-	} else if (rec && open_rec(cap_path[0], HD_VIDEOCAP_OUT(0, 0), opt.mode == M_RECD) < 0) {
+	} else if (rec && open_rec(cap_path[0], HD_VIDEOCAP_OUT(0, opt.path), opt.mode == M_RECD) < 0) {
 		return 1;
 	}
 
@@ -1036,7 +1049,21 @@ int main(int argc, char **argv)
 	}
 	next_pull = t0 + opt.pull_every * 1000ull;
 	while (lv && !stop_flag && (!opt.secs || now_ms() - t0 < opt.secs * 1000ull)) {
+		if (opt.resize_at && now_ms() - t0 >= opt.resize_at * 1000ull) {
+			HD_VIDEOCAP_OUT o;
+
+			opt.resize_at = 0;
+			memset(&o, 0, sizeof(o));
+			hd_videocap_get(cap_path[0], HD_VIDEOCAP_PARAM_OUT, &o);
+			o.dim.w = ALIGN_FLOOR(o.dim.w / 2, 16);
+			o.dim.h = ALIGN_FLOOR(o.dim.h / 2, 2);
+			r = hd_videocap_set(cap_path[0], HD_VIDEOCAP_PARAM_OUT, &o);
+			LOG("channel 0: capture output %ux%u: %d, start again: %d", (unsigned)o.dim.w, (unsigned)o.dim.h,
+			    (int)r, (int)hd_videocap_start(cap_path[0]));
+		}
 		if (opt.pull_every && now_ms() >= next_pull) {
+			/* a harness takes a screendump when it sees this */
+			printf("=== shot p%llu\n", (next_pull - t0) / 1000);
 			pull_bound();
 			next_pull += opt.pull_every * 1000ull;
 		}
@@ -1057,7 +1084,7 @@ int main(int argc, char **argv)
 		hd_videoproc_stop_list(proc_path, opt.nch);
 		hd_videoout_stop_list(out_path, opt.nch);
 		for (i = 0; i < opt.nch; i++) {
-			hd_videocap_unbind(HD_VIDEOCAP_OUT(i, 0));
+			hd_videocap_unbind(HD_VIDEOCAP_OUT(i, opt.path));
 			hd_videoproc_unbind(HD_VIDEOPROC_OUT(i, 0));
 			hd_videoproc_close(proc_path[i]);
 			hd_videoout_close(out_path[i]);
@@ -1065,7 +1092,7 @@ int main(int argc, char **argv)
 		hd_videoout_close(out_ctrl);
 	}
 	if (rec) {
-		hd_videocap_unbind(opt.mode == M_LVREC ? HD_VIDEOCAP_OUT(0, 1) : HD_VIDEOCAP_OUT(0, 0));
+		hd_videocap_unbind(opt.mode == M_LVREC ? HD_VIDEOCAP_OUT(0, REC2) : HD_VIDEOCAP_OUT(0, opt.path));
 		if (opt.mode != M_RECD) {
 			hd_videoproc_unbind(HD_VIDEOPROC_OUT(8, 0));
 			hd_videoproc_close(rec_proc);

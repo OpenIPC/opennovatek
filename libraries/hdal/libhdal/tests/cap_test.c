@@ -311,6 +311,29 @@ static void test_lv_rec(void)
 	CHECK_EQ(fk.nr_set_graph, n + 1);
 	check_lv();
 
+	/* a channel's capture output size changed and its path started again: the graph without the live view, then all */
+	{
+		HD_VIDEOCAP_OUT o;
+
+		CHECK_EQ(hd_videocap_get(cap[0], HD_VIDEOCAP_PARAM_OUT, &o), HD_OK);
+		o.dim.w = 480;
+		o.dim.h = 270;
+		CHECK_EQ(hd_videocap_set(cap[0], HD_VIDEOCAP_PARAM_OUT, &o), HD_OK);
+		n = fk.nr_set_graph;
+		CHECK_EQ(hd_videocap_start(cap[0]), HD_OK);
+		CHECK_EQ(fk.nr_set_graph, n + 2);
+		CHECK(KAPI_LP64 || G32(DATA(0x48) + 0x20) == 480);
+		/* started again unchanged: one apply */
+		CHECK_EQ(hd_videocap_start(cap[0]), HD_OK);
+		CHECK_EQ(fk.nr_set_graph, n + 3);
+		o.dim.w = 960;
+		o.dim.h = 540;
+		CHECK_EQ(hd_videocap_set(cap[0], HD_VIDEOCAP_PARAM_OUT, &o), HD_OK);
+		CHECK_EQ(hd_videocap_start(cap[0]), HD_OK);
+		CHECK_EQ(fk.nr_set_graph, n + 5);
+		check_lv();
+	}
+
 	/* a bound pull: the capture entity's buffer of line 1 */
 	memset(&fk.vg_reply, 0, sizeof(fk.vg_reply));
 	fk.vg_reply.buf.addr_pa = 0x8af7000;

@@ -32,6 +32,31 @@ struct hd_cap_path *hd_cap_path(unsigned int dev, unsigned int out)
 	return &cap_paths[dev * HD_VIDEOCAP_PORTS + out];
 }
 
+int hd_cap_lv_line(const struct hd_line *l)
+{
+	return l->nr == 3 && l->m[0].unit == HD_UNIT_VIDEOCAP && l->m[2].unit == HD_UNIT_VIDEOOUT;
+}
+
+int hd_cap_lv_changed(const struct hd_line *l)
+{
+	const struct hd_cap_path *c;
+
+	if (!hd_cap_lv_line(l))
+		return 0;
+	c = hd_cap_path(l->m[0].dev, l->m[0].out);
+	return c->applied.w && (c->applied.w != c->out.dim.w || c->applied.h != c->out.dim.h);
+}
+
+void hd_cap_lv_applied(const struct hd_line *l)
+{
+	struct hd_cap_path *c;
+
+	if (!hd_cap_lv_line(l))
+		return;
+	c = hd_cap_path(l->m[0].dev, l->m[0].out);
+	c->applied = c->out.dim;
+}
+
 /* path -> device, output (out = ~0u: the control path) */
 static int cap_path_of(HD_PATH_ID path, unsigned int *dev, unsigned int *out)
 {
