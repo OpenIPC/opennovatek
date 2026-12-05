@@ -380,7 +380,6 @@ static long dei_misc_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 static const struct file_operations dei_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = dei_misc_ioctl,
-	.compat_ioctl = dei_misc_ioctl,
 };
 
 static struct miscdevice dei_misc = {
