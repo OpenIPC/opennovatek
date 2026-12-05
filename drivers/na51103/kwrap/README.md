@@ -126,6 +126,9 @@ from the SDK's `vos_*_max_cnt`/`_used_cnt`); they are served in both
 builds. The 64-bit App (NBD80N36RA-KL-V3) does not open `/dev/nvt_vos` at
 all.
 
+On the AArch64 kernel 32-bit callers use the AArch32 numbers and layouts
+(compat_ioctl, converted to the native structures).
+
 Task cells belong to the process that created them (SET_UINFO): REG_N_RUN,
 DESTROY, RESUME and SET_PRIORITY on another process's cell, or REG_N_RUN on
 another process's thread, need CAP_SYS_NICE; RETURN and CONVERT_HDL look up

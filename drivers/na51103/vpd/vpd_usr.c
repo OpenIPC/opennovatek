@@ -63,16 +63,61 @@ static int lcd_nop_callback(void *cb_info, void *user_data)
 static usr_callback_func_t queue_cb = { .callback = vpd_usr_callback };
 static usr_callback_func_t lcd_nop_cb = { .callback = lcd_nop_callback };
 
+/*
+ * Result queue handles given to user space: small numbers (slot + 1), not
+ * kernel addresses, so that they fit a 32-bit caller's word as well as a
+ * 64-bit one (the vendor hands out the address; libhdal only passes the
+ * handle back).
+ */
+#define VPD_USER_QUEUES	256
+static void *user_queues[VPD_USER_QUEUES];
+static DEFINE_SPINLOCK(user_queues_lock);
+
+static unsigned long uq_add(void *q)
+{
+	unsigned long flags, h = 0;
+	int i;
+
+	spin_lock_irqsave(&user_queues_lock, flags);
+	for (i = 0; i < VPD_USER_QUEUES; i++)
+		if (!user_queues[i]) {
+			user_queues[i] = q;
+			h = i + 1;
+			break;
+		}
+	spin_unlock_irqrestore(&user_queues_lock, flags);
+	return h;
+}
+
+/* the queue of a handle, NULL if none; del: forget the handle too */
+static void *uq_get(unsigned long h, bool del)
+{
+	unsigned long flags;
+	void *q = NULL;
+
+	if (!h || h > VPD_USER_QUEUES)
+		return NULL;
+	spin_lock_irqsave(&user_queues_lock, flags);
+	q = user_queues[h - 1];
+	if (del)
+		user_queues[h - 1] = NULL;
+	spin_unlock_irqrestore(&user_queues_lock, flags);
+	return q;
+}
+
 /* NULL with *err 0: no queue (synchronous); NULL with *err < 0: bad queue */
 static struct vpd_cb_ctx *new_ctx(unsigned long queue, int type, unsigned long user_data, int put,
 				  int *err)
 {
 	struct vpd_cb_ctx *c;
 
+	void *q;
+
 	*err = 0;
 	if (!queue)
 		return NULL;
-	if (!vpd_queue_valid((void *)(unsigned long)queue)) {
+	q = uq_get(queue, false);
+	if (!q || !vpd_queue_valid(q)) {
 		*err = -EINVAL;
 		return NULL;
 	}
@@ -81,7 +126,7 @@ static struct vpd_cb_ctx *new_ctx(unsigned long queue, int type, unsigned long u
 		*err = -ENOMEM;
 		return NULL;
 	}
-	c->queue = (void *)(unsigned long)queue;
+	c->queue = q;
 	c->type = type;
 	c->user_data = user_data;
 	c->put = put;
@@ -421,7 +466,7 @@ static long recv_data(void __user *arg, int type, size_t size, size_t wait_offs,
 		return -EFAULT;
 	memcpy(&queue, out, sizeof(queue));
 	memcpy(&wait_ms, out + wait_offs, sizeof(wait_ms));
-	r = vg_get_from_queue((void *)(unsigned long)queue, &got, (void **)&it, wait_ms);
+	r = vg_get_from_queue(uq_get(queue, false), &got, (void **)&it, wait_ms);
 	if (r)		/* empty, timeout or bad handle */
 		return qerr;
 	if (got != type) {
@@ -472,7 +517,7 @@ static long query_status(void __user *arg)
 		return -EFAULT;
 	if (!s.usr_proc_fd.fd || !s.queue_handle)
 		return -1;
-	if (vg_get_count_of_queue((void *)(unsigned long)s.queue_handle, &s.left_frames,
+	if (vg_get_count_of_queue(uq_get(s.queue_handle, false), &s.left_frames,
 				  &s.done_frames) < 0)
 		return -1;
 	return copy_to_user(arg, &s, sizeof(s)) ? -EFAULT : 0;
@@ -499,15 +544,21 @@ static long queue_ioctl(unsigned int cmd, void __user *arg)
 
 	if (copy_from_user(&q, arg, sizeof(q)))
 		return -EFAULT;
-	if (cmd == USR_PROC_DESTROY_CB_QUEUE)
-		return vg_destroy_queue((void *)(unsigned long)q.queue_handle);
+	if (cmd == USR_PROC_DESTROY_CB_QUEUE) {
+		int r = vg_destroy_queue(uq_get(q.queue_handle, false));
+
+		if (!r)		/* -ETIME keeps the queue (and its handle) */
+			uq_get(q.queue_handle, true);
+		return r;
+	}
 	h = vg_create_queue();
 	if (!h)
 		return -ENOMEM;
-	q.queue_handle = (unsigned long)h;
-	if (copy_to_user(arg, &q, sizeof(q))) {
+	q.queue_handle = uq_add(h);
+	if (!q.queue_handle || copy_to_user(arg, &q, sizeof(q))) {
+		uq_get(q.queue_handle, true);
 		vg_destroy_queue(h);
-		return -EFAULT;
+		return q.queue_handle ? -EFAULT : -ENOMEM;
 	}
 	return 0;
 }

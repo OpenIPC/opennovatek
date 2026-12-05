@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += open_vpd.o
-open_vpd-y := vpd_main.o vpd_graph.o vpd_mem.o vpd_usr.o vpd_queue.o vpd_dt.o vpd_data.o vpd_vgbuf.o vpd_disp.o vpd_lib.o vpd_abi.o
+open_vpd-y := vpd_main.o vpd_graph.o vpd_mem.o vpd_usr.o vpd_queue.o vpd_dt.o vpd_data.o vpd_vgbuf.o vpd_disp.o vpd_lib.o vpd_abi.o \
+	vpd_compat.o vpd_compat_lib.o
 ccflags-y += -I$(src)/../include -Werror

@@ -31,6 +31,8 @@
 #include <comm/util/info.h>
 #include <kwrap/cpu.h>
 #include <nvt_drv_sys.h>
+#include <nvt_compat.h>
+#include "vpd_compat_lib.h"
 #include "vpd_int.h"
 
 /* ---- module parameters (names, types and defaults of the vendor's) ---- */
@@ -103,10 +105,10 @@ module_param(check_vpe_push_in_buf, int, 0444);
 MODULE_PARM_DESC(check_vpe_push_in_buf, "check_vpe_push_in_buf");
 
 /* not the vendor's: which of its two builds (and libhdal ABIs) this module stands in for */
-static char *vendor_build = NVT_ABI("v2.133", "v2.136");
+static char *vendor_build = "v2.133";
 module_param(vendor_build, charp, 0444);
 MODULE_PARM_DESC(vendor_build,
-		 "vendor vpd build whose user ABI to serve: AArch32 v2.133 (Aug 2023, AHB80N04R-MH-V3, default) or v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3); AArch64 v2.136 (NBD80N36RA-KL-V3, the only one)");
+		 "vendor vpd build whose 32-bit user ABI to serve: v2.133 (Aug 2023, AHB80N04R-MH-V3, default) or v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3); in AArch64 native callers always get v2.136 (NBD80N36RA-KL-V3)");
 
 #define VPD_GMLIB_MAJOR	1
 #define VPD_GMLIB_MINOR	14
@@ -806,11 +808,24 @@ static int vpd_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-/* one vpd_sig_info_t per read; 0 when there is none */
+/* one vpd_sig_info_t per read (a 32-bit caller's: 64 bytes); 0 when there is none */
 static ssize_t vpd_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
 {
 	vpd_sig_info_t s;
 
+#if NVT_HAVE_COMPAT
+	if (in_compat_syscall()) {
+		unsigned char s32[VPD32_SIG];
+
+		if (count < sizeof(s32))
+			return -EINVAL;
+		if (!sig_take(&s))
+			return 0;
+		memset(s32, 0, sizeof(s32));
+		vpd_seg_out(vpd_seg_sig, &s, s32);
+		return copy_to_user(buf, s32, sizeof(s32)) ? -ERESTARTSYS : sizeof(s32);
+	}
+#endif
 	if (count < sizeof(s))
 		return -EINVAL;
 	if (!sig_take(&s))
@@ -894,6 +909,11 @@ static int vpd_mmap(struct file *file, struct vm_area_struct *vma)
 			       vma->vm_page_prot);
 }
 
+long vpd_native_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return vpd_ioctl(file, cmd, arg);
+}
+
 /* another chip's user ABI can be put in front of vpd_ioctl() (NA51068) */
 #ifndef VPD_IOCTL_ENTRY
 #define VPD_IOCTL_ENTRY vpd_ioctl
@@ -907,6 +927,7 @@ static const struct file_operations vpd_fops = {
 	.poll = vpd_poll,
 	.mmap = vpd_mmap,
 	.unlocked_ioctl = VPD_IOCTL_ENTRY,
+	NVT_COMPAT_IOCTL(vpd_compat_ioctl)
 };
 
 static struct miscdevice vpd_dev = {
@@ -1034,9 +1055,12 @@ static int __init vpd_init(void)
 {
 	int ret;
 
+#if NVT_HAVE_COMPAT
+	if (vpd_compat_check())
+		return -EINVAL;
+#endif
 	if (vpd_set_vendor_build(vendor_build)) {
-		pr_err("open_vpd: vendor_build=%s: %s\n", vendor_build,
-		       NVT_ABI("v2.133 or v2.132", "v2.136"));
+		pr_err("open_vpd: vendor_build=%s: v2.133 or v2.132\n", vendor_build);
 		return -EINVAL;
 	}
 	pr_info("open_vpd (gmlib->ioctl v%s, vendor build %s)\n", VPD_GMLIB_IOCTL_VERSION,
