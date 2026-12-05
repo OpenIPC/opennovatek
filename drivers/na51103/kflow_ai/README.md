@@ -7,7 +7,8 @@ opens and runs its neural networks, on the CNN / NUE / NUE2 engines of
 
 Load order (`Load_NT98331`): after `open_kdrv_ai`: `insmod open_kflow_ai.ko`
 (`kflow_ai_debug=1` logs every ioctl, `=2` its arguments too;
-`ll_timeout_ms=5000` a layer's list timeout).
+`ll_timeout_ms=5000` a job's list timeout; a CNN chain under qemu-bench's
+TCG takes seconds of host time, so the emulated boards load it with 30000).
 
 ## Devices
 
@@ -42,7 +43,7 @@ All fields are fixed-width 32-bit words.
 | 43 | `UNBIND_JOB` | the vendor's sum: `info` source jobs, `info2` dest jobs |
 | 38, 40 | `CLR_JOB` | the job and its binds dropped |
 | 46, 47 | `LOCK_JOB` / `UNLOCK_JOB` | `wait_ms` 0, -1 for a job outside the list |
-| 44 | `PUSH_JOB` | a head job: starts a run (if none goes on) with the job ready; `wait_ms` -1 for a job not set. Begin / end markers accepted |
+| 44 | `PUSH_JOB` | a head job: starts a run (if none goes on) with the job ready; a job whose parents have not ended waits for them (the App's library pushes every job); a job that ended in the run just over, not pulled yet, starts nothing; `wait_ms` -1 for a job not set. Begin / end markers accepted |
 | 45 | `PULL_JOB` | `0xf0000004` waits for the run: `info` 0 (HD_ERR_EOL), `job_id` the last job, `rv` 0; a failed run `rv` -3, `info` -1. Markers answer at once |
 | 52 / 54 | `WAI_CPU` / `WAI_DSP` | a CPU / DSP layer to run (its job id), or `0xffffffff` once the network closes |
 | 53 / 55 | `SIG_CPU` / `SIG_DSP` | that layer ran: its children go on |
