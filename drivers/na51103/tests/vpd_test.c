@@ -1197,6 +1197,49 @@ static void test_usr_v2132(void)
 		CHECK_EQ(t.queue_handle, 0xabcdu);
 		CHECK_EQ(t.p_user_data, 0x7cu);
 	}
+
+	/* the audio triggers: 96 bytes in v2.132 (what the NBD libhdal's audioout pushes) */
+	{
+		static const unsigned short au_buf[] = { 4 };
+		unsigned int a[96 / 4];
+		usr_proc_trigger_au_render_t r;
+		usr_proc_trigger_au_grab_t g;
+
+		memset(a, 0, sizeof(a));
+		a[0] = 0x80000000;			/* fd */
+		a[2] = 0x11b00000;			/* addr_pa */
+		a[16 / 4] = 0x800;			/* size */
+		a[64 / 4] = 1;				/* ch_bmp */
+		a[68 / 4] = 8000;			/* sample_rate */
+		a[72 / 4] = 16;				/* bit_width */
+		a[76 / 4] = 1;				/* mode */
+		a[80 / 4] = 1;				/* codec_type */
+		a[84 / 4] = 0xabcd;			/* queue_handle */
+		a[88 / 4] = 0xea;			/* p_user_data */
+		vpd_usr_from_v2132(&r, sizeof(r), a, sizeof(a), au_buf, 1);
+		CHECK_EQ(r.fd, 0x80000000u);
+		CHECK_EQ(r.in_frame_buffer.addr_pa, 0x11b00000u);
+		CHECK_EQ(r.in_frame_buffer.size, 0x800);
+		CHECK_EQ(r.au_render_param.channel_bmp, 1u);
+		CHECK_EQ(r.au_render_param.sample_rate, 8000u);
+		CHECK_EQ(r.au_render_param.bit_width, 16u);
+		CHECK_EQ(r.au_render_param.codec_type, 1u);
+		CHECK_EQ(r.queue_handle, 0xabcdu);
+		CHECK_EQ(r.p_user_data, 0xeau);
+		CHECK_EQ(r.is_cb_put_queue, 0);
+
+		a[0] = 0x81000000;
+		a[84 / 4] = 320;			/* frame_samples */
+		a[88 / 4] = 0xabcd;			/* queue_handle */
+		a[92 / 4] = 0x5a;			/* p_user_data */
+		vpd_usr_from_v2132(&g, sizeof(g), a, sizeof(a), au_buf, 1);
+		CHECK_EQ(g.fd, 0x81000000u);
+		CHECK_EQ(g.out_frame_buffer.size, 0x800);
+		CHECK_EQ(g.au_grab_param.sample_rate, 8000u);
+		CHECK_EQ(g.au_grab_param.frame_samples, 320u);
+		CHECK_EQ(g.queue_handle, 0xabcdu);
+		CHECK_EQ(g.p_user_data, 0x5au);
+	}
 }
 
 /* the encoder's v2.132 structures: what the NBD libhdal sends and reads */
