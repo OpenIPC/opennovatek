@@ -478,6 +478,33 @@ static void pip_shutdown(void)
 	pip.running = false;
 }
 
+/*
+ * A buffer of len bytes the HDAL gave for a w x h plane: the plane's format
+ * is kept if one picture of it fits, else (a buffer sized for fewer bits a
+ * pixel than the format has) the palette format of the most bits that
+ * fits; the panning buffers are as many as fit (at least one).
+ */
+static void plane_fit(struct pip_plane *p, unsigned int w, unsigned int h, size_t len,
+		      unsigned int *bufs)
+{
+	static const int pal[] = { LCD200_VIM_RGB8, LCD200_VIM_RGB4BPP, LCD200_VIM_RGB2BPP,
+				   LCD200_VIM_RGB1BPP };
+	unsigned int k;
+
+	if ((size_t)w * h * lcd200_vim_bpp(p->vim) / 8 > len) {
+		for (k = 0; k < ARRAY_SIZE(pal); k++)
+			if ((size_t)w * h * lcd200_vim_bpp(pal[k]) / 8 <= len)
+				break;
+		if (k < ARRAY_SIZE(pal)) {
+			pr_info("flcd200-pip: plane buffer 0x%zx bytes: %ux%u at %u bits a pixel\n",
+				len, w, h, lcd200_vim_bpp(pal[k]));
+			p->vim = pal[k];
+		}
+	}
+	while (*bufs > 1 && (size_t)w * h * lcd200_vim_bpp(p->vim) / 8 * *bufs > len)
+		(*bufs)--;
+}
+
 /* (re)size the framebuffers to max_w x max_h of their formats, in new memory */
 static int pip_setup_planes(const lcd200_drv_mp_t *mp)
 {
@@ -496,6 +523,21 @@ static int pip_setup_planes(const lcd200_drv_mp_t *mp)
 		if (!w || !h) {
 			w = fb_max_wh[0];
 			h = fb_max_wh[1];
+		}
+		if (mp && mp->plane[i].buf_paddr && mp->plane[i].max_bpp > 0) {
+			/*
+			 * As the vendor's SET_MP_INIT: a buffer the HDAL gives
+			 * must hold max_w x max_h (16-aligned) at max_bpp, in
+			 * 4 KiB pages; the plane's format is then fitted to it
+			 */
+			need = ALIGN((size_t)ALIGN(w, 16) * ALIGN(h, 16) * mp->plane[i].max_bpp / 8,
+				     4096);
+			if (mp->plane[i].buf_len < need) {
+				pr_err("flcd200-pip: plane %u: hdal buffer is too small (0x%x, 0x%zx)\n",
+				       i, mp->plane[i].buf_len, need);
+				return -EINVAL;
+			}
+			plane_fit(p, w, h, mp->plane[i].buf_len, &bufs);
 		}
 		need = (size_t)w * h * lcd200_vim_bpp(p->vim) / 8 * bufs;
 		if (mp && mp->plane[i].buf_paddr && mp->plane[i].buf_len < need) {
