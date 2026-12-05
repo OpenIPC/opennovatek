@@ -459,6 +459,20 @@ typedef struct {
 	vpd68_get_copy_dout_t dout;
 } VPD68_PACKED vpd68_pull_t;				/* 456 */
 
+/* VPD_CLEAR_WINDOW: the same number as NA51103's, the channel last (NA51103: first) */
+typedef struct {
+	int in_width;
+	int in_height;
+	unsigned int in_fmt;
+	unsigned int in_buf;		/* user pointer to the picture */
+	int lcd_vch;
+	int out_x, out_y, out_width, out_height;
+	unsigned int mode;
+	unsigned int attr_vch;
+	vpd_channel_fd_t channel_fd;	/* clearing a bitstream channel only */
+	int reserved[3];
+} VPD68_PACKED vpd68_clr_win_t;		/* 80 */
+
 /* ---- NA51068 only ---- */
 
 typedef struct {
@@ -590,6 +604,9 @@ void vpd68_from_spec_info(const vpd_sys_spec_info_t *s, vpd68_sys_spec_info_t *d
 #define VPD68_SYS_INFO_TAIL_OFF	12700
 #define VPD68_SYS_INFO_TAIL	116
 void vpd68_au_info_build(unsigned char *sys_info, char *au_info);
+void vpd68_to_clr_win(const vpd68_clr_win_t *s, vpd_clr_win_t *d);
+/* VPD_UPDATE_ENTITY_SETTING: NA51068's header (graph id, then the channel) into NA51103's, in place */
+void vpd68_to_update_head(void *u);
 void vpd68_to_poll_obj(const vpd68_poll_obj_t *s, vpd_poll_obj_t *d);
 void vpd68_from_poll_obj(const vpd_poll_obj_t *s, vpd68_poll_obj_t *d);
 void vpd68_from_dout_bs(const vpd_dout_bs_t *s, vpd68_dout_bs_t *d);

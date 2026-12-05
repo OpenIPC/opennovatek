@@ -35,7 +35,8 @@ NA51103 numbers keep working where they differ.
 | `USR_PROC_RECV_DATA_VPE` / `DEC` / `ADV_ENC` / `LCD` | 24 / 80 / 144 / 24 | 32 / 88 / 152 / 32 | `queue_handle`, `wait_ms` in; result out without `ddr_id`, `buf_type2`, `bs_info` |
 | `USR_PROC_RECV_DATA_OSG` | same number, other order | | no `addr_pa` |
 | `VPD_SET_GRAPH` | same number | | an entity's `sn` splits as NA51068's vpd splits it (`vpem_create_entity()`: chip [19:16], engine [15:8], minor [7:0]; NA51103: [23:20], [19:12], [11:0]), so the HDMI audio render's `0x80000101` is engine 1 minor 1; entities re-laid with NA51103's data sizes (decoder 44 -> 52, datain 24 -> 40 with `dim` = `buf_dim`, MJPEG 64 -> 68 with the SDK's rate control turned into NA51103's, H.26x 716 -> 732); entity chain, header and line links re-pointed; the graph id written back |
-| `VPD_UPDATE_ENTITY_SETTING` | same number | | the entity data converted as above |
+| `VPD_UPDATE_ENTITY_SETTING` | same number | | the header: the graph id first, then the channel (NA51103: the channel, then the id); the entity data converted as above |
+| `VPD_CLEAR_WINDOW` | same number | | the channel last (NA51103: first) |
 | `VPD_GET/UPDATE_PLATFORM_INFO` | `0xB2105634` / `0x72105635`, 12816 bytes | 8328 | the capture and display part (6652 bytes) shared; the NA51068 tail (audio, codec, spec, buffer formats) kept as the App last set it, except the audio grab/render entries, built from `/proc/audio/au_info` at first use and on `VPD_ENV_UPDATE` as the vendor |
 | `VPD_GET_SYS_SPEC_INFO` | 120 | 280 | the JPEG table's first 20 entries |
 | `VPD_SET_MEM_INIT` / `VPD_GET_POOL_INFO` | 4096 / 32 per pool (one shared pool: the boards' Sofia; the SDK's headers say 5632 / 44) | 6784 / 52 | `attr` 0, shared pools 2..5 `VPD_END_POOL`, no DDR table |
@@ -51,7 +52,7 @@ NA51103 numbers keep working where they differ.
 | `VPD_ADJUST_TIMESTAMP`, `VPD_SET_USR_ENV_SETTING`, `VPD_ADJUST_CVBS_VISION` | NA51068 only | none | accepted, no effect (logged once) |
 
 The rest (graph apply/query/fd, queues, status, stop, fds, flush, time,
-signals and `read()`, logs, version, clear window, the `/proc` files,
+signals and `read()`, logs, version, clear state, the `/proc` files,
 `mmap`) has the same numbers and layouts on both.
 
 Exports: the vendor's 18, `vplib_get_timeval()` (here: nvt_jiffies) among

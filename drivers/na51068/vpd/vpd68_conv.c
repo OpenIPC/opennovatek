@@ -395,6 +395,42 @@ void usr68_from_osg_cb(const usr_proc_osg_cb_info_t *s, usr68_proc_osg_cb_info_t
 
 /* ---- graph entity data ---- */
 
+/*
+ * The NA51068 header (the SDK's vpd_update_entity_t): the graph id, then
+ * the channel (line index, graph id, ...); NA51103's has the channel first
+ * and the graph id after it. The same 24 bytes, the first word moved last.
+ */
+VPD68_ASSERT(sizeof(vpd68_clr_win_t) == 80, "vpd68_clr_win_t");
+
+void vpd68_to_clr_win(const vpd68_clr_win_t *s, vpd_clr_win_t *d)
+{
+	memset(d, 0, sizeof(*d));
+	d->channel_fd = s->channel_fd;
+	d->in_width = s->in_width;
+	d->in_height = s->in_height;
+	d->in_fmt = s->in_fmt;
+	d->in_buf = s->in_buf;
+	d->lcd_vch = s->lcd_vch;
+	d->out_x = s->out_x;
+	d->out_y = s->out_y;
+	d->out_width = s->out_width;
+	d->out_height = s->out_height;
+	d->mode = s->mode;
+}
+
+VPD68_ASSERT(offsetof(vpd_update_entity_t, id) ==
+	     offsetof(vpd_update_entity_t, channel_fd) + sizeof(vpd_channel_fd_t), "update: id after the channel");
+
+void vpd68_to_update_head(void *u)
+{
+	unsigned char *b = (unsigned char *)u + offsetof(vpd_update_entity_t, channel_fd);
+	unsigned int id;
+
+	memcpy(&id, b, sizeof(id));
+	memmove(b, b + sizeof(id), sizeof(vpd_channel_fd_t));
+	memcpy(b + sizeof(vpd_channel_fd_t), &id, sizeof(id));
+}
+
 int vpd68_entity_data_size(unsigned int type)
 {
 	switch (type) {

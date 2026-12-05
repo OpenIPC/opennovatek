@@ -227,6 +227,18 @@ out:
 	return r;
 }
 
+/* the SDK's layout (the channel last) into NA51103's */
+static long clear_window(struct file *f, unsigned long arg)
+{
+	vpd68_clr_win_t s;
+	vpd_clr_win_t d;
+
+	if (copy_from_user(&s, UARG(arg), sizeof(s)))
+		return -EFAULT;
+	vpd68_to_clr_win(&s, &d);
+	return kcall(f, VPD_CLEAR_WINDOW, &d);
+}
+
 static long update_entity(struct file *f, unsigned long arg)
 {
 	vpd_update_entity_t *u, *v = NULL;
@@ -244,6 +256,7 @@ static long update_entity(struct file *f, unsigned long arg)
 	r = -EFAULT;
 	if (copy_from_user(u, UARG(arg), len))
 		goto out;
+	vpd68_to_update_head(u);
 	s68 = vpd68_entity_data_size(u->entity.type);
 	s = vpd_entity_data_size(u->entity.type);
 	if (s68 == s || s68 < 0 || s < 0) {
@@ -620,6 +633,7 @@ long vpd68_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	case USR68_PROC_RECV_DATA_OSG:		return recv_osg(f, arg);
 	case VPD_SET_GRAPH:			return set_graph(f, arg);
 	case VPD_UPDATE_ENTITY_SETTING:		return update_entity(f, arg);
+	case VPD_CLEAR_WINDOW:			return clear_window(f, arg);
 	case VPD68_GET_PLATFORM_INFO:
 	case VPD68_UPDATE_PLATFORM_INFO:	return platform_info(f, cmd, arg);
 	case VPD68_GET_SYS_SPEC_INFO:		return sys_spec(f, arg);
