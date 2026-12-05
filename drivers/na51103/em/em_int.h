@@ -114,6 +114,7 @@ struct em_buf_handle {
 	struct list_head list;
 	struct em_container *container;
 	int user_reserve;		/* through the user job's reserve_buf */
+	int ms_reserve;			/* a user job's buf[0], in ms under bitmap */
 	int (*free_buf)(unsigned int addr_pa, int ddr_id);	/* its free_buf */
 	unsigned int bitmap;
 };
