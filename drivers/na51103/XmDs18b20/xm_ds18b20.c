@@ -29,6 +29,7 @@
 
 #include <xm/xm_pins.h>
 #include <xm/xm_ds18b20.h>
+#include <nvt_compat.h>
 
 #include "ds18b20_calc.h"
 
@@ -222,6 +223,7 @@ static long xm_ds18b20_ioctl(struct file *file, unsigned int cmd,
 static const struct file_operations xm_ds18b20_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = xm_ds18b20_ioctl,
+	NVT_COMPAT_PTR_IOCTL
 	.llseek = no_llseek,
 };
 

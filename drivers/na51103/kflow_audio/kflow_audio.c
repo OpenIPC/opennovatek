@@ -45,6 +45,7 @@
 #include <audioio/kdrv_audioio.h>
 #include <audioio/kflow_audioio.h>
 #include <kwrap/cpu.h>
+#include <nvt_compat.h>
 #include "kflow_logic.h"
 
 /* ---- module parameters (the vendor's names; see README for which act) ---- */
@@ -1284,7 +1285,7 @@ static long kflow_audioio_ioctl(struct file *f, unsigned int cmd, unsigned long 
 static const struct file_operations kflow_audioio_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = kflow_audioio_ioctl,
-	.compat_ioctl = kflow_audioio_ioctl,
+	NVT_COMPAT_PTR_IOCTL
 };
 
 static struct miscdevice kflow_audioio_misc = {
