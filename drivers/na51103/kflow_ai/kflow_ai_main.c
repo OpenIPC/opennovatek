@@ -474,7 +474,26 @@ static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = KAI_OUT(size);
 		break;
 	}
-	case VENDOR_AIS_FLOW_IOC_UPDATE_PARM:
+	case VENDOR_AIS_FLOW_IOC_UPDATE_PARM: {
+		VENDOR_AIS_FLOW_UPDATE_INFO u;
+		struct kai_knet *k;
+		int err;
+
+		if (copy_from_user(&u, argp, sizeof(u))) {
+			ret = -EFAULT;
+			break;
+		}
+		k = kai_knet(u.net_id);
+		if (!k) {
+			ret = -EINVAL;
+			break;
+		}
+		err = kai_knet_update(k, u.layer);
+		if (err)
+			pr_err_ratelimited("kflow_ai: proc[%u] layer %u update refused: %d\n",
+					   k->id, u.layer, err);
+		break;
+	}
 	case VENDOR_AIS_FLOW_IOC_LL_BASE:
 	case VENDOR_AIS_FLOW_IOC_MEM_OFS:
 	case VENDOR_AIS_FLOW_IOC_PROC_UPDATE_INFO:
@@ -548,18 +567,19 @@ static int kai_info_show(struct seq_file *m, void *v)
 		   kai.core_inited ? "on" : "off", (kai.core_info >> 16) & 0xff,
 		   (kai.core_info >> 8) & 0xff, kai.core_info & 0xff, kai.mem_info,
 		   kai.net_inited ? "init" : "not init");
-	seq_puts(m, "net map parse layers jobs/max binds dest runs ok failed lists last_ms engine_ms state  model pa+size\n");
+	seq_puts(m, "net map parse layers jobs/max binds dest runs ok failed lists last_ms engine_ms updates state  model pa+size\n");
 	for (i = 0; i < KFLOW_AI_NET_MAX; i++) {
 		struct kai_knet *k = &kai_knets[i];
 
 		if (!k->mapped && !k->has_list && !k->g.runs)
 			continue;
-		seq_printf(m, "%3u %3u %5u %6u %4u/%-4u %5u %4u %4u %4llu %6llu %5llu %7llu %9llu %-6s 0x%08x+%u\n",
+		seq_printf(m, "%3u %3u %5u %6u %4u/%-4u %5u %4u %4u %4llu %6llu %5llu %7llu %9llu %7llu %-6s 0x%08x+%u%s\n",
 			   i, k->mapped, k->parsed, k->layers, k->g.nset, k->g.max_jobs, k->g.nbind,
 			   k->g.ndest, k->g.runs, k->oks, k->fails, k->submitted,
-			   div_u64(k->run_ns, 1000000), div_u64(k->engine_ns, 1000000),
+			   div_u64(k->run_ns, 1000000), div_u64(k->engine_ns, 1000000), k->updates,
 			   k->g.running ? "run" : k->result_ready ? "done" : "idle",
-			   k->map.user_model.pa, k->map.user_model.size);
+			   k->map.user_model.pa, k->map.user_model.size,
+			   k->mem.physical ? " (mapped by the user library)" : "");
 	}
 	seq_puts(m, "ioctl calls:");
 	for (i = 0; i < ARRAY_SIZE(kai.calls); i++)

@@ -291,6 +291,70 @@ static void test_net(void)
 }
 
 /*
+ * Parameters as libvendor_ai 02.05 hands them in: table pointers and
+ * program addresses its virtual addresses, tagged addresses physical,
+ * layer 1 chained to layer 2 by a next ll into user_parm, its own value
+ * in the first layer's input. Back to the file's form, then patched:
+ * the same programs as from the file, chained inside the kernel's copy.
+ */
+static void test_user_mapped(void)
+{
+	static u8 file[M_PARM];
+	const struct kai_net_user u = {
+		.parm_va = 0x6f55e500, .parm_pa = 0x0f488500,
+		.model_pa = 0x01000000, .model_size = 0x1000000,
+		.buf_pa = 0x02000000, .buf_size = 0x1000000,
+	};
+	struct kai_net_mem um = mem;
+	static const unsigned int ptr[] = { KAI_M_ADDR, KAI_M_IMEM, KAI_M_OMEM };
+	unsigned int i, k;
+
+	build_model();
+	memcpy(file, parm, sizeof(file));
+	CHECK_EQ(kai_net_unmap(parm, M_PARM, &u), 0);		/* the file's form: kept */
+	CHECK(!memcmp(file, parm, sizeof(file)));
+
+	/* what the library does to it */
+	um.parm_pa = u.parm_pa;
+	um.model_pa = u.model_pa;
+	um.buf_pa = u.buf_pa;
+	CHECK_EQ(kai_net_patch(parm, M_PARM, &um), 0);
+	for (i = 0; i < 4; i++) {
+		u8 *m = parm + KAI_HEAD_SIZE + i * KAI_MCTRL_SIZE;
+
+		for (k = 0; k < 3; k++)
+			kai_wr32(m + 4 * ptr[k], kai_rd32(m + 4 * ptr[k]) + u.parm_va);
+	}
+	for (i = 0x400; i <= 0x430; i += 0x10)
+		kai_wr32(parm + i + 4, kai_rd32(parm + i + 4) + u.parm_va);
+	kai_wr64(parm + 0x600 + 9 * 8, kai_ll_nextll((u32)u.parm_pa + 0x700, 0));
+	kai_wr64(parm + 0x500, 0x8000f0086733b900ull);
+	kai_wr64(parm + 0x508, 0x8000f00c674bc900ull);
+	CHECK_EQ(kai_net_check(parm, M_PARM, &(const char *){ NULL }), -EINVAL);
+
+	CHECK_EQ(kai_net_unmap(parm, M_PARM, &u), 1);
+	CHECK_EQ(kai_mctrl(parm, 1, KAI_M_ADDR), 0x410);
+	CHECK_EQ(kai_mctrl(parm, 1, KAI_M_IMEM), 0x300);
+	CHECK_EQ(kai_rd32(parm + 0x410 + 4), 0x600);
+	CHECK_EQ(cmd(0x500, 0), 0x8000f00800000000ull);	/* the library's input out */
+	CHECK_EQ(cmd(0x500, 1), 0x8000f00c00000000ull);
+	CHECK_EQ(cmd(0x500, 3), 0x8000f0180206e000ull);	/* physical: kept */
+	CHECK_EQ(kai_ll_addr(cmd(0x600, 9)), 0x700);
+	CHECK_EQ(kai_ll_addr(cmd(0x800, 9)), 0x850);
+	/* the library maps a multi-list program's first block only */
+	kai_wr64(parm + 0x850, 0x8000f01040000100ull);
+	CHECK_EQ(kai_net_patch(parm, M_PARM, &mem), 0);
+	CHECK_EQ(cmd(0x500, 3), 0x8000f0180206e000ull);	/* not mapped twice */
+	CHECK_EQ(cmd(0x600, 4), 0x8000f03001001ea0ull);
+	CHECK_EQ(kai_rd32(parm + 0x300), 0x02000000);
+	CHECK_EQ(cmd(0x850, 0), 0x8000f01022000100ull);	/* that block's tag mapped */
+	CHECK_EQ(kai_ll_type(cmd(0x600, 9)), KAI_LL_NEXTLL);	/* the chain, in the kernel's copy */
+	CHECK_EQ(kai_ll_addr(cmd(0x600, 9)), 0x20000700);
+	CHECK_EQ(kai_ll_addr(cmd(0x800, 9)), 0x20000850);
+	CHECK_EQ(cmd(0x700, 9), 0);
+}
+
+/*
  * The stock App's models, when KAI_MODELS names a directory holding them:
  * each checks, patches with every LL address command made physical and
  * inside the parameters / weights / buffer, and takes an input.
@@ -462,6 +526,7 @@ int main(void)
 	test_state();
 	test_ll();
 	test_net();
+	test_user_mapped();
 	test_models();
 	test_graph();
 	TEST_DONE();

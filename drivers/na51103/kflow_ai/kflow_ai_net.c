@@ -182,6 +182,78 @@ int kai_net_patch(u8 *parm, u32 size, const struct kai_net_mem *mem)
 	return bad;
 }
 
+static int in_range(u64 a, u64 base, u64 size)
+{
+	return a >= base && a - base < size;
+}
+
+/* the first layer's input address commands: SAI0 (CNN), SAI0..2 (NUE2) */
+static unsigned int input_cmds(const struct kai_layer *l)
+{
+	return l->eng == KDRV_AI_ENG_NUE2 ? 3 : 1;
+}
+
+int kai_net_unmap(u8 *parm, u32 size, const struct kai_net_user *u)
+{
+	static const unsigned int ptr[] = {
+		KAI_M_ADDR, KAI_M_IMEM, KAI_M_OMEM, KAI_M_IN_BUFINFO, KAI_M_OUT_BUFINFO,
+	};
+	u32 n, i, k, at;
+
+	if (size < KAI_HEAD_SIZE || u->parm_va < size || u->parm_pa < size)
+		return 0;
+	n = kai_head(parm, KAI_H_MCTRL_NUM);
+	if (!n || n > 4096 || !in_area(size, KAI_HEAD_SIZE, n * KAI_MCTRL_SIZE) ||
+	    !in_range(kai_mctrl(parm, 0, KAI_M_ADDR), u->parm_va, size))
+		return 0;		/* the file's form: offsets */
+	for (i = 0; i < n; i++) {
+		u8 *m = parm + KAI_HEAD_SIZE + i * KAI_MCTRL_SIZE;
+		struct kai_layer l;
+
+		for (k = 0; k < sizeof(ptr) / sizeof(ptr[0]); k++) {
+			u32 v = kai_rd32(m + 4 * ptr[k]);
+
+			if (in_range(v, u->parm_va, size))
+				kai_wr32(m + 4 * ptr[k], v - u->parm_va);
+		}
+		if (kai_mctrl(parm, i, KAI_M_TRIG) != KAI_TRIG_LL)
+			continue;
+		/* the LL head's program address */
+		at = kai_mctrl(parm, i, KAI_M_ADDR);
+		if (!in_area(size, at, sizeof(struct kai_ll_head)))
+			continue;
+		if (in_range(kai_rd32(parm + at + 4), u->parm_va, size))
+			kai_wr32(parm + at + 4, kai_rd32(parm + at + 4) - u->parm_va);
+		if (kai_net_layer(parm, size, i, &l))
+			continue;
+		/* the program's next ll / next update addresses into user_parm */
+		for (at = l.ll_off; at < l.ll_off + l.ll_size; at += 8) {
+			u64 c = kai_rd64(parm + at);
+			u32 t = kai_ll_type(c);
+
+			if ((t == KAI_LL_NEXTLL || t == KAI_LL_NEXTUPD) &&
+			    in_range(kai_ll_addr(c), u->parm_pa, size))
+				kai_wr64(parm + at, kai_ll_set_addr(c, (u32)(kai_ll_addr(c) - u->parm_pa)));
+		}
+		/*
+		 * The first layer's inputs: whatever libvendor_ai left there
+		 * (not an address in the weights or the buffer) is cleared,
+		 * INPUT_INIT puts the run's buffers in.
+		 */
+		if (i)
+			continue;
+		for (k = 0; k < input_cmds(&l) && 8 * (k + 1) <= l.ll_size; k++) {
+			u64 c = kai_rd64(parm + l.ll_off + 8 * k);
+			u32 v = kai_ll_val(c);
+
+			if (kai_ll_type(c) == KAI_LL_UPD && !in_range(v, u->model_pa, u->model_size) &&
+			    !in_range(v, u->buf_pa, u->buf_size))
+				kai_wr64(parm + l.ll_off + 8 * k, c & 0xFFFFFFFF00000000ull);
+		}
+	}
+	return 1;
+}
+
 int kai_net_input(u8 *parm, u32 size, const u8 *imem, unsigned int n, int sign)
 {
 	u32 tbl, cnt, k;
@@ -190,7 +262,7 @@ int kai_net_input(u8 *parm, u32 size, const u8 *imem, unsigned int n, int sign)
 	if (n > KAI_IMEM_MAX || kai_net_layer(parm, size, 0, &l))
 		return -EINVAL;
 	/* the program's address updates: SAI0 (CNN), SAI0..2 (NUE2) */
-	for (k = 0; k < (l.eng == KDRV_AI_ENG_NUE2 ? 3u : 1u) && k < n; k++) {
+	for (k = 0; k < input_cmds(&l) && k < n; k++) {
 		const u8 *d = imem + k * KAI_NN_DATA_SIZE;
 		u32 off = l.ll_off + 8 * k, pa = kai_rd32(d);
 		u64 c = kai_rd64(parm + off);

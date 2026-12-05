@@ -64,6 +64,15 @@ struct kai_net_mem {
 	u64 model_pa;		/* the weights (user_model) */
 	u64 buf_pa;		/* the I/O buffer (user_buff) */
 	u32 model_va, buf_va;	/* the user's mappings of them (NN_DATA.va) */
+	int physical;		/* the user library had mapped the copy (kai_net_unmap) */
+};
+
+/* the user's parameters (user_parm) and the buffers its addresses may point into */
+struct kai_net_user {
+	u32 parm_va;		/* user_parm in the user's process */
+	u64 parm_pa;
+	u64 model_pa, buf_pa;
+	u32 model_size, buf_size;
 };
 
 /* a layer as kflow runs it */
@@ -127,6 +136,21 @@ int kai_net_layer(const u8 *parm, u32 size, u32 i, struct kai_layer *l);
  * were), or -EINVAL.
  */
 int kai_net_patch(u8 *parm, u32 size, const struct kai_net_mem *mem);
+
+/*
+ * The parameters as libvendor_ai 02.05 (the AHB80N04R-MH-V3 App) hands
+ * them in are already mapped for its own process: the mode-control
+ * entries' table pointers and the LL heads' program addresses are its
+ * virtual addresses in user_parm, the programs' tagged addresses
+ * physical, the programs of a run of same-engine layers chained by
+ * "next ll" commands into user_parm (physical), and the first layer's
+ * input addresses its own (the blocks after the first of a multi-list
+ * program keep their tags). This turns such a copy back into the model
+ * file's form -- offsets in the parameters, inputs 0 -- so that
+ * kai_net_patch() handles both: physical addresses carry no tag. Returns
+ * 1 for a user-mapped copy, 0 for one in the file's form (left as it is).
+ */
+int kai_net_unmap(u8 *parm, u32 size, const struct kai_net_user *u);
 
 /*
  * INPUT_INIT / INPUT_UNINIT (vendor nvt_ai_set_input / nvt_ai_clr_input):

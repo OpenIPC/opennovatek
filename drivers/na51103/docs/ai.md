@@ -9,6 +9,13 @@ open modules run them on the CNN, NUE and NUE2 engines and hand the
 results back ([kdrv_ai/README.md](../kdrv_ai/README.md),
 [kflow_ai/README.md](../kflow_ai/README.md)).
 
+Which userspace uses them: only the AHB80N04R-MH-V3's App (person and
+face detection on its analogue channels). The NBD80N32RA-KL-V3 loads both
+modules but its App links no libvendor_ai (no `XM_IA_*`, no model files):
+an NVR's human detection comes from the IP camera. The AArch64
+NBD80N36RA-KL-V3 likewise loads its 64-bit kflow_ai (02.14) and never
+opens it.
+
 ## The engines
 
 From the boards' device tree (`ai@f0420000`, `"nvt,kdrv_ai"`), in
@@ -77,8 +84,8 @@ programs are tagged: `0x2xxxxxxx` is an offset in the weights,
 
 ### What kflow does with one
 
-As the vendor's kflow_ai 02.10 does it (learnt from its behaviour, written
-fresh: `kflow_ai/kflow_ai_net.c`):
+As the vendor's kflow_ai 02.10 does it (learnt from its behaviour and from
+the App's own calls, written fresh: `kflow_ai/kflow_ai_net.c`):
 
 1. `REMAP_ADDR`: libvendor_ai hands in four contiguous HDAL buffers, the
    parameters (`user_parm`), the weights (`user_model`), the I/O buffer
@@ -107,6 +114,34 @@ fresh: `kflow_ai/kflow_ai_net.c`):
 
 The I/O buffer's cache lines are cleaned and invalidated before a run and
 invalidated after it; the copy is cleaned after every patch.
+
+### The App's libvendor_ai (02.05)
+
+The AHB80N04R-MH-V3 App's libvendor_ai does much of that itself, in
+`user_parm`, before `REMAP_ADDR`: the mode-control entries' table
+pointers and the LL heads' program addresses become its virtual
+addresses, the tagged addresses of each program's first block and of the
+I/O tables physical ones (later blocks of a multi-list program keep their
+tags), and every run of same-engine layers is chained: the last command
+of each program, a null in the file, becomes a next ll to the next
+layer's program in `user_parm` (physical). So it sets only one job per
+chain -- the person detector runs as two jobs, NUE2 preprocessing (layer
+0) then one CNN list through layers 1..74; the face detector also two,
+the face blur six -- bound one after the other.
+
+Before each run it also refits the first layer to its picture in
+`user_parm` (a 640x352 NV21 frame its VPE made: input size, line
+offsets, no scaling, NUE2 YUV mode 1) and announces that with
+`UPDATE_PARM` (21, layer 0) after `INPUT_INIT`; it does not call
+`INPUT_UNINIT` between runs.
+
+open_kflow_ai turns such a copy back into the file's form
+(`kai_net_unmap`: its addresses in `user_parm` become offsets again, its
+own values in the first layer's input commands 0) and then treats it as
+above, so the chains end up inside `kerl_parm`; `UPDATE_PARM` makes the
+copy afresh (not while a run goes on) and puts the run's input back in.
+`/proc/kflow_ai_net/info` marks such a network "mapped by the user
+library".
 
 ## Checks
 
@@ -137,9 +172,11 @@ invalidated after it; the copy is cleaned after every patch.
 - The vendor's `/dev/nvt_ai_module0` commands other than the version
   (user-space LL triggering) are not implemented; libvendor_ai does not
   use them.
-- AArch64: the 64-bit firmware's kflow_ai is another version (02.14.2303150)
-  whose ioctl structures are wider (`0xc030....` etc.); its ABI is not
-  implemented yet.
+- AArch64: 32-bit libvendor_ai on the AArch64 kernel is served through
+  `compat_ioctl` (the AArch32 layouts above). The 64-bit firmware's own
+  kflow_ai is another version (02.14.2303150) whose ioctl structures are
+  wider (`0xc030....` etc.); that native 64-bit ABI is not implemented, as
+  no 64-bit userspace on these boards opens the device.
 
 ## NA51068 boards
 

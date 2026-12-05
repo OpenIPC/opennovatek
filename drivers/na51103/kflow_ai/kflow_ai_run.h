@@ -37,7 +37,7 @@ struct kai_knet {
 	wait_queue_head_t cpu_wq;
 	u32 stop;			/* bumped: waiters leave */
 	/* statistics */
-	u64 submitted, oks, fails, run_ns, engine_ns;
+	u64 submitted, oks, fails, run_ns, engine_ns, updates;
 };
 
 extern struct kai_knet kai_knets[KFLOW_AI_NET_MAX];
@@ -47,6 +47,7 @@ int kai_knet_map(struct kai_knet *k, const VENDOR_AIS_FLOW_MAP_MEM_PARM *m);
 void kai_knet_unmap(struct kai_knet *k);
 int kai_knet_parse(struct kai_knet *k);
 int kai_knet_input(struct kai_knet *k, const u8 *imem, int set);
+int kai_knet_update(struct kai_knet *k, kai_u32 layer);
 int kai_knet_new_list(struct kai_knet *k, kai_u32 max_jobs, kai_u32 binds);
 void kai_knet_free_list(struct kai_knet *k);
 kai_u32 kai_knet_layer_of(struct kai_knet *k, kai_u32 info);

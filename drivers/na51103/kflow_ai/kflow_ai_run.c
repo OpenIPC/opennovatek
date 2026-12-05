@@ -118,16 +118,22 @@ void kai_knet_unmap(struct kai_knet *k)
 	memset(&k->map, 0, sizeof(k->map));
 }
 
-int kai_knet_parse(struct kai_knet *k)
+/*
+ * The kernel's copy made afresh from user_parm and its addresses made
+ * physical (PARS_MODEL, UPDATE_PARM); the run's input put back in.
+ */
+static int kai_knet_copy(struct kai_knet *k)
 {
+	struct kai_net_user u = {
+		.parm_va = k->map.user_parm.va, .parm_pa = k->map.user_parm.pa,
+		.model_pa = k->map.user_model.pa, .model_size = k->map.user_model.size,
+		.buf_pa = k->map.user_buff.pa, .buf_size = k->map.user_buff.size,
+	};
 	const char *why;
 	int bad;
 
-	if (!k->mapped)
-		return -EINVAL;
-	/* a fresh copy: parsing again must not map addresses twice */
 	memcpy(k->parm, k->uparm, k->parm_size);
-	k->input_set = 0;
+	k->mem.physical = kai_net_unmap(k->parm, k->parm_size, &u);
 	if (kai_net_check(k->parm, k->parm_size, &why)) {
 		pr_err("kflow_ai: proc[%u] model not understood: %s\n", k->id, why);
 		return -EINVAL;
@@ -138,10 +144,55 @@ int kai_knet_parse(struct kai_knet *k)
 	if (bad)
 		pr_warn("kflow_ai: proc[%u] %d model addresses with unknown tags left as they are\n",
 			k->id, bad);
+	if (k->input_set && kai_net_input(k->parm, k->parm_size, k->imem, KAI_IMEM_MAX, 1))
+		k->input_set = 0;
 	kai_sync(k->parm, k->parm_size, DMA_TO_DEVICE);
+	return 0;
+}
+
+int kai_knet_parse(struct kai_knet *k)
+{
+	int ret;
+
+	if (!k->mapped)
+		return -EINVAL;
+	/* a fresh copy: parsing again must not map addresses twice */
+	k->input_set = 0;
+	k->parsed = 0;
+	ret = kai_knet_copy(k);
+	if (ret)
+		return ret;
 	k->parsed = 1;
 	k->layers = kai_head(k->parm, KAI_H_MCTRL_NUM);
+	if (k->mem.physical)
+		pr_info("kflow_ai: proc[%u] parameters mapped by the user library (%u layers)\n",
+			k->id, k->layers);
 	return 0;
+}
+
+/*
+ * UPDATE_PARM (vendor nvt_ai_update_layer): libvendor_ai changed a layer
+ * in user_parm -- before each run it fits the first layer to the input
+ * picture (size, line offsets, scaling, NV12 / NV21) -- and the engines
+ * run the kernel's copy: copy again. Not while a run goes on.
+ */
+int kai_knet_update(struct kai_knet *k, kai_u32 layer)
+{
+	unsigned long flags;
+	int busy, ret;
+
+	if (!k->parsed)
+		return -EINVAL;
+	spin_lock_irqsave(&k->lock, flags);
+	busy = k->g.running;
+	spin_unlock_irqrestore(&k->lock, flags);
+	if (busy)
+		return -EBUSY;
+	ret = kai_knet_copy(k);
+	if (ret)
+		k->parsed = 0;
+	k->updates++;
+	return ret;
 }
 
 /* ---- the run's input: INPUT_INIT / INPUT_UNINIT ---- */

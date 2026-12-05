@@ -31,9 +31,10 @@ All fields are fixed-width 32-bit words.
 | 10–14 | `NET_RESET/INIT/UNINIT/LOCK/UNLOCK` | init, uninit and reset are for all networks, as the vendor's (the id is not read). `NET_INIT` returns the 16 networks too: libvendor_ai fails its init when that is 0. `NET_UNINIT` and `NET_RESET` close every network (its run dropped, its waiters woken, its memory unmapped) |
 | 15 | `REMAP_ADDR` | the network's four buffers mapped; the parameters copied into `kerl_parm` |
 | 16 | `UNMAP_ADDR` | the network closed |
-| 17 / 18 | `PARS_MODEL` / `UNPARS_MODEL` | the copy made afresh and its addresses made physical (`kflow_ai_net.c`); a model it does not understand is logged and not run |
+| 17 / 18 | `PARS_MODEL` / `UNPARS_MODEL` | the copy made afresh and its addresses made physical (`kflow_ai_net.c`), also when libvendor_ai has mapped them for its process already (docs/ai.md); a model it does not understand is logged and not run |
 | 19 / 20 | `INPUT_INIT` / `INPUT_UNINIT` | the run's input buffers into the first layer's program / back out |
-| 21–23, 26–29 | update / list base / memory offset | accepted (the App's models do not use them) |
+| 21 | `UPDATE_PARM` | libvendor_ai changed a layer in `user_parm` (each run: the first layer fitted to its picture): the kernel's copy made afresh, the run's input put back; refused while a run goes on |
+| 22, 23, 26–29 | list base / memory offset / online updates | accepted (the App does not use them) |
 | 30–32 | `CORE_RESET/INIT/UNINIT` | `CORE_INIT` grants CNN ≤ 2, NUE ≤ 1, NUE2 ≤ 1 (`nue2 << 16 \| cnn << 8 \| nue`); reset and uninit drop the runs (reset also resets the engines) |
 | 33–35 | job lists | `NEW_JOBLIST` makes the network's job graph (up to 1024 jobs) |
 | 41, 48, 49 | `SET_JOB` | the job's layer (`info`: the user address of its mode-control entry) and engine (`engine_id` 0 CNN, 1 NUE, 2 NUE2, 8 CPU, 9 DSP) |
