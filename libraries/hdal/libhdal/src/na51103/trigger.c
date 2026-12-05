@@ -349,6 +349,11 @@ HD_RESULT hd_chip_vpe_push(const struct hd_trig_vpe *t, const HD_VIDEO_FRAME *in
 	default: break;
 	}
 	v->transform_enable = v->flip_mode || v->rotate_mode;
+	/* as the vendor's: deinterlace means temporal + spatial DI and DN; the 3DNR bit is not used */
+	v->di_mode = v->dn_mode = t->di ? 3 : 0;
+	v->shrp_mode = t->sharp;
+	v->quality_enable = t->di || t->sharp;
+	v->false_color = 0;
 	v->queue_handle = t->queue;
 	v->p_user_data = user;
 	v->vpe_num = 1;

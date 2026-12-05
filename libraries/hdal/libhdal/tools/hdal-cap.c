@@ -59,6 +59,8 @@
  *   -k N       user pull mode: pictures per channel (default 5)
  *   -t SECS    run time (default 30)
  *   -R         read back the parameters set (get after set) and print them
+ *   -D         deinterlace: HD_VIDEOPROC_PARAM_CTRL HD_VIDEOPROC_FUNC_DI on every
+ *              videoproc (a di after the capture; needs -F 422)
  *   -M SECS    live view: SECS seconds in, two privacy masks on channel 0
  *              (HD_VIDEOCAP_OUT(0, HD_MASK(0 / 1)), in the input's
  *              coordinates): (64, 64)-(320, 256) in palette colour 1 (Y 0xa0,
@@ -86,7 +88,7 @@
 enum { M_NONE, M_LV, M_REC, M_RECD, M_LVREC, M_PULL };
 
 static struct {
-	int init, mode, readback, crop;
+	int init, mode, readback, crop, di;
 	unsigned int path, resize_at, mask_at;
 	unsigned int nch, in_w, in_h, fps, cap_w, cap_h, enc_w, enc_h, secs, pull_every, count, kbps, user_pics;
 	HD_VIDEO_PXLFMT fmt;
@@ -489,6 +491,23 @@ static int check_frame(unsigned int ch, const char *what, const HD_VIDEO_FRAME *
 	return bad ? -1 : 0;
 }
 
+
+/* -D: the videoproc deinterlaces (read back) */
+static int set_di(HD_PATH_ID p)
+{
+	HD_VIDEOPROC_CTRL c;
+	HD_RESULT r;
+
+	memset(&c, 0, sizeof(c));
+	c.func = HD_VIDEOPROC_FUNC_DI;
+	if ((r = hd_videoproc_set(p, HD_VIDEOPROC_PARAM_CTRL, &c)) != HD_OK)
+		FAIL("hd_videoproc_set(CTRL)", r);
+	memset(&c, 0, sizeof(c));
+	r = hd_videoproc_get(p, HD_VIDEOPROC_PARAM_CTRL, &c);
+	LOG("videoproc %#x: CTRL func %#x (%d)", (unsigned)p, (unsigned)c.func, (int)r);
+	return 0;
+}
+
 /* ---- paths ---- */
 
 static HD_PATH_ID cap_path[MAX_CH], cap2_path, proc_path[MAX_CH], out_path[MAX_CH], out_ctrl, enc_path;
@@ -634,6 +653,8 @@ static int open_lv(void)
 		pcfg.data_pool[3].mode = HD_VIDEOPROC_POOL_DISABLE;
 		if ((r = hd_videoproc_set(proc_path[i], HD_VIDEOPROC_PARAM_DEV_CONFIG, &pcfg)) != HD_OK)
 			FAIL("hd_videoproc_set(DEV_CONFIG)", r);
+		if (opt.di && set_di(proc_path[i]) < 0)
+			return -1;
 		memset(&pout, 0, sizeof(pout));
 		pout.rect = rect;
 		pout.bg.w = out_caps.input_dim.w;
@@ -805,6 +826,8 @@ static int open_rec(HD_PATH_ID cp, HD_OUT_ID cap_out, int direct)
 		pcfg.data_pool[3].mode = HD_VIDEOPROC_POOL_DISABLE;
 		if ((r = hd_videoproc_set(rec_proc, HD_VIDEOPROC_PARAM_DEV_CONFIG, &pcfg)) != HD_OK)
 			FAIL("hd_videoproc_set(rec DEV_CONFIG)", r);
+		if (opt.di && set_di(rec_proc) < 0)
+			return -1;
 		memset(&pout, 0, sizeof(pout));
 		pout.rect.w = pout.bg.w = w;
 		pout.rect.h = pout.bg.h = h;
@@ -1058,7 +1081,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, rec, lv;
 
-	while ((c = getopt(argc, argv, "Z:im:n:p:S:r:W:E:F:o:d:P:Ce:N:b:B:k:t:RM:")) != -1) {
+	while ((c = getopt(argc, argv, "Z:im:n:p:S:r:W:E:F:o:d:P:Ce:N:b:B:k:t:RM:D")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'm':
@@ -1098,6 +1121,7 @@ int main(int argc, char **argv)
 		case 'k': opt.user_pics = atoi(optarg); break;
 		case 't': opt.secs = atoi(optarg); break;
 		case 'R': opt.readback = 1; break;
+		case 'D': opt.di = 1; break;
 		default: usage(); return 2;
 		}
 	}

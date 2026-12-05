@@ -145,6 +145,13 @@ struct fake_kernel {
 	int nr_info;
 	unsigned int dma[6];		/* the last /dev/dma_util request */
 	int nr_dma;
+	/* /dev/kflow_vpe: pattern images, the last selection, work buffers, UV swaps, limit queries */
+	vpe_pat_img_t pat_img[5];
+	vpe_pat_sel_t pat_sel;
+	vpe_sca_buf_t sca_buf;
+	int nr_pat_sel, nr_sca_set, nr_uv_swap, nr_hw_spec, sca_refuse_minor;
+	vpe_uv_swap_t uv_swap;
+	vpe_hw_info_t hw_spec;		/* the last query */
 };
 
 #define FAKE_MEM_BASE	0x11800000u

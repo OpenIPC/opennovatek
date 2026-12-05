@@ -622,6 +622,89 @@ static void test_user(void)
 	CHECK_EQ(hd_videocap_pull_out_buf(cap[1], &f, 1000), HD_ERR_PARAM);
 }
 
+/* the entity record of type t in the last description (its offset), 0 if none */
+static unsigned int find_ent(unsigned int t)
+{
+	unsigned int o = sizeof(vpd_graph_t), next;
+
+	while (o && o + 8 + sizeof(vpd_entity_t) <= (unsigned int)fk.graph_len) {
+		const vpd_entity_t *e = (const vpd_entity_t *)(fk.graph + o + 8);
+
+		if (e->type == t)
+			return o;
+		memcpy(&next, fk.graph + o + 4, 4);
+		o = next;
+	}
+	return 0;
+}
+
+/*
+ * Deinterlacing (CTRL DI) on a YUV422 capture line: a di entity between
+ * the capture and the vpe, the vendor library's words (u7-d-v1)
+ */
+static void test_di(void)
+{
+	HD_VIDEOPROC_CTRL ctrl;
+	HD_VIDEOCAP_OUT o;
+	const vpd_entity_t *ce, *de, *ve;
+	const vpd_di_entity_t *dd;
+	const vpd_vpe_entity_t *vd;
+	const vpd_cap_entity_t *cd;
+	unsigned int c, d, v;
+
+	open_lv();
+	CHECK_EQ(hd_videocap_get(cap[0], HD_VIDEOCAP_PARAM_OUT, &o), HD_OK);
+	o.pxlfmt = HD_VIDEO_PXLFMT_YUV422_ONE;
+	CHECK_EQ(hd_videocap_set(cap[0], HD_VIDEOCAP_PARAM_OUT, &o), HD_OK);
+	memset(&ctrl, 0, sizeof(ctrl));
+	ctrl.func = HD_VIDEOPROC_FUNC_DI;
+	CHECK_EQ(hd_videoproc_set(proc[0], HD_VIDEOPROC_PARAM_CTRL, &ctrl), HD_OK);
+	CHECK_EQ(hd_videocap_start(cap[0]), HD_OK);
+	CHECK_EQ(hd_videoproc_start(proc[0]), HD_OK);
+	CHECK_EQ(hd_videoout_start(out[0]), HD_OK);
+	c = find_ent(VPD_CAP_ENTITY);
+	d = find_ent(VPD_DI_ENTITY);
+	v = find_ent(VPD_VPE_1_ENTITY);
+	CHECK(c && d && v && c < d && d < v);
+	if (!c || !d || !v)
+		return;
+	ce = (const vpd_entity_t *)(fk.graph + c + 8);
+	de = (const vpd_entity_t *)(fk.graph + d + 8);
+	ve = (const vpd_entity_t *)(fk.graph + v + 8);
+	dd = (const vpd_di_entity_t *)(fk.graph + d + 8 + sizeof(vpd_entity_t));
+	vd = (const vpd_vpe_entity_t *)(fk.graph + v + 8 + sizeof(vpd_entity_t));
+	cd = (const vpd_cap_entity_t *)(fk.graph + c + 8 + sizeof(vpd_entity_t));
+	CHECK_EQ(de->sn, 0x42000000);
+	CHECK_EQ(de->feature, 0x2001);
+	CHECK_EQ(de->group_id, 0xfe);
+	CHECK_EQ(de->ap_bindfd, 0x20000101);
+	CHECK(!strcmp(ce->pool[0].name, "disp0_cap_out_di_0x10000000"));
+	CHECK(!strcmp(de->pool[0].name, "disp0_cap_out_0x10000000"));
+	CHECK_EQ(de->pool[0].type, 6);
+	CHECK_EQ(de->pool[0].width, 960);
+	CHECK_EQ(de->pool[0].height, 528);
+	CHECK_EQ(de->pool[0].max_counts, 4);
+	CHECK_EQ(ce->pool[0].max_counts, 3);
+	CHECK_EQ((unsigned)dd->attr_vch, 0xfefefefe);
+	CHECK_EQ(dd->pch_count, 1);
+	CHECK_EQ(dd->src_fmt, 0x20);
+	CHECK_EQ(dd->src_dim.w, 960);
+	CHECK_EQ(dd->src_dim.h, 528);
+	CHECK_EQ(dd->dst_fmt, 0x10);
+	CHECK_EQ(dd->dst_dim.h, 528);
+	CHECK_EQ(dd->di_mode, 3);
+	CHECK_EQ(dd->dn_mode, 3);
+	/* the capture's picture in 16 x 16 steps; the vpe reads the di's */
+	CHECK_EQ(cd->dst_rect.h, 528);
+	CHECK_EQ(cd->ext_manual_v, 0);
+	CHECK_EQ(vd->src_fmt, 0x10);
+	CHECK_EQ(vd->src_bg_dim.h, 528);
+	(void)ve;
+	CHECK_EQ(hd_videoout_stop(out[0]), HD_OK);
+	CHECK_EQ(hd_videoproc_stop(proc[0]), HD_OK);
+	CHECK_EQ(hd_videocap_stop(cap[0]), HD_OK);
+}
+
 int main(void)
 {
 	int i;
@@ -638,6 +721,12 @@ int main(void)
 	test_rec();
 	test_params();
 	test_user();
+	for (i = 0; i < 4; i++) {
+		hd_videocap_close(cap[i]);
+		hd_videoproc_close(proc[i]);
+		hd_videoout_close(out[i]);
+	}
+	test_di();
 	for (i = 0; i < 4; i++) {
 		CHECK_EQ(hd_videocap_close(cap[i]), HD_OK);
 		hd_videoproc_close(proc[i]);

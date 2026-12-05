@@ -945,6 +945,52 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	}
 	case VPE_IOC_SET_MASK_MOSAIC_SIZE:
 		return 0;
+	case VPE_IOC_SET_PATTERN_IMAGE:
+	case VPE_IOC_GET_PATTERN_IMAGE: {
+		vpe_pat_img_t *q = arg;
+
+		if (q->index > 4)
+			return errno = EINVAL, -1;
+		if (cmd == VPE_IOC_SET_PATTERN_IMAGE)
+			fk.pat_img[q->index] = *q;
+		else
+			*q = fk.pat_img[q->index];
+		return 0;
+	}
+	case VPE_IOC_SET_PATTERN_SEL:
+		fk.pat_sel = *(vpe_pat_sel_t *)arg;
+		fk.nr_pat_sel++;
+		return 0;
+	case VPE_IOC_GET_PATTERN_SEL:
+		*(vpe_pat_sel_t *)arg = fk.pat_sel;
+		return 0;
+	case VPE_IOC_SET_SCA_WK_BUF: {
+		vpe_sca_buf_t *q = arg;
+
+		fk.nr_sca_set++;
+		if (fk.sca_refuse_minor && (q->fd & 0xfff) == fk.sca_refuse_minor)
+			return errno = EINVAL, -1;
+		fk.sca_buf = *q;
+		return 0;
+	}
+	case VPE_IOC_GET_SCA_WK_BUF:
+		((vpe_sca_buf_t *)arg)->ddr_id = fk.sca_buf.ddr_id;
+		((vpe_sca_buf_t *)arg)->pbuf_addr = fk.sca_buf.pbuf_addr;
+		((vpe_sca_buf_t *)arg)->pbuf_size = fk.sca_buf.pbuf_size;
+		return 0;
+	case VPE_IOC_SET_SCA_UV_SWAP:
+		fk.uv_swap = *(vpe_uv_swap_t *)arg;
+		fk.nr_uv_swap++;
+		return 0;
+	case VPE_IOC_GET_HW_SPEC_INFO: {
+		vpe_hw_info_t *q = arg;
+
+		fk.hw_spec = *q;
+		fk.nr_hw_spec++;
+		q->dst_min_w = q->dst_min_h = 64;
+		q->src_valid = q->dst_valid = 1;
+		return 0;
+	}
 	case VPE_IOC_GET_MASK_WIN_INFO: {
 		vpe_mask_win_t *w = arg;
 

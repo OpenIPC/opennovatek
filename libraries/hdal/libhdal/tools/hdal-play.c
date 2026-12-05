@@ -54,6 +54,14 @@
  *              0's videoproc (HD_VIDEOPROC_PARAM_VPEMASK_ATTR: inside the
  *              rectangle (320, 200)-(480, 300), alpha 256, palette entry 0),
  *              read back; "=== shot vpe"; SECS later off, "=== shot vpeoff"
+ *   -G         before playing, every hd_videoproc_set / get id on window 0's
+ *              path and the ctrl path (the ids that change the line: get
+ *              only), CTRL, SCA_WK_BUF and pattern checks; "R ..." lines
+ *   -A SECS    bound: SECS seconds into playback, pattern image 1 (320x180
+ *              YUV420, left half red, right half blue) selected on window
+ *              0's videoproc into the top right quarter of its window (the
+ *              rest palette colour 0), read back; "=== shot pat"; SECS
+ *              later off, "=== shot patoff"
  *   -Y         share the HDAL with later processes (hd_common_share_init(1)
  *              before hd_common_init; see tools/hdal-common.c -c)
  *   -q         quiet
@@ -81,7 +89,8 @@ static struct {
 	HD_VIDEO_CODEC codec;
 	unsigned int w, h, fps, nwin, secs;
 	int init, user, blk, quiet, clear, share;
-	unsigned int crop_at, pull_every, queue, wb_count, paused_pulls, stop_at, osg_at, vpe_at;
+	unsigned int crop_at, pull_every, queue, wb_count, paused_pulls, stop_at, osg_at, vpe_at, pat_at;
+	int probe;
 	HD_VIDEO_CODEC wb_codec;
 	int empty;
 	unsigned int dev, cvbs;
@@ -1102,6 +1111,177 @@ static void vpemask(int on)
 	printf(on ? "=== shot vpe\n" : "=== shot vpeoff\n");
 }
 
+/* ---- -G: every videoproc set / get, its result ---- */
+
+#define VP_IDS	(HD_VIDEOPROC_PARAM_IN_PALETTE_TABLE + 1)
+
+static void vp_probe(void)
+{
+	/* ids a ctrl path may be given (the vendor's dereferences NULL for the others) */
+	static const int ctrl_ok[] = { 0, 1, 2, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 0x17, 0x18, 0x19, 0x1a };
+	union {
+		unsigned char raw[4096];
+		HD_VIDEOPROC_CTRL ctrl;
+		HD_VIDEOPROC_PATTERN_IMG img;
+		HD_VIDEOPROC_PATTERN_SELECT sel;
+		HD_VIDEOPROC_SCA_BUF_INFO sca;
+		HD_VIDEOPROC_SYSCAPS caps;
+	} u;
+	HD_PATH_ID ctrl = HD_VIDEOPROC_CTRL(0);
+	struct buf b;
+	unsigned int i;
+
+	for (i = 0; i < VP_IDS; i++) {
+		HD_RESULT r;
+
+		/* the ids that would change the line: read only */
+		memset(&u, 0, sizeof(u));
+		r = hd_videoproc_get(proc_path[0], i, &u);
+		printf("R vp_get %u %d\n", i, (int)r);
+		if (i != HD_VIDEOPROC_PARAM_DEV_CONFIG && i != HD_VIDEOPROC_PARAM_IN &&
+		    i != HD_VIDEOPROC_PARAM_OUT && i != HD_VIDEOPROC_PARAM_IN_CROP &&
+		    i != HD_VIDEOPROC_PARAM_IN_CROP_PSR && i != HD_VIDEOPROC_PARAM_VPEMASK_ATTR &&
+		    i != HD_VIDEOPROC_PARAM_SCA_WK_BUF && i != HD_VIDEOPROC_PARAM_CTRL) {
+			memset(&u, 0, sizeof(u));
+			printf("R vp_set %u %d\n", i, (int)hd_videoproc_set(proc_path[0], i, &u));
+		}
+	}
+	for (i = 0; i < sizeof(ctrl_ok) / sizeof(ctrl_ok[0]); i++) {
+		memset(&u, 0, sizeof(u));
+		u.sca.pbuf_addr = (UINTPTR)0xffffffffu;
+		printf("R vp_ctrl_set %d %d\n", ctrl_ok[i], (int)hd_videoproc_set(ctrl, ctrl_ok[i], &u));
+	}
+	for (i = 0; i < VP_IDS; i++) {
+		memset(&u, 0, sizeof(u));
+		printf("R vp_ctrl_get %u %d\n", i, (int)hd_videoproc_get(ctrl, i, &u));
+	}
+	memset(&u, 0, sizeof(u));
+	hd_videoproc_get(proc_path[0], HD_VIDEOPROC_PARAM_SYSCAPS, &u);
+	printf("R vp_syscaps ratios %u %u %u %u\n", u.caps.max_w_scaleup_ratio, u.caps.max_w_scaledown_ratio,
+	       u.caps.max_h_scaleup_ratio, u.caps.max_h_scaledown_ratio);
+	/* CTRL: DI, 3DNR, SHARP only */
+	u.ctrl.func = HD_VIDEOPROC_FUNC_3DNR | HD_VIDEOPROC_FUNC_DI | HD_VIDEOPROC_FUNC_SHARP;
+	u.ctrl.ref_path_3dnr = proc_path[0];
+	printf("R vp_ctrl_all %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_CTRL, &u.ctrl));
+	memset(&u, 0, sizeof(u));
+	printf("R vp_ctrl_get %d func %#x ref %#x\n", (int)hd_videoproc_get(proc_path[0], HD_VIDEOPROC_PARAM_CTRL,
+	       &u.ctrl), (unsigned)u.ctrl.func, (unsigned)u.ctrl.ref_path_3dnr);
+	u.ctrl.func = HD_VIDEOPROC_FUNC_WDR;
+	printf("R vp_ctrl_wdr %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_CTRL, &u.ctrl));
+	u.ctrl.func = 0;
+	printf("R vp_ctrl_off %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_CTRL, &u.ctrl));
+	/* the scaling work buffer */
+	if (buf_get(&b, HD_COMMON_MEM_USER_BLK, 0x10000) == 0) {
+		memset(&u, 0, sizeof(u));
+		u.sca.ddr_id = DDR_ID0;
+		u.sca.pbuf_addr = b.pa;
+		u.sca.pbuf_size = 0x10000;
+		printf("R vp_sca_set %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_SCA_WK_BUF, &u.sca));
+		memset(&u, 0, sizeof(u));
+		printf("R vp_sca_get %d ddr %u off %#lx size %#x\n",
+		       (int)hd_videoproc_get(proc_path[0], HD_VIDEOPROC_PARAM_SCA_WK_BUF, &u.sca), (unsigned)u.sca.ddr_id,
+		       (unsigned long)(u.sca.pbuf_addr - b.pa), (unsigned)u.sca.pbuf_size);
+		u.sca.pbuf_addr = 0x1000;
+		printf("R vp_sca_bad %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_SCA_WK_BUF, &u.sca));
+		memset(&u, 0, sizeof(u));
+		u.sca.pbuf_addr = (UINTPTR)0xffffffffu;
+		printf("R vp_sca_none %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_SCA_WK_BUF, &u.sca));
+		buf_put(&b);
+	}
+	/* pattern ids: out of range */
+	memset(&u, 0, sizeof(u));
+	u.img.index = 6;
+	printf("R vp_pat_img_6 %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_IMG, &u.img));
+	u.sel.index = 6;
+	printf("R vp_pat_sel_6 %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_SELECT, &u.sel));
+	memset(&u, 0, sizeof(u));
+	u.sel.index = 1;
+	u.sel.rect.x = 60;
+	u.sel.rect.w = 50;
+	u.sel.rect.h = 50;
+	printf("R vp_pat_sel_past %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_SELECT, &u.sel));
+	u.sel.rect.x = 0;
+	u.sel.rect.w = 1;
+	u.sel.rect.h = 1;
+	printf("R vp_pat_sel_tiny %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_SELECT, &u.sel));
+	memset(&u, 0, sizeof(u));
+	printf("R vp_pat_sel_off %d\n", (int)hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_SELECT, &u.sel));
+}
+
+/* ---- -A: a pattern on window 0 ---- */
+
+static struct buf pat_img;
+#define PAT_W	320
+#define PAT_H	180
+
+/* a YUV420 (NV21) picture: left half red, right half blue */
+static void pat_fill(unsigned char *p)
+{
+	unsigned int x, y;
+	unsigned char *uv = p + PAT_W * PAT_H;
+
+	for (y = 0; y < PAT_H; y++)
+		for (x = 0; x < PAT_W; x++)
+			p[y * PAT_W + x] = x < PAT_W / 2 ? 81 : 41;
+	for (y = 0; y < PAT_H / 2; y++)
+		for (x = 0; x < PAT_W; x += 2) {
+			uv[y * PAT_W + x] = x < PAT_W / 2 ? 240 : 110;		/* Cr */
+			uv[y * PAT_W + x + 1] = x < PAT_W / 2 ? 90 : 240;	/* Cb */
+		}
+}
+
+static void pattern(int on)
+{
+	HD_VIDEOPROC_PATTERN_IMG img;
+	HD_VIDEOPROC_PATTERN_SELECT sel;
+	HD_RESULT r;
+
+	memset(&sel, 0, sizeof(sel));
+	if (on) {
+		if (buf_get(&pat_img, HD_COMMON_MEM_USER_BLK, PAT_W * PAT_H * 3 / 2) < 0) {
+			LOG("pattern: no block");
+			return;
+		}
+		pat_fill(pat_img.va);
+		hd_common_mem_flush_cache(pat_img.va, pat_img.size);
+		memset(&img, 0, sizeof(img));
+		img.index = 1;
+		img.image.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+		img.image.ddr_id = DDR_ID0;
+		img.image.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+		img.image.dim.w = PAT_W;
+		img.image.dim.h = PAT_H;
+		img.image.phy_addr[0] = pat_img.pa;
+		r = hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_IMG, &img);
+		printf("R pat_img_set %d\n", (int)r);
+		memset(&img, 0, sizeof(img));
+		img.index = 1;
+		r = hd_videoproc_get(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_IMG, &img);
+		printf("R pat_img_get %d index %u fmt %#x %ux%u same_pa %d\n", (int)r, (unsigned)img.index,
+		       (unsigned)img.image.pxlfmt, (unsigned)img.image.dim.w, (unsigned)img.image.dim.h,
+		       img.image.phy_addr[0] == pat_img.pa);
+		/* the top right quarter of the window, the rest palette colour 0 */
+		sel.index = 1;
+		sel.rect.x = 50;
+		sel.rect.y = 0;
+		sel.rect.w = 50;
+		sel.rect.h = 50;
+		sel.bg_color_sel = HD_VIDEOPROC_PALETTE_COLOR_BLACK;
+	}
+	r = hd_videoproc_set(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_SELECT, &sel);
+	printf("R pat_sel_set %d %d\n", on, (int)r);
+	memset(&sel, 0, sizeof(sel));
+	sel.index = 1;
+	r = hd_videoproc_get(proc_path[0], HD_VIDEOPROC_PARAM_PATTERN_SELECT, &sel);
+	printf("R pat_sel_get %d index %u rect %u %u %u %u bg %u crop_en %#x crop %u %u %u %u\n", (int)r,
+	       (unsigned)sel.index, sel.rect.x, sel.rect.y, sel.rect.w, sel.rect.h, (unsigned)sel.bg_color_sel,
+	       (unsigned)sel.img_crop_enable, sel.img_crop.x, sel.img_crop.y, sel.img_crop.w, sel.img_crop.h);
+	sleep(1);
+	printf(on ? "=== shot pat\n" : "=== shot patoff\n");
+	if (!on && pat_img.va)
+		buf_put(&pat_img);
+}
+
 static int play_bound(void)
 {
 	unsigned long long t0 = now_ms(), next = t0, sent = 0;
@@ -1178,6 +1358,10 @@ static int play_bound(void)
 			osg_on();
 		if (opt.vpe_at && sent == opt.vpe_at * opt.fps)
 			vpemask(1);
+		if (opt.pat_at && sent == opt.pat_at * opt.fps)
+			pattern(1);
+		if (opt.pat_at && sent == 2 * opt.pat_at * opt.fps)
+			pattern(0);
 		if (opt.vpe_at && sent == 2 * opt.vpe_at * opt.fps)
 			vpemask(0);
 		if (opt.osg_at && sent == 2 * opt.osg_at * opt.fps)
@@ -1443,7 +1627,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:Y")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:YGA:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -1472,6 +1656,8 @@ int main(int argc, char **argv)
 		case 'b': opt.blk = 1; break;
 		case 'q': opt.quiet = 1; break;
 		case 'Y': opt.share = 1; break;
+		case 'G': opt.probe = 1; break;
+		case 'A': opt.pat_at = atoi(optarg); break;
 		case 'E': opt.empty = atoi(optarg); break;
 		case 'K': opt.clear = 1; break;
 		case 'k': opt.clear = 2; break;
@@ -1518,6 +1704,8 @@ int main(int argc, char **argv)
 		ret = 1;
 		goto out;
 	}
+	if (opt.probe)
+		vp_probe();
 	LOG("playing %s (%s %ux%u @%u) in %u window(s), %s", opt.file,
 	    opt.codec == HD_CODEC_TYPE_H265 ? "h265" : "h264", opt.w, opt.h, opt.fps, opt.nwin,
 	    opt.user ? "user triggers" : opt.blk ? "bound, push_in_buf" : "bound, send_list");
