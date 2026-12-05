@@ -10,7 +10,7 @@ Written for this repository. The vendor's 32-bit `libhdal.so` (Herospeed
 NT98632 firmware) was the reference for behaviour: what it sends to the
 kernel was read from the binary and checked with an ioctl trace of it
 running the same test programs (`tools/hdal-play.c`, `tools/hdal-enc.c`,
-`tools/hdal-cap.c`) in qemu-bench. No
+`tools/hdal-cap.c`, `tools/hdal-vout.c`) in qemu-bench. No
 vendor code or header text is in here; the headers declare the public API
 (names, values, layouts) in our own words.
 
@@ -33,9 +33,10 @@ bytes before and after.
 | `src/*.c` | chip-independent: units, ports, bindings, start/stop (`bind.c`), `hd_common`, the unit APIs, `hd_sys.c` (all system calls) |
 | `src/na51103/` | the kernel interface of NA51103: `kapi.h` (ioctls, structures, AArch32/AArch64 widths), start-up and pools (`platform.c`), graphs and bitstreams (`graph.c`), displays (`vout.c`), user-trigger plumbing (`trigger.c`), the encoder (`venc.c`), the capture host and its channels (`vcap.c`), the vpd user ABI of the running kernel (v2.132 or v2.133, `abi.c`) |
 | `tests/` | host tests against a fake kernel (`fake_sys.c` replaces `hd_sys.c`) |
-| `tools/hdal-play.c` | plays an H.264/H.265 file on 1 or 4 windows through the API |
+| `tools/hdal-play.c` | plays an H.264/H.265 file on 1 or 4 windows of display 0 or 1 through the API; -P pulls the pictures of a running line, -w writes the display back and encodes it |
 | `tools/hdal-enc.c` | transcodes it (bound videodec -> videoproc -> videoenc, or user pushes) to H.264 / H.265 / JPEG and prints the bitstream base64 for a host to decode |
 | `tools/hdal-cap.c` | captures (a DVR's AHD inputs): sets up the capture host as a board's module_init does, live view on 1 or 4 windows, recording (through a videoproc or straight), both, bound and user-trigger pulls; checks every pulled picture against qemu-bench's capture pattern, prints the bitstream base64 |
+| `tools/hdal-vout.c` | the display controls call by call (both displays' set-up, MODE, FB_*, EDID, CLEAR_WIN, what NA51103 has not), every result printed, to compare two HDAL libraries on one board |
 
 `CHIPARCH=na51103` (default) selects `src/<chiparch>`.
 
@@ -46,7 +47,7 @@ bytes before and after.
 | hd_common | init/uninit, mem_init (pools, decoder tile buffers, encoder reference buffers: HD_COMMON_MEM_ENC_REF_POOL, one H26X_ENC_IOC_SET_BUFFER_INFO a block), get_block/release/blk2pa, mmap/munmap, alloc/free, flush_cache/cache_sync, mem_get (INIT_CONFIG, POOL_CONFIG, VIRT_INFO), calc_buf_size (decoder frames 264D/265D/JPGD and NVX4 as the vendor's), dmacopy, clear_all_blk/clear_pool_blk, get_pool_size, start batching (set/get_start_wait, set/get_max_queue_pathid, get_all_queue_pathid; a wakeup thread). Not: hd_common_sysconfig (NA51103 has none), pcie (one chip), the share/pid helpers' secondary-process mode, the encoder info pools (HD_COMMON_MEM_ENC_INFO_POOL, a libvendor_media extended pool). |
 | hd_videodec | init/open/close, PATH_CONFIG, IN, SYSCAPS, DEVCOUNT, bind/unbind, start/stop(_list), send_list, push_in_buf (bound: datain; unbound: USR_PROC_TRIGGER_DECODE into the caller's frame, optional sub-YUV frame in p_next), pull_out_buf (unbound: the job's result; bound: the decoder's next output, VPD_GET_VG_BUFFER), release_out_buf, STATUS get (unbound: left/done frames of the path's queue). Not: STATUS on a bound path (zeros; the vendor asks gs), STATUS set (reserved_ref_frame stored, not sent to gs), IN_DESC (ignored: the decoder reads SPS/PPS from the stream). |
 | hd_videoproc | init/open/close, DEV_CONFIG, IN, OUT, IN_CROP(_PSR) (a change while the line runs: VPD_UPDATE_ENTITY_SETTING), SYSCAPS, bind, start/stop; in a bound line: scaling a decoder's or a capture's pictures into a window of the display or for an encoder (a capture line into an encoder gets no scaler when the videoproc leaves the picture as it is, as the vendor's); push_in_buf (unbound: USR_PROC_TRIGGER_VPE, out frame given or taken from the common pool), pull_out_buf / release_out_buf (unbound: the job's result; bound: the vpe's next output). OUT_EX / OUT_EX_CROP: HD_ERR_NG, as the vendor's (NA51103 has none). Not: send_list / poll_list (lines that start or end at a videoproc: HD_ERR_NOT_SUPPORT), push_in_buf into a running line, the vendor_media push-list (PUSH_LIST_VPE), masks, patterns, 3DNR, DI. |
-| hd_videoout | DEV_CONFIG (LCD310 MP init), MODE, FB_FMT, FB_ENABLE, FB_ATTR, FB_DIM, SYSCAPS, DEVCOUNT, IN_WIN_ATTR, IN_WIN_PSR_ATTR, CLEAR_WIN (VPD_CLEAR_WINDOW, as the vendor; open_vpd accepts it but does not paint). The video plane is painted black before a display's first graph (our choice: the vendor library leaves it zero, i.e. green). push_in_buf (unbound, LCD 0/1: USR_PROC_TRIGGER_LCD of a display-sized frame), pull_out_buf / release_out_buf (bound: the picture the display reads). Not: LCD210 (device 1), virtual displays 2..5 (OSG trigger), EDID, OSG stamps/masks, writeback. |
+| hd_videoout | DEV_CONFIG (LCD310 MP init; LCD210's 168-byte MP init, chip state and display devices), MODE (both displays' timing tables, read back from the driver; the display's lines cleared and its clear windows waited for, as the vendor's), FB_FMT, FB_ENABLE, FB_ATTR (colour keys read back as set), FB_DIM (LCD210: read back only), DEV_CONFIG get, SYSCAPS, DEVCOUNT (6), IN_WIN_ATTR, IN_WIN_PSR_ATTR, CLEAR_WIN (VPD_CLEAR_WINDOW, as the vendor; open_vpd paints it since 615495a), EDID (param 23, HD_VIDEOOUT_PARAM_EDID_DATA: HDMI from /dev/hdmi20, VGA over the I2C bus /dev/tve100 names), WRITEBACK_BUF get (display 0 written back into the caller's frame, e.g. for videoenc push_in_buf: the vendor's NA51103 library answers -10), lines ending at display 1 (the vendor's graph word for word). The video plane is painted black before a display's first graph (our choice: the vendor library leaves it zero, i.e. green). push_in_buf (unbound, LCD 0/1: USR_PROC_TRIGGER_LCD of a display-sized frame), pull_out_buf / release_out_buf (bound: the picture the display reads). HD_ERR_NG (the vendor's -10) for HDMI_ABILITY, FB_LAYER_ORDER, FUNC_CONFIG, WRITEBACK_BUF set and bind / unbind of a display's output. Not: virtual displays 2..5 (OSG trigger), OSG stamps/masks, display colour (the vendor has no HDAL parameter: the Apps write /proc/flcd300/*), LCD210 / CVBS pictures checked in qemu (unit 4b). |
 | hd_videoenc | init/open/close (an H.26x and a JPEG em fd, two result queues, /dev/videoenc FD_OPEN/CLOSE; the engine limits from GET_HW_SPEC_INFO checked at start and push), start/stop(_list), set/get of PATH_CONFIG, IN, OUT_ENC_PARAM, OUT_VUI, OUT_DEBLOCK, OUT_RATE_CONTROL / _RATE_CONTROL2 (CBR, VBR, FIXQP, EVBR), OUT_USR_QP, OUT_SLICE_SPLIT, OUT_ENC_GDR, OUT_ROI, OUT_ROW_RC, OUT_AQ (with the vendor's range checks), OUT_REQUEST_IFRAME (a running line: VPD_REQUEST_KEYFRAME at once), get SYSCAPS, DEVCOUNT, BUFINFO, STATUS. Bound encode lines (videodec -> videoproc -> videoenc: datain, decoder, vpe, h26x or mjpeg, dataout; the vendor's graph word for word): poll_list (VPD_POLL), recv_list (VPD_GET_COPY_MULTI_DOUT), pull_out_buf / release_out_buf (VPD_PULL_OUT/RELEASE_OUT_BUFFER, by address), packs split VPS/SPS/PPS/slices. Unbound: push_in_buf (USR_PROC_TRIGGER_ADV_ENCODE; the bitstream buffer the caller's or one of the enc_cap_out pool), pull_out_buf (USR_PROC_RECV_DATA_ADV_ENC), release_out_buf. Not: stamps and masks (in ports 0x82.., 0xC2..; OSG, a later unit), the external encoder OSD (libvendor_media's osg_select), OUT_ENC_PARAM2, IN_FRC, FUNC_CONFIG, MIN_COMPRESS_RATIO, TRIG_SNAPSHOT (refused, as the vendor's), the JPEG rate control (a libvendor_media block: its defaults are used), STATUS of a bound line from gs (the trigger queue's counts instead). Capture lines into an encoder: see hd_videocap. |
 | hd_videocap | drv_set / drv_get (no init needed, as the vendor's): INIT_HOST, UNINIT_HOST, REGISTER_VI, DEREGISTER_VI, GET_VI, VI_VPORT, VI_CH_PARAM, VI_CH_NORM, VI_CH_NORM3 (set). init/uninit (HW_LIMIT, HW_ABILITY), open/close (device n = the platform's capture channel n; an em fd and a result queue a path), bind/unbind (to a videoproc or a videoenc), start/stop(_list); get DEVCOUNT, SYSCAPS, SYSINFO, PATH_CONFIG, IN_CROP, OUT; set PATH_CONFIG, IN_CROP, OUT, IN, OUT_MD_STATUS. Bound lines, the vendor's graphs word for word: videocap -> videoproc -> videoout (capture, vpe, osg, display; live view), videocap -> videoproc -> videoenc (capture, [vpe], h26x / mjpeg, dataout), videocap -> videoenc. pull_out_buf / release_out_buf (bound: the capture entity's next picture; unbound: one picture into the frame's buffer by USR_PROC_TRIGGER_CAPTURE, push_in_buf naming the buffer for a pull without one). Not: OUT_MASK_ATTR / IN_PALETTE_TABLE (privacy masks, HD_OSG_MASK_ATTR: with OSG, a later unit), motion / tamper detection (vendor_videocap's), FUNC_CONFIG, OUT_NOTIFY_HANDLER, CTRL, DRV_CONFIG (sensor ones; refused as the vendor's), the frame-rate down-conversion of a live view's capture beyond its fps_ratio, the mask paths (out ports 0xC2..). |
 | audio*, gfx | declared; every call returns HD_ERR_NOT_SUPPORT |
@@ -214,6 +215,26 @@ single capture pictures (bound or by user trigger).
   path's id. Not there: H.26x recording and encoding (the vendor
   kflow_videoenc does not answer GET_HW_SPEC_INFO; the H.26x graph never
   delivers, a push never completes: the same on the NBD vendor stack).
+- Displays (NA51103): device 0 is LCD310 (HDMI / VGA), 1 LCD210 (CVBS /
+  VGA; its video plane YUV422). A set on a display not set up yet
+  (no /dev/fb0 / fb3) is HD_ERR_NG, as the vendor's; gets go to the
+  driver. DEV_CONFIG leaves the caller's homology mask as it was (the
+  vendor writes the output type's bit into its own copy). MODE waits for
+  the display's clear windows (VPD_GET_CLEAR_STATE, five looks 100 ms
+  apart, the fifth failing even when ready, as the vendor) and fails
+  with HD_ERR_NG while a mode-0 CLEAR_WIN waits for its graph apply.
+  EDID (param 23): the VICs are the SVD bytes as the EDID has them
+  (native flag included; open_nvt_hdmi20 since b30536e); on display 1
+  only VGA. WRITEBACK_BUF get (display 0 only): LCD310's write-back jobs
+  (LCD300_IOC 52 / 53) into the frame given (phy_addr[0], dim, YUV420 or
+  YUV422; waits up to two frames), the frame filled in for
+  hd_videoenc_push_in_buf (tools/hdal-play -w: the display encoded, JPEG
+  or H.264, decoded on the host as the picture shown).
+- Display pulls (hd_videoout_pull_out_buf, hd_videoproc_pull_out_buf on a
+  bound line): on the vendor modules the display and its scalers redo the
+  shown picture at every tick; on the open modules a vpe / display job
+  comes only with a new picture, so a pull made while the stream is held
+  (e.g. by the same thread) times out (-15): pull beside the feeding.
 - Start batching: with hd_common_set_max_queue_pathid(n > 1), single
   starts are queued and carried out together (one graph apply per group)
   when n are queued or start_wait ms (default 100) after; a stop first
