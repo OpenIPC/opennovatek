@@ -294,9 +294,11 @@ MRNR come from the `/dev/kflow_vpe` settings.
 
 ## /dev/kflow_vpe
 
-Magic `'v'`; every number encodes a 4-byte argument (the SDK's pointer)
-except `HW_SPEC_INFO`. Sizes are what the NA51103 handlers copy [bin
-`vpe_*_ioctl`]; "fd" is an em fd of type 0x40, indexed as chip × engines ×
+Magic `'v'`; every number encodes the SDK's pointer argument (4 bytes in
+AArch32, 8 in AArch64: `0x4004766f` / `0x4008766f`) except `HW_SPEC_INFO`.
+Sizes are what the NA51103 handlers copy [bin `vpe_*_ioctl`; AArch64: the
+NBD80N36RA-KL-V3's kflow_vpe.ko 1.0.13 and its App], AArch64 sizes after a
+slash where the buffer address (8 bytes there) changes the structure; "fd" is an em fd of type 0x40, indexed as chip × engines ×
 minors + engine × minors + minor (out of range: -EINVAL).
 
 | nr | command (GET = `_IOWR`, SET = `_IOW`) | bytes | |
@@ -309,19 +311,19 @@ minors + engine × minors + minor (out of range: -EINVAL).
 | 122 | GET/SET_TMNR_INFO | 320 | per fd |
 | 123 | GET/SET_TMNR_MAP_INDEX | 12 | per fd |
 | 124, 125 | GET_TMNR_STA_INFO / _DATA | | no handler (-EINVAL), as the vendor |
-| 126 | GET/SET_TMNR_MTN_BUF | 16 | per fd, NA51103: one buffer |
+| 126 | GET/SET_TMNR_MTN_BUF | 16 / 24 | per fd, NA51103: one buffer |
 | 130 | GET/SET_SHARPEN_ENABLE | 8 | per fd |
 | 131 | GET/SET_SHARPEN_INFO | 32 | per fd |
 | 132 | GET/SET_SHARPEN_TUNE_OUT | 8 | per fd |
 | 140 | GET/SET_SCA_INFO | 148 | global (algorithms, 17 low-pass entries) |
-| 180 | GET/SET_SCA_WK_BUF | 16 | per fd |
+| 180 | GET/SET_SCA_WK_BUF | 16 / 24 | per fd |
 | 181 | GET/SET_SCA_YUV_RANGE | 8 | per fd (4: from the job) |
 | 182 | GET/SET_SCA_UV_SWAP | 8 | per fd, NA51103 only |
 | 200 | GET/SET_PALETTE_INFO | 4 | global, index 0..7 |
 | 201 | GET/SET_MASK_WIN_INFO | 48 | per fd, index 0..7 |
 | 202 | GET/SET_MASK_PARAM_INFO | 20 | per fd, NA51103: no bitmap field |
 | 204 | GET/SET_MASK_MOSAIC_SIZE | 12 | per fd |
-| 207 | GET/SET_PATTERN_IMAGE | 24 | global, index 0..4 |
+| 207 | GET/SET_PATTERN_IMAGE | 24 / 32 | global, index 0..4 |
 | 208 | GET/SET_PATTERN_SEL | 28 | per fd |
 | 217 | SET_INIT_PARAM | 24 | (re)initialise (chips, engines, minors) |
 | 218 | SET_UNINIT | 0 | |

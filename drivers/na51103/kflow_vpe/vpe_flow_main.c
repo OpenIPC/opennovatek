@@ -26,7 +26,36 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
+#include <nvt_abi.h>
 #include "vpe_flow_ctl.h"
+
+/*
+ * The user ABI: the sizes the vendor's handlers copy (kflow_vpe.ko of the
+ * AArch32 boards, and of the NBD80N36RA-KL-V3 in AArch64) and the command
+ * numbers, which encode a pointer.
+ */
+NVT_ABI_SIZE(fd_tmnr_param_t, 320, 320);
+NVT_ABI_SIZE(fd_mrnr_param_t, 100, 100);
+NVT_ABI_SIZE(fd_sharpen_param_t, 32, 32);
+NVT_ABI_SIZE(sca_info_set_t, 0x94, 0x94);
+NVT_ABI_SIZE(vpe_hw_info_t, 0x30, 0x30);
+NVT_ABI_SIZE(mask_param_t, 20, 20);
+NVT_ABI_SIZE(mask_win_t, 48, 48);
+NVT_ABI_SIZE(mask_mosaic_block_t, 12, 12);
+NVT_ABI_SIZE(fd_tmnr_map_idx_t, 12, 12);
+NVT_ABI_SIZE(pat_img_info_t, 24, 32);
+NVT_ABI_OFFSET(pat_img_info_t, buf_addr, 12, 16);
+NVT_ABI_OFFSET(pat_img_info_t, width, 20, 28);
+NVT_ABI_SIZE(pat_img_sel_info_t, 28, 28);
+NVT_ABI_SIZE(fd_tmnr_buf_info_t, 16, 24);
+NVT_ABI_OFFSET(fd_tmnr_buf_info_t, pbuf_size, 12, 16);
+NVT_ABI_SIZE(fd_sca_buf_info_t, 16, 24);
+NVT_ABI_OFFSET(fd_sca_buf_info_t, pbuf_size, 12, 16);
+NVT_ABI_SIZE(init_info_t, 24, 24);
+NVT_ABI_VALUE(VPE_IOC_GET_HW_SPEC_INFO, 0xc03076db, 0xc03076db);
+NVT_ABI_VALUE(VPE_IOC_SET_INIT_PARAM, 0x400476d9, 0x400876d9);
+NVT_ABI_VALUE(VPE_IOC_GET_TMNR_MTN_BUF, 0xc004767e, 0xc008767e);
+NVT_ABI_VALUE(VPE_IOC_SET_PATTERN_IMAGE, 0x400476cf, 0x400876cf);
 
 #define VPE_FLOW_VERSION	"1.0.11.000-open"
 
@@ -491,7 +520,10 @@ out:
 static const struct file_operations vpe_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = vpe_ioctl,
-	.compat_ioctl = vpe_ioctl,
+	/*
+	 * no compat_ioctl: the structures are the native width's, and no
+	 * 32-bit App runs on the AArch64 kernel
+	 */
 };
 
 static struct miscdevice vpe_misc = {
@@ -578,20 +610,6 @@ static int __init vpe_flow_init(void)
 	int ret;
 
 	pr_info("kflow_vpe version %s\n", VPE_FLOW_VERSION);
-	BUILD_BUG_ON(sizeof(fd_tmnr_param_t) != 320);
-	BUILD_BUG_ON(sizeof(fd_mrnr_param_t) != 100);
-	BUILD_BUG_ON(sizeof(fd_sharpen_param_t) != 32);
-	BUILD_BUG_ON(sizeof(sca_info_set_t) != 0x94);
-	BUILD_BUG_ON(sizeof(vpe_hw_info_t) != 0x30);
-	BUILD_BUG_ON(sizeof(mask_param_t) != 20);
-	BUILD_BUG_ON(sizeof(mask_win_t) != 48);
-	BUILD_BUG_ON(sizeof(pat_img_info_t) != 24);
-	BUILD_BUG_ON(sizeof(pat_img_sel_info_t) != 28);
-	BUILD_BUG_ON(sizeof(fd_tmnr_buf_info_t) != 16);
-	BUILD_BUG_ON(sizeof(init_info_t) != 24);
-	BUILD_BUG_ON(VPE_IOC_GET_HW_SPEC_INFO != 0xc03076db);
-	BUILD_BUG_ON(VPE_IOC_SET_INIT_PARAM != 0x400476d9);
-
 	vpe_flow_global_init(&vpe_ctx.g);
 	vpe_ctx.stab = vpe_drv_sca_get_src_align_tab(&vpe_ctx.sn);
 	vpe_ctx.dtab = vpe_drv_sca_get_dst_align_tab(&vpe_ctx.dn);

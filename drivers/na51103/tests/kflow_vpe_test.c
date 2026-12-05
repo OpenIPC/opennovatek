@@ -6,6 +6,7 @@
  */
 #include <errno.h>
 #include "host.h"
+#include <nvt_abi.h>
 #include "../kdrv_vpe/vpe_drv_logic.h"
 #include "../kflow_vpe/vpe_flow_ctl.h"
 
@@ -13,29 +14,39 @@
 
 static void test_abi(void)
 {
-	/* numbers seen in the NA51103 kflow_vpe handlers */
+	/*
+	 * numbers seen in the NA51103 kflow_vpe handlers: AArch32 boards'
+	 * and NBD80N36RA-KL-V3's AArch64 module (and its App)
+	 */
 	CHECK_EQ(VPE_IOC_GET_HW_SPEC_INFO, 0xc03076db);
-	CHECK_EQ(VPE_IOC_SET_INIT_PARAM, 0x400476d9);
+	CHECK_EQ(VPE_IOC_SET_INIT_PARAM, NVT_ABI(0x400476d9, 0x400876d9));
 	CHECK_EQ(VPE_IOC_SET_UNINIT, 0x76da);
-	CHECK_EQ(VPE_IOC_GET_SHARPEN_INFO, 0xc0047683);
-	CHECK_EQ(VPE_IOC_SET_SCA_WK_BUF, 0x400476b4);
-	CHECK_EQ(VPE_IOC_GET_SCA_UV_SWAP, 0xc00476b6);
-	CHECK_EQ(VPE_IOC_SET_MRNR_EDGE_MAP, 0x40047671);
-	CHECK_EQ(VPE_IOC_GET_PATTERN_SEL, 0xc00476d0);
-	CHECK_EQ(VPE_IOC_SET_MASK_REL_FD, 0x400476e1);
-	CHECK_EQ(VPE_IOC_SET_PIPE_MODE, 0x40047664);
+	CHECK_EQ(VPE_IOC_GET_SHARPEN_INFO, NVT_ABI(0xc0047683, 0xc0087683));
+	CHECK_EQ(VPE_IOC_SET_SCA_WK_BUF, NVT_ABI(0x400476b4, 0x400876b4));
+	CHECK_EQ(VPE_IOC_GET_SCA_UV_SWAP, NVT_ABI(0xc00476b6, 0xc00876b6));
+	CHECK_EQ(VPE_IOC_SET_MRNR_EDGE_MAP, NVT_ABI(0x40047671, 0x40087671));
+	CHECK_EQ(VPE_IOC_GET_PATTERN_SEL, NVT_ABI(0xc00476d0, 0xc00876d0));
+	CHECK_EQ(VPE_IOC_SET_MASK_REL_FD, NVT_ABI(0x400476e1, 0x400876e1));
+	CHECK_EQ(VPE_IOC_SET_PIPE_MODE, NVT_ABI(0x40047664, 0x40087664));
+	CHECK_EQ(VPE_IOC_GET_TMNR_MTN_BUF, NVT_ABI(0xc004767e, 0xc008767e));
 	/* sizes the handlers copy */
 	CHECK_EQ(sizeof(fd_tmnr_param_t), 0x140);
 	CHECK_EQ(sizeof(fd_mrnr_param_t), 100);
 	CHECK_EQ(sizeof(fd_sharpen_param_t), 0x20);
 	CHECK_EQ(sizeof(sca_info_set_t), 0x94);
-	CHECK_EQ(sizeof(fd_sca_buf_info_t), 0x10);
-	CHECK_EQ(sizeof(fd_tmnr_buf_info_t), 0x10);
+	CHECK_EQ(sizeof(fd_sca_buf_info_t), NVT_ABI(0x10, 0x18));
+	CHECK_EQ(offsetof(fd_sca_buf_info_t, pbuf_size), NVT_ABI(12, 16));
+	CHECK_EQ(sizeof(fd_tmnr_buf_info_t), NVT_ABI(0x10, 0x18));
+	CHECK_EQ(offsetof(fd_tmnr_buf_info_t, pbuf_addr), 8);
+	CHECK_EQ(offsetof(fd_tmnr_buf_info_t, pbuf_size), NVT_ABI(12, 16));
 	CHECK_EQ(sizeof(fd_tmnr_map_idx_t), 0xc);
 	CHECK_EQ(sizeof(mask_win_t), 0x30);
 	CHECK_EQ(sizeof(mask_param_t), 0x14);
 	CHECK_EQ(sizeof(mask_mosaic_block_t), 0xc);
-	CHECK_EQ(sizeof(pat_img_info_t), 0x18);
+	CHECK_EQ(sizeof(pat_img_info_t), NVT_ABI(0x18, 0x20));
+	CHECK_EQ(offsetof(pat_img_info_t, buf_addr), NVT_ABI(12, 16));
+	CHECK_EQ(offsetof(pat_img_info_t, buf_size), NVT_ABI(16, 24));
+	CHECK_EQ(offsetof(pat_img_info_t, width), NVT_ABI(20, 28));
 	CHECK_EQ(sizeof(pat_img_sel_info_t), 0x1c);
 	CHECK_EQ(sizeof(vpe_hw_info_t), 0x30);
 	CHECK_EQ(sizeof(init_info_t), 0x18);
@@ -356,6 +367,38 @@ static void test_ctl(void)
 	memset(&a, 0, sizeof(a));
 	a.pat.index = 5;
 	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), -EINVAL);
+
+	/* buffers the engine reads must end below 4 GiB (its 32-bit DMA registers) */
+	memset(&a, 0, sizeof(a));
+	a.pat.index = 1;
+	a.pat.buf_addr = 0xfff00000;
+	a.pat.buf_size = 0x100000;
+	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), 0);
+	a.pat.buf_size = 0x100001;
+	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), -EINVAL);
+	memset(&a, 0, sizeof(a));
+	a.pat.index = 1;
+	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), 0);	/* cleared again */
+	{
+		fd_tmnr_buf_info_t mb = { .fd = FD(2), .pbuf_addr = 0xfffff000, .pbuf_size = 0x2000 };
+		fd_sca_buf_info_t wb = { .fd = FD(2), .pbuf_addr = 0xfffff000, .pbuf_size = 0x2000 };
+
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_TMNR_MTN_BUF, &mb), -EINVAL);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_SCA_WK_BUF, &wb), -EINVAL);
+		mb.pbuf_size = wb.pbuf_size = 0x1000;
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_TMNR_MTN_BUF, &mb), 0);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_SCA_WK_BUF, &wb), 0);
+		memset(&mb, 0, sizeof(mb));
+		mb.fd = FD(2);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_GET_TMNR_MTN_BUF, &mb), 0);
+		CHECK_EQ(mb.pbuf_addr, 0xfffff000);
+		CHECK_EQ(mb.pbuf_size, 0x1000);
+		mb.pbuf_size = 0;
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_TMNR_MTN_BUF, &mb), 0);	/* clears */
+		memset(&wb, 0, sizeof(wb));
+		wb.fd = FD(2);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_SCA_WK_BUF, &wb), 0);
+	}
 
 	/* hardware information */
 	memset(&a, 0, sizeof(a));

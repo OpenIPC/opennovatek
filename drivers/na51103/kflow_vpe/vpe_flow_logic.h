@@ -476,7 +476,7 @@ static inline int vpe_pattern_apply(const pat_img_sel_info_t *ps, const pat_img_
 	memset(in, 0, sizeof(*in));
 	in->fmt = (enum vpe_drv_fmt)fmt;
 	in->ddr_id = (unsigned char)pi->ddr_id;
-	in->y_addr = pi->buf_addr;
+	in->y_addr = (unsigned int)pi->buf_addr;	/* below 4 GiB: vpe_pa_ok() when set */
 	in->bg.w = pi->width;
 	in->bg.h = pi->height;
 	if (ps->crop_en == VPE_PATTERN_CROP_ENABLE) {
@@ -723,7 +723,7 @@ static inline int vpe_flow_build(const struct vpe_flow_job *j, const struct vide
 
 			vpe_tmnr_from_param(t, &st->tmnr);
 			t->en = 1;
-			t->mtn_addr = st->tmnr_buf.pbuf_addr;
+			t->mtn_addr = (unsigned int)st->tmnr_buf.pbuf_addr;	/* vpe_pa_ok() when set */
 			t->mtn_size = st->tmnr_buf.pbuf_size;
 			t->map_en = st->tmnr_map.map_en ? 1 : 0;
 			t->map_ch = (unsigned char)st->tmnr_map.map_idx;
