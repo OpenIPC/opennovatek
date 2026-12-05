@@ -67,7 +67,7 @@ test: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; $$t; done
 
 # Test programs (public API only), statically linked against libhdal.a.
-tools: $(O)/hdal-play $(O)/hdal-enc
+tools: $(O)/hdal-play $(O)/hdal-enc $(O)/hdal-cap
 
 $(O)/hdal-%: tools/hdal-%.c $(O)/libhdal.a $(HDRS)
 	$(CC) -std=gnu99 -O2 $(WARN) -Iinclude -o $@ $< $(O)/libhdal.a -static -pthread

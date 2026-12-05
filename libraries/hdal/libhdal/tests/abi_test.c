@@ -4,8 +4,9 @@
  * member and size), as Novatek's 32-bit HDAL has it. Built and run for 32-bit
  * ARM only (make test HOSTCC="arm-linux-gnueabihf-gcc -static"); on other
  * targets it only checks that the headers compile.
- * NA51103 differs from the NA51068 headers in HD_VIDEOOUT_SYSCAPS (128 inputs) and
- * HD_VIDEOENC_OUT / OUT2 (no union) and HD_VIDEOENC_SYSCAPS (128 ports).
+ * NA51103 differs from the NA51068 headers in HD_VIDEOOUT_SYSCAPS (128 inputs),
+ * HD_VIDEOENC_OUT / OUT2 (no union), HD_VIDEOENC_SYSCAPS (128 ports) and
+ * HD_VIDEOCAP_HOST (32 VIs; HD_VIDEOCAP_VI_CH_NORM3 is NA51103's too).
  */
 #include <stddef.h>
 #include <stdio.h>
@@ -460,12 +461,12 @@ L(sizeof(HD_VIDEOCAP_VI_ID), 3)
 L(offsetof(HD_VIDEOCAP_VI_ID, chip), 0)
 L(offsetof(HD_VIDEOCAP_VI_ID, vcap), 1)
 L(offsetof(HD_VIDEOCAP_VI_ID, vi), 2)
-L(sizeof(HD_VIDEOCAP_HOST), 172)
+L(sizeof(HD_VIDEOCAP_HOST), 300)
 L(offsetof(HD_VIDEOCAP_HOST, host), 0)
 L(offsetof(HD_VIDEOCAP_HOST, nr_of_vi), 4)
 L(offsetof(HD_VIDEOCAP_HOST, vi), 8)
-L(offsetof(HD_VIDEOCAP_HOST, md), 136)
-L(offsetof(HD_VIDEOCAP_HOST, reserved), 140)
+L(offsetof(HD_VIDEOCAP_HOST, md), 264)
+L(offsetof(HD_VIDEOCAP_HOST, reserved), 268)
 L(sizeof(HD_VIDEOCAP_VI), 112)
 L(offsetof(HD_VIDEOCAP_VI, chip), 0)
 L(offsetof(HD_VIDEOCAP_VI, vcap), 1)
@@ -504,6 +505,10 @@ L(offsetof(HD_VIDEOCAP_VI_CH_NORM, data_rate), 32)
 L(offsetof(HD_VIDEOCAP_VI_CH_NORM, data_latch), 36)
 L(offsetof(HD_VIDEOCAP_VI_CH_NORM, horiz_dup), 40)
 L(offsetof(HD_VIDEOCAP_VI_CH_NORM, reserved), 44)
+L(sizeof(HD_VIDEOCAP_VI_CH_NORM3), 80)
+L(offsetof(HD_VIDEOCAP_VI_CH_NORM3, horiz_dup), 40)
+L(offsetof(HD_VIDEOCAP_VI_CH_NORM3, data_src), 44)
+L(offsetof(HD_VIDEOCAP_VI_CH_NORM3, reserved), 48)
 L(sizeof(HD_VIDEOCAP_SEN_PINMUX_CFG), 12)
 L(offsetof(HD_VIDEOCAP_SEN_PINMUX_CFG, sensor_pinmux), 0)
 L(offsetof(HD_VIDEOCAP_SEN_PINMUX_CFG, serial_if_pinmux), 4)
