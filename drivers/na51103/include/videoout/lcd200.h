@@ -189,7 +189,9 @@ struct lcd200_wbaddr_ex {		/* 64 / 96 bytes */
  * The write-back's x/y offset (the AArch64 vendor's 2.0.39, which the
  * 64-bit App calls): SET_WB_XY_OFT takes 7 ints, of which the vendor keeps
  * words 3..6 for shifting the shown write-back picture while its
- * xy_oft_en (GET_WB_XY_OFT_EN) is set; nothing in the ioctls sets that.
+ * cvbs_start_oft_en (module parameter, or its kernel export) is set;
+ * GET_WB_XY_OFT_EN returns that. SET_BOOTLOGO_STATE (an int) sets its
+ * bootlogo_state parameter.
  */
 struct lcd200_wb_xy_oft {			/* 28 bytes */
 	int v[7];
@@ -226,6 +228,7 @@ struct lcd200_wb_xy_oft {			/* 28 bytes */
 #define LCD200_IOC_GET_IQ		_IOR(LCD200_IOC_MAGIC, 40, struct lcd200_iq)
 #define LCD200_IOC_SET_IQ		_IOW(LCD200_IOC_MAGIC, 41, struct lcd200_iq)
 #define LCD200_IOC_SET_WBADDR_EX	_IOW(LCD200_IOC_MAGIC, 51, struct lcd200_wbaddr_ex)
+#define LCD200_IOC_SET_BOOTLOGO_STATE	_IOW(LCD200_IOC_MAGIC, 50, int)
 #define LCD200_IOC_SET_WB_XY_OFT	_IOW(LCD200_IOC_MAGIC, 52, struct lcd200_wb_xy_oft)
 #define LCD200_IOC_GET_WB_XY_OFT_EN	_IOR(LCD200_IOC_MAGIC, 53, int)
 /* on /dev/hdal_lcd200_0 */

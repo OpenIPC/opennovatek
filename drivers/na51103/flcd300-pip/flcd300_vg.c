@@ -146,7 +146,9 @@ static int vg_plane(struct pip *p, struct video_entity_job_t *job, struct l3_pla
 		hw->w = hw->bg_w;
 		hw->h = hw->bg_h;
 	}
-	if (job->in_buf.count < 1 || !job->in_buf.buf[0].addr_pa)
+	/* the plane address register is 32 bits, whatever width em gives */
+	if (job->in_buf.count < 1 || !job->in_buf.buf[0].addr_pa ||
+	    (u64)job->in_buf.buf[0].addr_pa > U32_MAX)
 		return -EINVAL;
 	hw->pa = job->in_buf.buf[0].addr_pa;
 	if (hw->dst_x + hw->dst_w > dw)

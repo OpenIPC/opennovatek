@@ -26,8 +26,9 @@ GET/SET_INDIM_OTYPE, SET_COLOR_KEY, GET/SET_INFMT, GET/SET_PLANE_STATE,
 GET/SET_LAYER_MAPPING, GET/SET_BLENDING, SET_PALETTE, GET_INFO,
 SET_DISPDEV, SET_CHIPSTATE, GET/SET_IQ, the 2.0.39 pair the 64-bit App
 calls -- SET_WB_XY_OFT (`0x401c6834`, 7 ints: kept, not applied; the
-vendor uses them only while its xy offset is enabled through a kernel
-export) and GET_WB_XY_OFT_EN (`0x80046835`, 0 as the vendor's default) --,
+vendor uses them only while `cvbs_start_oft_en` is set) and
+GET_WB_XY_OFT_EN (`0x80046835`, that parameter) --, SET_BOOTLOGO_STATE
+(`0x40046832`, 2.0.39's: sets `bootlogo_state`),
 SET_WBADDR_EX: plane 0 shows
 LCD310's write-back ring (the vendor's `d1wb` mirror, HD on CVBS): at each
 frame, once both halves of the shared memory carry the magic, buffer
@@ -74,7 +75,9 @@ All of the vendor's: `suspend_state` (0: start at load from `desk_res`
 and `output_type`, here lcd200_drv_indim_t / otype values; 1: wait for
 SET_MP_INIT), `gui_ddr`, `fb0_num`..`fb2_num`, `fb_max_wh`,
 `fb0_fb1_share`, `fb1_pan_display`, `d1wb` (no em entity), `vs_width`,
-`vs_height` (accepted), `wb_guard_buf` (the write-back ring's distance).
+`vs_height` (accepted), `wb_guard_buf` (the write-back ring's distance);
+the AArch64 vendor's 2.0.39 adds `cvbs_start_oft_en` (kept: GET_WB_XY_OFT_EN
+returns it, the offset is not applied) and `bootlogo_state` (accepted).
 
 ## Differences and gaps
 

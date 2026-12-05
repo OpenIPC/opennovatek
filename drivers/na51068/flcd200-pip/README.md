@@ -13,7 +13,7 @@ that order.
 `/dev/hdal_lcd200_0` numbers and the 168-byte `struct lcd200_mp` are the
 vendor's (`tests/videoout68_test.c`); `/dev/fb3..fb5`; em entity
 `lcd200vg`. Parameters: the vendor's 15; `bootlogo_state` (not in
-NA51103's) is accepted.
+NA51103's AArch32 module; its AArch64 2.0.39 has it too) is accepted.
 
 The App also names `/dev/hdal_lcd200_1`; NA51068 has one LCD210 and the
 vendor module registers no second device either.
