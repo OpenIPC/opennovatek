@@ -18,6 +18,7 @@
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
 #include <nvt_abi.h>
+#include <nvt_compat.h>
 #include "usr_int.h"
 
 int user_trigger_log_level;
@@ -145,6 +146,7 @@ static long usr_proc_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations usr_proc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = usr_proc_ioctl,
+	NVT_COMPAT_PTR_IOCTL
 	.llseek = noop_llseek,
 };
 

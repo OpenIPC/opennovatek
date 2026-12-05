@@ -21,6 +21,7 @@
 #include <linux/slab.h>
 #include <kwrap/cpu.h>
 #include <kflow_common/ms.h>
+#include <nvt_compat.h>
 #include "em_int.h"
 
 static int max_channels = 16;
@@ -317,14 +318,25 @@ void em_proc_exit(void)
 
 /* ---- /dev/em ---- */
 
-static long em_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+/*
+ * c: a 32-bit caller on the AArch64 kernel. Only VA_TO_PA differs: its
+ * address is a long (the aarch64 em.ko copies 8 bytes), 32 bits for an
+ * AArch32 caller; the name structures are alike.
+ */
+static long em_do_ioctl(unsigned int cmd, void __user *uarg, bool c)
 {
-	void __user *uarg = (void __user *)arg;
-
 	switch (cmd) {
 	case EM_IOCTL_VA_TO_PA: {
-		unsigned int a;
+		unsigned long a;
 
+		if (c) {
+			u32 a32;
+
+			if (copy_from_user(&a32, uarg, sizeof(a32)))
+				return -EFAULT;
+			a32 = vos_cpu_get_phy_addr(a32);
+			return copy_to_user(uarg, &a32, sizeof(a32)) ? -EFAULT : 0;
+		}
 		if (copy_from_user(&a, uarg, sizeof(a)))
 			return -EFAULT;
 		a = vos_cpu_get_phy_addr(a);
@@ -368,10 +380,22 @@ static long em_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 }
 
+static long em_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return em_do_ioctl(cmd, (void __user *)arg, false);
+}
+
+#if NVT_HAVE_COMPAT
+static long em_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return em_do_ioctl(cmd, compat_ptr(arg), true);
+}
+#endif
+
 static const struct file_operations em_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = em_ioctl,
-	.compat_ioctl = em_ioctl,
+	NVT_COMPAT_IOCTL(em_compat_ioctl)
 };
 
 static struct miscdevice em_dev = {
