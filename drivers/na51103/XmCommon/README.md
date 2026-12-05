@@ -44,6 +44,11 @@ AArch32 / AArch64: the vendor's AArch64 XmCommon copies a 0x18-byte
 `xm_i2c_rw`; its XmGpioI2c walks the 0x20-byte messages (see
 [../XmGpioI2c/README.md](../XmGpioI2c/README.md)).
 
+`XmComm_I2C_processReadWrite()` reads the AArch32 layouts (`struct
+xm_i2c_rw32` / `xm_i2c_msg32`, `include/xm/xm_compat.h`) when the caller is
+a 32-bit task on the AArch64 kernel (`in_compat_syscall()`), so the
+GPIO-I2C and EEPROM compat handlers pass READ / WRITE straight to it.
+
 ## Behaviour notes and differences from the vendor module
 
 - `XmComm_String_isMatched()`: standard glob semantics (`*` = any run,
