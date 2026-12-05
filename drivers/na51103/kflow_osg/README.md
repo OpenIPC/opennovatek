@@ -62,6 +62,10 @@ NBD80N36RA-KL-V3): the window lists' pointers and a graphic window's
 multi window / mask `0xC0104B02` / `03` / `66` / `67`), a graphic window
 72 bytes (mask windows stay 56) and init's number says 8 (`0x40084BCB`).
 A graphic address past 4 GiB is refused (the engine's are 32 bits).
+32-bit callers of the AArch64 kernel (CONFIG_COMPAT): the window list headers
+(12 bytes) and graphic windows (56 bytes, `struct osg_window_info32_t`) are
+converted both ways, mask windows copied as they are, init's 16 bytes read
+through the 32-bit pointer; tables and HW spec are passed on.
 
 ## Module parameters
 

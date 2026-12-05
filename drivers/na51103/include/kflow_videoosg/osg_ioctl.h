@@ -213,6 +213,44 @@ struct osg_init_param_t {
 #define IOCTL_OSG_INIT				_VOS_IOW(OSG_IOC_MAGIC, 203, unsigned long)	/* 0x40044bcb / 0x40084bcb */
 #define IOCTL_OSG_UNINIT			_VOS_IO(OSG_IOC_MAGIC, 204)		/* 0x00004bcc */
 
+/*
+ * The AArch32 layouts, for 32-bit callers of the AArch64 kernel
+ * (compat_ioctl; nvt_compat.h): the list headers' pointer and a graphic
+ * window's address 32 bits. Mask windows, tables, the HW spec and the
+ * init parameters are laid out alike.
+ */
+struct osg_window_info32_t {		/* 56 bytes */
+	unsigned char enable;
+	unsigned int osg_idx;
+	struct {
+		unsigned char type;
+		unsigned int width;
+		unsigned int height;
+		unsigned int pa_addr;
+		unsigned int source_img_ddr_id;
+	} st_grap;
+	struct osg_disp st_disp;
+	struct osg_colorkey colorkey;
+};
+
+struct multi_osg_window_info32_t {	/* 12 bytes */
+	unsigned int fd;
+	int num_osg_window;
+	unsigned int osg_window_info;	/* struct osg_window_info32_t * */
+};
+
+struct multi_osg_mask_mosaic_win_info32_t {	/* 12 bytes */
+	unsigned int fd;
+	int num_osg_mask_mosaic;
+	unsigned int st_mask_mosaic_win;	/* struct osg_mask_mosaic_win_t * */
+};
+
+#define IOCTL_OSG_SET_MULTI_WINDOW32	_VOS_IOWR(OSG_IOC_MAGIC, 2, struct multi_osg_window_info32_t)	/* 0xc00c4b02 */
+#define IOCTL_OSG_SET_MULTI_MASK32	_VOS_IOWR(OSG_IOC_MAGIC, 3, struct multi_osg_mask_mosaic_win_info32_t)
+#define IOCTL_OSG_GET_MULTI_WINDOW32	_VOS_IOWR(OSG_IOC_MAGIC, 102, struct multi_osg_window_info32_t)
+#define IOCTL_OSG_GET_MULTI_MASK32	_VOS_IOWR(OSG_IOC_MAGIC, 103, struct multi_osg_mask_mosaic_win_info32_t)
+#define IOCTL_OSG_INIT32		_VOS_IOW(OSG_IOC_MAGIC, 203, unsigned int)	/* 0x40044bcb */
+
 #ifdef __KERNEL__
 /* exported by open_kflow_osg; arg is a kernel pointer to the ioctl's structure */
 int osg_module_init(void *param);	/* struct osg_init_param_t * or NULL */
