@@ -117,6 +117,14 @@ DEFINE_MUTEX(vpd_lock);
 /* ---- state ---- */
 
 static vpd_sys_info_t *sys_info;
+
+/* a display's platform entry (its plane size and format), NULL for none */
+const vpd_lcd_sys_info_t *vpd_lcd_info(unsigned int lcd)
+{
+	if (!sys_info || lcd >= VPD_MAX_LCD_NUM || (sys_info->lcd_info[lcd].word[0] & 0xf) == 0xf)
+		return NULL;
+	return &sys_info->lcd_info[lcd];
+}
 static vpd_sys_spec_info_t spec_info;
 static vpd_version_t version;
 static vpd_hdal_module_info_t hdal_module_info;

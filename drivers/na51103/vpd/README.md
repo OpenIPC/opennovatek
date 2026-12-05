@@ -36,7 +36,7 @@ that layer does not exist.
 | `vpd_dt.c` | the datain/dataout em entities and the exported `dt_*` |
 | `vpd_data.c` | `VPD_POLL`, bitstream/frame copy out and in, free by time |
 | `vpd_vgbuf.c` | buffers handed out by address (`VPD_GET/RELEASE_VG_BUFFER`, `VPD_PULL_OUT/RELEASE_OUT_BUFFER`) |
-| `vpd_disp.c` | clear window and draw lines (accepted, not drawn) |
+| `vpd_disp.c` | clear window (painted into the display frames), draw lines (accepted, not drawn) |
 | `vpd_lib.c/.h` | host-buildable: graph walking and checks, em fd slots, entity data to em parameter words, features to gs modes, pool parameters, time helpers, trigger/result conversions |
 | `vpd_abi.c` | static asserts of the ABI |
 
@@ -57,7 +57,7 @@ returns for most failures.
 | V20 | `VPD_REQUEST_KEYFRAME` | channel fd (20) | `em_signal(h26x fd, 'FKEY')` |
 | V22..25 | `VPD_GET/RELEASE_VG_BUFFER`, `PULL_OUT/RELEASE_OUT_BUFFER` | 256 | implemented (App; PULL_OUT copies 520 bytes) |
 | V30 | `VPD_FREE_DATAOUT_JOB_BY_TIME` | 16 | implemented |
-| V40, 42 | `VPD_CLEAR_WINDOW`, `VPD_GET_CLEAR_STATE` | 80, 24 | accepted, nothing painted; the state is always "ready" (App) |
+| V40, 42 | `VPD_CLEAR_WINDOW`, `VPD_GET_CLEAR_STATE` | 80, 24 | the picture scaled (CPU, nearest) into the rectangle of every frame of `disp<lcd>_in`: mode 1 at once, mode 0 at the next apply; state 2 while one waits (dropped 1 s after the first look), else 1 (App) |
 | V43, 44 | `VPD_DRAW_LINE`, get | 32 | lines kept per display and returned; not drawn (App) |
 | V50 | `VPD_GET_GMLIB_DBG_MODE` | 12 | gmlib_dbglevel, gmlib_dbgmode, quiet (App) |
 | V51 | `VPD_SEND_LOGMSG` | 8 | printm("AP", text), at most 318 bytes (App) |

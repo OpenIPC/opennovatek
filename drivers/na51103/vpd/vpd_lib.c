@@ -1798,3 +1798,82 @@ void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d)
 	memcpy(o + 208, &d->retval, 4);
 	memcpy(o + 212, &d->priv, 4);
 }
+
+/* ---- clear window ---- */
+
+unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h)
+{
+	if (fmt == VPD_CLRWIN_YUV420)
+		return w * h * 3 / 2;
+	if (fmt == VPD_CLRWIN_YUV422)
+		return w * h * 2;
+	return 0;
+}
+
+/* the Y, Cb and Cr of pixel (x, y) of a picture */
+static void clrwin_get(const unsigned char *p, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned int x, unsigned int y, unsigned char *yuv)
+{
+	if (fmt == VPD_CLRWIN_YUV420) {
+		const unsigned char *c = p + w * h + (y / 2) * w + (x & ~1u);
+
+		yuv[0] = p[y * w + x];
+		yuv[1] = c[0];
+		yuv[2] = c[1];
+	} else {
+		const unsigned char *q = p + y * w * 2 + (x & ~1u) * 2;
+
+		yuv[0] = q[1 + (x & 1) * 2];
+		yuv[1] = q[0];
+		yuv[2] = q[2];
+	}
+}
+
+static void clrwin_put(unsigned char *p, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned int x, unsigned int y, const unsigned char *yuv)
+{
+	if (fmt == VPD_CLRWIN_YUV420) {
+		unsigned char *c = p + w * h + (y / 2) * w + (x & ~1u);
+
+		p[y * w + x] = yuv[0];
+		c[0] = yuv[1];
+		c[1] = yuv[2];
+	} else {
+		unsigned char *q = p + y * w * 2 + (x & ~1u) * 2;
+
+		q[1 + (x & 1) * 2] = yuv[0];
+		q[0] = yuv[1];
+		q[2] = yuv[2];
+	}
+}
+
+int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+		     const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+		     int x, int y, int w, int h)
+{
+	int i, j;
+
+	if (!vpd_clrwin_size(fmt, 2, 2) || !vpd_clrwin_size(pfmt, 2, 2))
+		return -1;
+	pw &= ~1u;
+	ph &= ~1u;
+	x &= ~1;
+	y &= ~1;
+	w &= ~1;
+	h &= ~1;
+	if (!pw || !ph || w <= 0 || h <= 0)
+		return 0;
+	for (j = 0; j < h; j++) {
+		if (y + j < 0 || y + j >= (int)fh)
+			continue;
+		for (i = 0; i < w; i++) {
+			unsigned char yuv[3];
+
+			if (x + i < 0 || x + i >= (int)fw)
+				continue;
+			clrwin_get(pic, pfmt, pw, ph, (unsigned int)i * pw / w, (unsigned int)j * ph / h, yuv);
+			clrwin_put(frame, fmt, fw, fh, x + i, y + j, yuv);
+		}
+	}
+	return 0;
+}
