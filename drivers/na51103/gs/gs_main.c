@@ -25,6 +25,7 @@
 #include <comm/log.h>
 #include "gs_core.h"
 #include <nvt_abi.h>
+#include <nvt_compat.h>
 
 /* /dev/gs: vendor gs.ko v3.69 (AArch32) / v3.84 (AArch64) */
 NVT_ABI_SIZE(gs_left_frames_t, 24, 24);
@@ -524,9 +525,54 @@ static int tick_clock_exists(ENTITY_FD fd)
 	return found;
 }
 
+/*
+ * cmd: the native number; c: a 32-bit caller (its USR_INIT_FRAME and
+ * GET_STATUS_LIST arguments are converted, the rest are laid out alike)
+ */
+static long gs_do_ioctl(unsigned int cmd, void __user *uarg, bool c);
+
 static long gs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	void __user *uarg = (void __user *)arg;
+	return gs_do_ioctl(cmd, (void __user *)arg, false);
+}
+
+#if NVT_HAVE_COMPAT
+struct gs_preset_frame32 {
+	u32 is_ready;
+	u32 addr_va;
+	u32 addr_pa;
+	u32 size;
+	u32 ddr_id;
+	u32 dim[2], bg_dim[2];
+	u32 format;
+};
+struct gs_status_list32 {
+	u32 nr;
+	compat_uptr_t list;
+};
+NVT_COMPAT_SIZE(struct gs_preset_frame32, 40);
+NVT_COMPAT_SIZE(struct gs_status_list32, 8);
+#define GS32_IOC_USR_INIT_FRAME		_IOWR(GS_IOC_MAGIC, 4, struct gs_preset_frame32)
+#define GS32_IOC_GET_STATUS_LIST	_IOWR(GS_IOC_MAGIC, 6, struct gs_status_list32)
+static_assert(GS32_IOC_USR_INIT_FRAME == 0xC0284704 && GS32_IOC_GET_STATUS_LIST == 0xC0084706,
+	      "the AArch32 numbers");
+
+static long gs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	switch (cmd) {
+	case GS32_IOC_USR_INIT_FRAME:
+		cmd = GS_IOC_USR_INIT_FRAME;
+		break;
+	case GS32_IOC_GET_STATUS_LIST:
+		cmd = GS_IOC_GET_STATUS_LIST;
+		break;
+	}
+	return gs_do_ioctl(cmd, compat_ptr(arg), true);
+}
+#endif
+
+static long gs_do_ioctl(unsigned int cmd, void __user *uarg, bool c)
+{
 	unsigned long flags;
 	int ret = 0;
 
@@ -569,6 +615,24 @@ static long gs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case GS_IOC_USR_INIT_FRAME: {
 		gs_preset_frame_t pf;
 
+#if NVT_HAVE_COMPAT
+		if (c) {
+			struct gs_preset_frame32 f;
+
+			if (copy_from_user(&f, uarg, sizeof(f)))
+				return -EFAULT;
+			pf.is_ready = f.is_ready;
+			pf.addr_va = f.addr_va;
+			pf.addr_pa = f.addr_pa;
+			pf.size = f.size;
+			pf.ddr_id = f.ddr_id;
+			pf.dim.width = f.dim[0];
+			pf.dim.height = f.dim[1];
+			pf.bg_dim.width = f.bg_dim[0];
+			pf.bg_dim.height = f.bg_dim[1];
+			pf.format = f.format;
+		} else
+#endif
 		if (copy_from_user(&pf, uarg, sizeof(pf)))
 			return -EFAULT;
 		gsp_lock(&flags);
@@ -582,6 +646,17 @@ static long gs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		size_t sz;
 		unsigned int i;
 
+#if NVT_HAVE_COMPAT
+		if (c) {
+			struct gs_status_list32 l;
+
+			/* the 24-byte entries are alike in both widths */
+			if (copy_from_user(&l, uarg, sizeof(l)))
+				return -EFAULT;
+			sl.nr = l.nr;
+			sl.list = (gs_status_t *)compat_ptr(l.list);
+		} else
+#endif
 		if (copy_from_user(&sl, uarg, sizeof(sl)))
 			return -EFAULT;
 		if (!sl.nr || !sl.list || sl.nr > GS_STATUS_LIST_MAX)
@@ -652,6 +727,7 @@ static const struct file_operations gs_fops = {
 	.open = gs_open,
 	.release = gs_release,
 	.unlocked_ioctl = GS_IOCTL_ENTRY,
+	NVT_COMPAT_IOCTL(gs_compat_ioctl)
 };
 
 static struct miscdevice gs_dev = {
