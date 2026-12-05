@@ -11,11 +11,11 @@
  * next buffer an entity of the line reads or writes (VPD_GET_VG_BUFFER)
  * until release_out_buf.
  *
- * Structure layouts (kapi.h): AArch32 the vpd v2.132 ones, which the
- * boards' vendor library and their vpd (and open_vpd with
- * vendor_build=v2.132) use, a buffer description (usr_buffer_info_t) of 60
- * bytes; AArch64 the vpd v2.136 ones of the aarch64 vendor vpd and the
- * AArch64 open_vpd (88 bytes, longs for addresses, queues and user data).
+ * Structure layouts (kapi.h): AArch32 the vpd v2.133 ones (a buffer
+ * description, usr_buffer_info_t, of 64 bytes), turned into the v2.132
+ * ones (60 bytes) by nvt_vpd_ioctl() when the kernel speaks v2.132 (abi.c);
+ * AArch64 the vpd v2.136 ones of the aarch64 vendor vpd and the AArch64
+ * open_vpd (88 bytes, longs for addresses, queues and user data).
  */
 #include <errno.h>
 #include <string.h>
@@ -203,7 +203,7 @@ HD_RESULT hd_chip_dec_push(const struct hd_trig_dec *t, const HD_VIDEODEC_BS *bs
 	d.info.max_ref_num = t->max_ref;
 	d.queue_handle = t->queue;
 	d.p_user_data = f->blk;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_TRIGGER_DECODE, &d, 0) < 0) {
+	if (nvt_vpd_ioctl(USR_PROC_TRIGGER_DECODE, &d, 0) < 0) {
 		if (errno == ENOENT)
 			HDAL_ERR("the output frame %#lx is still in use: pull it before pushing it again",
 				 (unsigned long)f->phy_addr[0]);
@@ -355,7 +355,7 @@ HD_RESULT hd_chip_vpe_push(const struct hd_trig_vpe *t, const HD_VIDEO_FRAME *in
 	v->side_info_ofs = hd_dec_side_offset(in_w, in_h);
 	v->side_info_size = hd_dec_side_size(in_w, in_h);
 	v->tail = VPD_NULL;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_TRIGGER_VPE, group, 0) < 0) {
+	if (nvt_vpd_ioctl(USR_PROC_TRIGGER_VPE, group, 0) < 0) {
 		if (errno == ENOENT)
 			HDAL_ERR("the output frame %#lx is still in use: pull it before pushing it again",
 				 (unsigned long)out_pa);
@@ -419,7 +419,7 @@ HD_RESULT hd_chip_lcd_push(unsigned int lcd, int fd, unsigned long queue, const 
 	l.is_cb_put_queue = f->reserved[2] == 1;
 	l.queue_handle = queue;
 	l.p_user_data = USR_LCD_USER_DATA;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_TRIGGER_LCD, &l, 0) < 0) {
+	if (nvt_vpd_ioctl(USR_PROC_TRIGGER_LCD, &l, 0) < 0) {
 		if (errno == ENOENT)
 			HDAL_ERR("the frame %#lx is still in use: pull it before pushing it again",
 				 (unsigned long)f->phy_addr[0]);
@@ -468,7 +468,7 @@ HD_RESULT hd_chip_line_pull(const struct hd_line_buf *lb, HD_VIDEO_FRAME *f, INT
 	v.entity_fd = lb->entity_fd;
 	v.post_handling = lb->output;
 	v.timeout_ms = wait_ms;
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_VG_BUFFER, &v, 0);
+	r = nvt_vpd_ioctl(VPD_GET_VG_BUFFER, &v, 0);
 	if (r < 0)
 		return errno == 15 ? HD_ERR_TIMEDOUT : HD_ERR_SYS;
 	f->ddr_id = v.buf.ddr_id;
@@ -493,5 +493,5 @@ HD_RESULT hd_chip_line_release(const struct hd_line_buf *lb, const HD_VIDEO_FRAM
 	v.entity_type = lb->entity_type;
 	v.buf.ddr_id = f->ddr_id;
 	v.buf.addr_pa = f->phy_addr[0];
-	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_RELEASE_VG_BUFFER, &v, 0) < 0 ? HD_ERR_SYS : HD_OK;
+	return nvt_vpd_ioctl(VPD_RELEASE_VG_BUFFER, &v, 0) < 0 ? HD_ERR_SYS : HD_OK;
 }

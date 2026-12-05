@@ -8,6 +8,19 @@
 #include "kapi.h"
 
 struct fake_kernel {
+	/*
+	 * The vpd build the fake kernel is (AArch32: VPD_ABI_V2132 or _V2133; 0:
+	 * from FAKE_VPD_BUILD=v2.132|v2.133, default v2.132). It takes only that
+	 * build's structures and says its build as the vendor module does
+	 * (/sys/module/vpd/version), unless a test sets the sysfs answers itself.
+	 */
+	int build;
+	int xm;				/* v2.132: Xiongmai's vpd (FAKE_VPD_BUILD=v2.132-xm): its 752-byte encoder trigger */
+	int sysfs_set;			/* the two below as the test set them (NULL: no such file) */
+	const char *sys_vpd_version;	/* /sys/module/vpd/version */
+	const char *sys_open_build;	/* /sys/module/open_vpd/parameters/vendor_build */
+	unsigned char raw[6144];	/* the last trigger / VG / pull / release argument as it came */
+	unsigned long raw_cmd;
 	unsigned int version;		/* 0: the right one */
 	int mp_done;			/* the frame buffers exist */
 	unsigned char *graph;		/* the last VPD_SET_GRAPH description */
@@ -54,6 +67,7 @@ struct fake_kernel {
 };
 
 extern struct fake_kernel fk;
+int fake_build(void);
 
 static int test_failures __attribute__((unused));
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); test_failures++; } } while (0)

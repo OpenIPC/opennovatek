@@ -13,8 +13,31 @@
 #include "fake_sys.h"
 #include "hdal_int.h"
 #include "kapi.h"
+#include "v2132.h"
 
 struct fake_kernel fk;
+
+#define FD_SYS_VPD_VERSION	30
+#define FD_SYS_OPEN_BUILD	31
+
+int fake_build(void)
+{
+	if (!fk.build) {
+		const char *b = getenv("FAKE_VPD_BUILD");
+
+		fk.build = b && !strcmp(b, "v2.133") ? VPD_ABI_V2133 : VPD_ABI_V2132;
+		fk.xm = b && !strcmp(b, "v2.132-xm");
+	}
+	return KAPI_LP64 ? VPD_ABI_V2136 : fk.build;
+}
+
+/* what the sysfs file of fd says */
+static const char *sysfs(int fd)
+{
+	if (!fk.sysfs_set)
+		return fd == FD_SYS_VPD_VERSION ? (fake_build() == VPD_ABI_V2133 ? "v2.133\n" : "v2.132\n") : NULL;
+	return fd == FD_SYS_VPD_VERSION ? fk.sys_vpd_version : fk.sys_open_build;
+}
 
 static int fd_of(const char *path)
 {
@@ -25,6 +48,9 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/videoenc")) return 14;
 	if (!strcmp(path, "/dev/vcap0")) return 15;
 	if (!strncmp(path, "/dev/fb", 7)) return fk.mp_done ? 20 + (path[7] - '0') : -1;
+	if (!strcmp(path, "/sys/module/vpd/version")) return sysfs(FD_SYS_VPD_VERSION) ? FD_SYS_VPD_VERSION : -1;
+	if (!strcmp(path, "/sys/module/open_vpd/parameters/vendor_build"))
+		return sysfs(FD_SYS_OPEN_BUILD) ? FD_SYS_OPEN_BUILD : -1;
 	return -1;
 }
 
@@ -75,9 +101,340 @@ static void platform_info(vpd_sys_info_t *si)
 	}
 }
 
+static void raw(unsigned long cmd, const void *arg, size_t len)
+{
+	fk.raw_cmd = cmd;
+	memset(fk.raw, 0, sizeof(fk.raw));
+	memcpy(fk.raw, arg, len < sizeof(fk.raw) ? len : sizeof(fk.raw));
+}
+
+#if !KAPI_LP64
+/*
+ * A v2.132 kernel: its structures (v2132.h) into the v2.133 ones the tests
+ * read (fk.trig_*, ...), its answers from the v2.133 ones the tests set.
+ * The v2.133 numbers it does not know (-ENOTTY).
+ */
+static void buf_in(void *w, const void *n)
+{
+	k132_buf_t b;
+	usr_buf_t u;
+
+	memcpy(&b, n, sizeof(b));
+	memset(&u, 0, sizeof(u));
+	u.ddr_id = b.ddr_id;
+	u.addr_pa = b.addr_pa;
+	u.addr_va = b.addr_va;
+	u.size = b.size;
+	u.addr_pa2 = b.addr_pa2;
+	u.addr_va2 = b.addr_va2;
+	u.size2 = b.size2;
+	memcpy(u.pool_name, b.pool_name, sizeof(u.pool_name));
+	memcpy(w, &u, sizeof(u));
+}
+
+static void buf_out(void *n, const void *w)
+{
+	k132_buf_t b;
+	usr_buf_t u;
+
+	memcpy(&u, w, sizeof(u));
+	memset(&b, 0, sizeof(b));
+	b.ddr_id = u.ddr_id;
+	b.addr_pa = u.addr_pa;
+	b.addr_va = u.addr_va;
+	b.size = u.size;
+	b.addr_pa2 = u.addr_pa2;
+	b.addr_va2 = u.addr_va2;
+	b.size2 = u.size2;
+	memcpy(b.pool_name, u.pool_name, sizeof(b.pool_name));
+	memcpy(n, &b, sizeof(b));
+}
+
+static void bs_in(void *w, const void *n)
+{
+	k132_dout_bs_t b;
+	vpd_dout_bs_t d;
+
+	memcpy(&b, n, sizeof(b));
+	memset(&d, 0, sizeof(d));
+	d.extra_va = b.extra_va;
+	d.extra_len = b.extra_len;
+	d.bs_va = b.bs_va;
+	d.bs_len = b.bs_len;
+	d.new_bs = b.new_bs;
+	d.codec = b.codec;
+	d.bitstream_type = b.bitstream_type;
+	d.ref_frame = b.ref_frame;
+	d.reserved13 = b.reserved8;
+	d.checksum = b.checksum;
+	memcpy(d.timestamp, b.tail, sizeof(b.tail));
+	memcpy(w, &d, sizeof(d));
+}
+
+/* up to len bytes of it (the pull's description stops before priv) */
+static void bs_out(void *n, const void *w, size_t len)
+{
+	k132_dout_bs_t b;
+	vpd_dout_bs_t d;
+
+	memcpy(&d, w, sizeof(d));
+	memset(&b, 0, sizeof(b));
+	b.extra_va = d.extra_va;
+	b.extra_len = d.extra_len;
+	b.bs_va = d.bs_va;
+	b.bs_len = d.bs_len;
+	b.new_bs = d.new_bs;
+	b.codec = d.codec;
+	b.bitstream_type = d.bitstream_type;
+	b.ref_frame = d.ref_frame;
+	b.reserved8 = d.reserved13;
+	b.checksum = d.checksum;
+	memcpy(b.tail, d.timestamp, sizeof(b.tail));
+	memcpy(n, &b, len);
+}
+
+static void dout_in(vpd_dout_t *w, const k132_dout_t *n)
+{
+	memset(w, 0, sizeof(*w));
+	memcpy(&w->channel_fd, &n->channel_fd, sizeof(n->channel_fd));
+	bs_in(&w->bs, &n->bs);
+	memcpy(&w->bs_buf_len, &n->bs_buf_len, sizeof(*n) - offsetof(k132_dout_t, bs_buf_len));
+}
+
+static void dout_out(k132_dout_t *n, const vpd_dout_t *w)
+{
+	memcpy(&n->channel_fd, &w->channel_fd, sizeof(n->channel_fd));
+	bs_out(&n->bs, &w->bs, sizeof(n->bs));
+	memcpy(&n->bs_buf_len, &w->bs_buf_len, sizeof(*n) - offsetof(k132_dout_t, bs_buf_len));
+}
+
+static int ioctl_v2132(unsigned long cmd, void *arg, int *ret)
+{
+	*ret = 0;
+	switch (cmd) {
+	case K132_TRIGGER_DECODE: {
+		const k132_decode_t *n = arg;
+		usr_trigger_decode_t *w = &fk.trig_dec;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->in_bs, &n->in_bs);
+		buf_in(&w->out, &n->out);
+		buf_in(&w->vps, &n->vps);
+		buf_in(&w->sps, &n->sps);
+		buf_in(&w->pps, &n->pps);
+		buf_in(&w->ref, &n->ref);
+		memcpy(&w->info, &n->info, sizeof(n->info));
+		w->queue_handle = n->queue_handle;
+		w->p_user_data = n->p_user_data;
+		fk.nr_trig_dec++;
+		return 1;
+	}
+	case K132_TRIGGER_VPE: {		/* the group's first job */
+		const k132_vpe_t *n = arg;
+		usr_trigger_vpe_t *w = &fk.trig_vpe;
+
+		raw(cmd, arg, 16 * sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->in, &n->in);
+		buf_in(&w->out, &n->out);
+		memcpy(&w->in_info, &n->in_info, sizeof(*n) - offsetof(k132_vpe_t, in_info));
+		fk.nr_trig_vpe++;
+		return 1;
+	}
+	case USR_PROC_TRIGGER_LCD: {		/* the same number, the fields after the buffer earlier */
+		const k132_lcd_t *n = arg;
+		usr_trigger_lcd_t *w = &fk.trig_lcd;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->in, &n->in);
+		memcpy(&w->info, &n->info, offsetof(k132_lcd_t, p_user_data) + 4 - offsetof(k132_lcd_t, info));
+		fk.nr_trig_lcd++;
+		return 1;
+	}
+	case K132_TRIGGER_CAPTURE: {
+		const k132_cap_t *n = arg;
+		usr_trigger_cap_t *w = &fk.trig_cap;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->out, &n->out);
+		memcpy(&w->info, &n->info, sizeof(*n) - offsetof(k132_cap_t, info));
+		fk.nr_trig_cap++;
+		return 1;
+	}
+	case K132X_TRIGGER_ADV_ENCODE: {
+		const k132x_enc_t *n = arg;
+		usr_trigger_enc_t *w = &fk.trig_enc;
+
+		if (!fk.xm)
+			break;
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->in, &n->in);
+		buf_in(&w->out, &n->out);
+		memcpy(&w->info, &n->info, sizeof(n->info));
+		buf_in(&w->ref, &n->ref);
+		memcpy(&w->enc_type, &n->enc_type, sizeof(*n) - offsetof(k132x_enc_t, enc_type));
+		fk.nr_trig_enc++;
+		return 1;
+	}
+	case K132_TRIGGER_ADV_ENCODE: {
+		const k132_enc_t *n = arg;
+		usr_trigger_enc_t *w = &fk.trig_enc;
+
+		if (fk.xm)
+			break;
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		w->fd = n->fd;
+		buf_in(&w->in, &n->in);
+		buf_in(&w->out, &n->out);
+		memcpy(&w->info, &n->info, sizeof(n->info));
+		buf_in(&w->ref, &n->ref);
+		w->enc_type = n->enc_type;
+		memcpy(&w->src_frame_rate, &n->src_frame_rate, sizeof(*n) - offsetof(k132_enc_t, src_frame_rate));
+		fk.nr_trig_enc++;
+		return 1;
+	}
+	case K132_GET_VG_BUFFER:
+	case K132_RELEASE_VG_BUFFER: {
+		k132_vg_t *n = arg;
+		vpd_vg_buffer_t *w = cmd == K132_GET_VG_BUFFER ? &fk.vg_get : &fk.vg_rel;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(w, 0, sizeof(*w));
+		memcpy(w, n, 12);
+		buf_in(&w->buf, &n->buf);
+		memcpy(&w->info, &n->info, sizeof(*n) - offsetof(k132_vg_t, info));
+		if (cmd == K132_RELEASE_VG_BUFFER) {
+			fk.nr_vg_rel++;
+			return 1;
+		}
+		buf_out(&n->buf, &fk.vg_reply.buf);
+		memcpy(&n->info, &fk.vg_reply.info, offsetof(k132_vg_t, post_handling) - offsetof(k132_vg_t, info));
+		fk.nr_vg_get++;
+		*ret = 1;
+		return 1;
+	}
+	case K132_PULL_OUT_BUFFER: {
+		k132_pull_t *n = arg;
+
+		raw(cmd, arg, sizeof(*n));
+		memset(&fk.pull_in, 0, sizeof(fk.pull_in));
+		memcpy(&fk.pull_in.channel_fd, &n->channel_fd, sizeof(n->channel_fd));
+		fk.pull_in.timeout_ms = n->timeout_ms;
+		bs_out(n->bs, fk.pull.bs, sizeof(n->bs));
+		n->ddr_id = fk.pull.ddr_id;
+		n->bs_pa = fk.pull.bs_pa;
+		n->bs_len = fk.pull.bs_len;
+		dout_out(&n->dout, &fk.pull.dout);
+		fk.nr_pull++;
+		return 1;
+	}
+	case K132_RELEASE_OUT_BUFFER:
+		raw(cmd, arg, 248);
+		dout_in(&fk.release, arg);
+		fk.nr_release++;
+		return 1;
+	case VPD_PUT_COPY_MULTI_DIN: {		/* the same number, 176-byte entries */
+		vpd_put_copy_multi_bs_t h;
+		const k132_din_t *n;
+		int i;
+
+		memcpy(&h, arg, sizeof(h));
+		n = (const k132_din_t *)(uintptr_t)h.multi_bs;
+		raw(cmd, n, h.nr_bs * sizeof(*n));
+		fk.din_nr = h.nr_bs;
+		for (i = 0; i < h.nr_bs && i < 64; i++) {
+			vpd_multi_din_t *w = &fk.din[i];
+
+			memset(w, 0, sizeof(*w));
+			memcpy(w, &n[i], offsetof(k132_din_t, va));
+			w->din.din_buf.va = n[i].va;
+			w->din.din_buf.pa = n[i].pa;
+			w->din.din_buf.size = n[i].size;
+			memcpy(&w->din.din_buf.used_size, &n[i].used_size, sizeof(*n) - offsetof(k132_din_t, used_size));
+		}
+		return 1;
+	}
+	case VPD_GET_COPY_MULTI_DOUT: {		/* the same number, 456-byte entries */
+		vpd_get_copy_multi_bs_t h;
+		k132_multi_dout_t *n;
+		uint32_t i;
+
+		memcpy(&h, arg, sizeof(h));
+		n = (k132_multi_dout_t *)(uintptr_t)h.multi_bs;
+		fk.nr_getcp++;
+		for (i = 0; fk.dout && i < h.nr_bs; i++)
+			dout_out(&n[i].dout, &fk.dout[i].dout);
+		raw(cmd, n, h.nr_bs * sizeof(*n));	/* as the kernel leaves them */
+		*ret = h.nr_bs;
+		return 1;
+	}
+	default:
+		break;
+	}
+	switch (cmd) {
+	case K132_TRIGGER_ADV_ENCODE:	/* the other v2.132 layout's */
+	case K132X_TRIGGER_ADV_ENCODE:
+		printf("fake v2.132%s kernel: no encoder trigger %08lx\n", fk.xm ? "-xm" : "", cmd);
+		errno = ENOTTY;
+		*ret = -1;
+		return 1;
+	case USR_PROC_TRIGGER_DECODE:
+	case USR_PROC_TRIGGER_VPE:
+	case USR_PROC_PUSH_LIST_VPE:
+	case USR_PROC_TRIGGER_CAPTURE:
+	case USR_PROC_TRIGGER_ADV_ENCODE:
+	case VPD_GET_VG_BUFFER:
+	case VPD_RELEASE_VG_BUFFER:
+	case VPD_PULL_OUT_BUFFER:
+	case VPD_RELEASE_OUT_BUFFER:
+		printf("fake v2.132 kernel: a v2.133 ioctl %08lx\n", cmd);
+		errno = ENOTTY;
+		*ret = -1;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* a v2.133 kernel does not know the v2.132 numbers */
+static int v2132_number(unsigned long cmd)
+{
+	switch (cmd) {
+	case K132_TRIGGER_DECODE: case K132_TRIGGER_VPE: case K132_PUSH_LIST_VPE: case K132_TRIGGER_CAPTURE:
+	case K132_TRIGGER_ADV_ENCODE: case K132X_TRIGGER_ADV_ENCODE: case K132_GET_VG_BUFFER: case K132_RELEASE_VG_BUFFER:
+	case K132_PULL_OUT_BUFFER: case K132_RELEASE_OUT_BUFFER:
+		return 1;
+	default:
+		return 0;
+	}
+}
+#endif
+
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 {
 	fk.nr_ioctls++;
+#if !KAPI_LP64
+	if (fake_build() == VPD_ABI_V2132) {
+		int r;
+
+		if (ioctl_v2132(cmd, arg, &r))
+			return r;
+	} else if (v2132_number(cmd)) {
+		printf("fake v2.133 kernel: a v2.132 ioctl %08lx\n", cmd);
+		errno = ENOTTY;
+		return -1;
+	}
+#endif
 	switch (cmd) {
 	case VPD_GET_PLATFORM_VERSION:
 		memset(arg, 0, sizeof(vpd_version_t));
@@ -157,14 +514,17 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return 0;
 	}
 	case USR_PROC_TRIGGER_DECODE:
+		raw(cmd, arg, sizeof(fk.trig_dec));
 		memcpy(&fk.trig_dec, arg, sizeof(fk.trig_dec));
 		fk.nr_trig_dec++;
 		return 0;
 	case USR_PROC_TRIGGER_VPE:
+		raw(cmd, arg, 16 * sizeof(fk.trig_vpe));
 		memcpy(&fk.trig_vpe, arg, sizeof(fk.trig_vpe));
 		fk.nr_trig_vpe++;
 		return 0;
 	case USR_PROC_TRIGGER_LCD:
+		raw(cmd, arg, sizeof(fk.trig_lcd));
 		memcpy(&fk.trig_lcd, arg, sizeof(fk.trig_lcd));
 		fk.nr_trig_lcd++;
 		return 0;
@@ -179,6 +539,7 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	case VPD_GET_VG_BUFFER: {	/* buffer, frame info, enc info */
 		vpd_vg_buffer_t *v = arg;
 
+		raw(cmd, arg, sizeof(fk.vg_get));
 		memcpy(&fk.vg_get, arg, sizeof(fk.vg_get));
 		memcpy(&v->buf, &fk.vg_reply.buf, offsetof(vpd_vg_buffer_t, post_handling) - offsetof(vpd_vg_buffer_t, buf));
 		fk.nr_vg_get++;
@@ -205,6 +566,7 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		fk.nr_ref++;
 		return 0;
 	case USR_PROC_TRIGGER_ADV_ENCODE:
+		raw(cmd, arg, sizeof(fk.trig_enc));
 		memcpy(&fk.trig_enc, arg, sizeof(fk.trig_enc));
 		fk.nr_trig_enc++;
 		return 0;
@@ -213,11 +575,13 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		fk.nr_recv++;
 		return 0;
 	case VPD_PULL_OUT_BUFFER:	/* the number says a VG buffer; the pull structure is passed */
+		raw(cmd, arg, sizeof(fk.pull_in));
 		memcpy(&fk.pull_in, arg, sizeof(fk.pull_in));
 		memcpy(((vpd_pull_t *)arg)->bs, fk.pull.bs, sizeof(fk.pull) - offsetof(vpd_pull_t, bs));
 		fk.nr_pull++;
 		return 0;
 	case VPD_RELEASE_OUT_BUFFER:	/* its dout part */
+		raw(cmd, arg, sizeof(fk.release));
 		memcpy(&fk.release, arg, sizeof(fk.release));
 		fk.nr_release++;
 		return 0;
@@ -247,6 +611,7 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		fk.nr_getcp++;
 		if (fk.dout)
 			memcpy((void *)(uintptr_t)h->multi_bs, fk.dout, h->nr_bs * sizeof(vpd_multi_dout_t));
+		raw(cmd, (void *)(uintptr_t)h->multi_bs, h->nr_bs * sizeof(vpd_multi_dout_t));
 		return h->nr_bs;
 	}
 	case VPD_REQUEST_KEYFRAME:
@@ -301,6 +666,7 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		((vcap_ioc_param_t *)arg)->value = fk.vcap_param.value;
 		return 0;
 	case USR_PROC_TRIGGER_CAPTURE:
+		raw(cmd, arg, sizeof(fk.trig_cap));
 		memcpy(&fk.trig_cap, arg, sizeof(fk.trig_cap));
 		fk.nr_trig_cap++;
 		return 0;
@@ -342,7 +708,14 @@ int hd_sys_munmap(void *p, size_t len)
 
 ssize_t hd_sys_read(int fd, void *buf, size_t len)
 {
-	return 0;
+	const char *s = fd == FD_SYS_VPD_VERSION || fd == FD_SYS_OPEN_BUILD ? sysfs(fd) : NULL;
+	size_t n;
+
+	if (!s)
+		return 0;
+	n = strlen(s) < len ? strlen(s) : len;
+	memcpy(buf, s, n);
+	return n;
 }
 
 int hd_sys_poll_in(int fd, int timeout_ms)

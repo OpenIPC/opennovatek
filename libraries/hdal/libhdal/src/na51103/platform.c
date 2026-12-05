@@ -144,6 +144,7 @@ HD_RESULT hd_chip_init(void)
 		HDAL_ERR("/dev/vpd: %s", strerror(errno));
 		return HD_ERR_NG;
 	}
+	nvt_vpd_abi_detect();
 	memset(&dbg, 0, sizeof(dbg));
 	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_GMLIB_DBG_MODE, &dbg, 0) < 0)
 		goto fail;

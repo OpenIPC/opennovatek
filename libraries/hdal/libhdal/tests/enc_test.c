@@ -226,10 +226,10 @@ static void check_bound_io(void)
 	k->qp = 26;
 	m.dout.retval = 0;
 	fk.dout = &m;
-	if (!KAPI_LP64) {		/* the v2.132 words */
-		CHECK_EQ(W32(&m, 224 + 20 + 3 * 4), 100);
-		CHECK_EQ(W32(&m, 224 + 20 + 19 * 4), 20);
-		CHECK_EQ(W32(&m, 224 + 20 + 37 * 4), 26);
+	if (!KAPI_LP64) {		/* the v2.133 words */
+		CHECK_EQ(W32(&m, 224 + 20 + 5 * 4), 100);
+		CHECK_EQ(W32(&m, 224 + 20 + 25 * 4), 20);
+		CHECK_EQ(W32(&m, 224 + 20 + 43 * 4), 26);
 	}
 	memset(&rl, 0, sizeof(rl));
 	rl.path_id = enc;
@@ -237,6 +237,12 @@ static void check_bound_io(void)
 	rl.user_bs.user_buf_size = sizeof(ubuf);
 	CHECK_EQ(hd_videoenc_recv_list(&rl, 1), HD_OK);
 	CHECK_EQ(rl.retval, 0);
+	if (!KAPI_LP64 && fake_build() == VPD_ABI_V2132) {	/* the v2.132 entry the kernel wrote */
+		CHECK_EQ(W32(fk.raw, 224 + 20 + 3 * 4), 100);
+		CHECK_EQ(W32(fk.raw, 224 + 20 + 19 * 4), 20);
+		CHECK_EQ(W32(fk.raw, 224 + 20 + 37 * 4), 26);
+		CHECK_EQ(W32(fk.raw, 224 + 208), 0);			/* retval */
+	}
 	CHECK_EQ(rl.user_bs.pack_num, 3);
 	CHECK_EQ(rl.user_bs.video_pack[0].pack_type.h264_type, H264_NALU_TYPE_SPS);
 	CHECK_EQ(rl.user_bs.video_pack[0].user_buf_addr, (UINTPTR)ubuf);
@@ -328,11 +334,16 @@ static void check_user(void)
 	CHECK_EQ(W32(t->param, H26X_SET_PARAM_VER), 1);	/* param_ver */
 	CHECK(t->queue_handle != 0);			/* the path's queue */
 	CHECK_EQ(t->p_user_data, 0x22000000);
-	if (!KAPI_LP64) {				/* the v2.132 words */
-		CHECK_EQ(W32(t, 156), 0x22334455);
-		CHECK_EQ(W32(t, 252), 30);
-		CHECK_EQ(W32(t, 260 + 464), 1);
-		CHECK_EQ(W32(t, 740), 0x22000000);
+	if (!KAPI_LP64) {				/* the words as they came: v2.132 or v2.133 */
+		/* the shift of the picture's description, then of what follows enc_type */
+		unsigned int s = fake_build() == VPD_ABI_V2132 ? 0 : 8;
+		unsigned int e = fake_build() == VPD_ABI_V2132 ? (fk.xm ? 4 : 0) : 16;
+
+		CHECK_EQ(fk.raw_cmd, fake_build() == VPD_ABI_V2132 ? (fk.xm ? 0xc2f05511 : 0xc2e85511) : 0xc2f85511);
+		CHECK_EQ(W32(fk.raw, 156 + s), 0x22334455);
+		CHECK_EQ(W32(fk.raw, 252 + e), 30);
+		CHECK_EQ(W32(fk.raw, 260 + e + 464), 1);
+		CHECK_EQ(W32(fk.raw, 740 + e), 0x22000000);
 	}
 
 	/* its result */

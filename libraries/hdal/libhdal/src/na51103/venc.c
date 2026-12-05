@@ -583,7 +583,7 @@ HD_RESULT hd_chip_venc_recv(const struct hd_enc_line *l, HD_VIDEOENC_RECV_LIST *
 	memset(&h, 0, sizeof(h));
 	h.nr_bs = n;
 	h.multi_bs = (kulong)(uintptr_t)m;
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_COPY_MULTI_DOUT, &h, 0);
+	r = nvt_vpd_ioctl(VPD_GET_COPY_MULTI_DOUT, &h, 0);
 	if (r < 0) {
 		free(m);
 		return HD_ERR_NG;
@@ -666,7 +666,7 @@ HD_RESULT hd_chip_venc_pull(const struct hd_enc_line *l, HD_VIDEOENC_BS *b, INT3
 	p.channel_fd.line_idx = l->line_idx;
 	p.channel_fd.id = l->graph_id;
 	p.timeout_ms = wait_ms;
-	r = hd_sys_ioctl(g_nvt.vpd_fd, VPD_PULL_OUT_BUFFER, &p, sizeof(p));
+	r = nvt_vpd_ioctl(VPD_PULL_OUT_BUFFER, &p, sizeof(p));
 	if (r < 0)
 		return errno == EINTR ? HD_ERR_TIMEDOUT : HD_ERR_NG;
 	/* the description up to motion_ratio (its addresses zero) */
@@ -681,11 +681,21 @@ HD_RESULT hd_chip_venc_pull(const struct hd_enc_line *l, HD_VIDEOENC_BS *b, INT3
 	bs_info(b, l->codec, &k);
 	b->ddr_id = p.ddr_id;
 	b->p_next = (HD_METADATA *)hnd;
+#if !KAPI_LP64
+	/* v2.133: a bitstream that wrapped round its buffer comes in two parts; the first is given */
+	if (p.bs2_len) {
+		static int told;
+
+		if (!told++)
+			HDAL_LOG("pull_out_buf: a bitstream in two parts (%u + %u bytes): the first only",
+				 p.bs_len, p.bs2_len);
+	}
+#endif
 	ret = fill_packs(b->video_pack, &b->pack_num, l->codec, p.bs_pa, p.bs_len, k.sps_offset, k.pps_offset,
 			 k.vps_offset, k.bs_offset, slice_nal(l->codec, b->frame_type));
 	if (ret != HD_OK || !b->video_pack[0].phy_addr) {
 		/* not usable: finished at once */
-		hd_sys_ioctl(g_nvt.vpd_fd, VPD_RELEASE_OUT_BUFFER, &hnd->dout, sizeof(hnd->dout));
+		nvt_vpd_ioctl(VPD_RELEASE_OUT_BUFFER, &hnd->dout, sizeof(hnd->dout));
 		free(hnd);
 		b->p_next = NULL;
 		return HD_ERR_NG;
@@ -699,7 +709,7 @@ HD_RESULT hd_chip_venc_release(HD_VIDEOENC_BS *b)
 
 	if (!hnd || hnd->sign != PULL_HANDLE_SIGN)
 		return HD_ERR_NOT_AVAIL;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_RELEASE_OUT_BUFFER, &hnd->dout, sizeof(hnd->dout)) < 0)
+	if (nvt_vpd_ioctl(VPD_RELEASE_OUT_BUFFER, &hnd->dout, sizeof(hnd->dout)) < 0)
 		return HD_ERR_NG;
 	hnd->sign = 0;
 	free(hnd);
@@ -804,7 +814,7 @@ HD_RESULT hd_chip_venc_push(struct hd_enc_cfg *c, const HD_VIDEO_FRAME *f, HD_VI
 	}
 	t.queue_handle = c->queue;
 	t.p_user_data = user;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_TRIGGER_ADV_ENCODE, &t, 0) < 0) {
+	if (nvt_vpd_ioctl(USR_PROC_TRIGGER_ADV_ENCODE, &t, 0) < 0) {
 		if (errno == ENOENT)
 			HDAL_ERR("the input frame %#lx is still in use: pull its bitstream first",
 				 (unsigned long)f->phy_addr[0]);

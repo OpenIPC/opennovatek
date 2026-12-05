@@ -205,10 +205,27 @@ static void test_vpe(void)
 	o.blk = 0x19bab800;
 	CHECK_EQ(hd_videoproc_push_in_buf(proc, &in, &o, 1000), HD_OK);
 	CHECK_EQ(fk.nr_trig_vpe, 1);
-	if (!KAPI_LP64)
+	if (!KAPI_LP64 && fake_build() == VPD_ABI_V2132) {
+		/* the vendor's words as the kernel got them */
+		CHECK_EQ(fk.raw_cmd, 0xc160550a);
 		for (i = 0; i < 88; i++)
 			if (i != 316 / 4)	/* the queue handle */
-				CHECK_EQ(W((const unsigned char *)v, i * 4), want[i]);
+				CHECK_EQ(W(fk.raw, i * 4), want[i]);
+	} else if (!KAPI_LP64) {
+		/* v2.133: the same words with a zero after each buffer's size (words 5 and 21) */
+		unsigned int j = 0;
+
+		CHECK_EQ(fk.raw_cmd, 0xc168550a);
+		for (i = 0; i < 90; i++) {
+			if (i == 5 || i == 21) {
+				CHECK_EQ(W(fk.raw, i * 4), 0);
+				continue;
+			}
+			if (i != 324 / 4)
+				CHECK_EQ(W(fk.raw, i * 4), want[j]);
+			j++;
+		}
+	}
 	CHECK_EQ(v->fd, 0x40000000);
 	CHECK_EQ(v->in.addr_pa, 0x19b40000);
 	CHECK_EQ(v->in.size, 0x54600);
@@ -386,6 +403,6 @@ int main(void)
 	test_bound();
 	CHECK_EQ(hd_common_uninit(), HD_OK);
 	printf("trigger_test: %s (%d failures, %s layouts)\n", test_failures ? "FAILED" : "ok", test_failures,
-	       KAPI_LP64 ? "AArch64 v2.136" : "AArch32 v2.132");
+	       KAPI_LP64 ? "AArch64 v2.136" : fake_build() == VPD_ABI_V2132 ? "AArch32 v2.132" : "AArch32 v2.133");
 	return test_failures != 0;
 }

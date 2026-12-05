@@ -63,8 +63,9 @@ $(O)/host/%: tests/%.c tests/fake_sys.c $(SRCS) $(HDRS) $(wildcard tests/*.h src
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(TEST_CFLAGS) -o $@ $< $(filter-out src/hd_sys.c,$(SRCS)) tests/fake_sys.c -pthread
 
+# each against a fake kernel of either vpd build (FAKE_VPD_BUILD; only AArch32 tells them apart)
 test: $(TESTS)
-	@set -e; for t in $(TESTS); do echo "== $$t"; $$t; done
+	@set -e; for t in $(TESTS); do for b in v2.132 v2.132-xm v2.133; do echo "== $$t ($$b)"; FAKE_VPD_BUILD=$$b $$t; done; done
 
 # Test programs (public API only), statically linked against libhdal.a.
 tools: $(O)/hdal-play $(O)/hdal-enc $(O)/hdal-cap

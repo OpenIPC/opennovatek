@@ -352,7 +352,12 @@ HD_RESULT hd_chip_cap_push(const struct hd_trig_cap *t, const HD_VIDEO_FRAME *f)
 	k.info.type = nvt_buf_type(fmt);
 	k.info.w = w;
 	k.info.h = h;
-	k.info.pathid = f->reserved[0];
+	/*
+	 * the reservation's owner: a vendor vpd that checks capture buffers
+	 * (v2.133) reserves the buffer under this id and refuses 0, which the
+	 * vendor library sends; the path's id when the frame names none
+	 */
+	k.info.pathid = f->reserved[0] ? f->reserved[0] : t->path_id;
 	k.src_bg_w = ci.w;
 	k.src_bg_h = ci.h;
 	k.ch = t->dev;
@@ -372,7 +377,7 @@ HD_RESULT hd_chip_cap_push(const struct hd_trig_cap *t, const HD_VIDEO_FRAME *f)
 	k.dst_bg_w = w;
 	k.dst_bg_h = h;
 	k.queue_handle = t->queue;
-	if (hd_sys_ioctl(g_nvt.vpd_fd, USR_PROC_TRIGGER_CAPTURE, &k, 0) < 0)
+	if (nvt_vpd_ioctl(USR_PROC_TRIGGER_CAPTURE, &k, 0) < 0)
 		return HD_ERR_SYS;
 	return HD_OK;
 }
