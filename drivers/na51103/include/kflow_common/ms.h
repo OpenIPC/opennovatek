@@ -226,7 +226,7 @@ typedef struct {
 #ifdef __KERNEL__
 int ms_mgr_create(void);
 void ms_mgr_destroy(void);
-int ms_pool_create(int ms_pool_point_array[], int pool_nr, ms_pool_attribute_t *attr_array,
+int ms_pool_create(unsigned long ms_pool_point_array[], int pool_nr, ms_pool_attribute_t *attr_array,
 		   int flag_array[], unsigned int start_pa);
 int ms_pool_destroy(ms_pool_t **pool);
 void *ms_fixed_buf_alloc(ms_pool_t *pool, unsigned int size, const user_token_t user, char *name,

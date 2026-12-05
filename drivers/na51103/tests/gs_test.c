@@ -283,7 +283,7 @@ static struct fpool *fpool_of(void *p)
 	return i >= 0 && i < NPOOL && fp[i].used ? &fp[i] : NULL;
 }
 
-int ms_pool_create(int ptrs[], int n, ms_pool_attribute_t *attr, int flags[], unsigned int start_pa)
+int ms_pool_create(unsigned long ptrs[], int n, ms_pool_attribute_t *attr, int flags[], unsigned int start_pa)
 {
 	int i, k = 0;
 

@@ -295,7 +295,7 @@ static struct msp_pool *valid_pool(ms_pool_t *pool, const char *fn)
 	return p;
 }
 
-int ms_pool_create(int ms_pool_point_array[], int pool_nr, ms_pool_attribute_t *attr_array,
+int ms_pool_create(unsigned long ms_pool_point_array[], int pool_nr, ms_pool_attribute_t *attr_array,
 		   int flag_array[], unsigned int start_pa)
 {
 	struct msp_pool *out[16];
@@ -347,7 +347,7 @@ int ms_pool_create(int ms_pool_point_array[], int pool_nr, ms_pool_attribute_t *
 		return -1;
 	}
 	for (i = 0; i < pool_nr; i++) {
-		ms_pool_point_array[i] = (int)(unsigned long)out[i];
+		ms_pool_point_array[i] = (unsigned long)out[i];
 		ms_dbg(1, "Pool(%s) pa(%#x %#x) sz(%dK) ddrid(%d)\n", out[i]->name, start_pa,
 		       start_pa + total, total >> 10, attr_array[i].ddr_no);
 	}
