@@ -136,7 +136,14 @@ The vendor's `h26xd_dbg_mode`, `h26xd_dbgpos`, `local_buf_param`,
   MMCO, weighted P prediction and explicit PPS scaling lists, H.265
   B-pyramid with two slices and the default scaling lists, and H.265
   GOPs of an IDR then CRAs with explicit SPS scaling lists, each in
-  display order against ffmpeg. It needs qemu-bench's `nvt-h26xdec`
+  display order against ffmpeg. Last, channels are opened, fed,
+  switched to the other codec and closed the way kflow_videodec does
+  from em's putjob: under a spinlock with interrupts off and from a
+  tasklet, closes landing before, during and after the pictures decode,
+  every channel at once (one more refused) and all of them again after
+  closing; each job must come back once and every reference be freed
+  (with `CONFIG_DEBUG_ATOMIC_SLEEP` a sleeping call there is a `BUG:`
+  line, which qemu-smoke.sh fails on). It needs qemu-bench's `nvt-h26xdec`
   with per-job output, replays for held pictures, the whole bitstream
   block, 16x2 output (`hevc-16x2`, on by default) and the register-image
   check (`check`, on by default: a job whose sequence/picture words,
