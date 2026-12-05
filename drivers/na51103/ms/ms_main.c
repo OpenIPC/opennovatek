@@ -448,7 +448,6 @@ static long ms_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 static const struct file_operations ms_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = ms_ioctl,
-	.compat_ioctl = ms_ioctl,
 };
 
 static struct miscdevice ms_dev = {
