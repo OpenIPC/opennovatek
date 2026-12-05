@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/uaccess.h>
+#include <nvt_abi.h>
 #include <linux/soc/nvt/nvtmem.h>
 #include <comm/hwcopy.h>
 #include <comm/nvt_dmasys.h>
@@ -34,12 +35,26 @@ static const struct membank_s *dmasys_bank(int ddr_id)
 	return NULL;
 }
 
-/* the range lies in that DDR (when nvtmem knows its extent) */
-static bool dmasys_range_ok(int ddr_id, u32 pa, u32 size)
+NVT_ABI_SIZE(dma_util_t, 0x18, 0x28);
+NVT_ABI_OFFSET(dma_util_t, src_addr, 0x0c, 0x18);
+NVT_ABI_OFFSET(dma_util_t, size, 0x10, 0x20);
+NVT_ABI_VALUE(DMA_UTIL_DO_DMA_MEMCPY, 0x40186801, 0x40286801);
+
+/* the HWCOPY engine takes 32-bit physical addresses */
+static bool dmasys_below_4g(u64 pa, u32 size)
+{
+	return pa + size <= 0x100000000ull;
+}
+
+/*
+ * the range lies in that DDR (when nvtmem knows its extent) and below 4 GiB,
+ * which is what the engine addresses
+ */
+static bool dmasys_range_ok(int ddr_id, unsigned long pa, u32 size)
 {
 	const struct membank_s *b = dmasys_bank(ddr_id);
 
-	if (!b)
+	if (!b || !dmasys_below_4g(pa, size))
 		return false;
 	if (!b->size)
 		return true;
@@ -93,6 +108,10 @@ int nvtmem_dma_memcpy(int dst_ddr_id, phys_addr_t dst_paddr,
 		pr_err("size must 4 bytes alignment\n");
 		return -1;
 	}
+	if (!dmasys_below_4g(dst_paddr, size) || !dmasys_below_4g(src_paddr, size)) {
+		pr_err("address beyond the engine's 32 bits\n");
+		return -1;
+	}
 	mutex_lock(&dma_lock);
 	ret = dmasys_split(dst_paddr, src_paddr, size, dmasys_job, NULL);
 	mutex_unlock(&dma_lock);
@@ -112,6 +131,10 @@ int nvtmem_dma_memset(int ddr_id, phys_addr_t paddr, int size, u32 pattern)
 		pr_err("size must 4 bytes alignment\n");
 		return -1;
 	}
+	if (!dmasys_below_4g(paddr, size)) {
+		pr_err("address beyond the engine's 32 bits\n");
+		return -1;
+	}
 	mutex_lock(&dma_lock);
 	ret = dmasys_split(paddr, 0, size, dmasys_job, &pattern);
 	mutex_unlock(&dma_lock);
@@ -126,7 +149,7 @@ static long dma_util_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 
 	if (cmd != DMA_UTIL_DO_DMA_MEMCPY && cmd != DMA_UTIL_DO_DMA_MEMSET)
 		return -ENOTTY;
-	if (copy_from_user(&p, (void __user *)arg, sizeof(p)))
+	if (copy_from_user(&p, (void __user *)(uintptr_t)arg, sizeof(p)))
 		return -EFAULT;
 	if (p.size <= 0 || (p.size & (DMASYS_UTIL_ALIGN - 1))) {
 		pr_err("dma_util_ioctl: size: %d is not %d alignment!\n",
@@ -134,13 +157,13 @@ static long dma_util_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		return -EINVAL;
 	}
 	if (!dmasys_range_ok(p.dst_ddr_id, p.dst_addr, p.size)) {
-		pr_err("dma_util_ioctl: dst ddr%u 0x%x size %d out of range\n",
+		pr_err("dma_util_ioctl: dst ddr%u 0x%lx size %d out of range\n",
 		       p.dst_ddr_id, p.dst_addr, p.size);
 		return -EINVAL;
 	}
 	if (cmd == DMA_UTIL_DO_DMA_MEMCPY) {
 		if (!dmasys_range_ok(p.src_ddr_id, p.src_addr, p.size)) {
-			pr_err("dma_util_ioctl: src ddr%u 0x%x size %d out of range\n",
+			pr_err("dma_util_ioctl: src ddr%u 0x%lx size %d out of range\n",
 			       p.src_ddr_id, p.src_addr, p.size);
 			return -EINVAL;
 		}
@@ -155,7 +178,6 @@ static long dma_util_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations dma_util_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = dma_util_ioctl,
-	.compat_ioctl = dma_util_ioctl,
 };
 
 static struct miscdevice dma_util_dev = {
