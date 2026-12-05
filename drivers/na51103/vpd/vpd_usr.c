@@ -24,6 +24,7 @@
 #define USR_PROC_TRIGGER_VPE_V2132	V2132_IOC(USR_PROC_TRIGGER_VPE, 352)
 #define USR_PROC_PUSH_LIST_VPE_V2132	V2132_IOC(USR_PROC_PUSH_LIST_VPE, 352)
 #define USR_PROC_TRIGGER_DECODE_V2132	V2132_IOC(USR_PROC_TRIGGER_DECODE, 440)
+#define USR_PROC_TRIGGER_CAPTURE_V2132	V2132_IOC(USR_PROC_TRIGGER_CAPTURE, 216)
 #define USR_PROC_TRIGGER_ADV_ENCODE_V2132 V2132_IOC(USR_PROC_TRIGGER_ADV_ENCODE, VPD_V2132_ENC_SIZE)
 
 static const unsigned short vpe_bufs[] = {
@@ -38,7 +39,7 @@ static const unsigned short dec_bufs[] = {
 	offsetof(usr_proc_trigger_decode_t, pps_buffer),
 	offsetof(usr_proc_trigger_decode_t, ref_frame_buffer),
 };
-static const unsigned short one_buf[] = { 4 };	/* lcd, osg: the input after fd */
+static const unsigned short one_buf[] = { 4 };	/* lcd, osg, capture: the buffer after fd */
 
 /*
  * A trigger structure from user space (usize bytes), in the v2.133 layout
@@ -147,7 +148,8 @@ static void drop_ctx(struct vpd_cb_ctx *c)
 	kfree(c);
 }
 
-static long trigger_capture(void __user *arg)
+/* usize: the user's structure size (v2.132: 216) */
+static long trigger_capture(void __user *arg, size_t usize)
 {
 	usr_proc_trigger_capture_t t;
 	usr_param_cap_src_t src;
@@ -156,8 +158,9 @@ static long trigger_capture(void __user *arg)
 	struct vpd_cb_ctx *c;
 	int err, r;
 
-	if (copy_from_user(&t, arg, sizeof(t)))
-		return -EFAULT;
+	r = usr_get(&t, sizeof(t), arg, usize, one_buf, 1, 0);
+	if (r)
+		return r;
 	c = new_ctx(t.queue_handle, VPD_CB_CAP, t.p_user_data, 1, &err);
 	if (err)
 		return -2;
@@ -626,7 +629,8 @@ long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
 	case USR_PROC_QUERY_STATUS:
 		return query_status(arg);
 	case USR_PROC_TRIGGER_CAPTURE:
-		return trigger_capture(arg);
+	case USR_PROC_TRIGGER_CAPTURE_V2132:
+		return trigger_capture(arg, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_VPE:
 		return trigger_vpe(arg, 0, sizeof(usr_proc_trigger_vpe_t));
 	case USR_PROC_PUSH_LIST_VPE:
