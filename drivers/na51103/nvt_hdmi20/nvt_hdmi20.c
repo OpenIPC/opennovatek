@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_efuse.h>
 #include <videoout/hdmi20.h>
 #include <videoout/lcd_codec.h>
 #include "hdmi_edid.h"
@@ -564,7 +565,7 @@ static int hdmi_probe(struct platform_device *pdev)
 		clk_put(h->clk);
 		h->clk = NULL;
 	}
-	h->have_trim = !efuse_readParamOps(EFUSE_HDMI_TRIM_DATA, h->trim);
+	h->have_trim = !nvt_efuse_read_param(EFUSE_HDMI_TRIM_DATA, h->trim);
 
 	h->irq = platform_get_irq(pdev, 0);
 	if (h->irq > 0 && devm_request_irq(&pdev->dev, h->irq, hdmi_irq, 0,
