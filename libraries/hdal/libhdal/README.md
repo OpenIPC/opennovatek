@@ -332,11 +332,13 @@ playback (audiodec -> audioout), live sound (audiocap -> audioout).
   windows and masks are the same words); a virtual display (hdal-osg:
   frames pushed and pulled, compared with a frame computed on the host,
   `osgvcheck.py`: exact but for the stamp's colour conversion, within 1)
-  on the open modules, the two libraries' frames the same bytes; capture
+  on the open and the vendor modules, the two libraries' frames the same
+  bytes; capture
   masks (hdal-cap -M on the AHB80N04R-MH-V3 tree: a solid mask and one at
   alpha 128, `capmaskcheck.py`) on the open modules with both libraries
   and on the vendor modules with this one; a VPE mask (hdal-play -V,
-  `vpecheck.py`) on the open modules with both libraries; encoder stamps
+  `vpecheck.py`: in the source's coordinates) on the open modules with
+  both libraries and on the vendor modules with this one; encoder stamps
   and masks by the words only.
 - Start batching: with hd_common_set_max_queue_pathid(n > 1), single
   starts are queued and carried out together (one graph apply per group)
