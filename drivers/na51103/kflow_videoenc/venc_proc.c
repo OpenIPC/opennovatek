@@ -47,7 +47,7 @@ static int draw_win_show(struct seq_file *m, void *v)
 
 			if (!o->enable)
 				continue;
-			seq_printf(m, "%3u %8u %5u %6u %7u %5u %5u %6u %6u 0x%x\n", w, o->st_grap.type,
+			seq_printf(m, "%3u %8u %5u %6u %7u %5u %5u %6u %6u 0x%lx\n", w, o->st_grap.type,
 				   o->st_grap.width, o->st_grap.height, o->st_grap.line_offset,
 				   o->st_disp.pos_x, o->st_disp.pos_y, o->st_disp.bg_alpha,
 				   o->st_disp.fg_alpha, o->st_grap.pa_addr);

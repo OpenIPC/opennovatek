@@ -8,9 +8,15 @@
  * Layouts follow the NA51068 HDAL SDK's kflow_videoenc_h26x.h; the sizes
  * the NA51103 build's ioctl numbers encode were checked where the vendor
  * module shows them (FD_OPEN 8, MASK_PAL 28, OSG_RGB2YUV 16, OSG_WIN 48).
+ * The physical addresses of the OSG graphic, the reference buffers and the
+ * info buffer pool are unsigned long in the vendor build: the aarch64
+ * kflow_videoenc.ko (0x01001900) copies 0x48-byte OSG windows (pa_addr an
+ * 8-byte load at 32), 0x18-byte reference and info buffer requests
+ * (addr_pa at 8, size at 16), so these structures grow in AArch64.
  * The driver matches commands by number and direction and copies at most
  * its own structure size, so a caller with a larger structure (the
- * NA51103 HW_SPEC_INFO is 0x104 bytes) gets the leading part.
+ * NA51103 HW_SPEC_INFO is 0x104 bytes, 0x120 in the AArch64 release) gets
+ * the leading part.
  */
 #ifndef _KFLOW_VIDEOENC_H26X_H_
 #define _KFLOW_VIDEOENC_H26X_H_
@@ -23,6 +29,7 @@
 #include <sys/ioctl.h>
 #endif
 #include <kflow_common/h26x_param.h>
+#include <nvt_abi.h>
 
 typedef struct {
 	uint32_t fd;
@@ -122,7 +129,7 @@ typedef struct {
 	uint8_t type;			/* 0 argb1555, 1 argb8888, ... */
 	uint32_t width;
 	uint32_t height;
-	uint32_t pa_addr;
+	unsigned long pa_addr;		/* physical; unsigned long in the vendor build */
 	uint16_t line_offset;
 } H26XENC_OSG_GRAP;
 
@@ -165,7 +172,7 @@ typedef struct {
 typedef struct {
 	unsigned int buf_id;
 	unsigned int chip_id;
-	unsigned int addr_pa;
+	unsigned long addr_pa;
 	unsigned int size;
 	unsigned int ddr_no;
 } H26XENC_REF_BUFFER_INFO;
@@ -173,7 +180,7 @@ typedef struct {
 /* the encoder's info buffer pool (h26x_enc_set_info_pool), ioctl 150 */
 typedef struct {
 	unsigned int chip_id;
-	unsigned int addr_pa;
+	unsigned long addr_pa;
 	unsigned int size;
 } H26XENC_INFO_BUFFER_INFO;
 
@@ -289,5 +296,28 @@ typedef struct {
 /* JPEG OSG windows: the NA51103 vendor module refuses them ("jpeg osg not support") */
 #define JPEG_ENC_IOC_SET_OSG_WIN		_IOW(H26X_ENC_MAGIC, 150, FD_H26XENC_OSG_WIN)
 #define JPEG_ENC_IOC_GET_OSG_WIN		_IOWR(H26X_ENC_MAGIC, 151, FD_H26XENC_OSG_WIN)
+
+/* the vendor's numbers: AArch32 (NBD80N32RA-KL-V3), AArch64 (NBD80N36RA-KL-V3) */
+NVT_ABI_SIZE(h26x_param_set, 468, 480);
+NVT_ABI_OFFSET(h26x_param_set, usr_qp, 172, 176);
+NVT_ABI_OFFSET(h26x_param_set, usr_qp.qp_map_addr, 176, 184);
+NVT_ABI_OFFSET(h26x_param_set, slice_split, 180, 192);
+NVT_ABI_OFFSET(h26x_param_set, row_rc, 360, 372);
+NVT_ABI_OFFSET(h26x_param_set, aq, 372, 384);
+NVT_ABI_OFFSET(h26x_param_set, param_ver, 464, 476);
+NVT_ABI_SIZE(FD_H26XENC_OSG_WIN, 0x30, 0x48);
+NVT_ABI_OFFSET(FD_H26XENC_OSG_WIN, st_osg_win.st_grap.pa_addr, 0x14, 0x20);
+NVT_ABI_OFFSET(FD_H26XENC_OSG_WIN, st_osg_win.st_disp, 0x1c, 0x30);
+NVT_ABI_SIZE(H26XENC_REF_BUFFER_INFO, 0x14, 0x18);
+NVT_ABI_OFFSET(H26XENC_REF_BUFFER_INFO, size, 0x0c, 0x10);
+NVT_ABI_SIZE(H26XENC_INFO_BUFFER_INFO, 0x0c, 0x18);
+NVT_ABI_SIZE(FD_H26XENC_TMNR_PARAM, 0x138, 0x138);
+NVT_ABI_SIZE(FD_H26XENC_MASK_WIN, 0x30, 0x30);
+NVT_ABI_SIZE(KFLOW_VIDEOENC_H26X_PARAM, 0xa8, 0xa8);
+NVT_ABI_VALUE(H26X_ENC_IOC_SET_OSG_WIN, 0x40306583, 0x40486583);
+NVT_ABI_VALUE(H26X_ENC_IOC_SET_BUFFER_INFO, 0x4014658c, 0x4018658c);
+NVT_ABI_VALUE(H26X_ENC_IOC_SET_INFO_BUFFER_INFO, 0x400c6596, 0x40186596);
+NVT_ABI_VALUE(JPEG_ENC_IOC_GET_OSG_WIN, 0xc0306597, 0xc0486597);
+NVT_ABI_VALUE(H26X_ENC_IOC_GET_TMNR_PARAM, 0xc138656f, 0xc138656f);
 
 #endif

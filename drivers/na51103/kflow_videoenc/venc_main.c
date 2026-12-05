@@ -103,17 +103,45 @@ static const u32 venc_hw_spec[0x104 / 4] = {
 	[39] = 16, 16, 0xfff0, 0xfff0, 16, 8,
 	[49] = 2, 2, 2, 2, 4,
 };
+
+/*
+ * The AArch64 release's answer (0x120 bytes, kflow_videoenc.ko 0x01001900
+ * of the NBD80N36RA-KL-V3 firmware): the same limits with five more words
+ * in the H.26x block (34..38: 8, 2, 2, 2, 2) before the JPEG one, whose
+ * input types move to word 39, its sizes and alignment (16x2 there) to
+ * 44..49 followed by 32x8, and the trailing 2, 2, 2, 2, 4 to 56..60. All
+ * words are 32-bit; the size is the newer HDAL's, not the width's, so
+ * the answer is picked by the size the caller's command asks for.
+ */
+static const u32 venc_hw_spec_v2[0x120 / 4] = {
+	[0] = 208, 144, 4096, 4096, 16, 8, 32, 8,
+	[8] = 208, 144, 4096, 4096, 16, 8, 32, 8,
+	[16] = 0x30000,
+	[21] = 4, 8, 16, 10, 8, 8,
+	[28] = 2, 2, 2, 2, 4, 125, 8, 2, 2, 2, 2,
+	[39] = 0x30000,
+	[44] = 16, 16, 0xfff0, 0xfff0, 16, 2, 32, 8,
+	[56] = 2, 2, 2, 2, 4,
+};
 #endif
 
 static long get_hw_spec(void __user *arg, unsigned int size)
 {
+	const u32 *spec = venc_hw_spec;
+	size_t spec_size = sizeof(venc_hw_spec);
 	u8 *s;
 	long r = 0;
 
-	s = kzalloc(max_t(size_t, sizeof(venc_hw_spec), size), GFP_KERNEL);
+#ifndef CHIP_NA51068
+	if (size >= sizeof(venc_hw_spec_v2)) {
+		spec = venc_hw_spec_v2;
+		spec_size = sizeof(venc_hw_spec_v2);
+	}
+#endif
+	s = kzalloc(max_t(size_t, spec_size, size), GFP_KERNEL);
 	if (!s)
 		return -ENOMEM;
-	memcpy(s, venc_hw_spec, sizeof(venc_hw_spec));
+	memcpy(s, spec, spec_size);
 	if (copy_to_user(arg, s, size))
 		r = -EFAULT;
 	kfree(s);
@@ -214,7 +242,7 @@ static long ioctl_150_151(unsigned int cmd, void __user *arg)
 		k.size = ib.size;
 		r = kdrv_videoenc_set(ib.chip_id, VDOENC_SET_INFO_BUF, &k);
 		if (r < 0) {
-			pr_err_ratelimited("kflow_videoenc: info buffer %#x+%#x: kdrv refuses (%d)\n",
+			pr_err_ratelimited("kflow_videoenc: info buffer %#lx+%#x: kdrv refuses (%d)\n",
 					   ib.addr_pa, ib.size, r);
 			return -EIO;
 		}
@@ -268,7 +296,6 @@ static int videoenc_release(struct inode *inode, struct file *file)
 static const struct file_operations videoenc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = videoenc_ioctl,
-	.compat_ioctl = videoenc_ioctl,
 	.open = videoenc_open,
 	.release = videoenc_release,
 };
