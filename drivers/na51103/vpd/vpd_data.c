@@ -159,11 +159,18 @@ static int get_one(vpd_get_copy_dout_t *d, unsigned int fd)
 	return 0;
 }
 
-/* the number of bitstreams copied */
+/*
+ * The number of bitstreams copied. Entries are vpd_multi_dout_t, or with
+ * vendor_build v2.132 that build's 456-byte ones (vpd_dout_from_v2132).
+ */
 static long do_getcp(void __user *arg)
 {
+	int v2132 = vpd_build == VPD_BUILD_V2132;
+	size_t stride = v2132 ? VPD_V2132_MULTI_DOUT : sizeof(vpd_multi_dout_t);
+	size_t dofs = v2132 ? VPD_V2132_MULTI_DOUT - VPD_V2132_DOUT_SIZE : offsetof(vpd_multi_dout_t, dout);
 	vpd_get_copy_multi_bs_t g;
-	vpd_multi_dout_t *m;
+	unsigned char *m;
+	vpd_get_copy_dout_t *d;
 	unsigned int *fds;
 	size_t size;
 	unsigned int i;
@@ -173,35 +180,40 @@ static long do_getcp(void __user *arg)
 		return -1;
 	if (!g.nr_bs || g.nr_bs > VPD_MAX_MULTI)
 		return -1;
-	size = g.nr_bs * sizeof(*m);
+	size = g.nr_bs * stride;
 	m = vmalloc(size);
-	if (!m)
-		return -1;
-	if (copy_from_user(m, (void __user *)(unsigned long)g.multi_bs, size)) {
+	d = kcalloc(g.nr_bs, sizeof(*d), GFP_KERNEL);
+	fds = kcalloc(g.nr_bs, sizeof(*fds), GFP_KERNEL);
+	if (!m || !d || !fds || copy_from_user(m, (void __user *)(unsigned long)g.multi_bs, size)) {
 		vfree(m);
+		kfree(d);
+		kfree(fds);
 		return -1;
 	}
-	fds = kcalloc(g.nr_bs, sizeof(*fds), GFP_KERNEL);
-	if (!fds) {
-		vfree(m);
-		return -1;
+	for (i = 0; i < g.nr_bs; i++) {
+		if (v2132)
+			vpd_dout_from_v2132(&d[i], m + i * stride + dofs);
+		else
+			memcpy(&d[i], m + i * stride + dofs, sizeof(d[i]));
 	}
 	mutex_lock(&vpd_lock);
 	for (i = 0; i < g.nr_bs; i++)
-		if (m[i].dout.channel_fd.id)
-			fds[i] = vpd_channel_fd(m[i].dout.channel_fd.id,
-						m[i].dout.channel_fd.line_idx, 0);
+		if (d[i].channel_fd.id)
+			fds[i] = vpd_channel_fd(d[i].channel_fd.id, d[i].channel_fd.line_idx, 0);
 	mutex_unlock(&vpd_lock);
 	for (i = 0; i < g.nr_bs; i++) {
-		vpd_get_copy_dout_t *d = &m[i].dout;
-
-		if (!d->channel_fd.id)
+		if (!d[i].channel_fd.id)
 			continue;
-		d->retval = get_one(d, fds[i]);
-		if (!d->retval)
+		d[i].retval = get_one(&d[i], fds[i]);
+		if (!d[i].retval)
 			n++;
+		if (v2132)
+			vpd_dout_to_v2132(m + i * stride + dofs, &d[i]);
+		else
+			memcpy(m + i * stride + dofs, &d[i], sizeof(d[i]));
 	}
 	kfree(fds);
+	kfree(d);
 	if (copy_to_user((void __user *)(unsigned long)g.multi_bs, m, size))
 		n = -1;
 	vfree(m);

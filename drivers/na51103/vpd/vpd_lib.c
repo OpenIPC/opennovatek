@@ -1734,3 +1734,67 @@ void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs)
 		*time_ofs = offsetof(vpd_multi_din_t, din.din_buf.time_ofs);
 	}
 }
+
+/* ---- v2.132 encoder structures ---- */
+
+void vpd_enc_from_v2132(usr_proc_trigger_adv_encode_t *t, const void *src)
+{
+	static const unsigned short bufs[] = {
+		offsetof(usr_proc_trigger_adv_encode_t, in_frame_buffer),
+		offsetof(usr_proc_trigger_adv_encode_t, max_out_bs_buffer),
+		offsetof(usr_proc_trigger_adv_encode_t, ref_frame_buffer),
+	};
+	unsigned char *d = (unsigned char *)t;
+	size_t kf = offsetof(usr_proc_trigger_adv_encode_t, force_keyframe);
+
+	/* everything after enc_type lands one word early: no force_keyframe */
+	vpd_usr_from_v2132(t, sizeof(*t), src, VPD_V2132_ENC_SIZE, bufs, 3);
+	memmove(d + kf + 4, d + kf, sizeof(*t) - kf - 4);
+	t->force_keyframe = 0;
+}
+
+void vpd_bs_to_v2132(unsigned int *k, const vpd_dout_bs_t *bs)
+{
+	memset(k, 0, VPD_V2132_DOUT_SIZE - 64);
+	k[0] = bs->extra_va;
+	k[1] = bs->extra_len;
+	k[2] = bs->bs_va;
+	k[3] = bs->bs_len + bs->bs2_len;	/* one contiguous bitstream */
+	k[4] = bs->new_bs;
+	k[5] = bs->codec;
+	k[6] = bs->bitstream_type;
+	k[7] = bs->ref_frame;
+	k[8] = bs->reserved13;
+	k[9] = bs->checksum;
+	memcpy(&k[10], &bs->timestamp, 8);
+	/* slice_offset[4] .. motion_ratio, priv, reserved: the same order */
+	memcpy(&k[12], bs->slice_offset, (const char *)&bs->reserved + 4 - (const char *)bs->slice_offset);
+}
+
+void vpd_dout_from_v2132(vpd_get_copy_dout_t *d, const void *src)
+{
+	const unsigned char *s = src;
+
+	memset(d, 0, sizeof(*d));
+	memcpy(&d->channel_fd, s, sizeof(d->channel_fd));
+	memcpy(&d->bs_buf_len, s + 188, 4);
+	memcpy(&d->bs_buf, s + 192, 4);
+	memcpy(&d->extra_buf_len, s + 196, 4);
+	memcpy(&d->extra_buf, s + 200, 4);
+	memcpy(&d->priv, s + 212, 4);
+}
+
+void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d)
+{
+	unsigned char *o = dst;
+
+	memset(o, 0, VPD_V2132_DOUT_SIZE);
+	memcpy(o, &d->channel_fd, sizeof(d->channel_fd));
+	vpd_bs_to_v2132((unsigned int *)(o + 20), &d->bs);
+	memcpy(o + 188, &d->bs_buf_len, 4);
+	memcpy(o + 192, &d->bs_buf, 4);
+	memcpy(o + 196, &d->extra_buf_len, 4);
+	memcpy(o + 200, &d->extra_buf, 4);
+	memcpy(o + 208, &d->retval, 4);
+	memcpy(o + 212, &d->priv, 4);
+}
