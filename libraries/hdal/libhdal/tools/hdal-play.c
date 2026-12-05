@@ -19,6 +19,8 @@
  *              scaled and shown with push_in_buf calls
  *   -b         bound mode: push bitstreams from pool blocks with
  *              hd_videodec_push_in_buf instead of hd_videodec_send_list
+ *   -E N       window N gets no stream (it must stay black)
+ *   -K         ... and gets a black still picture with HD_VIDEOOUT_PARAM_CLEAR_WIN
  *   -q         quiet
  */
 #include <errno.h>
@@ -42,14 +44,15 @@ static struct {
 	const char *file;
 	HD_VIDEO_CODEC codec;
 	unsigned int w, h, fps, nwin, secs;
-	int init, user, blk, quiet;
+	int init, user, blk, quiet, clear;
+	int empty;
 	HD_VIDEOOUT_HDMI_ID hdmi;
 	HD_VIDEOOUT_INPUT_DIM in_dim;
 	unsigned int disp_w, disp_h;
 } opt = {
 	.codec = HD_CODEC_TYPE_H264, .w = 640, .h = 360, .fps = 10, .nwin = 1, .secs = 30,
 	.hdmi = HD_VIDEOOUT_HDMI_1920X1080P60, .in_dim = HD_VIDEOOUT_IN_1920x1080,
-	.disp_w = 1920, .disp_h = 1080,
+	.disp_w = 1920, .disp_h = 1080, .empty = -1,
 };
 
 static volatile int stop_flag;
@@ -324,6 +327,8 @@ static void win_rect(unsigned int i, HD_URECT *r)
 	r->y = (i / 2) * r->h;
 }
 
+static int clear_window(unsigned int w);
+
 static int setup_paths(void)
 {
 	unsigned int i;
@@ -417,7 +422,35 @@ static int setup_paths(void)
 		FAIL("hd_videoproc_start_list", r);
 	if ((r = hd_videoout_start_list(out_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videoout_start_list", r);
+	if (opt.clear && opt.empty >= 0 && opt.empty < (int)opt.nwin)
+		clear_window(opt.empty);
 	return 0;
+}
+
+/* a black 320x180 YUV420 picture shown in window w with CLEAR_WIN */
+static int clear_window(unsigned int w)
+{
+	HD_VIDEOOUT_CLEAR_WIN cw;
+	UINTPTR pa;
+	void *va;
+	HD_RESULT r;
+
+	if (hd_common_mem_alloc((CHAR *)"clearwin", &pa, &va, 320 * 180 * 3 / 2, DDR_ID0) != HD_OK)
+		FAIL("hd_common_mem_alloc(clear window picture)", -1);
+	memset(va, 16, 320 * 180);
+	memset((char *)va + 320 * 180, 128, 320 * 180 / 2);
+	hd_common_mem_flush_cache(va, 320 * 180 * 3 / 2);
+	memset(&cw, 0, sizeof(cw));
+	cw.input_dim.w = 320;
+	cw.input_dim.h = 180;
+	cw.in_fmt = HD_VIDEO_PXLFMT_YUV420;
+	cw.buf = va;
+	win_rect(w, &cw.output_rect);
+	cw.mode = HD_ACTIVE_IMMEDIATELY;
+	r = hd_videoout_set(out_path[w], HD_VIDEOOUT_PARAM_CLEAR_WIN, &cw);
+	LOG("CLEAR_WIN on window %u: %d", w, (int)r);
+	hd_common_mem_free(pa, va);
+	return r == HD_OK ? 0 : -1;
 }
 
 static void teardown_paths(void)
@@ -517,6 +550,8 @@ static int play_bound(void)
 			memcpy(bsbuf.va, bs + a->off, a->len);
 			hd_common_mem_flush_cache(bsbuf.va, a->len);
 			for (i = 0; i < opt.nwin; i++) {
+				if ((int)i == opt.empty)
+					continue;
 				memset(&in, 0, sizeof(in));
 				in.sign = MAKEFOURCC('V', 'S', 'T', 'M');
 				in.vcodec_format = opt.codec;
@@ -534,6 +569,8 @@ static int play_bound(void)
 
 			memset(l, 0, sizeof(l));
 			for (i = 0; i < opt.nwin; i++) {
+				if ((int)i == opt.empty)
+					continue;
 				l[i].path_id = dec_path[i];
 				l[i].user_bs.p_bs_buf = (CHAR *)bs + a->off;
 				l[i].user_bs.bs_buf_size = a->len;
@@ -638,7 +675,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:t:ubq")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:t:ubqE:K")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -664,6 +701,8 @@ int main(int argc, char **argv)
 		case 'u': opt.user = 1; break;
 		case 'b': opt.blk = 1; break;
 		case 'q': opt.quiet = 1; break;
+		case 'E': opt.empty = atoi(optarg); break;
+		case 'K': opt.clear = 1; break;
 		default: usage();
 		}
 	}
