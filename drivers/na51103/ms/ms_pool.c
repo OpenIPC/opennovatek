@@ -27,6 +27,25 @@
 #include <kflow_common/ms.h>
 #include "ms_pool.h"
 #include "ms_int.h"
+#include <nvt_abi.h>
+
+/* /dev/ms: vendor ms.ko v2.57 (AArch32) / v2.63 (AArch64) */
+NVT_ABI_SIZE(ms_usr_alloc_info_t, 0x60, 0x78);
+NVT_ABI_OFFSET(ms_usr_alloc_info_t, info.addr_pa2, 0x10, 0x20);
+NVT_ABI_OFFSET(ms_usr_alloc_info_t, info.alloc_tag, 0x3c, 0x54);
+NVT_ABI_SIZE(ms_usr_query_size_t, 0x2c, 0x30);
+NVT_ABI_SIZE(ms_user_fixed_pool_layout_t, 0x2c, 0x30);
+NVT_ABI_SIZE(ms_user_pool_buf_info_t, 0x28, 0x30);
+NVT_ABI_SIZE(ms_user_buf_info_t, 8, 16);
+NVT_ABI_SIZE(ms_user_get_pool_layout_t, 0x28, 0x30);
+NVT_ABI_VALUE(USR_MS_ALLOC_BUFFER, 0xC0604D01, 0xC0784D01);
+NVT_ABI_VALUE(USR_MS_FREE_BUFFER, 0xC0604D02, 0xC0784D02);
+NVT_ABI_VALUE(USR_MS_GET_BUFFER_SZ, 0xC02C4D03, 0xC0304D03);
+NVT_ABI_VALUE(USR_MS_POOL_LAYOUT, 0xC02C4D04, 0xC0304D04);
+NVT_ABI_VALUE(USR_MS_GET_POOL_BUF_INFO, 0xC0284D05, 0xC0304D05);
+NVT_ABI_VALUE(USR_MS_GET_POOL_SIZE, 0xC02C4D06, 0xC0304D06);
+NVT_ABI_VALUE(USR_MS_GET_POOL_LAYOUT, 0xC0284D07, 0xC0304D07);
+NVT_ABI_VALUE(USR_MS_SET_RINGBUF_STATE, 0xC0244D08, 0xC0244D08);
 
 static DEFINE_SPINLOCK(msp_lock);
 static DEFINE_MUTEX(msp_cfg);		/* pool creation and destruction (mapping sleeps) */
@@ -1450,7 +1469,7 @@ static long ioc_alloc(unsigned long arg)
 		return ret;
 	if (!b) {
 		ms_err("*alloc buf size(%d) from pool(%s) fail\n", a.info.size, a.info.pool_name);
-		if (put_user(0u, &u->info.addr_pa))
+		if (put_user(0ul, &u->info.addr_pa))
 			return -EFAULT;
 		return -ENOMEM;
 	}
@@ -1458,7 +1477,7 @@ static long ioc_alloc(unsigned long arg)
 	       a.info.size, a.info.alloc_tag);
 	/* as the vendor: only the address goes back (no mapping for user space) */
 	pa = b->pa;
-	if (put_user(pa, &u->info.addr_pa)) {
+	if (put_user((unsigned long)pa, &u->info.addr_pa)) {
 		/* the caller never learns the address: the buffer goes back (if still there) */
 		int freed = 0;
 
@@ -1488,7 +1507,7 @@ static long ioc_free(unsigned long arg)
 		return -EFAULT;
 	if (!is_user_tag(a.info.alloc_tag))
 		return -EINVAL;
-	if ((unsigned int)a.info.ddr_id >= MSP_MAX_DDR) {
+	if ((unsigned int)a.info.ddr_id >= MSP_MAX_DDR || a.info.addr_pa > U32_MAX) {
 		ms_err("%s:Check alloc size(%d) ddrid(%d) fail\n", __func__, a.info.size,
 		       a.info.ddr_id);
 		return -EINVAL;
@@ -1498,12 +1517,12 @@ static long ioc_free(unsigned long arg)
 	b = msp_buf_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id);
 	if (!b && !msp_fixed_pool_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id)) {
 		spin_unlock_irqrestore(&msp_lock, flags);
-		ms_err("ms_ioctl_free_buf:pa(%#x) ddrid(%d) fail\n", a.info.addr_pa, a.info.ddr_id);
+		ms_err("ms_ioctl_free_buf:pa(%#lx) ddrid(%d) fail\n", a.info.addr_pa, a.info.ddr_id);
 		return -ENOENT;
 	}
 	if (!b) {
 		spin_unlock_irqrestore(&msp_lock, flags);
-		ms_err("%s:Can't find buf(%#x), ddrid(%d)\n", __func__, a.info.addr_pa,
+		ms_err("%s:Can't find buf(%#lx), ddrid(%d)\n", __func__, a.info.addr_pa,
 		       a.info.ddr_id);
 		return -ENOMEM;
 	}
@@ -1514,7 +1533,7 @@ static long ioc_free(unsigned long arg)
 	else
 		spin_unlock_irqrestore(&msp_lock, flags);
 	if (ret < 0) {
-		ms_err("ms_ioctl_free_buf:pa(%#x) call(%#x) ret(%d) fail\n", a.info.addr_pa,
+		ms_err("ms_ioctl_free_buf:pa(%#lx) call(%#x) ret(%d) fail\n", a.info.addr_pa,
 		       a.info.alloc_tag, ret);
 		return -ENOMEM;
 	}
@@ -1531,7 +1550,7 @@ static long ioc_query_size(unsigned long arg)
 
 	if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
 		return -EFAULT;
-	if (!q.addr_pa || q.ddr_id >= MSP_MAX_DDR)
+	if (!q.addr_pa || q.addr_pa > U32_MAX || q.ddr_id >= MSP_MAX_DDR)
 		return -EINVAL;
 	spin_lock_irqsave(&msp_lock, flags);
 	if (!msp_fixed_pool_by_pa(&mgr, q.addr_pa, q.ddr_id)) {
@@ -1547,7 +1566,7 @@ static long ioc_query_size(unsigned long arg)
 	}
 	spin_unlock_irqrestore(&msp_lock, flags);
 	if (ret) {
-		ms_dbg(1, "query_size pa(%#x) fail\n", q.addr_pa);
+		ms_dbg(1, "query_size pa(%#lx) fail\n", q.addr_pa);
 		return ret;
 	}
 	if (put_user(left, &((ms_usr_query_size_t __user *)arg)->free_size))
@@ -1675,6 +1694,47 @@ static long ioc_buf_info(unsigned long arg)
 	return 0;
 }
 
+/* USR_MS_GET_POOL_LAYOUT: the fixed pool's current layout */
+static long ioc_get_layout(unsigned long arg)
+{
+	ms_user_get_pool_layout_t u;
+	ms_user_get_pool_layout_t __user *up = (void __user *)arg;
+	ms_user_layout_info_t *info;
+	unsigned long flags;
+	struct msp_pool *p = NULL;
+	int i, n = 0;
+
+	if (copy_from_user(&u, up, sizeof(u)))
+		return -EFAULT;
+	u.pool_name[MAX_POOL_NAME_LEN] = 0;
+	if (u.layout_nr <= 0 || u.layout_nr > MSP_MAX_SUBPOOL || !u.layout)
+		return -EINVAL;
+	info = kcalloc(u.layout_nr, sizeof(*info), GFP_KERNEL);
+	if (!info)
+		return -ENOMEM;
+	spin_lock_irqsave(&msp_lock, flags);
+	for (i = 0; i < MSP_MAX_DDR && !p; i++)
+		p = msp_pool_by_name(&mgr, u.pool_name, i);
+	if (p && p->type == MS_FIXED_BUF && p->cur)
+		for (; n < p->cur->nsub && n < u.layout_nr; n++) {
+			info[n].size = p->cur->sub[n].e_size;
+			info[n].nr = p->cur->sub[n].nr;
+			info[n].range = p->cur->sub[n].range;
+		}
+	spin_unlock_irqrestore(&msp_lock, flags);
+	if (!p) {
+		kfree(info);
+		return -ENOENT;
+	}
+	if (put_user(n, &up->layout_nr) ||
+	    (n && copy_to_user((void __user *)u.layout, info, n * sizeof(*info)))) {
+		kfree(info);
+		return -EFAULT;
+	}
+	kfree(info);
+	return 0;
+}
+
 static long ioc_ring(unsigned long arg)
 {
 	ms_usr_ringbuf_state_t r;
@@ -1705,13 +1765,6 @@ static long ioc_ring(unsigned long arg)
 
 long ms_pool_ioctl(unsigned int cmd, unsigned long arg)
 {
-#if BITS_PER_LONG == 32
-	/* the vendor's numbers */
-	BUILD_BUG_ON(USR_MS_ALLOC_BUFFER != 0xC0604D01 || USR_MS_FREE_BUFFER != 0xC0604D02);
-	BUILD_BUG_ON(USR_MS_GET_BUFFER_SZ != 0xC02C4D03 || USR_MS_POOL_LAYOUT != 0xC02C4D04);
-	BUILD_BUG_ON(USR_MS_GET_POOL_BUF_INFO != 0xC0284D05 || USR_MS_GET_POOL_SIZE != 0xC02C4D06);
-	BUILD_BUG_ON(USR_MS_SET_RINGBUF_STATE != 0xC0244D08);
-#endif
 	switch (cmd) {
 	case USR_MS_ALLOC_BUFFER:
 		return ioc_alloc(arg);
@@ -1726,6 +1779,8 @@ long ms_pool_ioctl(unsigned int cmd, unsigned long arg)
 	case USR_MS_GET_POOL_SIZE:
 		/* the vendor falls through into the ring-buffer case here (a bug) */
 		return ms_ioctl_user_get_pool_size(arg);
+	case USR_MS_GET_POOL_LAYOUT:
+		return ioc_get_layout(arg);
 	case USR_MS_SET_RINGBUF_STATE:
 		return ioc_ring(arg);
 	default:

@@ -98,14 +98,23 @@ How the vendor module behaves is in
 
 ## /dev/ms
 
+Values are AArch32 / AArch64: addresses and user pointers in the
+structures are `unsigned long`, as the vendor's aarch64 ms.ko (v2.63)
+reads them (`ms_usr_buffer_info_t` 64 / 88 bytes, addr_pa2 at 16 / 32).
+The 64-bit build adds `USR_MS_GET_POOL_LAYOUT` and has no
+`USR_MS_SET_RINGBUF_STATE` (an AHB v2.57 addition); both are served in
+either width. Physical addresses above 4 GiB are refused (the pools are
+in the first GiB).
+
 | cmd | | argument |
 |---|---|---|
-| 0xC0604D01 `USR_MS_ALLOC_BUFFER` | fixed buffer from pool_name/ddr_id; only addr_pa is written back | `ms_usr_alloc_info_t` (SDK struct + `user_name[32]`) |
-| 0xC0604D02 `USR_MS_FREE_BUFFER` | free by addr_pa/ddr_id with alloc_tag | same |
-| 0xC02C4D03 `USR_MS_GET_BUFFER_SZ` | bytes from addr_pa to the end of its buffer, into free_size | `ms_usr_query_size_t` |
-| 0xC02C4D04 `USR_MS_POOL_LAYOUT` | user fixed layout (<= 64 sizes, no buffer in use), or `user_del_layout` to give the pool back to gs | `ms_user_fixed_pool_layout_t` |
-| 0xC0284D05 `USR_MS_GET_POOL_BUF_INFO` | `{pa, size}` of the buffers in use, count back in buf_info_nr | `ms_user_pool_buf_info_t` |
-| 0xC02C4D06 `USR_MS_GET_POOL_SIZE` | pool's total size into free_size (`ms_ioctl_user_get_pool_size`) | `ms_usr_query_size_t` |
+| 0xC0604D01 / 0xC0784D01 `USR_MS_ALLOC_BUFFER` | fixed buffer from pool_name/ddr_id; only addr_pa is written back | `ms_usr_alloc_info_t` (SDK struct + `user_name[32]`) |
+| 0xC0604D02 / 0xC0784D02 `USR_MS_FREE_BUFFER` | free by addr_pa/ddr_id with alloc_tag | same |
+| 0xC02C4D03 / 0xC0304D03 `USR_MS_GET_BUFFER_SZ` | bytes from addr_pa to the end of its buffer, into free_size | `ms_usr_query_size_t` |
+| 0xC02C4D04 / 0xC0304D04 `USR_MS_POOL_LAYOUT` | user fixed layout (<= 64 sizes, no buffer in use), or `user_del_layout` to give the pool back to gs | `ms_user_fixed_pool_layout_t` |
+| 0xC0284D05 / 0xC0304D05 `USR_MS_GET_POOL_BUF_INFO` | `{pa, size}` of the buffers in use, count back in buf_info_nr | `ms_user_pool_buf_info_t` |
+| 0xC02C4D06 / 0xC0304D06 `USR_MS_GET_POOL_SIZE` | pool's total size into free_size (`ms_ioctl_user_get_pool_size`) | `ms_usr_query_size_t` |
+| 0xC0284D07 / 0xC0304D07 `USR_MS_GET_POOL_LAYOUT` | the fixed pool's current layout: up to layout_nr 16-byte `{size, nr, range, 0}` entries, the count back in layout_nr (AArch64 vendor build v2.63; inferred from its handler) | `ms_user_get_pool_layout_t` |
 | 0xC0244D08 `USR_MS_SET_RINGBUF_STATE` | ring state of the variable pools whose name matches pool_name minus its last 2 characters | `ms_usr_ringbuf_state_t` |
 
 Errors as the vendor's (-EINVAL bad arguments/tag, -ENOENT no pool,
