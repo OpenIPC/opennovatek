@@ -21,6 +21,15 @@
 #include <kflow_common/vpd68.h>
 
 #define SIZE(t, n) VPD68_ASSERT(sizeof(t) == (n), #t " is " #n " bytes")
+/*
+ * NA51068 is AArch32 only: what embeds NA51103 structures with longs is
+ * checked in the module build; the LP64 host tests leave it out.
+ */
+#if NVT_ABI_64
+#define VPD68_SIZE32(t, n)
+#else
+#define VPD68_SIZE32(t, n) SIZE(t, n)
+#endif
 
 /* the SDK's sizes, as encoded in the ioctl numbers the App uses */
 SIZE(usr68_buffer_info_t, 60);
@@ -48,29 +57,33 @@ SIZE(vpd68_pool_size_info_t, 32);
 SIZE(vpd68_mem_init_t, 4096);
 SIZE(vpd68_sys_spec_info_t, 120);
 SIZE(vpd68_poll_ret_events_t, 16);
-SIZE(vpd68_poll_obj_t, 44);
+VPD68_SIZE32(vpd68_poll_obj_t, 44);
 SIZE(vpd68_dout_bs_t, 160);
-SIZE(vpd68_get_copy_dout_t, 232);
-SIZE(vpd68_multi_dout_t, 448);
+VPD68_SIZE32(vpd68_get_copy_dout_t, 232);
+VPD68_SIZE32(vpd68_multi_dout_t, 448);
 SIZE(vpd68_din_buf_t, 44);
-SIZE(vpd68_put_copy_din_t, 120);
-SIZE(vpd68_multi_din_t, 160);
+VPD68_SIZE32(vpd68_put_copy_din_t, 120);
+VPD68_SIZE32(vpd68_multi_din_t, 160);
 SIZE(vpd68_vg_buffer_t, 224);
-SIZE(vpd68_pull_t, 456);
+VPD68_SIZE32(vpd68_pull_t, 456);
 SIZE(vpd68_flush_data_by_cpu_t, 20);
 SIZE(vpd68_adjust_timestamp_t, 12);
 SIZE(vpd68_set_usr_env_setting_t, 16);
 SIZE(vpd68_cvbs_vision_t, 48);
 SIZE(gs68_left_frames_t, 16);
+#if !NVT_ABI_64
 VPD68_ASSERT(sizeof(ms_usr_buffer_info_t) == 64, "ms_usr_buffer_info_t is 64 bytes");
+#endif
 /* the common tail after the audio entries: 116 bytes at the end of both blocks */
 VPD68_ASSERT(VPD68_AU_RENDER_OFF + VPD68_AU_RENDER_NUM * VPD68_AU_ENTRY == VPD68_SYS_INFO_TAIL_OFF,
 	     "NA51068 tail after au_render_info");
 VPD68_ASSERT(VPD68_SYS_INFO_TAIL_OFF + VPD68_SYS_INFO_TAIL == VPD68_SYS_INFO_SIZE, "NA51068 tail at the end");
 /* the capture and display parts of the platform information line up */
+#if !NVT_ABI_64
 VPD68_ASSERT(VPD68_SYS_INFO_SHARED == 6652, "vpd_sys_info_t shared part");
 VPD68_ASSERT(sizeof(h26x_param_set) - sizeof(VG_H26XENC_RATE_CONTROL) ==
 	     H26X68_PARAM_SIZE - H26X68_RC_SIZE, "h26x_param_set differs in rate control only");
+#endif
 
 /* ---- common types ---- */
 
@@ -859,7 +872,11 @@ void vpd68_from_pull(const vpd_pull_t *s, vpd68_pull_t *d)
 	memcpy(&d->bs, &bs68, sizeof(bs68));
 	d->ddr_id = s->ddr_id;
 	d->buf_pa = s->bs_pa;
+#if NVT_ABI_64
+	d->buf_size = s->bs_len;	/* (host tests only: NA51068 is AArch32) */
+#else
 	d->buf_size = s->bs_len + s->bs2_len;
+#endif
 	memcpy(&g103, &s->dout, sizeof(g103));
 	memcpy(&g, &d->dout, sizeof(g));
 	vpd68_from_get_copy_dout(&g103, &g);
