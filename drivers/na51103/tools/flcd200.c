@@ -86,7 +86,8 @@ static int fb(const char *n)
 	struct lcd200_indim_otype io;
 	lcd200_drv_sysinfo_t si;
 	lcd200_drv_edid_t e;
-	unsigned int pa, fmt;
+	unsigned long pa;
+	unsigned int fmt;
 	int fd;
 
 	snprintf(path, sizeof(path), "/dev/fb%s", n);
@@ -99,7 +100,7 @@ static int fb(const char *n)
 		perror("LCD200_IOC_GET_*");
 		return 1;
 	}
-	printf("%s: paddr 0x%x infmt %u indim %d otype %d desk %dx%d out %dx%d@%d, %d modes\n",
+	printf("%s: paddr 0x%lx infmt %u indim %d otype %d desk %dx%d out %dx%d@%d, %d modes\n",
 	       path, pa, fmt, io.indim, io.otype, si.idim_xres, si.idim_yres, si.odim_xres,
 	       si.odim_yres, si.fps, e.valid_num);
 	return 0;
@@ -198,7 +199,7 @@ static int cursor(int x, int y, int ms)
 	static unsigned char img[32 * 8];
 	unsigned short red[4] = { 0, 0, 255, 255 }, green[4] = { 0, 0, 0, 255 };
 	unsigned short blue[4] = { 0, 0, 0, 255 };
-	struct lcd200_fb_cursor32 c;
+	struct lcd200_fb_cursor c;
 	char path[32];
 	int fd, i, j, ret;
 
@@ -219,18 +220,18 @@ static int cursor(int x, int y, int ms)
 	memset(&c, 0, sizeof(c));
 	c.set = 0xff;
 	c.enable = 1;
-	c.dx = x;
-	c.dy = y;
-	c.width = c.height = 32;
-	c.depth = 2;
-	c.data = (unsigned int)(unsigned long)img;
-	c.cmap_start = 1;
-	c.cmap_len = 3;
-	c.red = (unsigned int)(unsigned long)red;
-	c.green = (unsigned int)(unsigned long)green;
-	c.blue = (unsigned int)(unsigned long)blue;
+	c.image.dx = x;
+	c.image.dy = y;
+	c.image.width = c.image.height = 32;
+	c.image.depth = 2;
+	c.image.data = (unsigned long)img;
+	c.image.cmap.start = 1;
+	c.image.cmap.len = 3;
+	c.image.cmap.red = (unsigned long)red;
+	c.image.cmap.green = (unsigned long)green;
+	c.image.cmap.blue = (unsigned long)blue;
 	ret = ioctl(fd, LCD200_IOC_SET_IOCURSOR, &c);
-	c.width = 64;
+	c.image.width = 64;
 	if (!ret && (ioctl(fd, LCD200_IOC_SET_IOCURSOR, &c) >= 0 || errno != ENXIO)) {
 		fprintf(stderr, "a 64-wide cursor was not refused\n");
 		ret = 1;

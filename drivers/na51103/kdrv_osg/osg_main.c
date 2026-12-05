@@ -35,6 +35,7 @@
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_abi.h>
 #include "osg_logic.h"
 #include "osg_int.h"
 
@@ -808,7 +809,13 @@ static struct platform_driver osg_driver = {
 	},
 };
 
-/* layout of the interface structures in this build (include/kdrv_videoosg) */
+/*
+ * layout of the interface structures in this build (include/kdrv_videoosg):
+ * kflow_osg's and ours only. The pointer-free fields are the vendor
+ * AArch32 offsets in both widths; the list links and the callback, and so
+ * the sizes, only in AArch32 (in AArch64 they are wider, and nothing but
+ * our own kflow_osg uses them).
+ */
 #ifndef OSG_DRV_NO_DDR_ID	/* NA51068's are asserted in its osg_main.c */
 static_assert(offsetof(struct osg_drv_job_cfg, dst_img.addr) == 0x04);
 static_assert(offsetof(struct osg_drv_job_cfg, dst_img.fmt) == 0x10);
@@ -823,13 +830,15 @@ static_assert(offsetof(struct osg_drv_job_cfg, mask.y0) == 0x24);
 static_assert(offsetof(struct osg_drv_job_cfg, mask.fg_alpha) == 0x28);
 static_assert(offsetof(struct osg_drv_job_cfg, mosaic.block_size) == 0x20);
 static_assert(offsetof(struct osg_drv_job_cfg, sts) == 0x88);
-static_assert(offsetof(struct osg_drv_job_cfg, list) == 0x8c);
-static_assert(sizeof(struct osg_drv_job_cfg) == 0x94);
 static_assert(offsetof(struct osg_drv_job_head, num) == 0x08);
 static_assert(offsetof(struct osg_drv_job_head, id) == 0x0c);
 static_assert(offsetof(struct osg_drv_job_head, job_list_root) == 0x10);
+#if !NVT_ABI_64
+static_assert(offsetof(struct osg_drv_job_cfg, list) == 0x8c);
+static_assert(sizeof(struct osg_drv_job_cfg) == 0x94);
 static_assert(offsetof(struct osg_drv_job_head, callback) == 0x18);
 static_assert(sizeof(struct osg_drv_job_head) == 0x1c);
+#endif
 #endif
 
 static int __init osg_module_init(void)

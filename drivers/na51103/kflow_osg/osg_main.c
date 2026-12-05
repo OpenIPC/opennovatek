@@ -28,6 +28,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <kwrap/mem.h>
+#include <nvt_abi.h>
 #include "osg_flow_logic.h"
 
 #define OSG_VERSION_STR		"3.0.3.000-open"
@@ -718,7 +719,7 @@ static long osg_ioctl_windows(unsigned int cmd, void __user *uarg, bool mask)
 	bool set = _IOC_NR(cmd) < 100;
 	int num, ret;
 
-	if (copy_from_user(mask ? (void *)&mi : (void *)&gi, uarg, 12))
+	if (mask ? copy_from_user(&mi, uarg, sizeof(mi)) : copy_from_user(&gi, uarg, sizeof(gi)))
 		return -EFAULT;
 	num = mask ? mi.num_osg_mask_mosaic : gi.num_osg_window;
 	uentries = mask ? (void __user *)mi.st_mask_mosaic_win :
@@ -813,7 +814,6 @@ static long osg_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 static const struct file_operations osg_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = OSG_IOCTL_ENTRY,
-	.compat_ioctl = OSG_IOCTL_ENTRY,
 };
 
 static struct miscdevice osg_misc = {
@@ -893,25 +893,31 @@ static void osg_proc_init(void)
 	proc_create("dbg_level", 0644, osg_proc_dir, &osg_dbg_ops);
 }
 
-/* layout of the ABI structures (include/kflow_videoosg/osg_ioctl.h) */
-static_assert(sizeof(struct osg_window_info_t) == 56);
-static_assert(offsetof(struct osg_window_info_t, st_grap.pa_addr) == 20);
-static_assert(offsetof(struct osg_window_info_t, st_disp.align_type) == 40);
-static_assert(offsetof(struct osg_window_info_t, colorkey.pal_sel) == 52);
-static_assert(sizeof(struct osg_mask_mosaic_win_t) == 56);
-static_assert(offsetof(struct osg_mask_mosaic_win_t, align_type) == 40);
-static_assert(offsetof(struct osg_mask_mosaic_win_t, mosaic_blk_sz) == 51);
-static_assert(sizeof(struct multi_osg_window_info_t) == 12);
-static_assert(sizeof(struct multi_osg_mask_mosaic_win_info_t) == 12);
-static_assert(sizeof(KFLOW_OSG_HW_SPEC_INFO) == 60);
-static_assert(sizeof(KFLOW_OSG_HW_SPEC_ROT) == 12);
-static_assert(sizeof(struct osg_graph_palette_table_t) == 256);
-static_assert(sizeof(struct osg_init_param_t) == 16);
-static_assert(IOCTL_OSG_SET_MULTI_WINDOW == 0xc00c4b02);
-static_assert(IOCTL_OSG_GET_HW_SPEC_INFO == 0xc03c4bc9);
-static_assert(IOCTL_OSG_SET_MASK_PALETTE_TABLE == 0xc1004b06);
-static_assert(IOCTL_OSG_INIT == 0x40044bcb);
-static_assert(IOCTL_OSG_UNINIT == 0x4bcc);
+/*
+ * layout of the ABI structures (include/kflow_videoosg/osg_ioctl.h), the
+ * vendor's AArch32 (3.0.3) / AArch64 (3.0.5) kflow_osg's
+ */
+NVT_ABI_SIZE(struct osg_window_info_t, 56, 72);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_grap.width, 12, 12);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_grap.pa_addr, 20, 24);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_disp.align_type, 40, 52);
+NVT_ABI_OFFSET(struct osg_window_info_t, colorkey.enable, 44, 56);
+NVT_ABI_OFFSET(struct osg_window_info_t, colorkey.pal_sel, 52, 64);
+NVT_ABI_SIZE(struct osg_mask_mosaic_win_t, 56, 56);
+NVT_ABI_OFFSET(struct osg_mask_mosaic_win_t, align_type, 40, 40);
+NVT_ABI_OFFSET(struct osg_mask_mosaic_win_t, mosaic_blk_sz, 51, 51);
+NVT_ABI_SIZE(struct multi_osg_window_info_t, 12, 16);
+NVT_ABI_SIZE(struct multi_osg_mask_mosaic_win_info_t, 12, 16);
+NVT_ABI_SIZE(KFLOW_OSG_HW_SPEC_INFO, 60, 60);
+NVT_ABI_SIZE(KFLOW_OSG_HW_SPEC_ROT, 12, 12);
+NVT_ABI_SIZE(struct osg_graph_palette_table_t, 256, 256);
+NVT_ABI_SIZE(struct osg_init_param_t, 16, 16);
+NVT_ABI_VALUE(IOCTL_OSG_SET_MULTI_WINDOW, 0xc00c4b02, 0xc0104b02);
+NVT_ABI_VALUE(IOCTL_OSG_GET_MULTI_MASK, 0xc00c4b67, 0xc0104b67);
+NVT_ABI_VALUE(IOCTL_OSG_GET_HW_SPEC_INFO, 0xc03c4bc9, 0xc03c4bc9);
+NVT_ABI_VALUE(IOCTL_OSG_SET_MASK_PALETTE_TABLE, 0xc1004b06, 0xc1004b06);
+NVT_ABI_VALUE(IOCTL_OSG_INIT, 0x40044bcb, 0x40084bcb);
+NVT_ABI_VALUE(IOCTL_OSG_UNINIT, 0x4bcc, 0x4bcc);
 
 static int __init osg_init(void)
 {

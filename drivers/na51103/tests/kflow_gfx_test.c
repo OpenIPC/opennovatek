@@ -3,23 +3,36 @@
 #include <stddef.h>
 #include "host.h"
 #include "../kflow_gfx/gfx_logic.h"
+#include <nvt_abi.h>
+
+/* the user ABI, AArch32 / AArch64 (the host checks the latter) */
+NVT_ABI_SIZE(struct gfx_ssca_ioc, 12, 24);
+NVT_ABI_SIZE(struct gfx_age_ioc, 20, 40);
+NVT_ABI_SIZE(struct gfx_ssca_img, 0x1c, 0x28);
+NVT_ABI_SIZE(struct gfx_age_src1, 0x34, 0x48);
+NVT_ABI_SIZE(struct gfx_age_src2, 0x6c, 0x80);
+NVT_ABI_SIZE(struct gfx_age_dst, 0x28, 0x38);
+NVT_ABI_VALUE(IOCTL_GFX_SCA, 0xC00C4701, 0xC0184701);
+NVT_ABI_VALUE(IOCTL_GFX_AGE_DRAW_RECT, 0xC0144703, 0xC0284703);
 
 static void test_abi(void)
 {
-	CHECK_EQ(IOCTL_GFX_SCA, 0xC00C4701u);
-	CHECK_EQ(IOCTL_GFX_AGE_COPY, 0xC0144702u);
-	CHECK_EQ(IOCTL_GFX_AGE_DRAW_RECT, 0xC0144703u);
-	CHECK_EQ(IOCTL_GFX_AGE_DRAW_LINE, 0xC0144704u);
-	CHECK_EQ(IOCTL_GFX_AGE_ROTATE, 0xC0144705u);
+	CHECK_EQ(IOCTL_GFX_SCA, NVT_ABI(0xC00C4701u, 0xC0184701u));
+	CHECK_EQ(IOCTL_GFX_AGE_COPY, NVT_ABI(0xC0144702u, 0xC0284702u));
+	CHECK_EQ(IOCTL_GFX_AGE_DRAW_RECT, NVT_ABI(0xC0144703u, 0xC0284703u));
+	CHECK_EQ(IOCTL_GFX_AGE_DRAW_LINE, NVT_ABI(0xC0144704u, 0xC0284704u));
+	CHECK_EQ(IOCTL_GFX_AGE_ROTATE, NVT_ABI(0xC0144705u, 0xC0284705u));
 	CHECK_EQ(IOCTL_GFX_GET_SYSCAPS, 0xC01C4706u);
-	CHECK_EQ(sizeof(struct gfx_age_src1), 0x34);
-	CHECK_EQ(offsetof(struct gfx_age_src1, alpha), 0x30);
-	CHECK_EQ(sizeof(struct gfx_age_src2), 0x6c);
+	CHECK_EQ(sizeof(struct gfx_age_src1), NVT_ABI(0x34, 0x48));
+	CHECK_EQ(offsetof(struct gfx_age_src1, alpha), NVT_ABI(0x30, 0x40));
+	CHECK_EQ(sizeof(struct gfx_age_src2), NVT_ABI(0x6c, 0x80));
+	CHECK_EQ(offsetof(struct gfx_age_src2, ext), NVT_ABI(0x68, 0x78));
 	CHECK_EQ(sizeof(struct gfx_age_blend), 0x2c);
 	CHECK_EQ(offsetof(struct gfx_age_blend, mode), 0x10);
 	CHECK_EQ(offsetof(struct gfx_age_blend, type), 0x20);
-	CHECK_EQ(sizeof(struct gfx_age_dst), 0x28);
-	CHECK_EQ(offsetof(struct gfx_age_dst, type), 0x1c);
+	CHECK_EQ(sizeof(struct gfx_age_dst), NVT_ABI(0x28, 0x38));
+	CHECK_EQ(offsetof(struct gfx_age_dst, type), NVT_ABI(0x1c, 0x28));
+	CHECK_EQ(offsetof(struct gfx_age_dst, dith_en), NVT_ABI(0x20, 0x2c));
 	CHECK_EQ(gfx_age_parts(IOCTL_GFX_AGE_COPY), 0xf);
 	CHECK_EQ(gfx_age_parts(IOCTL_GFX_AGE_DRAW_RECT), 0xa);
 	CHECK_EQ(gfx_age_parts(IOCTL_GFX_AGE_ROTATE), 0x9);
@@ -47,7 +60,7 @@ static void test_fmt(void)
 
 static void test_ssca(void)
 {
-	struct ssca_img in, out;
+	struct gfx_ssca_img in, out;
 	struct ssca_job_cfg c;
 
 	memset(&in, 0, sizeof(in));
@@ -67,6 +80,10 @@ static void test_ssca(void)
 	in.fmt = 0;
 	out.data_type = 3;
 	CHECK_EQ(gfx_ssca_cfg(&c, &in, &out), GFX_ERR_TYPE);
+	out.data_type = 0;
+	/* the engines' addresses are 32 bits: refused past 4 GiB in AArch64 */
+	in.addr[1] = (uintptr_t)0x123456789ull;
+	CHECK_EQ(gfx_ssca_cfg(&c, &in, &out), sizeof(uintptr_t) > 4 ? GFX_ERR_ADDR : 0);
 }
 
 static void test_age(void)

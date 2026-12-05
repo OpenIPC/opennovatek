@@ -13,6 +13,12 @@
  * lcd300_api.h, checked against the NA51103 flcd300-pip.ko's handler (the
  * sizes in its ioctl numbers) and the codes the stock App uses. Plain C
  * types: tools include it too.
+ *
+ * Both widths: the vendor's AArch64 build (NBD80N36RA-KL-V3, flcd300-pip
+ * 2.1.31) is the same source compiled LP64, so the physical addresses it
+ * declares unsigned long (buffers, write-back) are 8 bytes there and the
+ * structures carrying them grow; the sizes in the comments are AArch32 /
+ * AArch64, as its handlers copy them (pinned in flcd300_pip.c).
  */
 #ifndef _VIDEOOUT_LCD300_H_
 #define _VIDEOOUT_LCD300_H_
@@ -225,63 +231,67 @@ struct lcd300_iq {				/* 84 bytes */
 
 /*
  * LCD300_IOC_SET_IOCURSOR's argument, despite the command's int size: a
- * pointer to a struct fb_cursor as a 32-bit kernel lays it out (72
- * bytes); Sofia sends set = FB_CUR_SETPOS with the position, and set = 0
+ * pointer to a struct fb_cursor as the kernel lays it out (72 bytes in
+ * AArch32, 104 in AArch64: the vendor's copies that); Sofia sends set = FB_CUR_SETPOS with the position, and set = 0
  * with enable 1 / 0 to show / hide it. The vendor's hardware cursor:
  * image 64x64 at 4 bits a pixel, its mask the same, colour map up to 15
  * entries (only the low byte of each component).
  */
-struct lcd300_fb_cursor32 {
+struct lcd300_fb_cursor {			/* 72 / 104 bytes */
 	unsigned short set, enable, rop, pad;
-	unsigned int mask;			/* user pointer */
+	unsigned long mask;			/* user pointer */
 	unsigned short hot_x, hot_y;		/* ignored, as the vendor's */
-	unsigned int dx, dy, width, height, fg_color, bg_color;
-	unsigned char depth, pad2[3];
-	unsigned int data;			/* user pointer */
-	unsigned int cmap_start, cmap_len;
-	unsigned int red, green, blue, transp;	/* user pointers to u16 */
+	struct {				/* struct fb_image */
+		unsigned int dx, dy, width, height, fg_color, bg_color;
+		unsigned char depth;
+		unsigned long data;		/* user pointer */
+		struct {			/* struct fb_cmap */
+			unsigned int start, len;
+			unsigned long red, green, blue, transp;	/* user pointers to u16 */
+		} cmap;
+	} image;
 };
 
-struct lcd300_fhd_wb {				/* 32 bytes */
+struct lcd300_fhd_wb {				/* 32 / 40 bytes */
 	int enable;
 	int wb_lx, wb_ty, wb_rx, wb_by;
 	int wb_width, wb_height;
-	unsigned int wb_ba;
+	unsigned long wb_ba;
 };
 
 /*
- * LCD300_IOC_SET_WRITEBACK, XM's NA51103 build (52 bytes): what its
+ * LCD300_IOC_SET_WRITEBACK, XM's NA51103 build (52 / 56 bytes): what its
  * pip_set_writeback() copies into the write-back setting (the vendor
  * flcd300-drv's write_back_t: words 1, 2 unused, 3 and 4 two control
  * bits it passes through, 11 the format: 0 YUV 4:2:2, 1 4:2:0, 2 SCE).
  */
-struct lcd300_write_back_xm {			/* 52 bytes */
+struct lcd300_write_back_xm {			/* 52 / 56 bytes */
 	int enable;
 	int reserved[2];
 	int ctrl3, ctrl4;
 	int wb_lx, wb_ty, wb_rx, wb_by;
 	int wb_width, wb_height;
 	int fmt;
-	unsigned int wb_paddr;
+	unsigned long wb_paddr;
 };
 
 /*
  * XM's write-back jobs (LCD300_IOC_WB_52 queues one, LCD300_IOC_WB_53
  * takes a finished one): the vendor's pip ioctl and set_wb_action() map
- * the 44 bytes so. A job with valid 0 is not queued; WB_53 returns
+ * the 44 / 48 bytes so. A job with valid 0 is not queued; WB_53 returns
  * { width, height, 0.., paddr, 0.. } of the oldest finished job.
  */
-struct lcd300_wb_job {				/* 44 bytes */
+struct lcd300_wb_job {				/* 44 / 48 bytes */
 	int width, height;			/* the buffer */
 	int ctrl3;				/* passed through (struct lcd300_write_back_xm) */
 	int reserved;
 	int fmt;				/* 0 YUV 4:2:2, 1 4:2:0 */
 	int valid;
-	unsigned int paddr;
+	unsigned long paddr;
 	int wb_lx, wb_ty, wb_rx, wb_by;
 };
 
-/* NA51068 (the SDK's lcd300_fb.h): the whole desktop into width x height, 4:2:2 */
+/* NA51068 (the SDK's lcd300_fb.h): the whole desktop into width x height, 4:2:2 (AArch32 only) */
 struct lcd300_write_back {			/* 16 bytes */
 	int width;
 	int height;
@@ -300,14 +310,14 @@ struct lcd300_ygamma {				/* 196 bytes */
 	unsigned int y_gm[32];
 };
 
-struct lcd300_wbaddr_ex {			/* 64 bytes */
+struct lcd300_wbaddr_ex {			/* 64 / 96 bytes */
 	int enable;
 	int wb_lx, wb_ty, wb_rx, wb_by;
 	int wb_width, wb_height;
-	unsigned int wb_ba[5];
+	unsigned long wb_ba[5];
 	unsigned int piece_buffer_sz;
 	unsigned int num_of_piece;
-	unsigned int share_mem_ba;
+	unsigned long share_mem_ba;
 	unsigned int share_mem_sz;
 };
 
@@ -325,7 +335,7 @@ struct edid_info {				/* 0x1408 bytes */
 	unsigned char u8Edid[512];		/* 0x1208 */
 };
 
-/* the HDAL's module parameters (208 bytes) */
+/* the HDAL's module parameters (208 / 272 bytes) */
 struct lcd300_mp {
 	int indim;				/* enum lcd300_indim */
 	int otype;				/* enum lcd300_otype */
@@ -333,9 +343,9 @@ struct lcd300_mp {
 		int max_w, max_h, max_bpp;
 		int gui_rld_enable;
 		int gui_pan_display;
-		unsigned int buf_paddr;		/* the plane's memory, from the caller */
+		unsigned long buf_paddr;	/* the plane's memory, from the caller */
 		unsigned int buf_len;
-		unsigned int rle_buf_paddr;
+		unsigned long rle_buf_paddr;
 		unsigned int rle_buf_len;
 		int rle_buf_ratio;
 		int src_width, src_height;
@@ -349,6 +359,7 @@ struct lcd300_mp {
 /* on /dev/fbN */
 #define LCD300_IOC_GET_EDID		_IOR(LCD300_IOC_MAGIC, 1, struct lcd300_edid)
 #define LCD300_IOC_SET_EDID		_IOW(LCD300_IOC_MAGIC, 2, unsigned int)
+/* the number says unsigned int; the vendor copies an unsigned long (8 bytes in AArch64) */
 #define LCD300_IOC_GET_FBPADDR		_IOR(LCD300_IOC_MAGIC, 3, unsigned int)
 #define LCD300_IOC_GET_INDIM_OTYPE	_IOR(LCD300_IOC_MAGIC, 4, struct lcd300_indim_otype)
 #define LCD300_IOC_SET_INDIM_OTYPE	_IOW(LCD300_IOC_MAGIC, 5, struct lcd300_indim_otype)
@@ -393,6 +404,20 @@ struct lcd300_mp {
 #define LCD300_IOC_WB_53		_IOW(LCD300_IOC_MAGIC, 53, struct lcd300_wb_job)
 /* copies out four ints, the vendor's constant { 80, 80, 80, 0 } */
 #define LCD300_IOC_WB_56		_IOW(LCD300_IOC_MAGIC, 56, int[4])
+
+/*
+ * The output window (the AArch64 vendor's flcd300-pip 2.1.31, which the
+ * 64-bit App calls; not in 2.1.27): the desktop shown in x, y, w, h of
+ * the screen, for the LCD lcd_idx (others: ignored). The vendor's
+ * set_mixer_scaleout_info() turns it into the margins of its output
+ * scaler.
+ */
+struct lcd300_scaleout {			/* 20 bytes */
+	int x, w;
+	int y, h;
+	int lcd_idx;
+};
+#define LCD300_IOC_SET_SCALEOUT		_IOW(LCD300_IOC_MAGIC, 61, struct lcd300_scaleout)
 
 /* on /dev/hdal_lcd300_0 */
 #define LCD300_IOC_SET_MP_INIT		_IOW(LCD300_IOC_MAGIC, 35, struct lcd300_mp)

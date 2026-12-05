@@ -10,7 +10,14 @@
  * SDK's (12, 256, 60, 12 bytes; window entries 56 bytes), but driver
  * init/uninit are commands 203 and 204 with a 16-byte argument here, not
  * the SDK's IOCTL_OSG_INIT_DRIVER. Plain C types: for the kernel, the
- * tools and the host tests. All targets are 32-bit.
+ * tools and the host tests.
+ *
+ * Both widths: the vendor's AArch64 kflow_osg (3.0.5.000, NBD80N36RA-KL-V3)
+ * is the same source compiled LP64: the window lists' pointers and the
+ * graphic's physical address are pointer-wide there, so the list headers
+ * are 16 bytes, a graphic window 72 (osg_graph_set_multi_win: width at
+ * 0x0c, pa_addr 8 bytes at 0x18, colour key at 0x38), and INIT's size field
+ * says 8. Sizes below: AArch32 / AArch64 (pinned in osg_main.c).
  */
 #ifndef _KFLOW_VIDEOOSG_OSG_IOCTL_H_
 #define _KFLOW_VIDEOOSG_OSG_IOCTL_H_
@@ -62,13 +69,13 @@ typedef struct {
 	int y0, y1, cb, cr;
 } osg_color_ycbcr_t;
 
-/* ---- graphic windows (56 bytes each) ---- */
+/* ---- graphic windows (56 / 72 bytes each) ---- */
 
 struct osg_grap {
 	unsigned char type;		/* 0 argb1555, 1 argb8888, 2/3/4 1/2/4-bit palette */
 	unsigned int width;
 	unsigned int height;
-	unsigned int pa_addr;		/* graphic physical address */
+	unsigned long pa_addr;		/* graphic physical address */
 	unsigned int source_img_ddr_id;
 };
 
@@ -90,11 +97,11 @@ struct osg_window_info_t {
 	unsigned char enable;		/* 0x00 */
 	unsigned int osg_idx;		/* 0x04 0..max_win-1 */
 	struct osg_grap st_grap;	/* 0x08 */
-	struct osg_disp st_disp;	/* 0x1c */
-	struct osg_colorkey colorkey;	/* 0x2c */
+	struct osg_disp st_disp;	/* 0x1c / 0x28 */
+	struct osg_colorkey colorkey;	/* 0x2c / 0x38 */
 };
 
-struct multi_osg_window_info_t {	/* 12 bytes */
+struct multi_osg_window_info_t {	/* 12 / 16 bytes */
 	unsigned int fd;		/* entity fd, type 0x41 */
 	int num_osg_window;		/* 1..max_win */
 	struct osg_window_info_t *osg_window_info;
@@ -125,7 +132,7 @@ struct osg_mask_mosaic_win_t {
 	struct osg_mosaic_blk_size_t mosaic_blk_sz;	/* 0x33 */
 };
 
-struct multi_osg_mask_mosaic_win_info_t {	/* 12 bytes */
+struct multi_osg_mask_mosaic_win_info_t {	/* 12 / 16 bytes */
 	unsigned int fd;
 	int num_osg_mask_mosaic;
 	struct osg_mask_mosaic_win_t *st_mask_mosaic_win;
@@ -202,8 +209,8 @@ struct osg_init_param_t {
 #define IOCTL_OSG_GET_HW_SPEC_INFO		_VOS_IOWR(OSG_IOC_MAGIC, 201, KFLOW_OSG_HW_SPEC_INFO)	/* 0xc03c4bc9 */
 #define IOCTL_OSG_GET_HW_SPEC_ROT		_VOS_IOWR(OSG_IOC_MAGIC, 202, KFLOW_OSG_HW_SPEC_ROT)	/* 0xc00c4bca */
 
-/* NA51103: the vendor's size field says 4 bytes; 16 are copied */
-#define IOCTL_OSG_INIT				_VOS_IOW(OSG_IOC_MAGIC, 203, int)	/* 0x40044bcb */
+/* NA51103: the vendor's size field says a pointer (4 / 8 bytes); the 16 it points to are copied */
+#define IOCTL_OSG_INIT				_VOS_IOW(OSG_IOC_MAGIC, 203, unsigned long)	/* 0x40044bcb / 0x40084bcb */
 #define IOCTL_OSG_UNINIT			_VOS_IO(OSG_IOC_MAGIC, 204)		/* 0x00004bcc */
 
 #ifdef __KERNEL__

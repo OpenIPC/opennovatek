@@ -19,6 +19,26 @@
 /* the vendor's return values of the conversions */
 #define GFX_ERR_FMT	(-3)
 #define GFX_ERR_TYPE	(-4)
+#define GFX_ERR_ADDR	(-5)	/* ours: past the engines' 32-bit addresses */
+
+/* the engines take 32-bit addresses: refused, not truncated, past 4 GiB */
+static inline int gfx_addr32(uint32_t *d, uintptr_t a)
+{
+	if ((uint64_t)a > 0xffffffffull)
+		return GFX_ERR_ADDR;
+	*d = (uint32_t)a;
+	return 0;
+}
+
+static inline int gfx_addrs32(uint32_t *d, const uintptr_t *a, unsigned int n)
+{
+	unsigned int i;
+
+	for (i = 0; i < n; i++)
+		if (gfx_addr32(&d[i], a[i]))
+			return GFX_ERR_ADDR;
+	return 0;
+}
 
 /* user AGE format -> engine format; 0 for one kflow_gfx does not take */
 static inline uint32_t gfx_age_fmt(uint32_t ufmt)
@@ -46,29 +66,37 @@ static inline uint32_t gfx_age_fmt(uint32_t ufmt)
 }
 
 /* SSCA: the user's pictures are the configuration's; formats and types are checked */
-static inline int gfx_ssca_img_check(const struct ssca_img *u)
+static inline int gfx_ssca_img(struct ssca_img *d, const struct gfx_ssca_img *u)
 {
+	memset(d, 0, sizeof(*d));
 	if (u->fmt >= SSCA_FMT_MAX)
 		return GFX_ERR_FMT;
 	if (u->data_type >= SSCA_TYPE_MAX)
 		return GFX_ERR_TYPE;
+	if (gfx_addrs32(d->addr, u->addr, 2))
+		return GFX_ERR_ADDR;
+	d->ddr_id = u->ddr_id;
+	d->width = u->width;
+	d->height = u->height;
+	d->lofs = u->lofs;
+	d->fmt = u->fmt;
+	d->data_type = u->data_type;
+	d->alpha = u->alpha;
 	return 0;
 }
 
-static inline int gfx_ssca_cfg(struct ssca_job_cfg *c, const struct ssca_img *in,
-			       const struct ssca_img *out)
+static inline int gfx_ssca_cfg(struct ssca_job_cfg *c, const struct gfx_ssca_img *in,
+			       const struct gfx_ssca_img *out)
 {
 	int r;
 
 	memset(c, 0, sizeof(*c));
-	r = gfx_ssca_img_check(in);
+	r = gfx_ssca_img(&c->in, in);
 	if (!r)
-		r = gfx_ssca_img_check(out);
+		r = gfx_ssca_img(&c->out, out);
 	if (r)
 		return r;
 	c->op = SSCA_OP_SCALE;
-	c->in = *in;
-	c->out = *out;
 	return 0;
 }
 
@@ -79,8 +107,8 @@ static inline int gfx_age_src1(struct age_src1 *d, const struct gfx_age_src1 *u)
 	if (!u->en)
 		return 0;
 	d->en = u->en;
-	d->addr[0] = u->addr[0];
-	d->addr[1] = u->addr[1];
+	if (gfx_addrs32(d->addr, u->addr, 2))
+		return GFX_ERR_ADDR;
 	d->ddr_id = u->ddr_id;
 	d->width = u->width;
 	d->height = u->height;
@@ -108,9 +136,8 @@ static inline int gfx_age_src2(struct age_src2 *d, const struct gfx_age_src2 *u)
 		return 0;
 	d->en = u->en;
 	d->pat_en = u->pat_en;
-	d->addr[0] = u->addr[0];
-	d->addr[1] = u->addr[1];
-	d->addr[2] = u->addr[2];
+	if (gfx_addrs32(d->addr, u->addr, 3))
+		return GFX_ERR_ADDR;
 	d->ddr_id = u->ddr_id;
 	d->width = u->width;
 	d->height = u->height;
@@ -165,9 +192,8 @@ static inline int gfx_age_blend(struct age_blend *d, const struct gfx_age_blend 
 static inline int gfx_age_dst(struct age_dst *d, const struct gfx_age_dst *u)
 {
 	memset(d, 0, sizeof(*d));
-	d->addr[0] = u->addr[0];
-	d->addr[1] = u->addr[1];
-	d->addr[2] = u->addr[2];
+	if (gfx_addrs32(d->addr, u->addr, 3))
+		return GFX_ERR_ADDR;
 	d->ddr_id = u->ddr_id;
 	d->lofs[0] = u->lofs[0];
 	d->lofs[1] = u->lofs[1];

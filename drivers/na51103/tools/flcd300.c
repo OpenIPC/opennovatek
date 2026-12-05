@@ -44,7 +44,8 @@ static int info(const char *dev)
 	struct lcd300_indim_otype io;
 	struct lcd300_sysinfo si;
 	struct lcd300_plane_state ps;
-	unsigned int pa = 0, infmt = 0;
+	unsigned long pa = 0;
+	unsigned int infmt = 0;
 	int fd = open_dev(dev);
 
 	if (fd < 0)
@@ -62,7 +63,7 @@ static int info(const char *dev)
 		printf("  planes %d %d %d\n", ps.plane_state[0], ps.plane_state[1],
 		       ps.plane_state[2]);
 	if (!ioctl(fd, LCD300_IOC_GET_FBPADDR, &pa) && !ioctl(fd, LCD300_IOC_GET_INFMT, &infmt))
-		printf("  paddr 0x%08x infmt %u\n", pa, infmt);
+		printf("  paddr 0x%08lx infmt %u\n", pa, infmt);
 	close(fd);
 	return 0;
 }
@@ -247,12 +248,12 @@ static int cursor(int x, int y, int ms, const char *dev)
 {
 	static unsigned char img[2048], mask[2048];
 	unsigned short red[2] = { 0xff, 0xff }, green[2] = { 0, 0xff }, blue[2] = { 0, 0xff };
-	struct lcd300_fb_cursor32 c;
+	struct lcd300_fb_cursor c;
 	int fd = open_dev(dev), i, j;
 
 	if (fd < 0)
 		return 1;
-	CHECK(sizeof(c) == 72);
+	CHECK(sizeof(c) == (sizeof(long) == 8 ? 104 : 72));
 	/* 4 bits a pixel, the first in the high nibble: value 1 inside, 2 the border */
 	memset(img, 0, sizeof(img));
 	memset(mask, 0xff, sizeof(mask));
@@ -265,25 +266,25 @@ static int cursor(int x, int y, int ms, const char *dev)
 	memset(&c, 0, sizeof(c));
 	c.set = 0x01 | 0x02 | 0x08 | 0x10;		/* image, position, colour map, shape */
 	c.enable = 1;
-	c.mask = (unsigned int)(unsigned long)mask;
-	c.dx = x;
-	c.dy = y;
-	c.width = c.height = 64;
-	c.depth = 4;
-	c.data = (unsigned int)(unsigned long)img;
-	c.cmap_len = 2;
-	c.red = (unsigned int)(unsigned long)red;
-	c.green = (unsigned int)(unsigned long)green;
-	c.blue = (unsigned int)(unsigned long)blue;
+	c.mask = (unsigned long)mask;
+	c.image.dx = x;
+	c.image.dy = y;
+	c.image.width = c.image.height = 64;
+	c.image.depth = 4;
+	c.image.data = (unsigned long)img;
+	c.image.cmap.len = 2;
+	c.image.cmap.red = (unsigned long)red;
+	c.image.cmap.green = (unsigned long)green;
+	c.image.cmap.blue = (unsigned long)blue;
 	CHECK(!ioctl(fd, LCD300_IOC_SET_IOCURSOR, &c));
-	c.width = 32;					/* only 64x64x4 */
+	c.image.width = 32;				/* only 64x64x4 */
 	CHECK(ioctl(fd, LCD300_IOC_SET_IOCURSOR, &c) < 0 && errno == EINVAL);
 	/* Sofia's moves: set = FB_CUR_SETPOS, enable 1 */
 	memset(&c, 0, sizeof(c));
 	c.set = 0x02;
 	c.enable = 1;
-	c.dx = x;
-	c.dy = y;
+	c.image.dx = x;
+	c.image.dy = y;
 	CHECK(!ioctl(fd, LCD300_IOC_SET_IOCURSOR, &c));
 	printf("=== shot hdcursor\n");
 	fflush(stdout);

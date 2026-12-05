@@ -189,6 +189,9 @@ kflow_osg uses it to clamp its channel count.
 
 Magic `'K'`. Sizes are those of the 32-bit structures in
 [`include/kflow_videoosg/osg_ioctl.h`](../include/kflow_videoosg/osg_ioctl.h).
+In AArch64 (the vendor's AArch64 build, 3.0.5.000) the window list headers
+are 16 bytes (0xC0104B02 / 03 / 66 / 67), graphic windows 72 bytes (an
+8-byte `pa_addr` at 0x18), mask windows 56, and init is 0x40084BCB.
 
 | Number | Name | Argument | |
 |---|---|---|---|
