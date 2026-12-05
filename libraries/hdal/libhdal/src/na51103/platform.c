@@ -123,13 +123,21 @@ static void release_stale_graphs(void)
 	}
 }
 
-HD_RESULT hd_chip_init(void)
+/*
+ * secondary: a process that shares the HDAL of the one that laid it out
+ * (hd_common_share_init): only what it needs to use the pools and the
+ * devices. The process-wide steps are the first process's: the versions in
+ * /proc/hdal, the environment update and the release of graphs left by a
+ * dead process (here they are the first process's running graphs).
+ */
+HD_RESULT hd_chip_init(int secondary)
 {
 	vpd_gmlib_dbg_t dbg;
 	vpd_version_t ver;
 	UINT32 v;
 
-	g_nvt.logvg_fd = hd_sys_open("/dev/log_vg", O_RDWR);
+	g_nvt.secondary = secondary;
+	g_nvt.logvg_fd = secondary ? -1 : hd_sys_open("/dev/log_vg", O_RDWR);
 	if (g_nvt.logvg_fd >= 0) {
 		/* what /proc/hdal/version shows: the HDAL API generation and ours */
 		v = 0x303001;
@@ -150,7 +158,8 @@ HD_RESULT hd_chip_init(void)
 		goto fail;
 	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_SYS_SPEC_INFO, &g_nvt.spec, 0) < 0)
 		goto fail;
-	if (nvt_env_update() < 0)
+	if (secondary ? hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_PLATFORM_INFO, &g_nvt.info, 0) < 0 :
+	    nvt_env_update() < 0)
 		goto fail;
 	ddr_info_refresh();
 	memset(&ver, 0, sizeof(ver));
@@ -161,7 +170,8 @@ HD_RESULT hd_chip_init(void)
 			 VPD_GMLIB_VERSION >> 8, VPD_GMLIB_VERSION & 0xff);
 		goto fail;
 	}
-	release_stale_graphs();
+	if (!secondary)
+		release_stale_graphs();
 	hd_chip_ms_fd();
 	return HD_OK;
 fail:
@@ -357,6 +367,19 @@ HD_RESULT hd_chip_mem_init(const HD_COMMON_MEM_INIT_CONFIG *cfg)
 				r = HD_ERR_NG;
 			continue;
 		}
+		if (p->type == 0 || hd_common_ext_pool_name(p->type)) {
+			/*
+			 * a libvendor_media extended pool: the encoder's info pool
+			 * is no pool either; any other is left out (and so is type
+			 * 0), as the vendor's
+			 */
+			const char *nm = hd_common_ext_pool_name(p->type);
+
+			if (nm && !strncmp(nm, "HD_COMMON_MEM_ENC_INFO_POOL", 27) &&
+			    nvt_venc_info_pool(p, 0) != HD_OK)
+				r = HD_ERR_NG;
+			continue;
+		}
 		if (n >= VPD_MAX_POOL_NUM) {
 			r = HD_ERR_NG;
 			break;
@@ -411,7 +434,8 @@ HD_RESULT hd_chip_pool_info(HD_COMMON_MEM_POOL_INFO *p)
 	memset(&q, 0, sizeof(q));
 	q.ddr_id = p->ddr_id;
 	q.type = vpd_pool_type(p->type);
-	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0)
+	/* no such pool: the vendor vpd refuses, open_vpd answers size 0 */
+	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0 || !q.size)
 		return HD_ERR_NG;
 	p->blk_size = q.blk_size;
 	p->blk_cnt = q.blk_cnt;

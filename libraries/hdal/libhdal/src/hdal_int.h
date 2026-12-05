@@ -297,6 +297,8 @@ struct hd_out_win *hd_out_win(unsigned int dev, unsigned int in);
 
 /* ---- common (hd_common.c) ---- */
 int hd_common_ready(void);
+/* the name of a libvendor_media extended pool type (common_set_extended_pool), or NULL */
+const char *hd_common_ext_pool_name(unsigned int type);
 int hd_mem_alloc_blk(const char *pool_name, UINT32 size, unsigned int ddr, UINTPTR *pa);
 int hd_mem_free_blk(UINTPTR pa, unsigned int ddr);
 void *hd_mem_map(int cached, UINTPTR pa, UINT32 size);
@@ -311,7 +313,7 @@ UINT32 hd_dec_side_size(UINT32 w, UINT32 h);
 /* ---- the chip layer (src/<chiparch>) ---- */
 
 /* start-up: devices, version check, platform information */
-HD_RESULT hd_chip_init(void);
+HD_RESULT hd_chip_init(int secondary);
 void hd_chip_uninit(void);
 int hd_chip_vpd_fd(void);
 int hd_chip_ms_fd(void);

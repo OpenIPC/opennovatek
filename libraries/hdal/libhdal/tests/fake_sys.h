@@ -134,6 +134,17 @@ struct fake_kernel {
 	vpe_mask_win_t vpe_win[8];
 	vpe_mask_param_t vpe_param[8];
 	int nr_vpe_mask;
+	/* hd_common: the processes (pids registered, the share flag), a pool's layout, used blocks */
+	int pids, share_flag, nr_module_info;
+	ms_fixed_pool_layout_t layout;
+	ms_layout_attr_t layout_attr[4];
+	int nr_layout;
+	char usedbuf_pool[32];
+	vpd_chk_trigger_buf_t chk_trig[16];
+	h26x_info_buffer_t info_bufs[4];
+	int nr_info;
+	unsigned int dma[6];		/* the last /dev/dma_util request */
+	int nr_dma;
 };
 
 #define FAKE_MEM_BASE	0x11800000u

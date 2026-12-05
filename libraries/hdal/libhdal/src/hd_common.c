@@ -50,34 +50,120 @@ static int nvtmem(void)
 	return nvtmem_fd;
 }
 
-static int hdal_pid(int add)
+/*
+ * The processes using the HDAL (VPD_SET/GET_HDAL_MODULE_INFO): each
+ * registers its pid at hd_common_init. A process that has called
+ * hd_common_share_init(1) before hd_common_init, and finds another
+ * process registered and the share flag set, shares that process's HDAL
+ * (the "secondary" process, as with the vendor library): its pools, blocks
+ * and devices; it does not lay out anything or release the first
+ * process's graphs. The vendor keeps one /dev/vpd fd for this, opened by
+ * the first of these calls: a check made before any of them opened it says
+ * "not shared".
+ */
+static int pid_fd = -1;
+static int secondary;
+
+static int pid_dev(int open_it)
+{
+	if (pid_fd < 0 && open_it)
+		pid_fd = hd_sys_open("/dev/vpd", O_RDWR | O_SYNC);
+	return pid_fd;
+}
+
+static HD_RESULT module_info(unsigned int cmd, unsigned int a0, int pid)
 {
 	vpd_hdal_module_info_t m;
-	int fd = hd_chip_vpd_fd();
 
-	if (fd < 0)
-		return -1;
 	memset(&m, 0, sizeof(m));
-	m.cmd = 1;
-	m.arg[0] = add;
-	m.arg[3] = getpid();
-	return hd_sys_ioctl(fd, VPD_SET_HDAL_MODULE_INFO, &m, 0);
+	m.cmd = cmd;
+	m.arg[0] = a0;
+	m.arg[3] = pid;
+	return hd_sys_ioctl(pid_fd, VPD_SET_HDAL_MODULE_INFO, &m, 0) < 0 ? HD_ERR_SYS : HD_OK;
+}
+
+HD_RESULT hd_common_share_init(UINT32 enable)
+{
+	int opened = pid_fd < 0;
+
+	if (pid_dev(1) < 0)
+		return HD_ERR_SYS;
+	if (module_info(VPD_HDAL_CMD_SHARE, enable, 0) != HD_OK)
+		HDAL_ERR("share flag %u: %s", enable, strerror(errno));
+	if (opened && !enable) {
+		hd_sys_close(pid_fd);
+		pid_fd = -1;
+	}
+	return HD_OK;
+}
+
+HD_RESULT hd_common_add_pid(void)
+{
+	if (pid_dev(1) < 0)
+		return HD_ERR_SYS;
+	return module_info(VPD_HDAL_CMD_PID, 1, getpid());
+}
+
+HD_RESULT hd_common_del_pid(void)
+{
+	if (pid_fd < 0)
+		return HD_ERR_SYS;
+	return module_info(VPD_HDAL_CMD_PID, 0, getpid());
+}
+
+HD_RESULT hd_common_get_checkvpd(UINT32 *p_flag)
+{
+	vpd_hdal_module_info_t m;
+
+	if (!p_flag)
+		return HD_ERR_NULL_PTR;
+	*p_flag = 0;
+	if (pid_fd < 0)
+		return HD_OK;
+	memset(&m, 0, sizeof(m));
+	if (hd_sys_ioctl(pid_fd, VPD_GET_HDAL_MODULE_INFO, &m, 0) == 0)
+		*p_flag = m.arg[VPD_HDAL_INFO_SHARE];
+	return HD_OK;
+}
+
+HD_RESULT hd_common_check_pid(UINT32 reserved, UINT32 *p_shared)
+{
+	vpd_hdal_module_info_t m;
+	UINT32 flag = 0;
+
+	if (!p_shared)
+		return HD_ERR_NULL_PTR;
+	*p_shared = 0;
+	hd_common_get_checkvpd(&flag);
+	if (!flag)
+		return HD_OK;
+	memset(&m, 0, sizeof(m));
+	if (hd_sys_ioctl(pid_fd, VPD_GET_HDAL_MODULE_INFO, &m, 0) < 0)
+		return HD_ERR_SYS;
+	*p_shared = m.arg[VPD_HDAL_INFO_PIDS] & 1;
+	return HD_OK;
 }
 
 HD_RESULT hd_common_init(UINT32 sys_config_type)
 {
 	HD_RESULT r = HD_OK;
+	UINT32 shared = 0;
 
 	(void)sys_config_type;	/* NA51103: not used */
 	pthread_mutex_lock(&common_lock);
 	if (init_count++ > 0)
 		goto out;
-	r = hd_chip_init();
+	hd_common_check_pid(0, &shared);
+	hd_common_add_pid();
+	secondary = shared != 0;
+	r = hd_chip_init(secondary);
 	if (r != HD_OK) {
+		hd_common_del_pid();
 		init_count = 0;
 		goto out;
 	}
-	hdal_pid(1);
+	if (secondary)
+		HDAL_LOG("sharing the HDAL of another process");
 	nvtmem();
 out:
 	pthread_mutex_unlock(&common_lock);
@@ -92,24 +178,23 @@ HD_RESULT hd_common_uninit(void)
 		return HD_ERR_UNINIT;
 	}
 	if (--init_count == 0) {
+		UINT32 shared = 0;
+
 		hd_bind_collect_stop();
-		hdal_pid(0);
+		hd_common_del_pid();
 		hd_chip_uninit();
 		hd_sys_close(nvtmem_fd);
 		nvtmem_fd = -1;
+		/* as the vendor's: while another process shares, the pid fd stays (check_pid still answers) */
+		hd_common_check_pid(0, &shared);
+		if (!shared) {
+			hd_sys_close(pid_fd);
+			pid_fd = -1;
+		}
+		secondary = 0;
 	}
 	pthread_mutex_unlock(&common_lock);
 	return HD_OK;
-}
-
-HD_RESULT hd_common_sysconfig(UINT32 t1, UINT32 t2, UINT32 m1, UINT32 m2)
-{
-	return HD_ERR_NOT_SUPPORT;
-}
-
-HD_RESULT hd_common_get_sysconfig(UINT32 *t1, UINT32 *t2)
-{
-	return HD_ERR_NOT_SUPPORT;
 }
 
 /* ---- pools ---- */
@@ -319,11 +404,9 @@ HD_RESULT hd_common_mem_flush_cache(void *va, unsigned int size)
 	return cache_sync(va, size, 0);
 }
 
-/* NA51103 additions (no public prototype in the NA51068 headers) */
-HD_RESULT hd_common_mem_cache_sync(void *va, unsigned int size, unsigned int dir);
-HD_RESULT hd_common_mem_cache_sync(void *va, unsigned int size, unsigned int dir)
+HD_RESULT hd_common_mem_cache_sync(void *va, unsigned int size, HD_COMMON_MEM_DMA_DIR dir)
 {
-	return cache_sync(va, size, dir);
+	return cache_sync(va, size, (unsigned int)dir);
 }
 
 HD_RESULT hd_common_mem_alloc(CHAR *name, UINTPTR *phy_addr, void **virt_addr, UINT32 size,
@@ -466,7 +549,6 @@ UINT32 hd_common_mem_calc_buf_size(void *p_hd_data)
 /* ---- NA51103 helpers ---- */
 
 /* start batching (bind.c); out of range: -1, as the vendor's */
-HD_RESULT hd_common_set_start_wait(UINT32 ms);
 HD_RESULT hd_common_set_start_wait(UINT32 ms)
 {
 	if (ms < 1 || ms > 499)
@@ -474,7 +556,6 @@ HD_RESULT hd_common_set_start_wait(UINT32 ms)
 	return hd_bind_collect_set(0, ms);
 }
 
-HD_RESULT hd_common_get_start_wait(UINT32 *ms);
 HD_RESULT hd_common_get_start_wait(UINT32 *ms)
 {
 	if (!ms)
@@ -483,7 +564,6 @@ HD_RESULT hd_common_get_start_wait(UINT32 *ms)
 	return HD_OK;
 }
 
-HD_RESULT hd_common_set_max_queue_pathid(UINT32 n);
 HD_RESULT hd_common_set_max_queue_pathid(UINT32 n)
 {
 	if (n < 1 || n > 255)
@@ -491,7 +571,6 @@ HD_RESULT hd_common_set_max_queue_pathid(UINT32 n)
 	return hd_bind_collect_set(n, 0);
 }
 
-HD_RESULT hd_common_get_max_queue_pathid(UINT32 *n);
 HD_RESULT hd_common_get_max_queue_pathid(UINT32 *n)
 {
 	if (!n)
@@ -500,7 +579,6 @@ HD_RESULT hd_common_get_max_queue_pathid(UINT32 *n)
 	return HD_OK;
 }
 
-HD_RESULT hd_common_get_all_queue_pathid(UINT32 *nu, UINT32 *list);
 HD_RESULT hd_common_get_all_queue_pathid(UINT32 *nu, UINT32 *list)
 {
 	if (!nu || !list || !*nu)
@@ -509,7 +587,6 @@ HD_RESULT hd_common_get_all_queue_pathid(UINT32 *nu, UINT32 *list)
 	return HD_OK;
 }
 
-HD_RESULT hd_common_clear_all_blk(void);
 HD_RESULT hd_common_clear_all_blk(void)
 {
 	int z = 0;
@@ -518,7 +595,6 @@ HD_RESULT hd_common_clear_all_blk(void)
 	return HD_OK;
 }
 
-HD_RESULT hd_common_clear_pool_blk(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DDR_ID ddr);
 HD_RESULT hd_common_clear_pool_blk(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DDR_ID ddr)
 {
 	struct {
@@ -532,10 +608,11 @@ HD_RESULT hd_common_clear_pool_blk(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_D
 	c.ddr_id = ddr;
 	if (hd_chip_pool_name(type, ddr, c.name, sizeof(c.name)) < 0)
 		return HD_ERR_NG;
+	if (type == HD_COMMON_MEM_COMMON_POOL)
+		return HD_ERR_SYS;	/* as the vendor's: the common pool has no name here */
 	return hd_sys_ioctl(hd_chip_vpd_fd(), VPD_CLEAR_BLK_BY_POOL, &c, 0) < 0 ? HD_ERR_SYS : HD_OK;
 }
 
-HD_RESULT hd_common_get_pool_size(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DDR_ID ddr, UINT32 *size);
 HD_RESULT hd_common_get_pool_size(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DDR_ID ddr, UINT32 *size)
 {
 	ms_query_size_t q;
@@ -549,9 +626,167 @@ HD_RESULT hd_common_get_pool_size(HD_COMMON_MEM_POOL_TYPE type, HD_COMMON_MEM_DD
 	q.ddr_id = ddr;
 	if (hd_chip_pool_name(type, ddr, q.pool_name, sizeof(q.pool_name)) < 0)
 		return HD_ERR_NG;
+	if (type == HD_COMMON_MEM_COMMON_POOL)
+		return HD_OK;	/* as the vendor's: 0 (the common pool has no name here) */
 	if (hd_sys_ioctl(hd_chip_ms_fd(), USR_MS_GET_POOL_SIZE, &q, 0) == 0)
 		*size = q.free_size;
 	return HD_OK;
+}
+
+/*
+ * A pool's own block layout (USR_MS_POOL_LAYOUT): attr_nr sizes, each
+ * larger than the one before, nr blocks of each, range at most a third of
+ * the size; user_del drops the layout given before. The pool of DDR 0, as
+ * the vendor's; the common pool has none (HD_OK, nothing done).
+ */
+HD_RESULT hd_common_pool_layout(HD_COMMON_MEM_POOL_TYPE type, INT32 attr_nr,
+				HD_COMMON_MEM_LAYOUT_ATTR *attr, UINT32 user_del)
+{
+	ms_fixed_pool_layout_t l;
+	INT32 i;
+
+	for (i = 0; i < attr_nr; i++) {
+		if (!attr || !attr[i].nr || !attr[i].size || attr[i].range > attr[i].size / 3 ||
+		    (i && attr[i].size <= attr[i - 1].size))
+			return HD_ERR_NG;
+	}
+	memset(&l, 0, sizeof(l));
+	if (hd_chip_pool_name(type, 0, l.pool_name, sizeof(l.pool_name)) < 0)
+		return HD_ERR_NG;
+	if (type == HD_COMMON_MEM_COMMON_POOL)
+		return HD_OK;
+	l.layout_attr = (kulong)(uintptr_t)attr;
+	l.layout_attr_nr = attr_nr;
+	l.user_del_layout = user_del;
+	return hd_sys_ioctl(hd_chip_ms_fd(), USR_MS_POOL_LAYOUT, &l, 0) < 0 ? HD_ERR_NG : HD_OK;
+}
+
+/*
+ * The blocks of a pool (DDR 0) in use: at most *p_nr of them into buf,
+ * *p_nr = how many the kernel gave. The common pool: HD_OK, *p_nr as it was.
+ */
+HD_RESULT hd_common_get_pool_usedbuf_info(HD_COMMON_MEM_POOL_TYPE type, INT32 *p_nr,
+					  HD_COMMON_MEM_BUF_INFO *buf)
+{
+	ms_pool_buf_info_t q;
+
+	if (!p_nr || (!buf && *p_nr > 0))
+		return HD_ERR_NG;
+	memset(&q, 0, sizeof(q));
+	if (hd_chip_pool_name(type, 0, q.pool_name, sizeof(q.pool_name)) < 0)
+		return HD_ERR_NG;
+	if (type == HD_COMMON_MEM_COMMON_POOL)
+		return HD_OK;
+	q.buf_info_nr = *p_nr;
+	q.buf_info = (kulong)(uintptr_t)buf;
+	if (hd_sys_ioctl(hd_chip_ms_fd(), USR_MS_GET_POOL_BUF_INFO, &q, 0) < 0)
+		return HD_ERR_NG;
+	*p_nr = q.buf_info_nr;
+	return HD_OK;
+}
+
+/* whether vpd checks the buffers of a user trigger type (in, out) */
+HD_RESULT hd_common_set_chk_trigger_buf(UINT32 type, UINT32 chk_in, UINT32 chk_out)
+{
+	vpd_chk_trigger_buf_t c = { type, chk_in, chk_out };
+
+	if (type >= 16 || chk_in > 1 || chk_out > 1)
+		return HD_ERR_NG;
+	return hd_sys_ioctl(hd_chip_vpd_fd(), VPD_SET_CHK_TRI_BUF_INFO, &c, 0) < 0 ? HD_ERR_NG : HD_OK;
+}
+
+/* p[0] the type, p[1] / p[2] filled in: its in / out checks */
+HD_RESULT hd_common_get_chk_trigger_buf(UINT32 *p)
+{
+	vpd_chk_trigger_buf_t c;
+
+	if (!p || p[0] >= 16)
+		return HD_ERR_NG;
+	memset(&c, 0, sizeof(c));
+	c.type = p[0];
+	if (hd_sys_ioctl(hd_chip_vpd_fd(), VPD_GET_CHK_TRI_BUF_INFO, &c, 0) < 0)
+		return HD_ERR_NG;
+	p[1] = c.chk_in;
+	p[2] = c.chk_out;
+	return HD_OK;
+}
+
+/*
+ * Extended pool types (Novatek's libvendor_media registers its own): a
+ * name for a type outside the HDAL's (1..37, 100..112), ten at most.
+ * hd_common_mem_init gives a pool of such a type to the encoder when its
+ * name starts with HD_COMMON_MEM_ENC_INFO_POOL and leaves any other out.
+ */
+#define EXT_POOLS	10
+static struct {
+	int type;
+	int used;
+	char name[36];
+} ext_pool[EXT_POOLS];
+static pthread_mutex_t ext_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* a slot keeps its type after a removal, as the vendor's (found again by idx and remove) */
+static int ext_idx(int type)
+{
+	int i;
+
+	for (i = 0; i < EXT_POOLS; i++)
+		if (ext_pool[i].type == type && (ext_pool[i].used || type))
+			return i;
+	return -1;
+}
+
+INT32 common_set_extended_pool(INT32 type, CHAR *name)
+{
+	int i;
+
+	if ((type >= 1 && type <= 37) || (type >= 100 && type <= 112))
+		return HD_ERR_NOT_ALLOW;
+	if (!name || !name[0])
+		return HD_ERR_NULL_PTR;
+	pthread_mutex_lock(&ext_lock);
+	i = ext_idx(type);
+	if (i < 0)
+		for (i = 0; i < EXT_POOLS && ext_pool[i].used; i++)
+			;
+	if (i < EXT_POOLS) {
+		ext_pool[i].type = type;
+		ext_pool[i].used = 1;
+		snprintf(ext_pool[i].name, sizeof(ext_pool[i].name), "%s", name);
+	}
+	pthread_mutex_unlock(&ext_lock);
+	return i < EXT_POOLS ? HD_OK : HD_ERR_NOT_AVAIL;
+}
+
+INT32 common_get_extended_pool_type_idx(INT32 type)
+{
+	int i;
+
+	pthread_mutex_lock(&ext_lock);
+	i = ext_idx(type);
+	pthread_mutex_unlock(&ext_lock);
+	return i;
+}
+
+INT32 common_remove_extended_pool_type(INT32 type)
+{
+	int i;
+
+	pthread_mutex_lock(&ext_lock);
+	i = ext_idx(type);
+	if (i >= 0) {
+		ext_pool[i].used = 0;
+		ext_pool[i].name[0] = 0;
+	}
+	pthread_mutex_unlock(&ext_lock);
+	return i < 0 ? HD_ERR_NOT_FOUND : HD_OK;
+}
+
+const char *hd_common_ext_pool_name(unsigned int type)
+{
+	int i = common_get_extended_pool_type_idx((INT32)type);
+
+	return i < 0 || !ext_pool[i].used ? NULL : ext_pool[i].name;
 }
 
 INT hd_common_pcie_get_chip_num(VOID)

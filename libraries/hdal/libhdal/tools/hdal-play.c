@@ -54,6 +54,8 @@
  *              0's videoproc (HD_VIDEOPROC_PARAM_VPEMASK_ATTR: inside the
  *              rectangle (320, 200)-(480, 300), alpha 256, palette entry 0),
  *              read back; "=== shot vpe"; SECS later off, "=== shot vpeoff"
+ *   -Y         share the HDAL with later processes (hd_common_share_init(1)
+ *              before hd_common_init; see tools/hdal-common.c -c)
  *   -q         quiet
  */
 #include <errno.h>
@@ -71,9 +73,6 @@
 
 #include "hdal.h"
 
-/* NA51103 additions to hd_common (start batching), not in the NA51068 headers */
-HD_RESULT hd_common_set_max_queue_pathid(UINT32 n);
-HD_RESULT hd_common_set_start_wait(UINT32 ms);
 
 #define MAX_WIN		4
 
@@ -81,7 +80,7 @@ static struct {
 	const char *file;
 	HD_VIDEO_CODEC codec;
 	unsigned int w, h, fps, nwin, secs;
-	int init, user, blk, quiet, clear;
+	int init, user, blk, quiet, clear, share;
 	unsigned int crop_at, pull_every, queue, wb_count, paused_pulls, stop_at, osg_at, vpe_at;
 	HD_VIDEO_CODEC wb_codec;
 	int empty;
@@ -1444,7 +1443,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:Y")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -1472,6 +1471,7 @@ int main(int argc, char **argv)
 		case 'u': opt.user = 1; break;
 		case 'b': opt.blk = 1; break;
 		case 'q': opt.quiet = 1; break;
+		case 'Y': opt.share = 1; break;
 		case 'E': opt.empty = atoi(optarg); break;
 		case 'K': opt.clear = 1; break;
 		case 'k': opt.clear = 2; break;
@@ -1497,6 +1497,8 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 
+	if (opt.share)
+		LOG("share_init %d", hd_common_share_init(1));
 	r = hd_common_init(1);
 	if (r != HD_OK) {
 		printf("hdal-play: hd_common_init failed: %d\n", (int)r);
