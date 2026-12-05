@@ -45,6 +45,18 @@
 #define H26XD_VERSION		"1.1.0"
 #define H26XD_MAX_CHN		128
 #define H26XD_KBUF_SIZE		0x4000
+/*
+ * Each channel's bitstream block: the H.264 BSDMA descriptor and the H.265
+ * bitstream table, in a coherent area per channel slot, as the vendor's
+ * driver keeps them per channel. The hardware does not care; qemu-bench's
+ * decoder model tells the streams apart by these addresses, and one shared
+ * block made it decode all channels as one stream, replaying every held
+ * picture from the last IRAP (about half of the emulated CPUs' time with
+ * six cameras).
+ */
+#define H26XD_CBUF_SIZE		0x480
+#define CB_BSDMA		0x000	/* H264D_BSDMA_SIZE */
+#define CB_H265_BS		0x240	/* H265_BS_TABLE_SIZE */
 #define H26XD_LL_WORDS		256
 #define KDRV_BUFTYPE_YUV420_SP	4
 #define KDRV_BUFTYPE_YUV420_16x2	7
@@ -162,6 +174,8 @@ struct h26xd_dev {
 	struct clk *clk[5];
 	u32 *kbuf;			/* tables and the list, coherent */
 	dma_addr_t kbuf_pa;
+	u8 *cbuf;			/* the channels' bitstream blocks, coherent */
+	dma_addr_t cbuf_pa;
 	struct completion done;
 	u32 int_flags;			/* H.264 INT_FLG of the last job */
 	u32 h265_ad, h265_bin;		/* H.265 AD / BIN status of the last job */
@@ -618,8 +632,6 @@ static int hw_run(u32 ll_pa)
 #define KB_QMAT		0x0800
 #define KB_RPIC_DPB	0x0900
 #define KB_RPIC_LIST	0x0b00
-#define KB_BSDMA	0x0c00
-#define KB_H265_BS	0x1000
 #define KB_H265_SCALING	0x1240
 #define KB_H265_RPIC	0x1640
 #define KB_H265_MCINFO	0x1740
@@ -628,6 +640,9 @@ static int hw_run(u32 ll_pa)
 #define H265_LL_WORDS	2048
 #define KB_PA(off)	((u32)hd->kbuf_pa + (off))
 #define KB_VA(off)	((void *)((u8 *)hd->kbuf + (off)))
+#define CB_OFF(c, off)	((u32)((c) - chns) * H26XD_CBUF_SIZE + (off))
+#define CB_PA(c, off)	((u32)hd->cbuf_pa + CB_OFF(c, off))
+#define CB_VA(c, off)	((void *)(hd->cbuf + CB_OFF(c, off)))
 
 /* ---- H.264 picture ---- */
 
@@ -818,7 +833,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	h264_build_qmat(sps, pps, KB_VA(KB_QMAT));
 	h264d_build_rpic_dpb(KB_VA(KB_RPIC_DPB), refs, nref + 1);
 	cfg.bin_list = h264d_build_rpic_list(KB_VA(KB_RPIC_LIST), list, n0, list1, n1);
-	cfg.dec_max_len = h264d_build_bsdma2(KB_VA(KB_BSDMA), p->in_bs_buffer.addr_pa, len1,
+	cfg.dec_max_len = h264d_build_bsdma2(CB_VA(c, CB_BSDMA), p->in_bs_buffer.addr_pa, len1,
 					     p->in_bs_buffer2.addr_pa, len2);
 	if (!cfg.dec_max_len)
 		goto out;
@@ -832,7 +847,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	cfg.qmat_pa = KB_PA(KB_QMAT);
 	cfg.rpic_dpb_pa = KB_PA(KB_RPIC_DPB);
 	cfg.rpic_list_pa = KB_PA(KB_RPIC_LIST);
-	cfg.bsdma_pa = KB_PA(KB_BSDMA);
+	cfg.bsdma_pa = CB_PA(c, CB_BSDMA);
 	cfg.y = c->dpb.pic[cur].y;
 	cfg.uv = c->dpb.pic[cur].uv;
 	cfg.col = c->dpb.pic[cur].col;
@@ -1184,7 +1199,7 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	cfg.uv = c->dpb.pic[cur].uv;
 	cfg.mv = c->dpb.pic[cur].col;
 	cfg.stride = 2 * bg_w;	/* 16x2 tiles: a line is two picture rows */
-	cfg.bs_table_pa = KB_PA(KB_H265_BS);
+	cfg.bs_table_pa = CB_PA(c, CB_H265_BS);
 	cfg.scaling_pa = sps->scaling_list_enabled ? KB_PA(KB_H265_SCALING) : 0;
 	cfg.rpic_pa = KB_PA(KB_H265_RPIC);
 	cfg.mcinfo_pa = KB_PA(KB_H265_MCINFO);
@@ -1217,10 +1232,10 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	if (len2 && slice_off >= len1)
 		slice_pa = p->in_bs_buffer2.addr_pa + (slice_off - len1);
 	if (len2 && slice_off < len1)
-		h265_build_bs_table(KB_VA(KB_H265_BS), slice_pa, len1 - slice_off,
+		h265_build_bs_table(CB_VA(c, CB_H265_BS), slice_pa, len1 - slice_off,
 				    p->in_bs_buffer2.addr_pa, len2);
 	else
-		h265_build_bs_table(KB_VA(KB_H265_BS), slice_pa, len, 0, 0);
+		h265_build_bs_table(CB_VA(c, CB_H265_BS), slice_pa, len, 0, 0);
 	if (sps->scaling_list_enabled)
 		h265_build_scaling(KB_VA(KB_H265_SCALING), sps, pps);
 	cache = h265_build_rpic(KB_VA(KB_H265_RPIC), KB_VA(KB_H265_MCINFO), KB_VA(KB_H265_RLIST), &cfg);
@@ -1463,16 +1478,24 @@ static int h26xd_probe(struct platform_device *pdev)
 		if (d->clk[i] && clk_prepare_enable(d->clk[i]))
 			d->clk[i] = NULL;
 	}
+	BUILD_BUG_ON(CB_BSDMA + H264D_BSDMA_SIZE > CB_H265_BS);
+	BUILD_BUG_ON(CB_H265_BS + H265_BS_TABLE_SIZE > H26XD_CBUF_SIZE);
 	init_completion(&d->done);
 	d->kbuf = dma_alloc_coherent(&pdev->dev, H26XD_KBUF_SIZE, &d->kbuf_pa, GFP_KERNEL);
 	if (!d->kbuf) {
 		ret = -ENOMEM;
 		goto err_clk;
 	}
+	d->cbuf = dma_alloc_coherent(&pdev->dev, max_total_cam_ch * H26XD_CBUF_SIZE, &d->cbuf_pa,
+				     GFP_KERNEL);
+	if (!d->cbuf) {
+		ret = -ENOMEM;
+		goto err_buf;
+	}
 	d->irq = platform_get_irq(pdev, 0);
 	if (d->irq < 0) {
 		ret = d->irq;
-		goto err_buf;
+		goto err_cbuf;
 	}
 	if (H26XD_CHIP_H265_FIFO) {
 		/* without it H.265 pictures fail, H.264 still decodes */
@@ -1520,6 +1543,8 @@ static int h26xd_probe(struct platform_device *pdev)
 err_work:
 	if (d->h265_work)
 		dma_free_coherent(&pdev->dev, d->h265_work_size, d->h265_work, d->h265_work_pa);
+err_cbuf:
+	dma_free_coherent(&pdev->dev, max_total_cam_ch * H26XD_CBUF_SIZE, d->cbuf, d->cbuf_pa);
 err_buf:
 	dma_free_coherent(&pdev->dev, H26XD_KBUF_SIZE, d->kbuf, d->kbuf_pa);
 err_clk:
@@ -1540,6 +1565,7 @@ static int h26xd_remove(struct platform_device *pdev)
 	mutex_unlock(&h26xd_hw_mutex);
 	if (d->h265_work)
 		dma_free_coherent(&pdev->dev, d->h265_work_size, d->h265_work, d->h265_work_pa);
+	dma_free_coherent(&pdev->dev, max_total_cam_ch * H26XD_CBUF_SIZE, d->cbuf, d->cbuf_pa);
 	dma_free_coherent(&pdev->dev, H26XD_KBUF_SIZE, d->kbuf, d->kbuf_pa);
 	for (i = 0; i < 5; i++)
 		if (d->clk[i])
