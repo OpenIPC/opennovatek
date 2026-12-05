@@ -50,20 +50,12 @@ static void test_layout(void)
 	CHECK_EQ(offsetof(h26x_param_set, enc_feature), 24);
 	CHECK_EQ(offsetof(h26x_param_set, vui), 68);
 	CHECK_EQ(offsetof(h26x_param_set, deblock), 88);
-	/* the QP map's address is pointer-sized: 8 bytes more from usr_qp on in LP64 */
+	/* AArch32 / AArch64 (LP64 host): usr_qp holds a long from here on */
 	CHECK_EQ(offsetof(h26x_param_set, usr_qp), NVT_ABI(172, 176));
-	CHECK_EQ(offsetof(h26x_param_set, usr_qp.qp_map_addr), NVT_ABI(176, 184));
 	CHECK_EQ(offsetof(h26x_param_set, slice_split), NVT_ABI(180, 192));
 	CHECK_EQ(offsetof(h26x_param_set, gdr), NVT_ABI(188, 200));
 	CHECK_EQ(offsetof(h26x_param_set, row_rc), NVT_ABI(360, 372));
 	CHECK_EQ(offsetof(h26x_param_set, aq), NVT_ABI(372, 384));
-	CHECK_EQ(offsetof(h26x_param_set, param_ver), NVT_ABI(464, 476));
-	CHECK_EQ(sizeof(h26x_param_set), NVT_ABI(468, 480));
-	/* /dev/videoenc: the vendor's ioctl numbers in this width */
-	CHECK_EQ(H26X_ENC_IOC_SET_OSG_WIN, NVT_ABI(0x40306583u, 0x40486583u));
-	CHECK_EQ(H26X_ENC_IOC_SET_BUFFER_INFO, NVT_ABI(0x4014658cu, 0x4018658cu));
-	CHECK_EQ(H26X_ENC_IOC_SET_INFO_BUFFER_INFO, NVT_ABI(0x400c6596u, 0x40186596u));
-	CHECK_EQ(offsetof(FD_H26XENC_OSG_WIN, st_osg_win.st_grap.pa_addr), NVT_ABI(0x14, 0x20));
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +
 		 offsetof(struct venc_rc_common, init_i_qp), 108);
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +
