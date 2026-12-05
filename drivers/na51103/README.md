@@ -51,10 +51,33 @@ ioctls, `/proc`).
     make tools    # static exercisers for the character devices
     make selftest # the test modules under tests/ (SELFTESTS), for the qemu smoke test
 
-`KERNELDIR` is a built 5.10 tree for NA51103 AArch32: the NS02501 SDK's
-`BSP/linux-kernel` (5.10.168) until OpenIPC/linux has a `novatek-na51103`
-branch. Every module is built in one pass (see `Kbuild`), so the symbols they
-export to each other resolve. Notes from building that tree:
+    make KERNELDIR=/path/to/linux-5.10-arm64 CROSS_COMPILE=aarch64-openipc-linux-musl-
+
+`KERNELDIR` is a built 5.10 tree for NA51103: OpenIPC/linux `novatek-na51103`
+in AArch32 (`na51103_evb_defconfig_nor_release`, the AHB80N04R-MH-V3 and
+NBD80N32RA-KL-V3) or AArch64 (`na51103_a64_evb_defconfig_nor_release`, the
+NBD80N36RA-KL-V3, whose stock kernel, modules and App are 64-bit); `ARCH`
+follows `CROSS_COMPILE`. Every module is built in one pass (see `Kbuild`),
+so the symbols they export to each other resolve.
+
+**Both widths.** The vendor's AArch64 modules are the same source built LP64,
+so every user structure that carries a pointer, long or size_t is laid out
+differently there, and the ioctl numbers that encode its size change with it.
+The headers use pointers / `unsigned long` / `uintptr_t` where the vendor
+does and fixed-width types elsewhere; `include/nvt_abi.h` pins each
+structure's size, offsets and numbers for both widths (`NVT_ABI_SIZE(type,
+s32, s64)`), checked by the kernel the module is built for and, as AArch64,
+by the host tests (an x86-64 host lays them out like AArch64). On the
+AArch64 kernel every device also answers 32-bit callers (an ARMv7 HDAL
+library or App) through `compat_ioctl` with the AArch32 numbers and layouts
+(`include/nvt_compat.h`: compat_ptr_ioctl where the layouts agree, a
+translating handler where they differ). The kernel needs `CONFIG_FB` (the
+HDAL opens /dev/fb0 of open_flcd300-pip) and, for vpd's compat layer,
+`CONFIG_SET_FS` without `CONFIG_ARM64_PAN`. Without the kernel's OTP driver
+(the SDK ships its core for AArch32 only) the display drivers use default
+trims (`include/nvt_efuse.h`).
+
+Notes from building the AArch32 tree:
 
 - GCC 13 (OpenIPC's `arm-openipc-linux-musleabihf` toolchain) builds it;
   GCC 15 does not (5.10's enums grow past `long`).
