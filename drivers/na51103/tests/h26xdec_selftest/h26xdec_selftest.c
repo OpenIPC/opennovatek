@@ -19,13 +19,16 @@
  * scaling lists. qemu-bench's decoder model checks every job's register
  * image against its access unit (sequence / picture words, POC, reference
  * tables and lists, scaling matrices) and fails the job on a mismatch, so
- * these also check what open_h26xdec programs.
+ * these also check what open_h26xdec programs. Last, the channels are
+ * opened, switched, fed and closed the way kflow_videodec does from em's
+ * putjob: under a spinlock with interrupts off and from a tasklet.
  */
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/io.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <kdrv_videodec/kdrv_videodec.h>
 #include <kwrap/cpu.h>
 #include "h26xdec_data.h"
@@ -37,6 +40,7 @@
 #define BG_H	192
 #define OUT_SIZE	(BG_W * BG_H * 3 / 2)
 #define MB_SIZE		(BG_W * BG_H * 5 / 16)
+#define H26XD_MAX_CHN_TEST	128	/* open_h26xdec's slots at most */
 
 static DECLARE_COMPLETION(done);
 static int reserved, freed;
@@ -223,6 +227,189 @@ static int run_more(const struct more_stream *m, u8 *bs, u8 **out, u8 *mb, int f
 	pr_info("h26xdec_selftest: %s: %d/%d pictures in display order match ffmpeg (refs %d/%d)\n",
 		m->name, ok, m->n, reserved, freed);
 	kfree(dm);
+	return fails;
+}
+
+/*
+ * kflow_videodec opens, switches and closes channels and queues pictures
+ * from em's putjob, under em's spinlock with interrupts off, often in em's
+ * callback tasklet (one job's completion puts the next). Do the same here:
+ * under a spinlock, and from a tasklet, also while the channel's picture
+ * decodes. Anything that sleeps there shows as "BUG: sleeping function
+ * called from invalid context" (CONFIG_DEBUG_ATOMIC_SLEEP) or "scheduling
+ * while atomic"; vmalloc() in a tasklet is a BUG() (the NVR App's panic).
+ */
+static DEFINE_SPINLOCK(at_lock);
+static DECLARE_COMPLETION(at_done);
+static void (*at_fn)(void);
+static int at_h[H26XD_MAX_CHN_TEST + 1], at_n, at_fails;
+static KDRV_VDODEC_H26X_DATA *at_d;
+
+/* tasklet_init(): NA51068's 4.19 has no DECLARE_TASKLET with a callback */
+static void at_tasklet_fn(unsigned long unused)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&at_lock, flags);
+	at_fn();
+	spin_unlock_irqrestore(&at_lock, flags);
+	complete(&at_done);
+}
+
+static struct tasklet_struct at_tasklet;
+
+/* fn under the lock: in a tasklet (softirq) or in this process, interrupts off */
+static void at_call(void (*fn)(void), bool tasklet)
+{
+	unsigned long flags;
+
+	at_fn = fn;
+	if (tasklet) {
+		reinit_completion(&at_done);
+		tasklet_schedule(&at_tasklet);
+		wait_for_completion(&at_done);
+		return;
+	}
+	spin_lock_irqsave(&at_lock, flags);
+	fn();
+	spin_unlock_irqrestore(&at_lock, flags);
+}
+
+static void at_open264(void)
+{
+	at_h[0] = kdrv_videodec_h26x_open(0, KDRV_VDODEC_ENGINE_H264);
+}
+
+/* the IDR and the first P of bp_aus, as kflow's putjob queues them */
+static void at_open_put(void)
+{
+	int i;
+
+	at_open264();
+	for (i = 0; i < 2 && at_h[0] > 0; i++)
+		if (kdrv_videodec_h26x_set(at_h[0], H26XD_SET_INIT, &at_d[i]) ||
+		    kdrv_videodec_h26x_trigger(at_h[0], &at_d[i]))
+			at_fails++;
+}
+
+static void at_close(void)
+{
+	if (kdrv_videodec_h26x_close(at_h[0]))
+		at_fails++;
+}
+
+/* kflow's chn_bind on a codec change: close, then open the other codec */
+static void at_switch(void)
+{
+	at_close();
+	at_h[0] = kdrv_videodec_h26x_open(0, KDRV_VDODEC_ENGINE_H265);
+}
+
+static void at_open_all(void)
+{
+	int i;
+
+	for (i = 0; i < at_n + 1; i++)
+		at_h[i] = kdrv_videodec_h26x_open(0, i & 1 ? KDRV_VDODEC_ENGINE_H265 :
+						   KDRV_VDODEC_ENGINE_H264);
+}
+
+static void at_close_all(void)
+{
+	int i;
+
+	for (i = 0; i < at_n; i++)
+		if (at_h[i] > 0 && kdrv_videodec_h26x_close(at_h[i]))
+			at_fails++;
+}
+
+/* waits for the pictures put (n_cb >= want) and the close work (refs balanced) */
+static int at_settle(int want)
+{
+	int i;
+
+	for (i = 0; i < 300 && (READ_ONCE(n_cb) < want ||
+				READ_ONCE(freed) != READ_ONCE(reserved)); i++)
+		msleep(10);
+	msleep(20);
+	return n_cb == want && freed == reserved ? 0 : 1;
+}
+
+static int run_atomic(u8 *bs, u8 **out, u8 *mb, int chans)
+{
+	KDRV_VDODEC_H26X_DATA *d = kcalloc(2, sizeof(*d), GFP_KERNEL);
+	int i, r, fails = 0;
+
+	if (!d)
+		return 1;
+	tasklet_init(&at_tasklet, at_tasklet_fn, 0);
+	at_d = d;
+	at_fails = 0;
+	memcpy(bs, bp_aus[0], bp_lens[0]);
+	memcpy(bs + 4096, bp_aus[1], bp_lens[1]);
+	for (i = 0; i < 2; i++) {
+		fill(&d[i], i, bs + 4096 * i, bp_lens[i], out[i], mb);
+		d[i].param.frame_id = 900 + i;
+	}
+
+	/* the ioctl path: open and put, wait, switch codec, close; interrupts off */
+	n_cb = 0;
+	reserved = freed = 0;
+	at_call(at_open_put, false);
+	r = at_settle(2);
+	pr_info("h26xdec_selftest: atomic: open + put, irqs off: handle 0x%x, %d called back (%d %d)\n",
+		at_h[0], n_cb, cb_log[0].status, cb_log[1].status);
+	if (at_h[0] <= 0 || n_cb != 2 || cb_log[0].status || cb_log[1].status)
+		fails++;
+	at_call(at_switch, false);
+	if (at_h[0] <= 0)
+		fails++;
+	at_call(at_close, false);
+	fails += at_settle(2);
+
+	/*
+	 * The tasklet path: open and put two pictures, then close from the
+	 * next tasklet at once or a little later: before, while or after the
+	 * pictures decode. Every job comes back once, every reference is freed.
+	 */
+	for (i = 0; i < 12; i++) {
+		n_cb = 0;
+		reserved = freed = 0;
+		at_call(at_open_put, true);
+		if (i % 4)
+			udelay(500 * (i % 4) * (i % 4));
+		at_call(at_close, true);
+		r = at_settle(at_h[0] > 0 ? 2 : 0);
+		if (r || at_h[0] <= 0) {
+			pr_err("h26xdec_selftest: atomic: tasklet round %d: handle 0x%x, %d called back, refs %d/%d\n",
+			       i, at_h[0], n_cb, reserved, freed);
+			fails++;
+		}
+	}
+
+	/* every channel opened in a tasklet, one more refused; all closed in a tasklet */
+	at_n = min(chans, H26XD_MAX_CHN_TEST);
+	at_call(at_open_all, true);
+	for (i = 0; i < at_n; i++)
+		if (at_h[i] <= 0)
+			fails++;
+	if (at_h[at_n] > 0) {
+		fails++;
+		kdrv_videodec_h26x_close(at_h[at_n]);
+	}
+	at_call(at_close_all, true);
+	msleep(50);
+	/* no slot kept: all open again */
+	at_open_all();
+	for (i = 0; i < at_n; i++)
+		if (at_h[i] <= 0)
+			fails++;
+	at_close_all();
+	msleep(50);
+	fails += at_fails;
+	pr_info("h26xdec_selftest: atomic: %d channels, %d failures\n", at_n, fails);
+	tasklet_kill(&at_tasklet);
+	kfree(d);
 	return fails;
 }
 
@@ -497,6 +684,8 @@ b_out:
 			kfree(cabac_buf);
 		}
 	}
+	/* open, switch, put and close as kflow_videodec does: atomic context */
+	fails += run_atomic(bs, out, mb, info[2]);
 	pr_info("h26xdec_selftest: %s (%d/%d pictures match ffmpeg, %d failures)\n",
 		fails ? "FAIL" : "PASS", ok, BP_N, fails);
 out:
