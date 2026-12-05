@@ -14,6 +14,8 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
 #include <videoout/lcd310.h>
 #include <videoout/vg_lcdinfo.h>
 #include "lcd310_logic.h"
@@ -40,11 +42,40 @@ MODULE_PARM_DESC(debug_print, "print the LCD drivers' register writes");
 module_param(debug_dmesg, int, 0644);
 MODULE_PARM_DESC(debug_dmesg, "accepted (the vendor's trace switch)");
 
-/* a chip sharing this file names its clocks first */
-#ifndef LCD310_CLK_NAMES
-#define LCD310_CLK_NAMES	{ "f0800000.lcd3", "f0810000.lcd3" }
+/*
+ * The pixel clocks are looked up by name, "<physical address>.lcd3": the
+ * controllers' addresses come from the device tree ("nvt,lcd300",
+ * "nvt,lcd300_1"), so the AArch64 map's 2f0800000.lcd3 (the vendor's
+ * AArch64 flcd300-common names that) and AArch32's f0800000.lcd3 both
+ * follow. A chip sharing this file names its clocks itself.
+ */
+#ifdef LCD310_CLK_NAMES
+static const char *clk_name[LCD310_MAX_DEV] = LCD310_CLK_NAMES;
+#define LCD310_CLK_FROM_DT	0
+#else
+static const char *clk_name[LCD310_MAX_DEV] = { "f0800000.lcd3", "f0810000.lcd3" };
+#define LCD310_CLK_FROM_DT	1
 #endif
-static const char *const clk_name[LCD310_MAX_DEV] = LCD310_CLK_NAMES;
+
+static void lcd310_clk_names(void)
+{
+	static const char *const compat[LCD310_MAX_DEV] = { "nvt,lcd300", "nvt,lcd300_1" };
+	static char buf[LCD310_MAX_DEV][24];
+	struct device_node *np;
+	struct resource r;
+	int i;
+
+	if (!LCD310_CLK_FROM_DT)
+		return;
+	for (i = 0; i < LCD310_MAX_DEV; i++) {
+		np = of_find_compatible_node(NULL, NULL, compat[i]);
+		if (np && !of_address_to_resource(np, 0, &r)) {
+			snprintf(buf[i], sizeof(buf[i]), "%llx.lcd3", (unsigned long long)r.start);
+			clk_name[i] = buf[i];
+		}
+		of_node_put(np);
+	}
+}
 static struct proc_dir_entry *proc_root[LCD310_MAX_DEV], *proc_cmn;
 static DEFINE_MUTEX(lcdinfo_lock);
 static vg_lcdinfo_cb lcdinfo_cb[VG_LCDINFO_MAX];
@@ -142,7 +173,8 @@ static int summary_show(struct seq_file *m, void *v)
 
 	seq_puts(m, "LCD310 (open_flcd300)\n");
 	for (i = 0; i < LCD310_MAX_DEV; i++)
-		seq_printf(m, "  lcd310_%d: pixel clock %d kHz\n", i, platform_get_clk(i));
+		seq_printf(m, "  lcd310_%d: pixel clock %d kHz (%s)\n", i, platform_get_clk(i),
+			   clk_name[i]);
 	seq_printf(m, "  vga_dac_bootlogo %d\n", vga_dac_bootlogo);
 	return 0;
 }
@@ -161,6 +193,7 @@ static const struct proc_ops summary_ops = {
 
 static int __init flcd300_common_init(void)
 {
+	lcd310_clk_names();
 	proc_root[0] = proc_mkdir("flcd300", NULL);
 	proc_root[1] = proc_mkdir("flcd300_1", NULL);
 	if (!proc_root[0] || !proc_root[1]) {

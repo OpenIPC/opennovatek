@@ -1,7 +1,8 @@
 # open_flcd200-drv (vendor `hdal/kdrv_videoout/lcd210/flcd200-drv.ko`)
 
 The LCD210 controller (`lcd2@f0820000`, `"nvt,lcd200"`): binds the tree
-node, maps the registers, sets the pixel clock (`f0820000.lcd2`) and takes
+node, maps the registers, sets the pixel clock (named after the node's
+address: `f0820000.lcd2`, `2f0820000.lcd2` in AArch64) and takes
 the frame-done interrupt. Its API (`lcd200_hw_*`,
 `include/videoout/lcd200_hw.h`) is used only by open_flcd200-pip: mode
 (BT.656 NTSC/PAL or RGB 1024x768 .. 1920x1080 to the VGA DAC), plane
