@@ -176,8 +176,9 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 
 	if (_IOC_TYPE(cmd) != LCD300_IOC_MAGIC)
 		return -ENOTTY;
-	if ((_IOC_DIR(cmd) & _IOC_WRITE) && _IOC_SIZE(cmd) <= sizeof(a) &&
-	    copy_from_user(&a, up, _IOC_SIZE(cmd)))
+	/* SET_ALPHA_ARGB1555 is an _IOR number that brings its argument (the vendor's) */
+	if (((_IOC_DIR(cmd) & _IOC_WRITE) || cmd == LCD300_IOC_SET_ALPHA_ARGB1555) &&
+	    _IOC_SIZE(cmd) <= sizeof(a) && copy_from_user(&a, up, _IOC_SIZE(cmd)))
 		return -EFAULT;
 	if (cmd == LCD300_IOC_WB_53) {
 		/* a finished write-back job, out through an _IOW number (the vendor's) */
