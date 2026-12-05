@@ -50,7 +50,9 @@ widths: in AArch64 (NBD80N36RA-KL-V3) the numbers encode an 8-byte
 pointer and the three structures with a buffer address (TMNR motion
 buffer, scaler working buffer, pattern image) grow; buffers the engine
 is given must end below 4 GiB (its DMA registers are 32 bits), else
--EINVAL. Settings are
+-EINVAL. AArch32 callers on the AArch64 kernel (`compat_ioctl`): their
+numbers are taken with the pointer size swapped and the three structures
+converted. Settings are
 kept per fd (index chip × engines × minors + engine × minors + minor of
 the em fd) or globally (palette, scaler filter table, pattern images):
 
