@@ -27,6 +27,8 @@
 #define LOG_NOTIFY_DONE		2
 
 typedef int (*log_cb_t)(int);
+/* the single hooks: a pointer-sized argument */
+typedef int (*log_ucb_t)(unsigned long);
 
 struct log_dump_file {
 	const void *data;
@@ -66,7 +68,7 @@ struct log_global {
 	struct task_struct *cb_runner;	/* the thread running them */
 	log_cb_t panic_cb[LOG_NOTIFIER_MAX];
 	log_cb_t printout_cb[LOG_NOTIFIER_MAX];
-	log_cb_t master_print_cb, hdal_proc_cb, hdal_flow_cb, gmlib_flow_cb;
+	log_ucb_t master_print_cb, hdal_proc_cb, hdal_flow_cb, gmlib_flow_cb;
 
 	/* writer jobs: the log, and/or a set of buffers */
 	bool log_req, buf_req;
