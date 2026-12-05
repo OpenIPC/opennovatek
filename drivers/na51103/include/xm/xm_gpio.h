@@ -16,46 +16,63 @@
 
 #include <linux/types.h>
 #include <linux/ioctl.h>
+#include <nvt_abi.h>
 
 #define XM_GPIO_DEV_NAME	"xm_gpio"
 #define XM_GPIO_OWNER_LEN	16
 
-/* XM_GPIO_REQUEST argument and XmGpioApi_request() request (0x20 bytes). */
+/*
+ * The vendor's handle is the kernel address of its request node, so it is
+ * pointer-sized in user space: unsigned long here. Ours are small IDR
+ * numbers (they fit the u32 handles of the in-kernel API below); the ioctls
+ * refuse a handle above U32_MAX as unknown.
+ */
+
+/* XM_GPIO_REQUEST argument and XmGpioApi_request() request (0x20 / 0x28 bytes). */
 struct xm_gpio_request {
-	__u32 handle;			/* +0x00 out: nonzero handle */
-	__s32 group;			/* +0x04 XM group index 0..5 */
-	__s32 num;			/* +0x08 pin within the group */
-	char  owner[XM_GPIO_OWNER_LEN];	/* +0x0c owner tag; byte 15 is forced to '\0' */
-	__u32 demux_ctrl;		/* +0x1c XM_DEMUX_CTRL_* pad settings (xm_demux.h) */
+	unsigned long handle;		/* +0x00 out: nonzero handle */
+	__s32 group;			/* +0x04 / +0x08 XM group index 0..5 */
+	__s32 num;			/* +0x08 / +0x0c pin within the group */
+	char  owner[XM_GPIO_OWNER_LEN];	/* +0x0c / +0x10 owner tag; byte 15 is forced to '\0' */
+	__u32 demux_ctrl;		/* +0x1c / +0x20 XM_DEMUX_CTRL_* pad settings (xm_demux.h) */
 };
 
 /*
- * Argument of the other ioctls (8 bytes). For XM_GPIO_DIRECTION_SET value
- * is direction | (level << 8): direction 0 = input, 1 = output, level =
- * the initial output level.
+ * Argument of the other ioctls (8 / 0x10 bytes). For XM_GPIO_DIRECTION_SET
+ * value is direction | (level << 8): direction 0 = input, 1 = output,
+ * level = the initial output level.
  */
 struct xm_gpio_value {
-	__u32 handle;		/* +0x00 */
-	__u32 value;		/* +0x04 in or out, see the ioctl */
+	unsigned long handle;	/* +0x00 */
+	__u32 value;		/* +0x04 / +0x08 in or out, see the ioctl */
 };
 
-_Static_assert(sizeof(struct xm_gpio_request) == 0x20, "ABI");
-_Static_assert(sizeof(struct xm_gpio_value) == 0x08, "ABI");
+NVT_ABI_SIZE(struct xm_gpio_request, 0x20, 0x28);
+NVT_ABI_OFFSET(struct xm_gpio_request, group, 0x04, 0x08);
+NVT_ABI_OFFSET(struct xm_gpio_request, owner, 0x0c, 0x10);
+NVT_ABI_OFFSET(struct xm_gpio_request, demux_ctrl, 0x1c, 0x20);
+NVT_ABI_SIZE(struct xm_gpio_value, 0x08, 0x10);
+NVT_ABI_OFFSET(struct xm_gpio_value, value, 0x04, 0x08);
 
 #define XM_GPIO_DIR_IN		0
 #define XM_GPIO_DIR_OUT		1
 
 #define XM_GPIO_MAGIC		'G'
-#define XM_GPIO_REQUEST		_IOW(XM_GPIO_MAGIC, 1, struct xm_gpio_request)	/* 0x40204701 */
-#define XM_GPIO_CANCEL_REQUEST	_IOW(XM_GPIO_MAGIC, 2, __u32)			/* 0x40044702 */
-#define XM_GPIO_DIRECTION_GET	_IOWR(XM_GPIO_MAGIC, 3, struct xm_gpio_value)	/* 0xc0084703 */
-#define XM_GPIO_DIRECTION_SET	_IOW(XM_GPIO_MAGIC, 4, struct xm_gpio_value)	/* 0x40084704 */
-#define XM_GPIO_READ		_IOWR(XM_GPIO_MAGIC, 5, struct xm_gpio_value)	/* 0xc0084705 */
-#define XM_GPIO_WRITE		_IOW(XM_GPIO_MAGIC, 6, struct xm_gpio_value)	/* 0x40084706 */
-#define XM_GPIO_GROUP_READ	_IOWR(XM_GPIO_MAGIC, 7, struct xm_gpio_value)	/* 0xc0084707 */
-#define XM_GPIO_GROUP_WRITE	_IOW(XM_GPIO_MAGIC, 8, struct xm_gpio_value)	/* 0x40084708 */
+#define XM_GPIO_REQUEST		_IOW(XM_GPIO_MAGIC, 1, struct xm_gpio_request)	/* 0x40204701 / 0x40284701 */
+#define XM_GPIO_CANCEL_REQUEST	_IOW(XM_GPIO_MAGIC, 2, unsigned long)		/* 0x40044702 / 0x40084702 */
+#define XM_GPIO_DIRECTION_GET	_IOWR(XM_GPIO_MAGIC, 3, struct xm_gpio_value)	/* 0xc0084703 / 0xc0104703 */
+#define XM_GPIO_DIRECTION_SET	_IOW(XM_GPIO_MAGIC, 4, struct xm_gpio_value)	/* 0x40084704 / 0x40104704 */
+#define XM_GPIO_READ		_IOWR(XM_GPIO_MAGIC, 5, struct xm_gpio_value)	/* 0xc0084705 / 0xc0104705 */
+#define XM_GPIO_WRITE		_IOW(XM_GPIO_MAGIC, 6, struct xm_gpio_value)	/* 0x40084706 / 0x40104706 */
+#define XM_GPIO_GROUP_READ	_IOWR(XM_GPIO_MAGIC, 7, struct xm_gpio_value)	/* 0xc0084707 / 0xc0104707 */
+#define XM_GPIO_GROUP_WRITE	_IOW(XM_GPIO_MAGIC, 8, struct xm_gpio_value)	/* 0x40084708 / 0x40104708 */
 #define XM_GPIO_PRINT		_IOW(XM_GPIO_MAGIC, 9, int)			/* 0x40044709 */
 #define XM_GPIO_CLEAR		_IOW(XM_GPIO_MAGIC, 10, int)			/* 0x4004470a */
+
+NVT_ABI_VALUE(XM_GPIO_REQUEST, 0x40204701, 0x40284701);
+NVT_ABI_VALUE(XM_GPIO_CANCEL_REQUEST, 0x40044702, 0x40084702);
+NVT_ABI_VALUE(XM_GPIO_READ, 0xc0084705, 0xc0104705);
+NVT_ABI_VALUE(XM_GPIO_WRITE, 0x40084706, 0x40104706);
 
 #ifdef __KERNEL__
 
