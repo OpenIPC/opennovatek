@@ -55,6 +55,7 @@ chmod +x "$W/root/init"
 expect=
 [ -f "$W/root/mods/flcd200_selftest.ko" ] && expect="--expect cvbs"
 [ -f "$W/root/mods/wb_selftest.ko" ] && expect="$expect --expect cvbswb"
+[ -f "$W/root/mods/jpgview_selftest.ko" ] && expect="$expect --expect jpegview"
 # shellcheck disable=SC2086
 mach=nt98331,aarch32=on
 [ -n "${AUDIO_OUT:-}" ] && mach="$mach,audio-out=$AUDIO_OUT"

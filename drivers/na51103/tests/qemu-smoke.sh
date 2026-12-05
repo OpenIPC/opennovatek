@@ -329,6 +329,12 @@ fi
 x insmod open_kdrv_jpg.ko jpeg_enc_max_chn=18 jpeg_dec_max_chn=8
 x insmod open_kdrv_venc.ko h26x_enc_max_width=1920 h26x_enc_max_height=1920 max_total_cam_ch=10 h26x_enc_set_info_pool=0 h26xe_clk=285000000 h26xe_clk=380000000
 [ -f jpg_selftest.ko ] && x insmod jpg_selftest.ko && dmesg | grep "jpg_selftest:" && x rmmod jpg_selftest
+# a decoded JPEG on the HD screen, the vendor's user playback (usr_proc's
+# decode and VPE triggers): "=== shot jpegview" (qemu-shots.py checks it)
+if [ -f jpgview_selftest.ko ]; then
+	x insmod jpgview_selftest.ko && dmesg | grep "jpgview_selftest:" && x rmmod jpgview_selftest
+	dmesg | grep -q "jpgview_selftest: 0 failures" || { echo "jpgview_selftest failed"; fails=$((fails + 1)); }
+fi
 [ -f venc_selftest.ko ] && x insmod venc_selftest.ko && dmesg | grep "venc_selftest:" && x rmmod venc_selftest
 x insmod open_nvt_vencrc.ko
 x insmod open_kflow_videoenc.ko
@@ -339,7 +345,7 @@ x cat /proc/kdrv_venc/info
 x cat /proc/kdrv_jpeg/job
 x cat /proc/vencrc/info
 x cat /proc/videograph/kflow_videoenc/h26x_job
-for m in kflow_videoenc nvt_vencrc kdrv_venc kdrv_jpg; do x rmmod open_$m; done
+for m in kflow_videoenc nvt_vencrc kdrv_venc; do x rmmod open_$m; done
 # the AI ABI (Load_NT98331's kdrv_ai, kflow_ai): versions, a network
 # opened and run once, which comes back failed (no NPU engine)
 x insmod open_kdrv_ai.ko
@@ -349,7 +355,7 @@ x cat /proc/kflow_ai_net/info
 x cat /proc/kdrv_ai/info
 for m in kflow_ai kdrv_ai; do x rmmod open_$m; done
 [ -f h26xdec_selftest.ko ] && x rmmod h26xdec_selftest
-for m in kflow_videodec h26xdec kdrv_jpgdec; do x rmmod open_$m; done
+for m in kflow_videodec h26xdec kdrv_jpgdec kdrv_jpg; do x rmmod open_$m; done
 grep -q "^open_kflow_dei " /proc/modules && x rmmod open_kflow_dei && x rmmod open_kdrv_dei
 for m in kflow_gfx kdrv_age kdrv_ssca kflow_osg kdrv_osg kflow_vpe kdrv_vpe; do x rmmod open_$m; done
 for m in XmLT8612C XmPse; do grep -q "^open_$m " /proc/modules && x rmmod open_$m; done
