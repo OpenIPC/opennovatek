@@ -100,7 +100,23 @@ struct fake_kernel {
 	usr_trigger_au_grab_t trig_aug;
 	usr_recv_au_grab_t recv_aug;	/* what RECV_DATA_AU_GRAB answers */
 	int nr_trig_aur, nr_trig_aug;
+	/*
+	 * /dev/kflow_gfx: the last request's arrays (its first 16 jobs), the
+	 * commands in order. HDAL memory from 0x11800000 (FAKE_MEM_SIZE bytes)
+	 * is real memory here: mmaps of /dev/nvtmem0 in it share it.
+	 */
+	int no_gfx, nr_gfx, gfx_jobs;
+	unsigned long gfx_cmds[32];
+	gfx_ssca_img_t gfx_in[16], gfx_out[16];
+	gfx_age_src1_t gfx_s1[16];
+	gfx_age_src2_t gfx_s2[16];
+	gfx_age_blend_t gfx_bl[16];
+	gfx_age_dst_t gfx_d[16];
 };
+
+#define FAKE_MEM_BASE	0x11800000u
+#define FAKE_MEM_SIZE	0x400000u
+extern unsigned char fake_mem[FAKE_MEM_SIZE];
 
 extern struct fake_kernel fk;
 int fake_build(void);

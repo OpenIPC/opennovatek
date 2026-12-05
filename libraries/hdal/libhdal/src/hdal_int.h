@@ -510,4 +510,30 @@ HD_RESULT hd_chip_aenc_recv(const struct hd_aenc_line *l, HD_AUDIOENC_RECV_LIST 
 HD_RESULT hd_chip_aenc_pull(const struct hd_aenc_line *l, HD_AUDIO_BS *bs, INT32 wait_ms);
 HD_RESULT hd_chip_aenc_release(HD_AUDIO_BS *bs);
 
+/* ---- 2D graphics (hd_gfx.c; na51103: /dev/kflow_gfx) ---- */
+/* a picture window as the engines take it: the address of its first pixel in each plane */
+struct hd_gfx_win {
+	UINTPTR addr[3];
+	UINT32 lofs[3];
+	UINT32 w, h;
+	HD_VIDEO_PXLFMT fmt;
+	unsigned int ddr;
+};
+enum hd_gfx_age_op { HD_GFX_AGE_COPY, HD_GFX_AGE_RECT, HD_GFX_AGE_LINE, HD_GFX_AGE_ROTATE };
+struct hd_gfx_age_job {
+	int src1;			/* copy, rotate: s1 */
+	struct hd_gfx_win s1;
+	unsigned int rot_mode;		/* rotate: 1..7 (90, 180, 270, mirror-y, mirror-y + 90, mirror-x, mirror-y + 270) */
+	int blend;			/* copy: s1 blended over the destination by its alpha */
+	int pattern;			/* rect, line: a colour of s2's size and format */
+	struct hd_gfx_win s2;
+	UINT32 color;
+	struct hd_gfx_win d;
+};
+int hd_chip_gfx_open(void);
+void hd_chip_gfx_close(void);
+int hd_chip_gfx_fmt_ok(int age, HD_VIDEO_PXLFMT f);
+HD_RESULT hd_chip_gfx_scale(const struct hd_gfx_win *in, const struct hd_gfx_win *out, unsigned int n);
+HD_RESULT hd_chip_gfx_age(enum hd_gfx_age_op op, const struct hd_gfx_age_job *j, unsigned int n);
+
 #endif

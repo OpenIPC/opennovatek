@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: 2D graphics (copy, scale, rotate, fill, draw on frames).
- * Declared for API compatibility; not implemented yet (HD_ERR_NOT_SUPPORT).
+ * On NA51103: the SSCA scaler and the AGE engine (src/hd_gfx.c).
  */
 #ifndef _HD_GFX_H_
 #define _HD_GFX_H_
@@ -172,6 +172,9 @@ void *hd_gfx_memcpy(UINTPTR dest, const UINTPTR src, size_t n);
 HD_RESULT hd_gfx_arithmetic(HD_GFX_ARITHMETIC *p_param);
 
 HD_RESULT hd_gfx_affine(HD_GFX_AFFINE *p_param);
+
+/* fill dst_img's rect with color as it is (no blending, no hollow) */
+HD_RESULT hd_gfx_memset(HD_GFX_DRAW_RECT *p_param);
 
 #ifdef __cplusplus
 }
