@@ -119,10 +119,25 @@ module_param(dump_file_path, charp, 0444);
 MODULE_PARM_DESC(address_check, "accepted for the vendor scripts; not used");
 
 /* ---- state ---- */
+/*
+ * A channel slot: free, open, or closed by the caller but not yet torn
+ * down (its last pictures, references and tables go in close_work, under
+ * the hardware mutex: close may be called in atomic context, from em's
+ * putjob).
+ */
+#define H26XD_CHN_FREE		0
+#define H26XD_CHN_OPEN		1
+#define H26XD_CHN_CLOSING	2
+
 struct h26xd_chn {
-	int used;
+	int used;			/* H26XD_CHN_* */
 	u32 handle;
 	int codec;			/* KDRV_VDODEC_ENGINE_* */
+	/*
+	 * The parameter set tables (H.264 ~107 KB, H.265 ~305 KB) are
+	 * allocated by the decoding worker before the channel's first
+	 * picture, not by open, which runs in atomic context.
+	 */
 	struct h264_sps *sps;		/* [H264_MAX_SPS] */
 	struct h264_pps *pps;		/* [H264_MAX_PPS] */
 	struct h264_dpb dpb;		/* the pictures, for both codecs */
@@ -169,6 +184,7 @@ static KDRV_VDODEC_H26X_CB_OPS cb_ops;
 static KDRV_VDODEC_H265_CABAC_BUF cabac;
 static struct workqueue_struct *h26xd_wq;
 static struct work_struct h26xd_work;
+static struct work_struct h26xd_close_work;
 static DEFINE_MUTEX(h26xd_hw_mutex);
 static struct proc_dir_entry *proc_dir;
 static u32 stat_jobs, stat_fail, stat_timeout, stat_hw_err;
@@ -189,18 +205,19 @@ static struct h26xd_chn *chn_of(u32 handle)
 	if (slot >= H26XD_MAX_CHN || (int)slot >= max_total_cam_ch)
 		return NULL;
 	c = &chns[slot];
-	return c->used && c->handle == handle ? c : NULL;
+	return c->used == H26XD_CHN_OPEN && c->handle == handle ? c : NULL;
 }
 
 /* ---- exported interface ---- */
 
+/*
+ * Any context: kflow_videodec opens channels from em's putjob (em's lock
+ * held, interrupts off, often in em's callback tasklet). Nothing here
+ * sleeps or allocates; the tables come with the first picture.
+ */
 int kdrv_videodec_h26x_open(unsigned int chip, unsigned int engine)
 {
 	struct h26xd_chn *c = NULL;
-	struct h264_sps *sps = NULL;
-	struct h264_pps *pps = NULL;
-	struct h265_sps *hsps = NULL;
-	struct h265_pps *hpps = NULL;
 	unsigned long flags;
 	int i, n = min(max_total_cam_ch, H26XD_MAX_CHN);
 
@@ -208,35 +225,14 @@ int kdrv_videodec_h26x_open(unsigned int chip, unsigned int engine)
 		return -2;
 	if (chip != 0)
 		return -1;
-	if (engine == KDRV_VDODEC_ENGINE_H264) {
-		sps = vzalloc(sizeof(*sps) * H264_MAX_SPS);
-		pps = vzalloc(sizeof(*pps) * H264_MAX_PPS);
-		if (!sps || !pps) {
-			vfree(sps);
-			vfree(pps);
-			return -1;
-		}
-	} else {
-		hsps = vzalloc(sizeof(*hsps) * H265_MAX_SPS);
-		hpps = vzalloc(sizeof(*hpps) * H265_MAX_PPS);
-		if (!hsps || !hpps) {
-			vfree(hsps);
-			vfree(hpps);
-			return -1;
-		}
-	}
 	spin_lock_irqsave(&h26xd_lock, flags);
 	for (i = 0; i < n; i++) {
-		if (!chns[i].used) {
+		if (chns[i].used == H26XD_CHN_FREE) {
 			c = &chns[i];
 			memset(c, 0, sizeof(*c));
-			c->used = 1;
+			c->used = H26XD_CHN_OPEN;
 			c->codec = engine;
 			c->handle = chip << 24 | engine << 8 | i;
-			c->sps = sps;
-			c->pps = pps;
-			c->hsps = hsps;
-			c->hpps = hpps;
 			h264_dpb_init(&c->dpb);
 			h265_state_init(&c->hst);
 			break;
@@ -244,10 +240,6 @@ int kdrv_videodec_h26x_open(unsigned int chip, unsigned int engine)
 	}
 	spin_unlock_irqrestore(&h26xd_lock, flags);
 	if (!c) {
-		vfree(sps);
-		vfree(pps);
-		vfree(hsps);
-		vfree(hpps);
 		pr_err(DRV_NAME ": no free channel (max_total_cam_ch %d)\n", max_total_cam_ch);
 		return -1;
 	}
@@ -294,25 +286,88 @@ static void run_callbacks(struct list_head *done)
 	}
 }
 
+static void chn_free_tables(struct h26xd_chn *c)
+{
+	vfree(c->sps);
+	vfree(c->pps);
+	vfree(c->hsps);
+	vfree(c->hpps);
+	c->sps = NULL;
+	c->pps = NULL;
+	c->hsps = NULL;
+	c->hpps = NULL;
+}
+
+/* the worker, hardware mutex held: the channel's tables before its first picture */
+static int chn_get_tables(struct h26xd_chn *c)
+{
+	if (c->codec == KDRV_VDODEC_ENGINE_H264) {
+		if (!c->sps)
+			c->sps = vzalloc(sizeof(*c->sps) * H264_MAX_SPS);
+		if (!c->pps)
+			c->pps = vzalloc(sizeof(*c->pps) * H264_MAX_PPS);
+		return c->sps && c->pps ? 0 : -ENOMEM;
+	}
+	if (!c->hsps)
+		c->hsps = vzalloc(sizeof(*c->hsps) * H265_MAX_SPS);
+	if (!c->hpps)
+		c->hpps = vzalloc(sizeof(*c->hpps) * H265_MAX_PPS);
+	return c->hsps && c->hpps ? 0 : -ENOMEM;
+}
+
+/*
+ * close_work: the closed channels' teardown in process context, under the
+ * hardware mutex (not while a picture of theirs decodes): decoded pictures
+ * still waiting go out, the references are released, the tables freed,
+ * and the slot is free again.
+ */
+static void h26xd_close_worker(struct work_struct *w)
+{
+	int i;
+
+	mutex_lock(&h26xd_hw_mutex);
+	for (i = 0; i < H26XD_MAX_CHN; i++) {
+		struct h26xd_chn *c = &chns[i];
+		int rel[H264_DPB_SIZE], n;
+		unsigned long flags;
+		LIST_HEAD(out);
+
+		if (READ_ONCE(c->used) != H26XD_CHN_CLOSING)
+			continue;
+		dpb_output(c, 0, &out);
+		run_callbacks(&out);
+		n = h264_dpb_flush(&c->dpb, rel);
+		release_refs(c, rel, n);
+		chn_free_tables(c);
+		dbg(1, "close 0x%x done\n", c->handle);
+		spin_lock_irqsave(&h26xd_lock, flags);
+		c->used = H26XD_CHN_FREE;
+		spin_unlock_irqrestore(&h26xd_lock, flags);
+	}
+	mutex_unlock(&h26xd_hw_mutex);
+}
+
+/*
+ * Any context (kflow_videodec closes from em's putjob on a codec change
+ * and from em's stop): the handle is dead at once and its queued pictures
+ * fail now; the rest is close_work's.
+ */
 int kdrv_videodec_h26x_close(unsigned int handle)
 {
 	struct h26xd_chn *c;
 	struct h26xd_job *j, *t;
-	int rel[H264_DPB_SIZE], n;
 	unsigned long flags;
 	LIST_HEAD(drop);
-	LIST_HEAD(out);
 
 	if (!handle)
 		return 0;
-	mutex_lock(&h26xd_hw_mutex);	/* not while its picture decodes */
 	spin_lock_irqsave(&h26xd_lock, flags);
 	c = chn_of(handle);
 	if (!c) {
 		spin_unlock_irqrestore(&h26xd_lock, flags);
-		mutex_unlock(&h26xd_hw_mutex);
 		return -2;
 	}
+	c->used = H26XD_CHN_CLOSING;
 	list_for_each_entry_safe(j, t, &queued, node)
 		if (j->chn == c)
 			list_move_tail(&j->node, &drop);
@@ -326,20 +381,8 @@ int kdrv_videodec_h26x_close(unsigned int handle)
 		j->data->result.frame_id = j->data->param.frame_id;
 		j->data->result.fd = j->data->param.fd;
 	}
-	/* decoded pictures still waiting for output go out first */
-	dpb_output(c, 0, &out);
-	run_callbacks(&out);
 	run_callbacks(&drop);
-	n = h264_dpb_flush(&c->dpb, rel);
-	release_refs(c, rel, n);
-	vfree(c->sps);
-	vfree(c->pps);
-	vfree(c->hsps);
-	vfree(c->hpps);
-	spin_lock_irqsave(&h26xd_lock, flags);
-	c->used = 0;
-	spin_unlock_irqrestore(&h26xd_lock, flags);
-	mutex_unlock(&h26xd_hw_mutex);
+	queue_work(h26xd_wq, &h26xd_close_work);
 	dbg(1, "close 0x%x\n", handle);
 	return 0;
 }
@@ -1276,6 +1319,10 @@ static void h26xd_worker(struct work_struct *w)
 		stat_jobs++;
 		if (!hd) {
 			pr_err_ratelimited(DRV_NAME ": no decoder hardware (no nvt,h26xdec node)\n");
+		} else if (chn_get_tables(j->chn)) {
+			pr_err_ratelimited(DRV_NAME ": 0x%x: no memory for the parameter set tables\n",
+					   j->chn->handle);
+			ret = -ENOMEM;
 		} else if (j->chn->codec == KDRV_VDODEC_ENGINE_H264) {
 			ret = h264_decode(j->chn, j, &done);
 		} else {
@@ -1544,6 +1591,7 @@ static int __init h26xd_init(void)
 	if (!h26xd_wq)
 		return -ENOMEM;
 	INIT_WORK(&h26xd_work, h26xd_worker);
+	INIT_WORK(&h26xd_close_work, h26xd_close_worker);
 	ret = platform_driver_register(&h26xd_driver);
 	if (ret) {
 		destroy_workqueue(h26xd_wq);
@@ -1560,9 +1608,9 @@ static void __exit h26xd_exit(void)
 	int i;
 
 	for (i = 0; i < H26XD_MAX_CHN; i++)
-		if (chns[i].used)
+		if (chns[i].used == H26XD_CHN_OPEN)
 			kdrv_videodec_h26x_close(chns[i].handle);
-	flush_workqueue(h26xd_wq);
+	flush_workqueue(h26xd_wq);	/* the worker, then close_work (ordered) */
 	destroy_workqueue(h26xd_wq);
 	if (proc_dir)
 		proc_remove(proc_dir);
