@@ -460,6 +460,37 @@ static void job_code(struct venc_chn *ch, KDRV_VDOENC_FRAME *f)
 	ch->last_len = vr.bs_len;
 }
 
+static bool chn_drop_pool(struct venc_chn *ch);
+
+/*
+ * A stop asked for (stop_pending): the channel's next picture is an IDR and
+ * its reference pool buffers go back to the pool (h26xenc_stop). Caller
+ * holds ch->lock; done once, by the first of stop_work and the worker.
+ */
+static void chn_apply_stop(struct venc_chn *ch)
+{
+	if (!xchg(&ch->stop_pending, 0))
+		return;
+	ch->ctx.force_idr = 1;
+	chn_drop_pool(ch);
+	venc_dbg("channel %u: stop\n", ch->id);
+}
+
+static void venc_stop_work(struct work_struct *w)
+{
+	unsigned int i;
+
+	for (i = 0; i < venc_max_chn; i++) {
+		struct venc_chn *ch = &venc_chns[i];
+
+		if (!READ_ONCE(ch->stop_pending))
+			continue;
+		mutex_lock(&ch->lock);
+		chn_apply_stop(ch);
+		mutex_unlock(&ch->lock);
+	}
+}
+
 static void venc_work(struct work_struct *w)
 {
 	struct venc_engine *e = venc_eng;
@@ -484,6 +515,7 @@ static void venc_work(struct work_struct *w)
 
 		ch = &venc_chns[job->chn];
 		mutex_lock(&ch->lock);
+		chn_apply_stop(ch);	/* a stop asked before this picture */
 		if (h26x_enc_auto_gating_clock)
 			hw_clk(true);
 		if (ch->closing)
@@ -1650,6 +1682,17 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 	ch = chn_get(id);
 	if (!ch)
 		return -1;
+	if (pid == VDOENC_SET_STOP) {
+		/*
+		 * kflow_videoenc stops from em's stop, under em's ops spinlock
+		 * with interrupts off: ch->lock (held by the worker for a whole
+		 * picture) cannot be waited for here. The stop is done by
+		 * stop_work, or by the worker before the channel's next picture.
+		 */
+		WRITE_ONCE(ch->stop_pending, 1);
+		queue_work(venc_eng->wq, &venc_eng->stop_work);
+		return 0;
+	}
 	if (!param && pid != VDOENC_SET_RESET_IFRAME && pid != VDOENC_SET_STOP &&
 	    pid != VDOENC_SET_RESET && pid != VDOENC_SET_RELEASE_REF_BUF)
 		return -1;
@@ -1696,13 +1739,9 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 		ch->ctx.force_idr = 1;
 		break;
 	case VDOENC_SET_RESET:
-	case VDOENC_SET_STOP:
 		/* nothing is kept between pictures but the reference */
 		ch->ctx.force_idr = 1;
-		/* h26xenc_stop: its reference buffers back to the pool */
-		if (pid == VDOENC_SET_STOP)
-			chn_drop_pool(ch);
-		venc_dbg("channel %u: %s\n", id, pid == VDOENC_SET_STOP ? "stop" : "reset");
+		venc_dbg("channel %u: reset\n", id);
 		break;
 	case VDOENC_SET_DUMPINFO:
 		break;
@@ -2092,6 +2131,7 @@ static int venc_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&e->queue);
 	init_waitqueue_head(&e->wait);
 	INIT_WORK(&e->work, venc_work);
+	INIT_WORK(&e->stop_work, venc_stop_work);
 
 	/* the vendor's clock: "<base>.venc", h26xe_clk in MHz */
 	snprintf(name, sizeof(name), "%08lx.venc", (unsigned long)res->start);

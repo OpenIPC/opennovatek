@@ -43,6 +43,12 @@ struct venc_chn {
 	 */
 	bool pool_lost;
 	u32 pool_need;
+	/*
+	 * VDOENC_SET_STOP asked (from em's stop, atomic): done under lock by
+	 * the engine's stop_work, or by the worker before the channel's next
+	 * picture, whichever comes first
+	 */
+	int stop_pending;
 	struct mutex lock;		/* set/get/init against the worker */
 	KDRV_VDOENC_CALLBACK_FUNC cb;
 	KDRV_VDOENC_INIT init;
@@ -109,6 +115,7 @@ struct venc_engine {
 	unsigned int queue_len;
 	struct workqueue_struct *wq;
 	struct work_struct work;
+	struct work_struct stop_work;	/* the channels' pending stops */
 	wait_queue_head_t wait;
 	u32 int_status;
 	bool busy, err;
