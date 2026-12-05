@@ -6,6 +6,7 @@
  * (em_type_prop.c).
  */
 #include "host.h"
+#include <nvt_abi.h>
 #include "../em/em_prop.c"
 #include "../em/em_type_prop.c"
 
@@ -441,9 +442,10 @@ static void test_type_layouts(void)
 {
 	CHECK_EQ(sizeof(struct video_data_cap_t), 0x4c);
 	CHECK_EQ(sizeof(struct video_data_decode_t), 0x30);
-	CHECK_EQ(sizeof(struct video_data_h26x_enc_t), 0x234);
+	/* the parameter set inside is 12 bytes longer in LP64 (vendor64 em: 0x240) */
+	CHECK_EQ(sizeof(struct video_data_h26x_enc_t), NVT_ABI(0x234, 0x240));
 	CHECK_EQ(offsetof(struct video_data_h26x_enc_t, hdal_params), 0x60);
-	CHECK_EQ(offsetof(struct video_data_h26x_enc_t, hdal_params.param_ver), 0x230);
+	CHECK_EQ(offsetof(struct video_data_h26x_enc_t, hdal_params.param_ver), NVT_ABI(0x230, 0x23c));
 	CHECK_EQ(sizeof(struct video_data_jpeg_e_t), 0x3c);
 	CHECK_EQ(sizeof(struct vpe_pch_param), 140);
 	CHECK_EQ(sizeof(struct video_data_vpe_t), 0x124);

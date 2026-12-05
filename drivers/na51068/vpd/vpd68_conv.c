@@ -19,6 +19,7 @@
 #define VPD68_ASSERT(c, m) _Static_assert(c, m)
 #endif
 #include <kflow_common/vpd68.h>
+#include <nvt_abi.h>
 
 #define SIZE(t, n) VPD68_ASSERT(sizeof(t) == (n), #t " is " #n " bytes")
 
@@ -69,8 +70,11 @@ VPD68_ASSERT(VPD68_AU_RENDER_OFF + VPD68_AU_RENDER_NUM * VPD68_AU_ENTRY == VPD68
 VPD68_ASSERT(VPD68_SYS_INFO_TAIL_OFF + VPD68_SYS_INFO_TAIL == VPD68_SYS_INFO_SIZE, "NA51068 tail at the end");
 /* the capture and display parts of the platform information line up */
 VPD68_ASSERT(VPD68_SYS_INFO_SHARED == 6652, "vpd_sys_info_t shared part");
+/* NA51068 runs AArch32 only; NA51103's set grows in LP64 (the host tests) */
+#if !NVT_ABI_64
 VPD68_ASSERT(sizeof(h26x_param_set) - sizeof(VG_H26XENC_RATE_CONTROL) ==
 	     H26X68_PARAM_SIZE - H26X68_RC_SIZE, "h26x_param_set differs in rate control only");
+#endif
 
 /* ---- common types ---- */
 
