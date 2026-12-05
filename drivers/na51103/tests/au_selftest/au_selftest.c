@@ -77,7 +77,7 @@ static void test_grab(void)
 		goto out;
 	memset(buf, 0xa5, 1280);
 	b.addr_pa = virt_to_phys(buf);
-	b.addr_va = (unsigned int)(unsigned long)buf;
+	b.addr_va = (unsigned long)buf;
 	b.size = 1280;
 	init_completion(&done);
 	ret = usr_trigger_au_grab(fd, &b, &p, &cb, NULL);
@@ -120,7 +120,7 @@ static void test_render(void)
 	for (i = 0; i < 800; i++)
 		buf[i] = (i % 20) * 1000;
 	b.addr_pa = virt_to_phys(buf);
-	b.addr_va = (unsigned int)(unsigned long)buf;
+	b.addr_va = (unsigned long)buf;
 	b.size = 1600;
 	init_completion(&done);
 	ret = usr_trigger_au_render(fd, &b, &p, &cb, NULL);
@@ -184,10 +184,10 @@ static void test_loopback(int dev, const char *what)
 	for (i = 0; i < LB_PLAY; i++)
 		play[i] = (i * 37) % 2000 - 999 + (dev << 8);
 	gb.addr_pa = virt_to_phys(grab);
-	gb.addr_va = (unsigned int)(unsigned long)grab;
+	gb.addr_va = (unsigned long)grab;
 	gb.size = LB_GRAB * 2;
 	rb.addr_pa = virt_to_phys(play);
-	rb.addr_va = (unsigned int)(unsigned long)play;
+	rb.addr_va = (unsigned long)play;
 	rb.size = LB_PLAY * 2;
 	init_completion(&lb_grab_done);
 	init_completion(&lb_render_done);

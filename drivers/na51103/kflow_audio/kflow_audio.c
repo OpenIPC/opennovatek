@@ -78,12 +78,22 @@ MODULE_PARM_DESC(ls_resample, "au_ls_resample (no resampler here)");
 static int au_rx_show_delay_en;
 module_param(au_rx_show_delay_en, int, 0644);
 MODULE_PARM_DESC(au_rx_show_delay_en, "au_rx_show_delay_en");
+/* v1.0.46 (the AArch64 firmware's) names this one show_delay */
+module_param_named(show_delay, au_rx_show_delay_en, int, 0644);
+MODULE_PARM_DESC(show_delay, "au_rx_show_delay_en");
 static int rx_buffer_size = 0x5000;
 module_param(rx_buffer_size, int, 0444);
 MODULE_PARM_DESC(rx_buffer_size, "audio_rx_run_buffer_size");
 static int audio_tx_run_buffer_size = 0x4b00;
 module_param(audio_tx_run_buffer_size, int, 0444);
 MODULE_PARM_DESC(audio_tx_run_buffer_size, "audio_tx_run_buffer_size");
+/* v1.0.46's name of the same */
+module_param_named(tx_buffer_size, audio_tx_run_buffer_size, int, 0444);
+MODULE_PARM_DESC(tx_buffer_size, "audio_tx_run_buffer_size");
+/* v1.0.46: multi-channel user buffers; accepted, not implemented */
+static int au_user_multich;
+module_param_named(user_multich, au_user_multich, int, 0444);
+MODULE_PARM_DESC(user_multich, "au_user_multich (no effect here)");
 static int au_ls_max_rx_ch_num = 16;
 module_param(au_ls_max_rx_ch_num, int, 0444);
 MODULE_PARM_DESC(au_ls_max_rx_ch_num, "au_ls_max_rx_ch_num");
@@ -410,7 +420,7 @@ static void tx_work(struct work_struct *w)
 			au_sync(it->va, t.buf.size, VOS_DMA_TO_DEVICE);
 			it->prepared = true;
 		}
-		t.buf.addr_va = (unsigned int)(unsigned long)it->va;
+		t.buf.addr_va = (unsigned long)it->va;
 		ret = t.buf.size ? kdrv_audioio_trigger(tx->handle, &t) : KDRV_AUDIO_E_NOT_OPEN;
 
 		spin_lock_irqsave(&tx->lock, flags);
@@ -612,7 +622,7 @@ static int rx_ring_start(struct au_rx *rx)
 		struct kdrv_audio_trigger t = {
 			.buf = {
 				.addr_pa = virt_to_phys(rx->block[i]),
-				.addr_va = (unsigned int)(unsigned long)rx->block[i],
+				.addr_va = (unsigned long)rx->block[i],
 				.size = rx->planes * rx->blk,
 			},
 			.user = rx,
@@ -735,7 +745,7 @@ static int live_send(struct au_tx *tx, const short *src, unsigned int samples)
 	}
 	au_sync(lb->va, size, VOS_DMA_TO_DEVICE);
 	t.buf.addr_pa = virt_to_phys(lb->va);
-	t.buf.addr_va = (unsigned int)(unsigned long)lb->va;
+	t.buf.addr_va = (unsigned long)lb->va;
 	t.buf.size = size;
 	t.user = lb;
 	t.cb = live_done;
