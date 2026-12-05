@@ -11,6 +11,7 @@
  * kdrv_ai 01.16).
  */
 #include <linux/cdev.h>
+#include <linux/compat.h>
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/math64.h>
@@ -83,11 +84,26 @@ static long kdrv_ai_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 	return -EIO;
 }
 
+#ifdef CONFIG_COMPAT
+/*
+ * 32-bit user space on an AArch64 kernel (an AArch32 libvendor_ai): the
+ * same commands and layouts -- every field is a 32-bit word -- with the
+ * pointer argument widened.
+ */
+static long kdrv_ai_ioctl_compat(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return kdrv_ai_ioctl(file, cmd, (unsigned long)compat_ptr(arg));
+}
+#endif
+
 static const struct file_operations kdrv_ai_fops = {
 	.owner		= THIS_MODULE,
 	.open		= kdrv_ai_open,
 	.release	= kdrv_ai_release,
 	.unlocked_ioctl	= kdrv_ai_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl	= kdrv_ai_ioctl_compat,
+#endif
 };
 
 static int kdrv_ai_info_show(struct seq_file *m, void *v)

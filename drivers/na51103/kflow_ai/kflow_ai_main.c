@@ -12,6 +12,7 @@
  * are include/kflow_ai/kflow_ai_net_abi.h (fixed-width fields).
  */
 #include <linux/cdev.h>
+#include <linux/compat.h>
 #include <linux/device.h>
 #include <linux/fs.h>
 #include <linux/math64.h>
@@ -507,11 +508,26 @@ static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	return ret;
 }
 
+#ifdef CONFIG_COMPAT
+/*
+ * 32-bit user space on an AArch64 kernel (an AArch32 libvendor_ai): the
+ * same commands and layouts -- every field is a 32-bit word -- with the
+ * pointer argument widened.
+ */
+static long kai_ioctl_compat(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return kai_ioctl(file, cmd, (unsigned long)compat_ptr(arg));
+}
+#endif
+
 static const struct file_operations kai_fops = {
 	.owner		= THIS_MODULE,
 	.open		= kai_open,
 	.release	= kai_release,
 	.unlocked_ioctl	= kai_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl	= kai_ioctl_compat,
+#endif
 };
 
 /* ---- /proc/kflow_ai_net ---- */
