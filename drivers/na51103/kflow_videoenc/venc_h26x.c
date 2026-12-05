@@ -390,6 +390,56 @@ static void osg_to_kdrv(const H26XENC_OSG_WIN *s, KDRV_VDOENC_OSG_WIN *d)
 			 s->st_disp.fg_alpha, VENC_OSG_ALPHA_MAX, VENC_OSG_ALPHA_MAX);
 }
 
+/*
+ * H26X_ENC_IOC_SET/GET_OSG_WIN on a structure already in the kernel (the
+ * native ioctl's and the AArch32 callers' converted one); cfg_lock held.
+ * Returns kdrv's result, *err the ioctl's own error.
+ */
+static long osg_win_locked(int set, FD_H26XENC_OSG_WIN *o, KDRV_VDOENC_OSG_WIN *k, int *err)
+{
+	struct venc_chn *c = chn_by_fd(o->fd);
+
+	*err = 0;
+	if (!c) {
+		*err = -EINVAL;
+		return 0;
+	}
+	if (o->st_osg_win.osg_idx >= VENC_OSG_WINS) {
+		venc_err(&venc_h26x, "h26x osg_idx(%d) must smaller than osg_max_num(%d)\n",
+			 o->st_osg_win.osg_idx, VENC_OSG_WINS);
+		*err = -EINVAL;
+		return 0;
+	}
+	if (!set) {
+		o->st_osg_win = c->osg_win[o->st_osg_win.osg_idx];
+		return 0;
+	}
+	c->osg_win[o->st_osg_win.osg_idx] = o->st_osg_win;
+	c->osg_set |= 1u << o->st_osg_win.osg_idx;
+	if (!c->opened)
+		return 0;
+	osg_to_kdrv(&o->st_osg_win, k);
+	return kset(c, VDOENC_SET_OSG_WIN, k, 1);
+}
+
+long venc_h26x_osg_win(int set, FD_H26XENC_OSG_WIN *o)
+{
+	KDRV_VDOENC_OSG_WIN *k;
+	int err;
+	long r;
+
+	k = kzalloc(sizeof(*k), GFP_KERNEL);
+	if (!k)
+		return -ENOMEM;
+	mutex_lock(&venc_h26x.cfg_lock);
+	r = osg_win_locked(set, o, k, &err);
+	mutex_unlock(&venc_h26x.cfg_lock);
+	kfree(k);
+	if (err)
+		return err;
+	return r < 0 ? -EIO : 0;
+}
+
 long venc_h26x_ioctl(unsigned int cmd, void __user *arg)
 {
 	union {
@@ -514,27 +564,13 @@ long venc_h26x_ioctl(unsigned int cmd, void __user *arg)
 		}
 		break;
 	case 131:	/* OSG window */
-		c = get_arg(&u->osg, sizeof(u->osg), arg, &err);
-		if (!c)
-			break;
-		if (u->osg.st_osg_win.osg_idx >= VENC_OSG_WINS) {
-			venc_err(&venc_h26x, "h26x osg_idx(%d) must smaller than osg_max_num(%d)\n",
-				 u->osg.st_osg_win.osg_idx, VENC_OSG_WINS);
-			err = -EINVAL;
+		if (copy_from_user(&u->osg, arg, sizeof(u->osg))) {
+			err = -EFAULT;
 			break;
 		}
-		if (set) {
-			c->osg_win[u->osg.st_osg_win.osg_idx] = u->osg.st_osg_win;
-			c->osg_set |= 1u << u->osg.st_osg_win.osg_idx;
-			if (c->opened) {
-				osg_to_kdrv(&u->osg.st_osg_win, &u[1].kosg);
-				r = kset(c, VDOENC_SET_OSG_WIN, &u[1].kosg, 1);
-			}
-		} else {
-			u->osg.st_osg_win = c->osg_win[u->osg.st_osg_win.osg_idx];
-			if (copy_to_user(arg, &u->osg, sizeof(u->osg)))
-				err = -EFAULT;
-		}
+		r = osg_win_locked(set, &u->osg, &u[1].kosg, &err);
+		if (!err && !set && copy_to_user(arg, &u->osg, sizeof(u->osg)))
+			err = -EFAULT;
 		break;
 	default:
 		err = -ENOIOCTLCMD;

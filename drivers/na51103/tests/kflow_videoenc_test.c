@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include "../kflow_videoenc/venc_map.c"
 #include <kflow_videoenc/kflow_videoenc_h26x.h>
+#include "../kflow_videoenc/venc_compat.h"
 #include <nvt_abi.h>
 
 static void prop(struct video_property_t *p, unsigned int id, unsigned int v)
@@ -65,6 +66,15 @@ static void test_layout(void)
 	CHECK_EQ(H26X_ENC_IOC_SET_BUFFER_INFO, NVT_ABI(0x4014658cu, 0x4018658cu));
 	CHECK_EQ(H26X_ENC_IOC_SET_INFO_BUFFER_INFO, NVT_ABI(0x400c6596u, 0x40186596u));
 	CHECK_EQ(offsetof(FD_H26XENC_OSG_WIN, st_osg_win.st_grap.pa_addr), NVT_ABI(0x14, 0x20));
+	/* the AArch32 callers' layouts the AArch64 kernel's compat path converts */
+	CHECK_EQ(sizeof(FD_H26XENC_OSG_WIN32), 0x30);
+	CHECK_EQ(offsetof(FD_H26XENC_OSG_WIN32, st_osg_win.st_grap.pa_addr), 0x14);
+	CHECK_EQ(offsetof(FD_H26XENC_OSG_WIN32, st_osg_win.st_disp), 0x1c);
+	CHECK_EQ(sizeof(H26XENC_REF_BUFFER_INFO32), 0x14);
+	CHECK_EQ(sizeof(H26XENC_INFO_BUFFER_INFO32), 0x0c);
+	CHECK_EQ(H26X_ENC_IOC_SET_OSG_WIN32, 0x40306583u);
+	CHECK_EQ(H26X_ENC_IOC_GET_BUFFER_INFO32, 0xc014658cu);
+	CHECK_EQ(H26X_ENC_IOC_SET_INFO_BUFFER_INFO32, 0x400c6596u);
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +
 		 offsetof(struct venc_rc_common, init_i_qp), 108);
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +

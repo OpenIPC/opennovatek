@@ -118,8 +118,12 @@ reference buffers and the info buffer are unsigned long, as in the aarch64
 vendor module: OSG windows are 72 bytes (131: `0x40486583`), reference
 buffers 24 (140, 141: `0x4018658c`), the info buffer 24 (`0x40186596`);
 the other structures keep their sizes. The numbers of both widths are
-pinned in the header. No `compat_ioctl` (32-bit callers on a 64-bit
-kernel are not supported).
+pinned in the header. AArch32 callers on the AArch64 kernel
+(`compat_ioctl`) use the AArch32 numbers and layouts: their OSG window,
+reference and info buffer structures are converted
+(`kflow_videoenc/venc_compat.h`), the parameter set's QP map block on the
+way out of GET_H26X_PARAM, and a 0x104-byte HW_SPEC_INFO gets the AArch32
+answer; everything else is laid out alike and goes straight through.
 
 Settings given while the channel's hardware is not open are kept and sent
 to kdrv after the channel's next `VDOENC_SET_INIT` (TMNR parameters before
