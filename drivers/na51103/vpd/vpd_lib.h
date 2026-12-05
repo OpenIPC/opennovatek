@@ -307,16 +307,32 @@ void vpd_usr_to_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
  * bitstream words up to motion_ratio +48, ddr_id +208, bs_pa +212, bs_len
  * +216, timeout_ms +220, the dout +224; VPD_RELEASE_OUT_BUFFER takes that
  * 232-byte dout. The ioctl numbers of both say 248.
+ *
+ * Both builds are AArch32 ones, so these work on byte images of the
+ * AArch32 v2.133 structures (the AArch32 build's own; in AArch64 what its
+ * 32-bit callers send, vpd_compat.c): t32 a usr_proc_trigger_adv_encode_t
+ * (VPD32_ENC bytes), bs32 a vpd_dout_bs_t (192), d32 a vpd_get_copy_dout_t
+ * (256). The VPD32_* offsets below are checked by vpd_abi.c.
  */
 #define VPD_V2132_ENC_SIZE	744
 #define VPD_V2132_ENC_OUT_OFS	728
 #define VPD_V2132_DOUT_SIZE	232
 #define VPD_V2132_MULTI_DOUT	456
 #define VPD_V2132_PULL_SIZE	456
-void vpd_enc_from_v2132(usr_proc_trigger_adv_encode_t *t, const void *src);
-void vpd_bs_to_v2132(unsigned int *k, const vpd_dout_bs_t *bs);
-void vpd_dout_from_v2132(vpd_get_copy_dout_t *d, const void *src);
-void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d);
+#define VPD32_BUF		64	/* usr_buffer_info_t */
+#define VPD32_ONE_BUF		4	/* capture, osg, lcd, audio: the buffer after fd */
+#define VPD32_VPE_BUFS		4, 68	/* in_frame_buffer, out_frame_buffer */
+#define VPD32_DEC_BUFS		4, 68, 132, 196, 260, 324	/* in_bs .. ref_frame_buffer */
+#define VPD32_VG_BUF		12	/* vpd_vg_buffer_t.buffer_info */
+#define VPD32_ENC		760	/* usr_proc_trigger_adv_encode_t */
+#define VPD32_ENC_BUFS		4, 68, 196	/* in_frame, max_out_bs, ref_frame */
+#define VPD32_ENC_KEYFRAME	264	/* force_keyframe */
+#define VPD32_ENC_OUT		744	/* out_bs_length, then out_slice_type */
+#define VPD32_DOUT		256	/* vpd_get_copy_dout_t */
+void vpd_enc_from_v2132(void *t32, const void *src);
+void vpd_bs_to_v2132(unsigned int *k, const void *bs32);
+void vpd_dout_from_v2132(void *d32, const void *src);
+void vpd_dout_to_v2132(void *dst, const void *d32);
 
 /*
  * Clear window: a picture (YUV420 semi-planar 0x10 or YUV422 packed U Y V Y

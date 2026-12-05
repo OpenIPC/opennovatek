@@ -154,6 +154,29 @@ OFFS2(usr_proc_trigger_adv_encode_t, h26x.motion_aq, 732, 816);
 OFFS2(usr_proc_trigger_adv_encode_t, h26x.param_ver, 740, 824);
 OFFS2(usr_proc_trigger_adv_encode_t, out_bs_length, 744, 828);
 OFFS2(usr_proc_trigger_adv_encode_t, queue_handle, 752, 836);
+#if !NVT_ABI_64
+/* the AArch32 offsets the v2.132 conversions work with (vpd_lib.h; vpd_compat.c in AArch64) */
+SIZE(usr_buffer_info_t, VPD32_BUF);
+OFFS(usr_proc_trigger_capture_t, out_frame_buffer, VPD32_ONE_BUF);
+OFFS(usr_proc_trigger_osg_t, in_frame_buffer, VPD32_ONE_BUF);
+OFFS(usr_proc_trigger_lcd_t, in_frame_buffer, VPD32_ONE_BUF);
+OFFS(usr_proc_trigger_au_grab_t, out_frame_buffer, VPD32_ONE_BUF);
+OFFS(usr_proc_trigger_au_render_t, in_frame_buffer, VPD32_ONE_BUF);
+OFFS(usr_proc_trigger_vpe_t, in_frame_buffer, 4);		/* VPD32_VPE_BUFS */
+OFFS(usr_proc_trigger_vpe_t, out_frame_buffer, 68);
+OFFS(usr_proc_trigger_decode_t, in_bs_buffer, 4);		/* VPD32_DEC_BUFS */
+OFFS(usr_proc_trigger_decode_t, out_frame_buffer, 68);
+OFFS(usr_proc_trigger_decode_t, vps_buffer, 132);
+OFFS(usr_proc_trigger_decode_t, sps_buffer, 196);
+OFFS(usr_proc_trigger_decode_t, pps_buffer, 260);
+OFFS(usr_proc_trigger_decode_t, ref_frame_buffer, 324);
+SIZE(usr_proc_trigger_adv_encode_t, VPD32_ENC);
+OFFS(usr_proc_trigger_adv_encode_t, in_frame_buffer, 4);	/* VPD32_ENC_BUFS */
+OFFS(usr_proc_trigger_adv_encode_t, max_out_bs_buffer, 68);
+OFFS(usr_proc_trigger_adv_encode_t, ref_frame_buffer, 196);
+OFFS(usr_proc_trigger_adv_encode_t, force_keyframe, VPD32_ENC_KEYFRAME);
+OFFS(usr_proc_trigger_adv_encode_t, out_bs_length, VPD32_ENC_OUT);
+#endif
 SIZE2(usr_proc_cap_cb_info_t, 48, 56);
 OFFS2(usr_proc_cap_cb_info_t, p_user_data, 40, 48);
 SIZE2(usr_proc_vpe_cb_info_t, 32, 40);
@@ -214,6 +237,24 @@ OFFS(vpd_dout_bs_t, psnr_y_mse, 160);
 OFFS(vpd_dout_bs_t, motion_ratio, 180);
 OFFS(vpd_dout_bs_t, priv, 184);
 SIZE2(vpd_get_copy_dout_t, 256, 280);
+#if !NVT_ABI_64
+/* the AArch32 offsets vpd_bs_to_v2132 / vpd_dout_*_v2132 read and write */
+OFFS(vpd_dout_bs_t, extra_len, 4);
+OFFS(vpd_dout_bs_t, bs_va, 12);
+OFFS(vpd_dout_bs_t, bs_len, 20);
+OFFS(vpd_dout_bs_t, bs2_len, 32);
+OFFS(vpd_dout_bs_t, ref_frame, 48);
+OFFS(vpd_dout_bs_t, reserved13, 52);
+OFFS(vpd_dout_bs_t, reserved, 188);
+SIZE(vpd_get_copy_dout_t, VPD32_DOUT);
+OFFS(vpd_get_copy_dout_t, bs, 20);
+OFFS(vpd_get_copy_dout_t, bs_buf_len, 212);
+OFFS(vpd_get_copy_dout_t, bs_buf, 216);
+OFFS(vpd_get_copy_dout_t, extra_buf_len, 220);
+OFFS(vpd_get_copy_dout_t, extra_buf, 224);
+OFFS(vpd_get_copy_dout_t, retval, 232);
+OFFS(vpd_get_copy_dout_t, priv, 236);
+#endif
 SIZE2(vpd_multi_dout_t, 480, 520);
 OFFS2(vpd_multi_dout_t, dout.bs, 244, 264);
 OFFS2(vpd_multi_dout_t, dout.bs_buf_len, 436, 464);
@@ -255,7 +296,7 @@ VAL(VPD_FREE_DATAOUT_JOB_BY_TIME, 0xc010561e, 0xc010561e);
 /* pulled buffers */
 SIZE(usr_enc_info, 104);
 SIZE2(vpd_vg_buffer_t, 256, 280);
-OFFS(vpd_vg_buffer_t, buffer_info, 12);
+OFFS(vpd_vg_buffer_t, buffer_info, VPD32_VG_BUF);
 OFFS2(vpd_vg_buffer_t, frame_info, 76, 100);
 OFFS2(vpd_vg_buffer_t, frame_info.timestamp, 108, 132);
 OFFS2(vpd_vg_buffer_t, enc_info, 140, 164);

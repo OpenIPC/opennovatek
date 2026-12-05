@@ -1309,7 +1309,8 @@ static void din_test_v2133(vpd_multi_din_t *m)
 }
 #endif
 
-/* the v2.132 trigger layouts (60-byte buffers) expanded and back */
+#if !NVT_ABI_64
+/* the AArch32 build: the v2.132 trigger layouts (60-byte buffers) expanded and back */
 static void test_usr_v2132(void)
 {
 	static const unsigned short bufs[] = {
@@ -1515,6 +1516,8 @@ static void test_enc_v2132(void)
 	CHECK_EQ(d2.bs_buf, 0x7e000000u);
 	CHECK_EQ(d2.priv, 5);
 }
+
+#endif
 
 /* clear window: a picture scaled into a rectangle of a 4:2:0 and a 4:2:2 frame */
 static void test_clrwin(void)
@@ -1907,8 +1910,10 @@ static void test_clear_pool_blk(void)
 int main(void)
 {
 	test_clrwin();
+#if !NVT_ABI_64
 	test_usr_v2132();
 	test_enc_v2132();
+#endif
 	test_em_sizes();
 	test_dout();
 	test_usr_codec();

@@ -463,12 +463,16 @@ long vpd_ioctl_vgbuf(unsigned int cmd, void __user *arg)
 	switch (cmd) {
 	case VPD_GET_VG_BUFFER:		return get_vg_buffer(arg, 0);
 	case VPD_RELEASE_VG_BUFFER:	return release_vg_buffer(arg, 0);
+#if !NVT_ABI_64	/* AArch32 numbers: vpd_compat.c converts them in AArch64 */
 	case VPD_GET_VG_BUFFER_V2132:	return get_vg_buffer(arg, 1);
 	case VPD_RELEASE_VG_BUFFER_V2132: return release_vg_buffer(arg, 1);
+#endif
 	case VPD_PULL_OUT_BUFFER:	return pull_out_buffer(arg, 0);
 	case VPD_RELEASE_OUT_BUFFER:	return release_out_buffer(arg, 0);
+#if !NVT_ABI_64
 	case VPD_PULL_OUT_BUFFER_V2132:	return pull_out_buffer(arg, 1);
 	case VPD_RELEASE_OUT_BUFFER_V2132: return release_out_buffer(arg, 1);
+#endif
 	}
 	return -ENOTTY;
 }

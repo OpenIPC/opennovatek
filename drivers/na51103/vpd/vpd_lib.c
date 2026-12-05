@@ -1666,7 +1666,7 @@ static int din_short(void)
 	return vpd_build != VPD_BUILD_V2133;
 }
 
-#define V2133_BUF_SIZE	sizeof(usr_buffer_info_t)	/* 64 */
+#define V2133_BUF_SIZE	VPD32_BUF	/* the AArch32 usr_buffer_info_t, both widths */
 #define V2132_BUF_SIZE	(V2133_BUF_SIZE - 4)
 #define BUF_GAP_AT	16				/* the word v2.132 lacks */
 
@@ -1774,68 +1774,78 @@ void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs)
 	}
 }
 
-/* ---- v2.132 encoder structures ---- */
+/* ---- v2.132 encoder structures (AArch32 images, vpd_lib.h) ---- */
 
-void vpd_enc_from_v2132(usr_proc_trigger_adv_encode_t *t, const void *src)
+static unsigned int img32(const void *p, unsigned int ofs)
 {
-	static const unsigned short bufs[] = {
-		offsetof(usr_proc_trigger_adv_encode_t, in_frame_buffer),
-		offsetof(usr_proc_trigger_adv_encode_t, max_out_bs_buffer),
-		offsetof(usr_proc_trigger_adv_encode_t, ref_frame_buffer),
-	};
-	unsigned char *d = (unsigned char *)t;
-	size_t kf = offsetof(usr_proc_trigger_adv_encode_t, force_keyframe);
+	unsigned int v;
+
+	memcpy(&v, (const unsigned char *)p + ofs, 4);
+	return v;
+}
+
+void vpd_enc_from_v2132(void *t32, const void *src)
+{
+	static const unsigned short bufs[] = { VPD32_ENC_BUFS };
+	unsigned char *d = t32;
 
 	/* everything after enc_type lands one word early: no force_keyframe */
-	vpd_usr_from_v2132(t, sizeof(*t), src, VPD_V2132_ENC_SIZE, bufs, 3);
-	memmove(d + kf + 4, d + kf, sizeof(*t) - kf - 4);
-	t->force_keyframe = 0;
+	vpd_usr_from_v2132(d, VPD32_ENC, src, VPD_V2132_ENC_SIZE, bufs, 3);
+	memmove(d + VPD32_ENC_KEYFRAME + 4, d + VPD32_ENC_KEYFRAME, VPD32_ENC - VPD32_ENC_KEYFRAME - 4);
+	memset(d + VPD32_ENC_KEYFRAME, 0, 4);
 }
 
-void vpd_bs_to_v2132(unsigned int *k, const vpd_dout_bs_t *bs)
+/*
+ * k: 42 words. The AArch32 vpd_dout_bs_t: extra_va 0, extra_len 4, ddr_id
+ * 8, bs_va 12, bs_pa 16, bs_len 20, bs2_va 24, bs2_pa 28, bs2_len 32,
+ * new_bs 36, codec 40, bitstream_type 44, ref_frame 48, reserved13 52,
+ * checksum 56, reserved15 60, then timestamp (64) .. reserved (188) as in
+ * v2.132 from its word 10.
+ */
+void vpd_bs_to_v2132(unsigned int *k, const void *bs32)
 {
+	static const unsigned char from[10] = { 0, 4, 12, 20, 36, 40, 44, 48, 52, 56 };
+	int i;
+
 	memset(k, 0, VPD_V2132_DOUT_SIZE - 64);
-	k[0] = bs->extra_va;
-	k[1] = bs->extra_len;
-	k[2] = bs->bs_va;
-	k[3] = bs->bs_len + bs->bs2_len;	/* one contiguous bitstream */
-	k[4] = bs->new_bs;
-	k[5] = bs->codec;
-	k[6] = bs->bitstream_type;
-	k[7] = bs->ref_frame;
-	k[8] = bs->reserved13;
-	k[9] = bs->checksum;
-	memcpy(&k[10], &bs->timestamp, 8);
-	/* slice_offset[4] .. motion_ratio, priv, reserved: the same order */
-	memcpy(&k[12], bs->slice_offset, (const char *)&bs->reserved + 4 - (const char *)bs->slice_offset);
+	for (i = 0; i < 10; i++)
+		k[i] = img32(bs32, from[i]);
+	k[3] += img32(bs32, 32);	/* one contiguous bitstream: bs_len + bs2_len */
+	memcpy(&k[10], (const unsigned char *)bs32 + 64, 128);
 }
 
-void vpd_dout_from_v2132(vpd_get_copy_dout_t *d, const void *src)
+/* the AArch32 vpd_get_copy_dout_t: channel_fd 0, bs 20, bs_buf_len 212, bs_buf 216,
+ * extra_buf_len 220, extra_buf 224, retval 232, priv 236 */
+void vpd_dout_from_v2132(void *d32, const void *src)
 {
+	unsigned char *d = d32;
 	const unsigned char *s = src;
 
-	memset(d, 0, sizeof(*d));
-	memcpy(&d->channel_fd, s, sizeof(d->channel_fd));
-	memcpy(&d->bs_buf_len, s + 188, 4);
-	memcpy(&d->bs_buf, s + 192, 4);
-	memcpy(&d->extra_buf_len, s + 196, 4);
-	memcpy(&d->extra_buf, s + 200, 4);
-	memcpy(&d->priv, s + 212, 4);
+	memset(d, 0, VPD32_DOUT);
+	memcpy(d, s, 20);
+	memcpy(d + 212, s + 188, 4);
+	memcpy(d + 216, s + 192, 4);
+	memcpy(d + 220, s + 196, 4);
+	memcpy(d + 224, s + 200, 4);
+	memcpy(d + 236, s + 212, 4);
 }
 
-void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d)
+void vpd_dout_to_v2132(void *dst, const void *d32)
 {
 	unsigned char *o = dst;
+	const unsigned char *d = d32;
+	unsigned int k[42];
 
 	memset(o, 0, VPD_V2132_DOUT_SIZE);
-	memcpy(o, &d->channel_fd, sizeof(d->channel_fd));
-	vpd_bs_to_v2132((unsigned int *)(o + 20), &d->bs);
-	memcpy(o + 188, &d->bs_buf_len, 4);
-	memcpy(o + 192, &d->bs_buf, 4);
-	memcpy(o + 196, &d->extra_buf_len, 4);
-	memcpy(o + 200, &d->extra_buf, 4);
-	memcpy(o + 208, &d->retval, 4);
-	memcpy(o + 212, &d->priv, 4);
+	memcpy(o, d, 20);
+	vpd_bs_to_v2132(k, d + 20);
+	memcpy(o + 20, k, sizeof(k));
+	memcpy(o + 188, d + 212, 4);
+	memcpy(o + 192, d + 216, 4);
+	memcpy(o + 196, d + 220, 4);
+	memcpy(o + 200, d + 224, 4);
+	memcpy(o + 208, d + 232, 4);
+	memcpy(o + 212, d + 236, 4);
 }
 
 /* ---- clear window ---- */

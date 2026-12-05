@@ -19,7 +19,9 @@
  * The v2.132 build's trigger structures (60-byte usr_buffer_info_t, see
  * vpd_usr_from_v2132()): their ioctl numbers differ by size, except LCD
  * and OSG, which vendor_build selects. The audio triggers are 96 bytes
- * there (104 in v2.133).
+ * there (104 in v2.133). Both vendor builds are AArch32 ones: in AArch64
+ * their 32-bit callers come through vpd_compat.c, which hands the native
+ * structures on, so the native handler serves these numbers in AArch32 only.
  */
 #define V2132_IOC(cmd, size)	_IOC(_IOC_DIR(cmd), _IOC_TYPE(cmd), _IOC_NR(cmd), size)
 #define USR_PROC_TRIGGER_VPE_V2132	V2132_IOC(USR_PROC_TRIGGER_VPE, 352)
@@ -724,34 +726,44 @@ long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
 	case USR_PROC_QUERY_STATUS:
 		return query_status(arg);
 	case USR_PROC_TRIGGER_CAPTURE:
+#if !NVT_ABI_64
 	case USR_PROC_TRIGGER_CAPTURE_V2132:
+#endif
 		return trigger_capture(arg, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_VPE:
 		return trigger_vpe(arg, 0, sizeof(usr_proc_trigger_vpe_t));
 	case USR_PROC_PUSH_LIST_VPE:
 		return trigger_vpe(arg, 1, sizeof(usr_proc_trigger_vpe_t));
+#if !NVT_ABI_64
 	case USR_PROC_TRIGGER_VPE_V2132:
 		return trigger_vpe(arg, 0, _IOC_SIZE(cmd));
 	case USR_PROC_PUSH_LIST_VPE_V2132:
 		return trigger_vpe(arg, 1, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_DECODE_V2132:
 		return trigger_decode(arg, _IOC_SIZE(cmd));
+#endif
 	case USR_PROC_TRIGGER_OSG:
 		return trigger_osg(arg);
 	case USR_PROC_TRIGGER_LCD:
 		return trigger_lcd(arg);
 	case USR_PROC_TRIGGER_AU_GRAB:
+#if !NVT_ABI_64
 	case USR_PROC_TRIGGER_AU_GRAB_V2132:
+#endif
 		return trigger_au_grab(arg, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_AU_RENDER:
+#if !NVT_ABI_64
 	case USR_PROC_TRIGGER_AU_RENDER_V2132:
+#endif
 		return trigger_au_render(arg, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_DECODE:
 		return trigger_decode(arg, sizeof(usr_proc_trigger_decode_t));
 	case USR_PROC_TRIGGER_ADV_ENCODE:
 		return trigger_encode(arg, 0);
+#if !NVT_ABI_64
 	case USR_PROC_TRIGGER_ADV_ENCODE_V2132:
 		return trigger_encode(arg, 1);
+#endif
 	case USR_PROC_RECV_DATA_CAPTURE:
 		return recv_data(arg, VPD_CB_CAP, sizeof(usr_proc_cap_cb_info_t),
 				 offsetof(usr_proc_cap_cb_info_t, wait_ms), -15);

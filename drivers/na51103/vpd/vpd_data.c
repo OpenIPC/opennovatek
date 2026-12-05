@@ -165,7 +165,7 @@ static int get_one(vpd_get_copy_dout_t *d, unsigned int fd)
  */
 static long do_getcp(void __user *arg)
 {
-	int v2132 = vpd_build == VPD_BUILD_V2132;
+	int v2132 = !NVT_ABI_64 && vpd_build == VPD_BUILD_V2132;	/* AArch64: vpd_compat.c */
 	size_t stride = v2132 ? VPD_V2132_MULTI_DOUT : sizeof(vpd_multi_dout_t);
 	size_t dofs = v2132 ? VPD_V2132_MULTI_DOUT - VPD_V2132_DOUT_SIZE : offsetof(vpd_multi_dout_t, dout);
 	vpd_get_copy_multi_bs_t g;
