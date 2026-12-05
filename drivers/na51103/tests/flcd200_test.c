@@ -26,6 +26,14 @@ int main(void)
 	CHECK_EQ(offsetof(lcd200_drv_mp_t, plane[1].buf_paddr), NVT_ABI(0x4c, 0x50));
 	CHECK_EQ(sizeof(struct lcd200_wbaddr_ex), NVT_ABI(64, 96));
 	CHECK_EQ(sizeof(struct lcd200_fb_cursor), NVT_ABI(72, 104));
+	/* the AArch32 layouts a 32-bit caller of the AArch64 kernel uses (compat) */
+	CHECK_EQ(sizeof(lcd200_drv_mp32_t), 168);
+	CHECK_EQ(offsetof(lcd200_drv_mp32_t, plane[1].buf_paddr), 0x4c);
+	CHECK_EQ(sizeof(struct lcd200_wbaddr_ex32), 64);
+	CHECK_EQ(sizeof(struct lcd200_fb_cursor32), 72);
+	CHECK_EQ(offsetof(struct lcd200_fb_cursor32, image.cmap.red), 56);
+	CHECK_EQ(LCD200_IOC_SET_MP_INIT32, 0x40a86823);
+	CHECK_EQ(LCD200_IOC_SET_WBADDR_EX32, 0x40406833);
 
 	/* BT.656 NTSC: 1716 cycles x 525 lines, fields at 4 and 266 */
 	lcd200_mode_regs(lcd200_timing_of(LCD200_OTYPE_CVBS_NTSC), &r);
