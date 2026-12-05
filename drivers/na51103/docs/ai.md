@@ -185,14 +185,20 @@ library".
   scene, still or alternating, with motion detection on or off: what it
   wants for one is not known; its detectors' work is visible only as
   above.
-- The App hands NUE2 its pictures as NV21 (YUV mode 1); qemu-bench's
-  capture and VPE write U first, so the detector sees U and V swapped.
-  Which of the two the silicon does for this App is not known.
+- The App hands NUE2 its pictures as NV21 (YUV mode 1), and NV21 is this
+  platform's YUV420 (the NT9832x SDK's `vendor_common.h`:
+  `HD_VIDEO_PXLFMT_YUV420` is NV21 there; the SDK's own NUE2 code sets
+  mode 1 for it). qemu-bench's capture, VPE, display and codec models keep
+  YUV420 as NV12, so under emulation the detector sees U and V swapped.
 - The vendor's `/dev/nvt_ai_module0` commands other than the version
   (user-space LL triggering) are not implemented; libvendor_ai does not
   use them.
 - AArch64: 32-bit libvendor_ai on the AArch64 kernel is served through
-  `compat_ioctl` (the AArch32 layouts above). The 64-bit firmware's own
+  `compat_ioctl` (the AArch32 layouts above). Checked with the 32-bit
+  `tools/ai_run` (the stock face detector) on the AArch64 kernel and
+  modules (qemu-bench `nt98332`, the 32-bit NBD80N32RA-KL-V3 user space
+  on the AArch64 NBD80N36RA-KL-V3 boot): its 258240 output bytes are
+  identical to the AArch32 run's. The 64-bit firmware's own
   kflow_ai is another version (02.14.2303150) whose ioctl structures are
   wider (`0xc030....` etc.); that native 64-bit ABI is not implemented, as
   no 64-bit userspace on these boards opens the device.
