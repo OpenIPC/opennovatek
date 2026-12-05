@@ -1839,6 +1839,71 @@ static void test_compat(void)
 }
 #endif
 
+/*
+ * VPD_SET/GET_HDAL_MODULE_INFO as libhdal uses it (both widths): SET cmd 1
+ * with arg[0] add/remove at byte 4 and the pid at byte 16; GET's bit 0 of
+ * byte 8 says a pid is registered, byte 0x30 is the share flag
+ */
+static unsigned int hget32(const unsigned char *b, unsigned int off)
+{
+	unsigned int v;
+
+	memcpy(&v, b + off, 4);
+	return v;
+}
+
+static void test_hdal_info(void)
+{
+	vpd_hdal_module_info_t rec, m;
+	unsigned char b[80];
+
+	memset(&rec, 0, sizeof(rec));
+	memset(b, 0, sizeof(b));
+	b[0] = VPD_HDAL_CMD_PID;
+	b[4] = 1;
+	b[16] = 0x34;
+	b[17] = 0x12;			/* pid 0x1234 */
+	memcpy(&m, b, sizeof(m));
+	vpd_hdal_info_set(&rec, &m);
+	memcpy(b, &rec, sizeof(b));
+	CHECK_EQ(b[8] & 1, 1);
+	CHECK_EQ(hget32(b, 12), 1);	/* count */
+	CHECK_EQ(hget32(b, 16), 0x1234);	/* slot 0 */
+	CHECK_EQ(hget32(b, 0x30), 0);
+	/* the share flag */
+	memset(&m, 0, sizeof(m));
+	m.cmd = VPD_HDAL_CMD_FLAG;
+	m.arg[0] = 7;
+	vpd_hdal_info_set(&rec, &m);
+	memcpy(b, &rec, sizeof(b));
+	CHECK_EQ(hget32(b, 0x30), 1);
+	CHECK_EQ(b[8] & 1, 1);
+	/* removing the pid clears the bit; the flag stays */
+	memset(&m, 0, sizeof(m));
+	m.cmd = VPD_HDAL_CMD_PID;
+	m.arg[3] = 0x1234;
+	vpd_hdal_info_set(&rec, &m);
+	memcpy(b, &rec, sizeof(b));
+	CHECK_EQ(b[8] & 1, 0);
+	CHECK_EQ(hget32(b, 12), 0);
+	CHECK_EQ(hget32(b, 16), 0);
+	CHECK_EQ(hget32(b, 0x30), 1);
+}
+
+/* VPD_CLEAR_BLK_BY_POOL as libhdal sends it: the DDR id, then the name */
+static void test_clear_pool_blk(void)
+{
+	unsigned char b[36];
+	vpd_clear_pool_blk_t c;
+
+	memset(b, 0, sizeof(b));
+	b[0] = 1;
+	memcpy(b + 4, "vpe_ddr1", 9);
+	memcpy(&c, b, sizeof(c));
+	CHECK_EQ(c.ddr_id, 1);
+	CHECK(!strcmp(c.pool_name, "vpe_ddr1"));
+}
+
 int main(void)
 {
 	test_clrwin();
@@ -1860,6 +1925,8 @@ int main(void)
 	test_usr();
 	test_au_info();
 	test_din_builds();
+	test_hdal_info();
+	test_clear_pool_blk();
 #if NVT_ABI_64
 	test_compat();
 #endif

@@ -106,9 +106,15 @@ OFFS2(vpd_sig_info_t, general_notify, 12, 24);
 SIZE2(vpd_pool_size_info_t, 52, 56);
 SIZE2(vpd_mem_init_t, 6784, 7424);
 SIZE(vpd_clear_pool_blk_t, 36);
+OFFS(vpd_clear_pool_blk_t, ddr_id, 0);
+OFFS(vpd_clear_pool_blk_t, pool_name, 4);
 SIZE2(vpd_flush_data_t, 12, 24);
 SIZE2(vpd_get_usr_va_info_t, 12, 24);
 SIZE(vpd_hdal_module_info_t, 80);
+OFFS(vpd_hdal_module_info_t, arg[VPD_HDAL_INFO_REG], 8);
+OFFS(vpd_hdal_module_info_t, arg[VPD_HDAL_INFO_COUNT], 12);
+OFFS(vpd_hdal_module_info_t, arg[VPD_HDAL_INFO_PIDS], 16);
+OFFS(vpd_hdal_module_info_t, arg[VPD_HDAL_INFO_FLAG], 0x30);
 SIZE(vpd_hdal_max_fps_t, 8);
 SIZE(vpd_chk_trigger_buf_t, 12);
 

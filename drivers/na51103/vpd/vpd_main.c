@@ -612,50 +612,14 @@ static long flush(void __user *arg)
 	return 0;
 }
 
-/*
- * The HDAL processes, as the vendor vpd answers VPD_GET_HDAL_MODULE_INFO
- * (words counted from cmd, word 0): word 2 bit 0 set while a pid is
- * registered, word 3 their count, words 4..11 the pids, word 12 the share
- * flag (VPD_HDAL_CMD_FLAG). A library reads words 2 and 12 to know that it
- * runs next to another process (hd_common_check_pid, get_checkvpd).
- */
-#define HDAL_INFO_REGISTERED	1	/* arg[] indices */
-#define HDAL_INFO_COUNT		2
-#define HDAL_INFO_PIDS		3
-#define HDAL_INFO_MAX_PIDS	8
-#define HDAL_INFO_FLAG		11
-
 static long hdal_module_info_set(void __user *arg)
 {
 	vpd_hdal_module_info_t m;
-	unsigned int *pids = &hdal_module_info.arg[HDAL_INFO_PIDS];
-	unsigned int *count = &hdal_module_info.arg[HDAL_INFO_COUNT];
-	unsigned int i;
 
 	if (copy_from_user(&m, arg, sizeof(m)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
-	if (m.cmd == VPD_HDAL_CMD_PID) {
-		if (m.arg[0]) {
-			if (*count < HDAL_INFO_MAX_PIDS)
-				pids[(*count)++] = m.arg[3];
-		} else {
-			for (i = 0; i < *count; i++)
-				if (pids[i] == m.arg[3])
-					break;
-			if (i < *count) {
-				for (; i + 1 < *count; i++)
-					pids[i] = pids[i + 1];
-				pids[--(*count)] = 0;
-			}
-		}
-		if (*count)
-			hdal_module_info.arg[HDAL_INFO_REGISTERED] |= 1;
-		else
-			hdal_module_info.arg[HDAL_INFO_REGISTERED] &= ~1u;
-	} else if (m.cmd == VPD_HDAL_CMD_FLAG) {
-		hdal_module_info.arg[HDAL_INFO_FLAG] = m.arg[0] ? 1 : 0;
-	}
+	vpd_hdal_info_set(&hdal_module_info, &m);
 	mutex_unlock(&vpd_lock);
 	return 0;
 }
