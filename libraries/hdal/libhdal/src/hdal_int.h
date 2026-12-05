@@ -158,6 +158,7 @@ HD_RESULT hd_chip_vout_fb_fmt(unsigned int dev, HD_FB_FMT *fmt, int set);
 HD_RESULT hd_chip_vout_fb_enable(unsigned int dev, HD_FB_ENABLE *en, int set);
 HD_RESULT hd_chip_vout_fb_attr(unsigned int dev, HD_FB_ATTR *attr, int set);
 HD_RESULT hd_chip_vout_fb_dim(unsigned int dev, HD_FB_DIM *dim, int set);
+HD_RESULT hd_chip_vout_clear_win(unsigned int dev, const HD_VIDEOOUT_CLEAR_WIN *cw);
 void hd_chip_vout_plane_dim(unsigned int dev, UINT32 *w, UINT32 *h);
 
 /* graphs: build and apply the description of one group (an end device) */

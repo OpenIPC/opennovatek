@@ -488,6 +488,21 @@ KAPI_SIZE(vpd_put_copy_multi_bs_t, 12, 16);
 #define VPD_TIME_ALIGN_DISABLE	0xfefe07feu
 #define VPD_TIME_ALIGN_USER	0xfefe09feu
 
+/* VPD_CLEAR_WINDOW: show a still picture (user memory) in a display rectangle */
+typedef struct {
+	vpd_channel_fd_t channel_fd;	/* zero */
+	int in_width;
+	int in_height;
+	unsigned int in_fmt;		/* 0x10 YUV420, 0x20 YUV422 */
+	kulong in_buf;			/* user virtual address of the picture */
+	int lcd_vch;
+	int out_x, out_y, out_w, out_h;
+	unsigned int mode;		/* 0 at the next apply, 1 at once */
+	unsigned int reserved[5];
+} KAPI_PACKED vpd_clr_win_t;
+KAPI_SIZE(vpd_clr_win_t, 80, 88);
+
+#define VPD_CLEAR_WINDOW	_IOW('V', 40, vpd_clr_win_t)
 #define VPD_SET_GRAPH		_IOWR('V', 1, vpd_graph_t)
 #define VPD_APPLY		_IOW('V', 2, int)
 #define VPD_PUT_COPY_MULTI_DIN	_IOWR('V', 5, vpd_put_copy_multi_bs_t)

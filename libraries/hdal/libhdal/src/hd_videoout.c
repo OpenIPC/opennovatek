@@ -146,6 +146,8 @@ HD_RESULT hd_videoout_set(HD_PATH_ID path_id, HD_VIDEOOUT_PARAM_ID id, VOID *p)
 		hd_out_win(dev, in)->psr = *(HD_VIDEOOUT_WIN_PSR_ATTR *)p;
 		hd_out_win(dev, in)->psr_set = 1;
 		return HD_OK;
+	case HD_VIDEOOUT_PARAM_CLEAR_WIN:
+		return hd_chip_vout_clear_win(dev, p);
 	case HD_VIDEOOUT_PARAM_IN:
 	case HD_VIDEOOUT_PARAM_FB_PALETTE_TABLE:
 		return HD_OK;	/* accepted with no effect, as the vendor's */

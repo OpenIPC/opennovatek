@@ -734,6 +734,38 @@ int nvt_graph_apply_empty(int id)
 	return set_and_apply(u.b, &id);
 }
 
+/*
+ * Black video plane. The vendor library leaves the display's input frames as
+ * they are (all zeros: green), and boards' module_init programs paint them;
+ * this library paints them black itself (our choice), so a window that gets
+ * no pictures shows black. The frames are the disp<lcd>_in pool's: every
+ * frame-sized slot of the pool gets Y = 16 (bg_w x bg_h at its start) and
+ * CbCr = 128 interleaved after it. Done before a group's graph is first
+ * applied; YUV420 planes only.
+ */
+static void clear_disp_pool(unsigned int lcd, unsigned int w, unsigned int h, unsigned int fmt)
+{
+	vpd_pool_size_info_t q;
+	size_t frame = (size_t)w * h * 3 / 2, n, k;
+	unsigned char *p;
+
+	if (fmt != 0x10 || !w || !h)
+		return;
+	memset(&q, 0, sizeof(q));
+	q.type = VPD_POOL_DISP_IN(lcd);
+	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_POOL_INFO, &q, 0) != 0 || !q.size || !q.start_addr)
+		return;
+	p = hd_mem_map(0, q.start_addr, q.size);
+	if (!p)
+		return;
+	n = q.size / frame;
+	for (k = 0; k < n; k++) {
+		memset(p + k * frame, 16, (size_t)w * h);
+		memset(p + k * frame + (size_t)w * h, 128, (size_t)w * h / 2);
+	}
+	hd_mem_unmap(p);
+}
+
 HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
 {
 	struct desc *d = calloc(1, sizeof(*d));
@@ -744,6 +776,11 @@ HD_RESULT hd_chip_graph_apply(struct hd_group_desc *gd)
 	if (!d)
 		return HD_ERR_NOMEM;
 	d->groupfd = gd->end_dev + 1;
+	if (!gd->graph_id) {
+		const vpd_lcd_sys_info_t *li = nvt_lcd(gd->end_dev);
+
+		clear_disp_pool(gd->end_dev, li->fb0_win.width, li->fb0_win.height, li->lcd_fmt);
+	}
 	if (desc_grow(d, sizeof(vpd_graph_t)) < 0)
 		goto out;
 	d->len = sizeof(vpd_graph_t);

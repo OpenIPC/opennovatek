@@ -380,6 +380,54 @@ HD_RESULT hd_chip_vout_fb_dim(unsigned int dev, HD_FB_DIM *d, int set)
 	return nvt_env_update() < 0 ? HD_ERR_NG : HD_OK;
 }
 
+/*
+ * CLEAR_WIN as the vendor library does it: checks, then VPD_CLEAR_WINDOW with
+ * the picture's user address (vpd copies it into the display's frames).
+ */
+HD_RESULT hd_chip_vout_clear_win(unsigned int dev, const HD_VIDEOOUT_CLEAR_WIN *cw)
+{
+	const vpd_lcd_sys_info_t *li = nvt_lcd(dev);
+	vpd_get_usr_va_info_t q;
+	vpd_clr_win_t c;
+	unsigned int ddr;
+	HD_VIDEO_PXLFMT fmt = cw->in_fmt;
+
+	if (fmt != HD_VIDEO_PXLFMT_YUV420 && fmt != HD_VIDEO_PXLFMT_YUV422_ONE)
+		fmt = HD_VIDEO_PXLFMT_YUV422_ONE;
+	if (dev >= 2 && cw->mode == HD_ACTIVE_BY_APPLY)
+		return HD_ERR_NG;
+	if (cw->input_dim.w < 64 || cw->input_dim.h < 32 || !cw->output_rect.w || !cw->output_rect.h ||
+	    cw->output_rect.w / cw->input_dim.w > 8)
+		return HD_ERR_NOT_SUPPORT;
+	if (!cw->buf)
+		return HD_ERR_NULL_PTR;
+	memset(&q, 0, sizeof(q));
+	q.va = (kulong)(uintptr_t)cw->buf;
+	if (hd_sys_ioctl(g_nvt.vpd_fd, VPD_GET_USR_VA_INFO, &q, 0) < 0 || hd_chip_ddr_of_pa(q.pa, &ddr) < 0)
+		return HD_ERR_PARAM;	/* the picture must be in HDAL memory */
+	nvt_env_update();
+	li = nvt_lcd(dev);
+	if (cw->output_rect.x + cw->output_rect.w > li->desk_res.width ||
+	    cw->output_rect.y + cw->output_rect.h > li->desk_res.height ||
+	    cw->output_rect.x + cw->output_rect.w > li->fb0_win.width ||
+	    cw->output_rect.y + cw->output_rect.h > li->fb0_win.height)
+		return HD_ERR_NG;
+	if ((unsigned int)cw->mode > HD_ACTIVE_IMMEDIATELY)
+		return HD_ERR_NOT_SUPPORT;
+	memset(&c, 0, sizeof(c));
+	c.in_width = cw->input_dim.w;
+	c.in_height = cw->input_dim.h;
+	c.in_fmt = fmt == HD_VIDEO_PXLFMT_YUV420 ? 0x10 : 0x20;
+	c.in_buf = (kulong)(uintptr_t)cw->buf;
+	c.lcd_vch = dev;
+	c.out_x = cw->output_rect.x;
+	c.out_y = cw->output_rect.y;
+	c.out_w = cw->output_rect.w;
+	c.out_h = cw->output_rect.h;
+	c.mode = cw->mode;
+	return hd_sys_ioctl(g_nvt.vpd_fd, VPD_CLEAR_WINDOW, &c, 0) < 0 ? HD_ERR_NG : HD_OK;
+}
+
 void hd_chip_vout_plane_dim(unsigned int dev, UINT32 *w, UINT32 *h)
 {
 	*w = nvt_lcd(dev)->fb0_win.width;
