@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * Open HDAL: hd_videoproc. Device n, input 0, outputs 0..15. Settings are
  * kept per device and output and take effect when the bound line is

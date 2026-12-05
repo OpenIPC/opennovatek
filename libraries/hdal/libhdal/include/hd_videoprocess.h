@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: video process unit (scaling, crop, colour conversion, noise
  * reduction, patterns and masks: the VPE engine on NA51103).

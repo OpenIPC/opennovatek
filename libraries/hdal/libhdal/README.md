@@ -94,4 +94,6 @@ would be 32 there.
 
 ## Licence
 
-GPL-3.0-or-later, as the repository (SPDX tags in every file).
+LGPL-2.1-or-later (COPYING here; SPDX tags in every file), unlike the rest of the
+repository (GPL-3.0; the kernel modules GPL-2.0). Any program can link libhdal through the
+HDAL API, open or closed; changes to the library itself stay under the LGPL.

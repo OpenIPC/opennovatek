@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * The NA51103 HDAL kernel interface as this library uses it: the ioctls of
  * /dev/vpd, /dev/ms, /dev/nvtmem0, /dev/log_vg, /dev/vdodec_ioctl and the

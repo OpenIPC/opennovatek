@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: per-unit log macros. Each unit has five classes of messages
  * (ERR, WRN, IND, MSG, FUNC); a message prints when its unit's bit is set in

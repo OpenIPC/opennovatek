@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * Host test: hd_common: pool table encoding, block handles and pool names,
  * frame sizes, path ids, the version check. Expected values are the

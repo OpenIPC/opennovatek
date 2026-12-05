@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: video capture unit (VCAP: the camera/AHD inputs of a DVR).
  * Declared for API compatibility; this library does not implement it yet

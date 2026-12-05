@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * A fake NA51103 kernel for the host tests: replaces src/hd_sys.c. It
  * answers the ioctls the library makes at start-up with a 1920x1080@60

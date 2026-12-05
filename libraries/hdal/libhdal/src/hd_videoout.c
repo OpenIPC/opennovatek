@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * Open HDAL: hd_videoout. Control paths set up the display and its planes
  * (chip layer); input paths are windows of the video plane. Window
