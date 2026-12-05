@@ -132,10 +132,10 @@ static void fill(KDRV_VDODEC_H26X_DATA *d, int i, u8 *bs, u32 len, u8 *out, u8 *
 	d->param.hdal_max_ref_num = 3;
 	d->param.hdal_rec_bg_dim = BG_W << 16 | BG_H;
 	d->param.in_bs_buffer.addr_pa = virt_to_phys(bs);
-	d->param.in_bs_buffer.addr_va = (int)(uintptr_t)bs;
+	d->param.in_bs_buffer.addr_va = (uintptr_t)bs;
 	d->param.in_bs_buffer.size = len;
 	d->param.out_frame_buffer.addr_pa = virt_to_phys(out);
-	d->param.out_frame_buffer.addr_va = (int)(uintptr_t)out;
+	d->param.out_frame_buffer.addr_va = (uintptr_t)out;
 	d->param.out_frame_buffer.size = OUT_SIZE;
 	d->param.mbinfo_buffer.addr_pa = virt_to_phys(mb);
 	d->param.mbinfo_buffer.size = MB_SIZE;
@@ -506,7 +506,7 @@ static int __init st_init(void)
 		fill(d, 0, bs + 16384 - half, bp_lens[0], out[0], mb);
 		d->param.in_bs_buffer.size = half;
 		d->param.in_bs_buffer2.addr_pa = virt_to_phys(tail);
-		d->param.in_bs_buffer2.addr_va = (int)(uintptr_t)tail;
+		d->param.in_bs_buffer2.addr_va = (uintptr_t)tail;
 		d->param.in_bs_buffer2.size = 16384;
 		r = run(h, d);
 		vos_cpu_dcache_sync((VOS_ADDR)out[0], OUT_SIZE, VOS_DMA_FROM_DEVICE);
@@ -545,7 +545,7 @@ static int __init st_init(void)
 			goto h265_out;
 		}
 		cb.cabac_buffer.addr_pa = virt_to_phys(cabac_buf);
-		cb.cabac_buffer.addr_va = (int)(uintptr_t)cabac_buf;
+		cb.cabac_buffer.addr_va = (uintptr_t)cabac_buf;
 		cb.cabac_buffer.size = max_t(u32, sz[0], 65536);
 		kdrv_videodec_h26x_set(0, H265D_SET_CABAC_BUF, &cb);
 		reserved = freed = 0;
@@ -654,7 +654,7 @@ h265_out:
 			fill(&db[i], i, (u8 *)b_aus[i], b_lens[i], out[i], mb);
 			db[i].param.frame_id = 200 + i;
 			db[i].param.in_bs_buffer.addr_pa = virt_to_phys(bs + 4096 * i);
-			db[i].param.in_bs_buffer.addr_va = (int)(uintptr_t)(bs + 4096 * i);
+			db[i].param.in_bs_buffer.addr_va = (uintptr_t)(bs + 4096 * i);
 			if (b_lens[i] > 4096) {
 				fails++;
 				continue;
@@ -704,7 +704,7 @@ b_out:
 			fails++;
 		} else {
 			cb.cabac_buffer.addr_pa = virt_to_phys(cabac_buf);
-			cb.cabac_buffer.addr_va = (int)(uintptr_t)cabac_buf;
+			cb.cabac_buffer.addr_va = (uintptr_t)cabac_buf;
 			cb.cabac_buffer.size = max_t(u32, sz[0], 65536);
 			kdrv_videodec_h26x_set(0, H265D_SET_CABAC_BUF, &cb);
 			for (i = 0; i < ARRAY_SIZE(more); i++)

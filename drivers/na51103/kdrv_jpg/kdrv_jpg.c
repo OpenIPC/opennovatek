@@ -89,6 +89,32 @@ MODULE_PARM_DESC(gating_en, "1 for enable sw auto gating, 0 for always release."
 static int jpg_hal_debug_level = 2;
 module_param(jpg_hal_debug_level, int, 0644);
 MODULE_PARM_DESC(jpg_hal_debug_level, "jpg debug level");
+/*
+ * New in the AArch64 vendor build (0.3.57-1), accepted here: its engine
+ * decodes 4:2:2 pictures into the work buffer of VDODEC_SET_YUV422_WORKBUF
+ * (hw_dec_yuv422 1, its default) or leaves them to software (0); this
+ * driver always decodes 4:2:2 in software, so the parameter and the work
+ * buffer change nothing. The others are the vendor's statistics and
+ * debug stops, kept at 0 here.
+ */
+static unsigned int hw_dec_yuv422 = 1;
+module_param(hw_dec_yuv422, uint, 0644);
+MODULE_PARM_DESC(hw_dec_yuv422, "0 for software decode yuv422, 1 for hardware to decode yuv422.");
+static unsigned int retrigger_cnt_dec;
+module_param(retrigger_cnt_dec, uint, 0644);
+MODULE_PARM_DESC(retrigger_cnt_dec, "statistic for retrigger");
+static unsigned int retrigger_cnt_enc;
+module_param(retrigger_cnt_enc, uint, 0644);
+MODULE_PARM_DESC(retrigger_cnt_enc, "statistic for retrigger");
+static unsigned int hw_not_idle_cnt;
+module_param(hw_not_idle_cnt, uint, 0644);
+MODULE_PARM_DESC(hw_not_idle_cnt, "hw not idle statistic");
+static int stop_decode_trigger;
+module_param(stop_decode_trigger, int, 0644);
+MODULE_PARM_DESC(stop_decode_trigger, "1 for stop dec trigger one time only");
+static int stop_encode_trigger;
+module_param(stop_encode_trigger, int, 0644);
+MODULE_PARM_DESC(stop_encode_trigger, "1 for stop enc trigger one time only");
 /* not a vendor parameter */
 static int jpeg_hw_decode = 1;
 module_param(jpeg_hw_decode, int, 0644);
@@ -286,11 +312,17 @@ static bool dec_id_ok(u32 id, u32 *chn)
 
 /* ---- encode ---- */
 
-static void jpg_sync_bs(u32 va, u32 size)
+/* cache maintenance of [va, va + size), widened to whole 64-byte lines */
+static void jpg_sync_va(unsigned long va, u32 size, VOS_DMA_DIRECTION dir)
 {
-	u32 start = va & ~63u, end = (va + size + 63) & ~63u;
+	unsigned long start = va & ~63UL, end = (va + size + 63) & ~63UL;
 
-	vos_cpu_dcache_sync(start, end - start, VOS_DMA_BIDIRECTIONAL);
+	vos_cpu_dcache_sync((VOS_ADDR)start, (u32)(end - start), dir);
+}
+
+static void jpg_sync_bs(unsigned long va, u32 size)
+{
+	jpg_sync_va(va, size, VOS_DMA_BIDIRECTIONAL);
 }
 
 /* write the header and start the engine on an encode job; lock held */
@@ -339,7 +371,7 @@ static int jpg_start_enc(struct jpg_dev *d, struct jpg_job *j)
 	if (p->src_cmps_en)
 		jpg_wrn("job %u: source compression not supported, encoding as plain\n", p->job_id);
 	if (!p->bs_addr_va || !p->bs_addr_pa || p->bs_size < JPG_MIN_BS_SIZE) {
-		jpg_err("job %u: bitstream buffer va 0x%x pa 0x%x size %u\n", p->job_id,
+		jpg_err("job %u: bitstream buffer va 0x%lx pa 0x%x size %u\n", p->job_id,
 			p->bs_addr_va, p->bs_addr_pa, p->bs_size);
 		return -EINVAL;
 	}
@@ -430,9 +462,7 @@ static int jpg_start_dec(struct jpg_dev *d, struct jpg_job *j)
 	if (!w)
 		return -ENOMEM;
 	jpg_sync_bs(p->bs_addr_va, p->bs_size[0]);
-	vos_cpu_dcache_sync(p->y_addr_va & ~63u,
-			    ((p->y_addr_va + (u32)jpg_dec_out_size(&j->hi) + 63) & ~63u) -
-			    (p->y_addr_va & ~63u), VOS_DMA_BIDIRECTIONAL);
+	jpg_sync_va(p->y_addr_va, (u32)jpg_dec_out_size(&j->hi), VOS_DMA_BIDIRECTIONAL);
 	if (gating_en)
 		jpg_clk(d, true);
 	n = jpg_dec_program(&dj, w);
@@ -451,9 +481,7 @@ static void jpg_finish_dec(struct jpg_dev *d, struct jpg_job *j)
 {
 	KDRV_VDOJPGD_PARAM *p = &j->dp;
 
-	vos_cpu_dcache_sync(p->y_addr_va & ~63u,
-			    ((p->y_addr_va + (u32)jpg_dec_out_size(&j->hi) + 63) & ~63u) -
-			    (p->y_addr_va & ~63u), VOS_DMA_FROM_DEVICE);
+	jpg_sync_va(p->y_addr_va, (u32)jpg_dec_out_size(&j->hi), VOS_DMA_FROM_DEVICE);
 	j->status = 0;
 	j->dres.status = 0;
 	j->dres.job_id = p->job_id;
@@ -967,6 +995,44 @@ INT32 kdrv_videodec_jpeg_close(UINT32 handle)
 }
 EXPORT_SYMBOL(kdrv_videodec_jpeg_close);
 
+/* the 4:2:2 work buffer user space hands over (kept for /proc; see hw_dec_yuv422) */
+static unsigned long wkbuf_pa;
+static u32 wkbuf_size;
+
+static INT32 jpg_workbuf(UINT32 handle, u32 id, const KDRV_VDOJPGD_WORKBUF *b)
+{
+	unsigned long flags;
+	int r = 0;
+
+	if (!b || b->chip || b->engine) {
+		jpg_err("[DEC][0x%x] work buffer: chip %u engine %u\n", handle, b ? b->chip : 0,
+			b ? b->engine : 0);
+		return -1;
+	}
+	spin_lock_irqsave(&chn_lock, flags);
+	if (id == VDODEC_SET_YUV422_WORKBUF) {
+		if (!b->addr_pa || !b->size) {
+			r = -1;
+		} else {
+			wkbuf_pa = b->addr_pa;
+			wkbuf_size = b->size;
+		}
+	} else if (!b->addr_pa || b->addr_pa != wkbuf_pa) {
+		r = -1;
+	} else {
+		wkbuf_pa = 0;
+		wkbuf_size = 0;
+	}
+	spin_unlock_irqrestore(&chn_lock, flags);
+	if (r)
+		jpg_err("[DEC][0x%x] %s work buffer pa 0x%lx size %u refused\n", handle,
+			id == VDODEC_SET_YUV422_WORKBUF ? "set" : "release", b->addr_pa, b->size);
+	else
+		jpg_dbg("yuv422 work buffer %s: pa 0x%lx size %u\n",
+			id == VDODEC_SET_YUV422_WORKBUF ? "set" : "released", b->addr_pa, b->size);
+	return r;
+}
+
 INT32 kdrv_videodec_jpeg_set(UINT32 handle, KDRV_VDODEC_SET_PARAM_ID parm_id, VOID *param)
 {
 	unsigned long flags;
@@ -977,6 +1043,8 @@ INT32 kdrv_videodec_jpeg_set(UINT32 handle, KDRV_VDODEC_SET_PARAM_ID parm_id, VO
 		spin_unlock_irqrestore(&chn_lock, flags);
 		return 0;
 	}
+	if ((u32)parm_id == VDODEC_SET_YUV422_WORKBUF || (u32)parm_id == VDODEC_RELEASE_YUV422_WORKBUF)
+		return jpg_workbuf(handle, (u32)parm_id, param);
 	jpg_err("[DEC][0x%x] set fail, parm_id %d\n", handle, parm_id);
 	return -1;
 }
@@ -1061,9 +1129,7 @@ static void jpg_sw_work(struct work_struct *w)
 		if (!r && sd.error_type)
 			r = -1;
 		if (!r)
-			vos_cpu_dcache_sync(j->dp.y_addr_va & ~63u,
-					    ((j->dp.y_addr_va + j->dp.raw_size + 63) & ~63u) -
-					    (j->dp.y_addr_va & ~63u), VOS_DMA_TO_DEVICE);
+			jpg_sync_va(j->dp.y_addr_va, j->dp.raw_size, VOS_DMA_TO_DEVICE);
 		j->status = r ? -EIO : 0;
 		j->dres.status = r ? KDRV_VDOJPGE_FAIL : 0;
 		j->dres.job_id = j->dp.job_id;
@@ -1151,7 +1217,7 @@ INT32 kdrv_videodec_jpeg_trigger(UINT32 handle, VOID *p_param, VOID *p_user_data
 	/* the whole output in the buffer, and in the 32-bit address space */
 	need = jpg_dec_out_size(&h);
 	if (!p->y_addr_va || need > p->raw_size || p->y_addr + need > 0x100000000ull) {
-		jpg_err("job %u: output pa 0x%x va 0x%x, %u bytes for %ux%u (needs %llu)\n",
+		jpg_err("job %u: output pa 0x%x va 0x%lx, %u bytes for %ux%u (needs %llu)\n",
 			p->job_id, p->y_addr, p->y_addr_va, p->raw_size, h.width, h.height, need);
 		return -1;
 	}
@@ -1213,24 +1279,24 @@ EXPORT_SYMBOL(kdrv_videodec_jpeg_trigger);
 
 /* ---- engine-level exports ---- */
 
-static bool io_ok(UINT32 io_addr)
+static bool io_ok(unsigned long io_addr)
 {
-	return jdev && io_addr == (UINT32)(uintptr_t)jdev->base;
+	return jdev && io_addr == (unsigned long)(uintptr_t)jdev->base;
 }
 
-INT32 jpeg_open(UINT32 chip, UINT32 engine, UINT32 io_addr)
+INT32 jpeg_open(UINT32 chip, UINT32 engine, unsigned long io_addr)
 {
 	return chip == 0 && engine == 0 && io_ok(io_addr) ? 0 : E_SYS;
 }
 EXPORT_SYMBOL(jpeg_open);
 
-INT32 jpeg_close(UINT32 chip, UINT32 engine, UINT32 io_addr)
+INT32 jpeg_close(UINT32 chip, UINT32 engine, unsigned long io_addr)
 {
 	return chip == 0 && engine == 0 && io_ok(io_addr) ? 0 : E_SYS;
 }
 EXPORT_SYMBOL(jpeg_close);
 
-UINT32 jpeg_get_bssize(UINT32 io_addr)
+UINT32 jpeg_get_bssize(unsigned long io_addr)
 {
 	if (!io_ok(io_addr))
 		return 0;
@@ -1240,7 +1306,7 @@ UINT32 jpeg_get_bssize(UINT32 io_addr)
 }
 EXPORT_SYMBOL(jpeg_get_bssize);
 
-void jpeg_get_brcinfo(UINT32 *p_rho, UINT32 io_addr)
+void jpeg_get_brcinfo(UINT32 *p_rho, unsigned long io_addr)
 {
 	int i;
 
@@ -1276,7 +1342,8 @@ UINT32 jpeg_get_config(UINT32 cfg_id)
 	case JPEG_CONFIG_ID_FREQ:
 		return jdev ? jdev->freq_mhz : 0;
 	case JPEG_CONFIG_ID_IOADDR:
-		return jdev ? (UINT32)(uintptr_t)jdev->base : 0;
+		/* a pointer: answerable in 32 bits only in AArch32 */
+		return jdev && sizeof(void *) == sizeof(UINT32) ? (UINT32)(uintptr_t)jdev->base : 0;
 	default:
 		return 0;
 	}
@@ -1406,6 +1473,9 @@ static int proc_job_show(struct seq_file *m, void *v)
 		   d->cnt_put, d->cnt_done, d->cnt_fail, d->cnt_timeout, d->cnt_reset);
 	seq_printf(m, "decode: engine %u software %u engine->software %u\n", d->cnt_hw_dec,
 		   d->cnt_sw_dec, d->cnt_hw_fallback);
+	if (wkbuf_size)
+		seq_printf(m, "yuv422 work buffer: pa 0x%lx size %u (unused: 4:2:2 decodes in software)\n",
+			   wkbuf_pa, wkbuf_size);
 	seq_puts(m, "state  type chn job_id   size\n");
 	if (d->cur && d->cur->type == JOB_DEC)
 		seq_printf(m, "run    dec  %3u %8u %ux%u\n", d->cur->chn, d->cur->dp.job_id,

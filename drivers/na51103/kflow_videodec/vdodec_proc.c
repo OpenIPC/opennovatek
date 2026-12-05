@@ -120,7 +120,7 @@ void vdodec_jpeg_show_set(struct seq_file *m, const struct vdodec_chn *c)
 	const KDRV_VDOJPGD_PARAM *j = &c->set.jpeg;
 
 	seq_printf(m, "      INIT: fd(%#x) job_id(%u)\n", c->job_fd, j->job_id);
-	seq_printf(m, "      IN_BUF: jpeg_hdr_addr(%#x) size(%u)\n", j->bs_addr_va, j->bs_size[0]);
+	seq_printf(m, "      IN_BUF: jpeg_hdr_addr(%#lx) size(%u)\n", j->bs_addr_va, j->bs_size[0]);
 	seq_printf(m, "      OUT_BUF: y_addr(%#x) c_addr(%#x)\n", j->y_addr, j->c_addr);
 }
 
@@ -146,14 +146,14 @@ static void kdrv_set_one(struct seq_file *m, unsigned int chn, struct vdodec_chn
 	}
 	seq_printf(m, "      INIT: fd(%#x) job_id(%u) codec_type(%u) bs_size(%u) hdal_max_ref_num(%u)\n",
 		   p->fd, p->frame_id, p->codec_type, p->bs_size, p->hdal_max_ref_num);
-	seq_printf(m, "      IN_BUF: ddr_id(%d) pa(%#x) va(%#x) size(%u)\n", p->in_bs_buffer.ddr_id,
+	seq_printf(m, "      IN_BUF: ddr_id(%d) pa(%#lx) va(%#lx) size(%u)\n", p->in_bs_buffer.ddr_id,
 		   p->in_bs_buffer.addr_pa, p->in_bs_buffer.addr_va, p->in_bs_buffer.size);
-	seq_printf(m, "      OUT_BUF: ddr_id(%d) pa(%#x) va(%#x) size(%u)\n",
+	seq_printf(m, "      OUT_BUF: ddr_id(%d) pa(%#lx) va(%#lx) size(%u)\n",
 		   p->out_frame_buffer.ddr_id, p->out_frame_buffer.addr_pa,
 		   p->out_frame_buffer.addr_va, p->out_frame_buffer.size);
-	seq_printf(m, "      MB_BUF: ddr_id(%d) pa(%#x) va(%#x) size(%u)\n", p->mbinfo_buffer.ddr_id,
+	seq_printf(m, "      MB_BUF: ddr_id(%d) pa(%#lx) va(%#lx) size(%u)\n", p->mbinfo_buffer.ddr_id,
 		   p->mbinfo_buffer.addr_pa, p->mbinfo_buffer.addr_va, p->mbinfo_buffer.size);
-	seq_printf(m, "      SUB_OUT_BUF: ddr_id(%d) pa(%#x) va(%#x) size(%u)\n",
+	seq_printf(m, "      SUB_OUT_BUF: ddr_id(%d) pa(%#lx) va(%#lx) size(%u)\n",
 		   p->sub_out_frame_buffer.ddr_id, p->sub_out_frame_buffer.addr_pa,
 		   p->sub_out_frame_buffer.addr_va, p->sub_out_frame_buffer.size);
 	seq_printf(m, "      OPTL: yuv_width_thrd(%u) sub_yuv_ratio(%u)\n", p->yuv_width_thrd,

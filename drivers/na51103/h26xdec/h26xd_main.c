@@ -428,14 +428,28 @@ int kdrv_videodec_h26x_close(unsigned int handle)
 }
 EXPORT_SYMBOL(kdrv_videodec_h26x_close);
 
+/* a buffer the engine can address: all of it below 4 GiB (addresses are longs) */
+static bool buf_pa32(const KDRV_VDODEC_BUFFER_INFO *b)
+{
+	return b->size >= 0 && (u64)b->addr_pa + (u32)b->size <= 0x100000000ull;
+}
+
 static int set_initial(u32 handle, KDRV_VDODEC_H26X_DATA *data)
 {
+	const KDRV_VDODEC_H26X_PARAM *p;
 	struct h26xd_job *j;
 	struct h26xd_chn *c;
 	unsigned long flags;
 
 	if (!data || !cb_ops.callback)
 		return -1;
+	p = &data->param;
+	if (!buf_pa32(&p->in_bs_buffer) || !buf_pa32(&p->in_bs_buffer2) ||
+	    !buf_pa32(&p->out_frame_buffer) || !buf_pa32(&p->mbinfo_buffer) ||
+	    !buf_pa32(&p->sub_out_frame_buffer)) {
+		pr_err_ratelimited(DRV_NAME ": set init: job %u: a buffer above 4 GiB\n", p->frame_id);
+		return -1;
+	}
 	j = kzalloc(sizeof(*j), GFP_ATOMIC);
 	if (!j)
 		return -1;
@@ -501,9 +515,8 @@ int kdrv_videodec_h26x_set(unsigned int handle, KDRV_VDODEC_H26X_PARAM_ID id, vo
 		if (!cb)
 			return -1;
 		/* a range in the 32-bit address space (user space passes it through ioctl) */
-		if (cb->cabac_buffer.size < 0 ||
-		    (u64)(u32)cb->cabac_buffer.addr_pa + (u32)cb->cabac_buffer.size > 0x100000000ull) {
-			pr_err(DRV_NAME ": CABAC buffer 0x%x+%d out of range\n",
+		if (!buf_pa32(&cb->cabac_buffer)) {
+			pr_err(DRV_NAME ": CABAC buffer 0x%lx+%d out of range\n",
 			       cb->cabac_buffer.addr_pa, cb->cabac_buffer.size);
 			return -1;
 		}
@@ -997,7 +1010,7 @@ static int h265_fifo_buffers(struct h265_pic_cfg *cfg, const struct h265_sps *sp
 	cfg->bin_size = 0xffffffff;
 	if (pps->tiles_enabled) {
 		/* the bin data in the CABAC buffer, below 4 GiB (64-bit sums) */
-		u64 start = (u32)cabac.cabac_buffer.addr_pa;
+		u64 start = cabac.cabac_buffer.addr_pa;
 		u64 bend = start + (u32)cabac.cabac_buffer.size, bin = ALIGN(start, 128);
 
 		if (!start || bend > 0x100000000ull || bin + 0x1000 > bend) {
@@ -1164,7 +1177,7 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 		 * The CABAC buffer: the AD -> BIN command area, then the bin data,
 		 * all inside the buffer (64-bit sums: nothing wraps).
 		 */
-		u64 start = (u32)cabac.cabac_buffer.addr_pa;
+		u64 start = cabac.cabac_buffer.addr_pa;
 		u64 end = start + (u32)cabac.cabac_buffer.size;
 		u64 cmd, bin;
 
