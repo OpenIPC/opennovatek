@@ -59,12 +59,12 @@ void hd_cap_lv_applied(const struct hd_line *l)
 
 /*
  * Privacy masks: a channel's mask paths HD_VIDEOCAP_OUT(dev, HD_MASK(i))
- * (output bytes 0xc2..), VCAP316's mask windows. A mask shows as soon as
- * its attributes are set (as the vendor's); stop / start turn it off and
- * on, close off.
+ * (output bytes 0xc2.. on NA51103, 0xe2.. on NA51068: hd_chip.h), VCAP316's
+ * mask windows. A mask shows as soon as its attributes are set (as the
+ * vendor's); stop / start turn it off and on, close off.
  */
-#define CAP_MASKS	16
-#define CAP_MASK_PORT0	0xc2
+#define CAP_MASKS	HD_MASK_NUM
+#define CAP_MASK_PORT0	(HD_MASK_BASE + 1)
 
 static struct {
 	unsigned char opened;

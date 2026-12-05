@@ -27,10 +27,11 @@
 
 #include "hdal_int.h"
 
-#define VO_STAMPS	32
-#define VO_MASKS	16
-#define VO_STAMP_PORT0	0xa2	/* output byte of HD_STAMP_EX(0) */
-#define VO_MASK_PORT0	0xd2	/* output byte of HD_MASK_EX(0) */
+/* the chip's port counts and places (hd_type.h, hd_chip.h): NA51103 0xa2 / 0xd2, NA51068 0xa2 / 0xea */
+#define VO_STAMPS	HD_STAMP_EX_NUM
+#define VO_MASKS	(HD_MASK_EX_MAX - HD_MASK_EX_BASE + 1)
+#define VO_STAMP_PORT0	(HD_STAMP_EX_BASE + 1)	/* output byte of HD_STAMP_EX(0) */
+#define VO_MASK_PORT0	(HD_MASK_EX_BASE + 1)	/* output byte of HD_MASK_EX(0) */
 
 struct osg_stamp {
 	unsigned char opened, enabled, img_set;
@@ -488,9 +489,9 @@ void hd_osg_vout_uninit(void)
  * start puts it on the encoder, stop and close take it off.
  */
 #define VE_STAMPS	16
-#define VE_MASKS	16
-#define VE_STAMP_PORT0	0x82
-#define VE_MASK_PORT0	0xc2
+#define VE_MASKS	HD_MASK_NUM
+#define VE_STAMP_PORT0	(HD_STAMP_BASE + 1)	/* input byte of HD_STAMP(0) */
+#define VE_MASK_PORT0	(HD_MASK_BASE + 1)	/* input byte of HD_MASK(0) */
 
 struct ve_chan {
 	struct osg_stamp s[VE_STAMPS];
