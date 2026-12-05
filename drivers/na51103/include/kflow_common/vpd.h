@@ -193,12 +193,17 @@ typedef struct {
 	int array[1];		/* bit n: graph n */
 } vpd_graph_list_t;		/* VPD_APPLY */
 
-/* VPD_UPDATE_ENTITY_SETTING: new data for an entity of an applied graph */
+/*
+ * VPD_UPDATE_ENTITY_SETTING: new data for an entity of an applied graph.
+ * The vendor vpd finds the entity by the line index (+8) and the graph id
+ * (+12); libhdal puts the entity's em fd at +20 and the graph id again at
+ * +28.
+ */
 typedef struct {
 	unsigned int magic;	/* VPD_ENTITY_MAGIC_NUM */
 	int len;		/* total size, entity data follows the header */
+	vpd_channel_fd_t channel_fd;	/* line and graph id of the entity */
 	int id;
-	vpd_channel_fd_t channel_fd;	/* graph id and line of the entity */
 	vpd_entity_t entity;
 	unsigned int entity_offs;	/* offset of the entity data from magic */
 } __attribute__((packed, aligned(8))) vpd_update_entity_t;	/* 568 bytes */

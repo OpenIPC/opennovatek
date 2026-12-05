@@ -270,6 +270,22 @@ const char *vpd_vendor_build_name(void);
  * user flag, [4] din_buf.reserved); vpd_din_out_offsets: where in a user
  * entry vpd writes back fail_job_count and time_ofs (all it writes).
  */
+/*
+ * The user-trigger and VG-buffer structures of the v2.132 build: its
+ * usr_buffer_info_t lacks the word at +16 (60 bytes, as the SDK), so each
+ * structure with buffers is 4 bytes shorter per buffer before its padding
+ * to 8. The ioctl numbers carry the sizes, so both layouts can be served
+ * at once, except USR_PROC_TRIGGER_LCD and _OSG, whose sizes come out the
+ * same (vendor_build decides). vpd_usr_from_v2132 expands a v2.132
+ * structure (src, ssize bytes) into the v2.133 one (dst, dsize; bufs: the
+ * v2.133 offsets of its n buffers, ascending); vpd_usr_to_v2132 is the
+ * inverse.
+ */
+void vpd_usr_from_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+			const unsigned short *bufs, int n);
+void vpd_usr_to_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+		      const unsigned short *bufs, int n);
+
 unsigned int vpd_din_entry_size(void);
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);
 void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs);

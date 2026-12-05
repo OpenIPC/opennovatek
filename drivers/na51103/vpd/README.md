@@ -110,12 +110,28 @@ Sizes are the AHB build's (v2.133, Aug 2023). The NBD build (v2.132, Feb
   parameters); the ioctl number is the same in both builds (it carries
   only the 12-byte header).
 - `usr_buffer_info_t` is one word shorter (60 bytes, as the SDK): the
-  VG-buffer structures are 248 bytes and the triggers with buffers 8 bytes
-  less per buffer (U10 352, U11 440, U14 216, U17 752, U18/19 96). These
-  sizes are in the ioctl numbers, so the NBD App's calls of V22..25 and of
-  those triggers do not match this module's numbers and fail as unknown
-  ioctls (-ENOTTY, logged once). This module, like open_usr_proc, follows
-  the AHB layout for them, whatever `vendor_build` says.
+  VG-buffer structures are 248 bytes and the triggers with buffers 4 bytes
+  less per buffer before their padding to 8 (U10/U12 352, U11 440, U14
+  216, U17 752, U18/19 96). These sizes are in the ioctl numbers. This
+  module serves both layouts of V22/V23 (`VPD_GET/RELEASE_VG_BUFFER`) and
+  of U10, U11 and U12 at once (a v2.132 structure is expanded to the AHB
+  one, `vpd_usr_from_v2132()`); U15 and U16 (`TRIGGER_OSG`, `TRIGGER_LCD`)
+  come out the same size in both builds, so `vendor_build` says which
+  layout they are. U14, U17, U18/19 and V24/V25 are served in the AHB
+  layout only (their v2.132 numbers fail as unknown ioctls, -ENOTTY,
+  logged once).
+
+As the vendor vpd, `USR_PROC_TRIGGER_VPE` / `PUSH_LIST_VPE` take a job
+group either linked through `p_next` or, as libhdal sends it (`p_next` 0,
+`vpe_num` > 1), as `vpe_num` entries one after the other; and since
+libhdal states an input picture's size rather than its buffer's (a
+640x360 picture in a 640x384 decoder buffer), the input size is raised to
+the frame size of `in_frame_info` (4:2:0 / 4:2:2) for the scaler's
+bounds check. `VPD_RELEASE_VG_BUFFER` finds the held buffer by
+`entity_fd`, or, when that is 0 (libhdal sends the line, the entity type
+and the buffer only), by the buffer's address. `VPD_UPDATE_ENTITY_SETTING`
+reads the line index at +8 and the graph id at +12, where libhdal puts
+them.
 
 ### Graphs (what apply does)
 

@@ -49,6 +49,47 @@ static struct vg_slot *find(unsigned int fd)
 	return NULL;
 }
 
+/* a held buffer by its address (libhdal's release names the buffer, not the fd) */
+static struct vg_slot *find_pa(unsigned int pa)
+{
+	int i;
+
+	for (i = 0; i < VPD_VG_SLOTS; i++)
+		if (slots[i].used && slots[i].state == VG_GOT && pa && slots[i].buf.pa[0] == pa)
+			return &slots[i];
+	return NULL;
+}
+
+/*
+ * The v2.132 build's vpd_vg_buffer_t is 248 bytes: its buffer description
+ * (at +12) lacks a word (see vpd_usr_from_v2132()); both are served.
+ */
+#define VPD_GET_VG_BUFFER_V2132		_IOC(_IOC_READ | _IOC_WRITE, 'V', 22, 248)
+#define VPD_RELEASE_VG_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 23, 248)
+static const unsigned short vg_bufs[] = { offsetof(vpd_vg_buffer_t, buffer_info) };
+
+static int vg_get_user(vpd_vg_buffer_t *v, void __user *arg, int v2132)
+{
+	unsigned char u[248];
+
+	if (!v2132)
+		return copy_from_user(v, arg, sizeof(*v)) ? -1 : 0;
+	if (copy_from_user(u, arg, sizeof(u)))
+		return -1;
+	vpd_usr_from_v2132(v, sizeof(*v), u, sizeof(u), vg_bufs, 1);
+	return 0;
+}
+
+static int vg_put_user(void __user *arg, const vpd_vg_buffer_t *v, int v2132)
+{
+	unsigned char u[248];
+
+	if (!v2132)
+		return copy_to_user(arg, v, sizeof(*v)) ? -1 : 0;
+	vpd_usr_to_v2132(u, sizeof(u), v, sizeof(*v), vg_bufs, 1);
+	return copy_to_user(arg, u, sizeof(u)) ? -1 : 0;
+}
+
 static int is_varlen(unsigned int t)
 {
 	return (t & ~2u) == TYPE_H26X_ENC || t == 0x30 || t == TYPE_DATAOUT;
@@ -181,7 +222,7 @@ static int release_buf(unsigned int fd, const struct vpd_vgbuf *b)
 }
 
 /* the vendor registers both as postprocess hooks; the "pre" one reads the input buffer */
-static long get_vg_buffer(void __user *arg)
+static long get_vg_buffer(void __user *arg, int v2132)
 {
 	vpd_vg_buffer_t v;
 	struct vg_slot *s = NULL;
@@ -189,7 +230,7 @@ static long get_vg_buffer(void __user *arg)
 	unsigned long flags, deadline;
 	int i, state;
 
-	if (copy_from_user(&v, arg, sizeof(v)))
+	if (vg_get_user(&v, arg, v2132))
 		return -1;
 	spin_lock_irqsave(&vg_lock, flags);
 	if (find(v.entity_fd)) {
@@ -239,7 +280,7 @@ static long get_vg_buffer(void __user *arg)
 		return state == VG_WAIT ? -15 : -1;
 	}
 	/* the slot stays (reserved buffer) until the release */
-	if (!copy_to_user(arg, &v, sizeof(v)))
+	if (!vg_put_user(arg, &v, v2132))
 		return 1;
 	/* no one can release a buffer it was not told about */
 	spin_lock_irqsave(&vg_lock, flags);
@@ -251,28 +292,31 @@ static long get_vg_buffer(void __user *arg)
 	return -EFAULT;
 }
 
-static long release_vg_buffer(void __user *arg)
+static long release_vg_buffer(void __user *arg, int v2132)
 {
 	vpd_vg_buffer_t v;
 	struct vg_slot *s;
 	struct vpd_vgbuf b;
 	unsigned long flags;
+	unsigned int fd;
 	int i;
 
-	if (copy_from_user(&v, arg, sizeof(v)))
+	if (vg_get_user(&v, arg, v2132))
 		return 0;
 	spin_lock_irqsave(&vg_lock, flags);
-	s = find(v.entity_fd);
+	/* by the entity's fd, or (libhdal: fd 0) by the buffer */
+	s = v.entity_fd ? find(v.entity_fd) : find_pa(v.buffer_info.addr_pa);
 	if (!s || s->state != VG_GOT) {
 		spin_unlock_irqrestore(&vg_lock, flags);
 		return -1;
 	}
 	b = s->buf;
 	i = s->post;
+	fd = s->fd;
 	slot_free(s);
 	spin_unlock_irqrestore(&vg_lock, flags);
-	unhook(v.entity_fd, i);
-	return release_buf(v.entity_fd, &b);
+	unhook(fd, i);
+	return release_buf(fd, &b);
 }
 
 /* ---- pull / release a dataout bitstream ---- */
@@ -351,8 +395,10 @@ static long release_out_buffer(void __user *arg)
 long vpd_ioctl_vgbuf(unsigned int cmd, void __user *arg)
 {
 	switch (cmd) {
-	case VPD_GET_VG_BUFFER:		return get_vg_buffer(arg);
-	case VPD_RELEASE_VG_BUFFER:	return release_vg_buffer(arg);
+	case VPD_GET_VG_BUFFER:		return get_vg_buffer(arg, 0);
+	case VPD_RELEASE_VG_BUFFER:	return release_vg_buffer(arg, 0);
+	case VPD_GET_VG_BUFFER_V2132:	return get_vg_buffer(arg, 1);
+	case VPD_RELEASE_VG_BUFFER_V2132: return release_vg_buffer(arg, 1);
 	case VPD_PULL_OUT_BUFFER:	return pull_out_buffer(arg);
 	case VPD_RELEASE_OUT_BUFFER:	return release_out_buffer(arg);
 	}

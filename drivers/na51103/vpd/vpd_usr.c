@@ -15,6 +15,54 @@
 
 #define VPD_MAX_VPE_GROUP	16
 
+/*
+ * The v2.132 build's trigger structures (60-byte usr_buffer_info_t, see
+ * vpd_usr_from_v2132()): their ioctl numbers differ by size, except LCD
+ * and OSG, which vendor_build selects.
+ */
+#define V2132_IOC(cmd, size)	_IOC(_IOC_DIR(cmd), _IOC_TYPE(cmd), _IOC_NR(cmd), size)
+#define USR_PROC_TRIGGER_VPE_V2132	V2132_IOC(USR_PROC_TRIGGER_VPE, 352)
+#define USR_PROC_PUSH_LIST_VPE_V2132	V2132_IOC(USR_PROC_PUSH_LIST_VPE, 352)
+#define USR_PROC_TRIGGER_DECODE_V2132	V2132_IOC(USR_PROC_TRIGGER_DECODE, 440)
+
+static const unsigned short vpe_bufs[] = {
+	offsetof(usr_proc_trigger_vpe_t, in_frame_buffer),
+	offsetof(usr_proc_trigger_vpe_t, out_frame_buffer),
+};
+static const unsigned short dec_bufs[] = {
+	offsetof(usr_proc_trigger_decode_t, in_bs_buffer),
+	offsetof(usr_proc_trigger_decode_t, out_frame_buffer),
+	offsetof(usr_proc_trigger_decode_t, vps_buffer),
+	offsetof(usr_proc_trigger_decode_t, sps_buffer),
+	offsetof(usr_proc_trigger_decode_t, pps_buffer),
+	offsetof(usr_proc_trigger_decode_t, ref_frame_buffer),
+};
+static const unsigned short one_buf[] = { 4 };	/* lcd, osg: the input after fd */
+
+/*
+ * A trigger structure from user space (usize bytes), in the v2.133 layout
+ * open_vpd works on: a v2.132 one (v2132, or a size other than v2.133's)
+ * is expanded.
+ */
+static int usr_get(void *t, size_t size, const void __user *arg, size_t usize,
+		   const unsigned short *bufs, int nbuf, int v2132)
+{
+	void *u;
+
+	if (usize == size && !v2132)
+		return copy_from_user(t, arg, size) ? -EFAULT : 0;
+	u = kmalloc(usize, GFP_KERNEL);
+	if (!u)
+		return -ENOMEM;
+	if (copy_from_user(u, arg, usize)) {
+		kfree(u);
+		return -EFAULT;
+	}
+	vpd_usr_from_v2132(t, size, u, usize, bufs, nbuf);
+	kfree(u);
+	return 0;
+}
+
 /* what a callback needs to put the result */
 struct vpd_cb_ctx {
 	void *queue;
@@ -123,14 +171,19 @@ static long trigger_capture(void __user *arg)
 	return 0;
 }
 
-/* a vpe job group: the trigger, then up to 15 more through p_next */
-static long trigger_vpe(void __user *arg, int push_list)
+/*
+ * A vpe job group: the trigger, then up to 15 more, either through p_next
+ * or, as libhdal sends them (p_next 0, vpe_num > 1), the vpe_num entries
+ * that follow it in user memory (the vendor vpd reads 16 entries at once
+ * and links them itself). usize: the user's entry size (v2.132: 352).
+ */
+static long trigger_vpe(void __user *arg, int push_list, size_t usize)
 {
 	usr_proc_trigger_vpe_t *t;
 	usr_param_vpe_t *p;
 	unsigned int *fds;
 	unsigned int next = 0;
-	int n = 0, i, err, r;
+	int n = 0, i, err, r, consecutive = 0;
 	long ret = 0;
 
 	t = kcalloc(VPD_MAX_VPE_GROUP, sizeof(*t), GFP_KERNEL);
@@ -140,16 +193,41 @@ static long trigger_vpe(void __user *arg, int push_list)
 		ret = -ENOMEM;
 		goto out;
 	}
-	do {
-		void __user *src = n ? (void __user *)(unsigned long)next : arg;
+	for (;;) {
+		void __user *src = !n ? arg : consecutive ? (char __user *)arg + n * usize :
+					    (void __user *)(unsigned long)next;
 
-		if (copy_from_user(&t[n], src, sizeof(t[n]))) {
-			ret = -EFAULT;
+		ret = usr_get(&t[n], sizeof(t[n]), src, usize, vpe_bufs, ARRAY_SIZE(vpe_bufs), 0);
+		if (ret)
 			goto out;
-		}
 		next = t[n].p_next;
 		n++;
-	} while (next && n < VPD_MAX_VPE_GROUP && (!push_list || n < (int)t[0].vpe_num));
+		if (n == 1)
+			consecutive = !next && t[0].vpe_num > 1;
+		if (n >= VPD_MAX_VPE_GROUP)
+			break;
+		if (consecutive ? n >= (int)t[0].vpe_num :
+				  !next || (push_list && n >= (int)t[0].vpe_num))
+			break;
+	}
+	/*
+	 * libhdal states the input picture's size, not its buffer's: a decoded
+	 * 640x360 picture in its 640x384 buffer comes as 640x360 while the
+	 * source is 640x384 (in_frame_info). The vendor vpd does not look at
+	 * the size; here the scaler checks the source against it, so it is
+	 * raised to the source's frame size (4:2:0 and 4:2:2 semi-planar).
+	 */
+	for (i = 0; i < n; i++) {
+		const usr_video_frame_info_t *fi = &t[i].in_frame_info;
+		unsigned int w = ALIGN(fi->dim.w, 16), h = ALIGN(fi->dim.h, 2), need = 0;
+
+		if (fi->type == 0x10)
+			need = w * h * 3 / 2;
+		else if (fi->type == 0x20)
+			need = w * h * 2;
+		if (need && t[i].in_frame_buffer.size < (int)need)
+			t[i].in_frame_buffer.size = need;
+	}
 	if (!t[0].queue_handle) {
 		printm("VP", "trigger vpe fd %#x: no queue handle\n", t[0].fd);
 		ret = -1;
@@ -200,8 +278,10 @@ static long trigger_osg(void __user *arg)
 	struct vpd_cb_ctx *c;
 	int err, r;
 
-	if (copy_from_user(&t, arg, sizeof(t)))
-		return -EFAULT;
+	/* same size in both builds: vendor_build says which layout it is */
+	err = usr_get(&t, sizeof(t), arg, sizeof(t), one_buf, 1, vpd_build == VPD_BUILD_V2132);
+	if (err)
+		return err;
 	c = new_ctx(t.queue_handle, VPD_CB_OSG, t.p_user_data, 1, &err);
 	if (err)
 		return -3;
@@ -221,8 +301,10 @@ static long trigger_lcd(void __user *arg)
 	struct vpd_cb_ctx *c;
 	int err, r;
 
-	if (copy_from_user(&t, arg, sizeof(t)))
-		return -EFAULT;
+	/* same size in both builds: vendor_build says which layout it is */
+	err = usr_get(&t, sizeof(t), arg, sizeof(t), one_buf, 1, vpd_build == VPD_BUILD_V2132);
+	if (err)
+		return err;
 	c = new_ctx(t.queue_handle, VPD_CB_LCD, t.p_user_data, t.is_cb_put_queue, &err);
 	if (err)
 		return -3;
@@ -302,20 +384,24 @@ static unsigned int buf_va(usr_buffer_info_t *b)
 	return b->addr_va;
 }
 
-static long trigger_decode(void __user *arg)
+static long trigger_decode(void __user *arg, size_t usize)
 {
 	usr_proc_trigger_decode_t *t;
 	usr_video_frame_info_t info;
 	struct vpd_cb_ctx *c;
+	/* where the decoded picture's description is in the user's structure */
+	size_t info_at = offsetof(usr_proc_trigger_decode_t, decoded_out_frame_info) -
+			 (sizeof(*t) - usize);
 	int err, r;
 	long ret = 0;
 
 	t = kmalloc(sizeof(*t), GFP_KERNEL);
 	if (!t)
 		return -ENOMEM;
-	if (copy_from_user(t, arg, sizeof(*t))) {
+	ret = usr_get(t, sizeof(*t), arg, usize, dec_bufs, ARRAY_SIZE(dec_bufs), 0);
+	if (ret) {
 		kfree(t);
-		return -EFAULT;
+		return ret;
 	}
 	if (t->in_bs_buffer.addr_pa && !buf_va(&t->in_bs_buffer)) {
 		ret = -6;
@@ -346,8 +432,8 @@ static long trigger_decode(void __user *arg)
 	/* synchronous: the decoded type and size go back */
 	t->decoded_out_frame_info.type = info.type;
 	t->decoded_out_frame_info.dim = info.dim;
-	if (copy_to_user(&((usr_proc_trigger_decode_t __user *)arg)->decoded_out_frame_info,
-			 &t->decoded_out_frame_info, sizeof(t->decoded_out_frame_info)))
+	if (copy_to_user((char __user *)arg + info_at, &t->decoded_out_frame_info,
+			 sizeof(t->decoded_out_frame_info)))
 		ret = -EFAULT;
 out:
 	kfree(t);
@@ -529,9 +615,15 @@ long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
 	case USR_PROC_TRIGGER_CAPTURE:
 		return trigger_capture(arg);
 	case USR_PROC_TRIGGER_VPE:
-		return trigger_vpe(arg, 0);
+		return trigger_vpe(arg, 0, sizeof(usr_proc_trigger_vpe_t));
 	case USR_PROC_PUSH_LIST_VPE:
-		return trigger_vpe(arg, 1);
+		return trigger_vpe(arg, 1, sizeof(usr_proc_trigger_vpe_t));
+	case USR_PROC_TRIGGER_VPE_V2132:
+		return trigger_vpe(arg, 0, _IOC_SIZE(cmd));
+	case USR_PROC_PUSH_LIST_VPE_V2132:
+		return trigger_vpe(arg, 1, _IOC_SIZE(cmd));
+	case USR_PROC_TRIGGER_DECODE_V2132:
+		return trigger_decode(arg, _IOC_SIZE(cmd));
 	case USR_PROC_TRIGGER_OSG:
 		return trigger_osg(arg);
 	case USR_PROC_TRIGGER_LCD:
@@ -541,7 +633,7 @@ long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
 	case USR_PROC_TRIGGER_AU_RENDER:
 		return trigger_au_render(arg);
 	case USR_PROC_TRIGGER_DECODE:
-		return trigger_decode(arg);
+		return trigger_decode(arg, sizeof(usr_proc_trigger_decode_t));
 	case USR_PROC_TRIGGER_ADV_ENCODE:
 		return trigger_encode(arg);
 	case USR_PROC_RECV_DATA_CAPTURE:
