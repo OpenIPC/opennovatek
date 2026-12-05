@@ -3,6 +3,7 @@
  * open_XmDemux: /dev/xm_demux and XmDemuxApi_*(), replacing the vendor's
  * XmDemux.ko. See README.md for the ioctls.
  */
+#include <linux/err.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
@@ -15,6 +16,7 @@
 #include <linux/uaccess.h>
 
 #include <xm/xm_common.h>
+#include <xm/xm_compat.h>
 #include <xm/xm_demux.h>
 
 #include "xm_demux_core.h"
@@ -134,46 +136,47 @@ static void xm_demux_print(void)
 	mutex_unlock(&xm_demux_lock);
 }
 
-static long xm_demux_get_info(struct xm_demux_info_mgr __user *umgr)
+/*
+ * XM_DEMUX_GET_INFO's entries for mgr (a kernel copy; mgr->infos is not
+ * touched). Returns a kcalloc'ed array of *count entries or an ERR_PTR.
+ */
+static struct xm_demux_info *xm_demux_collect(struct xm_demux_info_mgr *mgr,
+					      int *count)
 {
 	char (*names)[XM_DEMUX_NAME_LEN] = NULL;
-	struct xm_demux_info_mgr mgr;
 	struct xm_demux_info *infos;
 	struct xm_demux_node *node;
-	int count, i;
-	long ret = 0;
+	int n, i;
 
-	if (copy_from_user(&mgr, umgr, sizeof(mgr)))
-		return -EFAULT;
-	mgr.pattern[sizeof(mgr.pattern) - 1] = '\0';
-	if (mgr.entries <= 0 || !mgr.infos)
-		return -EINVAL;
+	mgr->pattern[sizeof(mgr->pattern) - 1] = '\0';
+	if (mgr->entries <= 0)
+		return ERR_PTR(-EINVAL);
 
-	if (xm_demux_is_pattern(mgr.pattern)) {
-		count = min(mgr.entries, XM_DEMUX_MAX_NAMES);
-		names = kcalloc(count, sizeof(*names), GFP_KERNEL);
+	if (xm_demux_is_pattern(mgr->pattern)) {
+		n = min(mgr->entries, XM_DEMUX_MAX_NAMES);
+		names = kcalloc(n, sizeof(*names), GFP_KERNEL);
 		if (!names)
-			return -ENOMEM;
-		count = xm_demux_enumerate(mgr.pattern, names, count);
-		if (!count) {
-			ret = -ENOENT;
+			return ERR_PTR(-ENOMEM);
+		n = xm_demux_enumerate(mgr->pattern, names, n);
+		if (!n) {
+			infos = ERR_PTR(-ENOENT);
 			goto out_names;
 		}
 	} else {
-		count = 1;
+		n = 1;
 	}
 
-	infos = kcalloc(count, sizeof(*infos), GFP_KERNEL);
+	infos = kcalloc(n, sizeof(*infos), GFP_KERNEL);
 	if (!infos) {
-		ret = -ENOMEM;
+		infos = ERR_PTR(-ENOMEM);
 		goto out_names;
 	}
 
 	mutex_lock(&xm_demux_lock);
-	for (i = 0; i < count; i++) {
+	for (i = 0; i < n; i++) {
 		struct xm_demux_info *info = &infos[i];
 
-		strscpy(info->func_name, names ? names[i] : mgr.pattern,
+		strscpy(info->func_name, names ? names[i] : mgr->pattern,
 			sizeof(info->func_name));
 		xm_demux_query(xm_hw, info->func_name, &info->info);
 		node = xm_demux_find_name(&xm_demux_reqs, info->func_name);
@@ -182,16 +185,34 @@ static long xm_demux_get_info(struct xm_demux_info_mgr __user *umgr)
 				sizeof(info->owner));
 	}
 	mutex_unlock(&xm_demux_lock);
+	*count = n;
+
+out_names:
+	kfree(names);
+	return infos;
+}
+
+static long xm_demux_get_info(struct xm_demux_info_mgr __user *umgr)
+{
+	struct xm_demux_info_mgr mgr;
+	struct xm_demux_info *infos;
+	int count;
+	long ret = 0;
+
+	if (copy_from_user(&mgr, umgr, sizeof(mgr)))
+		return -EFAULT;
+	if (!mgr.infos)
+		return -EINVAL;
+	infos = xm_demux_collect(&mgr, &count);
+	if (IS_ERR(infos))
+		return PTR_ERR(infos);
 
 	mgr.entries = count;
 	if (copy_to_user(umgr, &mgr, sizeof(mgr)) ||
 	    copy_to_user((void __user *)mgr.infos, infos,
 			 count * sizeof(*infos)))
 		ret = -EFAULT;
-
 	kfree(infos);
-out_names:
-	kfree(names);
 	return ret;
 }
 
@@ -238,9 +259,117 @@ static long xm_demux_ioctl(struct file *file, unsigned int cmd,
 	return -ENOTTY;
 }
 
+#if NVT_HAVE_COMPAT
+/* the AArch32 layouts of the GET_INFO / REGISTER_FIXED arguments */
+struct xm_demux_fixed32 {
+	char  func_name[XM_DEMUX_NAME_LEN];
+	u32   ctrl_mask;
+};
+
+struct xm_demux_func_info32 {
+	s32   id;
+	u32   state;
+	char  desc[XM_DEMUX_NAME_LEN];
+	u32   reserved;
+};
+
+struct xm_demux_info32 {
+	char  func_name[XM_DEMUX_NAME_LEN];
+	char  owner[XM_DEMUX_OWNER_LEN];
+	struct xm_demux_func_info32 info;
+};
+
+struct xm_demux_info_mgr32 {
+	char  pattern[XM_DEMUX_NAME_LEN];
+	s32   entries;
+	compat_uptr_t infos;
+};
+
+NVT_COMPAT_SIZE(struct xm_demux_fixed32, 0x44);
+NVT_COMPAT_SIZE(struct xm_demux_func_info32, 0x4c);
+NVT_COMPAT_SIZE(struct xm_demux_info32, 0x9c);
+NVT_COMPAT_OFFSET(struct xm_demux_info32, info, 0x50);
+NVT_COMPAT_SIZE(struct xm_demux_info_mgr32, 0x48);
+NVT_COMPAT_OFFSET(struct xm_demux_info_mgr32, infos, 0x44);
+
+#define XM_DEMUX_REGISTER_FIXED32 XM_IOC32(XM_DEMUX_REGISTER_FIXED, struct xm_demux_fixed32)
+#define XM_DEMUX_GET_INFO32	XM_IOC32(XM_DEMUX_GET_INFO, struct xm_demux_info32)
+static_assert(XM_DEMUX_REGISTER_FIXED32 == 0x40444403);
+static_assert(XM_DEMUX_GET_INFO32 == 0xc09c4405);
+
+static long xm_demux_get_info32(struct xm_demux_info_mgr32 __user *umgr)
+{
+	struct xm_demux_info_mgr32 mgr32;
+	struct xm_demux_info_mgr mgr;
+	struct xm_demux_info32 *out;
+	struct xm_demux_info *infos;
+	int count, i;
+	long ret = 0;
+
+	if (copy_from_user(&mgr32, umgr, sizeof(mgr32)))
+		return -EFAULT;
+	if (!mgr32.infos)
+		return -EINVAL;
+	memcpy(mgr.pattern, mgr32.pattern, sizeof(mgr.pattern));
+	mgr.entries = mgr32.entries;
+	mgr.infos = NULL;
+	infos = xm_demux_collect(&mgr, &count);
+	if (IS_ERR(infos))
+		return PTR_ERR(infos);
+
+	out = kcalloc(count, sizeof(*out), GFP_KERNEL);
+	if (!out) {
+		kfree(infos);
+		return -ENOMEM;
+	}
+	for (i = 0; i < count; i++) {
+		memcpy(out[i].func_name, infos[i].func_name, sizeof(out[i].func_name));
+		memcpy(out[i].owner, infos[i].owner, sizeof(out[i].owner));
+		out[i].info.id = infos[i].info.id;
+		out[i].info.state = infos[i].info.state;
+		memcpy(out[i].info.desc, infos[i].info.desc, sizeof(out[i].info.desc));
+		out[i].info.reserved = infos[i].info.reserved;
+	}
+	mgr32.entries = count;
+	if (copy_to_user(umgr, &mgr32, sizeof(mgr32)) ||
+	    copy_to_user(compat_ptr(mgr32.infos), out, count * sizeof(*out)))
+		ret = -EFAULT;
+	kfree(out);
+	kfree(infos);
+	return ret;
+}
+
+/*
+ * A 32-bit caller: REQUEST, CANCEL, PRINT, CLEAR and IS_SUPPORTED are laid
+ * out (and numbered) alike in both widths; GET_INFO and REGISTER_FIXED
+ * carry longs / a pointer.
+ */
+static long xm_demux_compat_ioctl(struct file *file, unsigned int cmd,
+				  unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+
+	switch (cmd) {
+	case XM_DEMUX_REGISTER_FIXED32: {
+		struct xm_demux_fixed32 fixed;
+
+		/* a no-op in the vendor module too */
+		return copy_from_user(&fixed, uarg, sizeof(fixed)) ? -EFAULT : 0;
+	}
+	case XM_DEMUX_GET_INFO32:
+		return xm_demux_get_info32(uarg);
+	case XM_DEMUX_REGISTER_FIXED:	/* the AArch64 numbers: not for 32-bit callers */
+	case XM_DEMUX_GET_INFO:
+		return -ENOTTY;
+	}
+	return xm_demux_ioctl(file, cmd, (unsigned long)uarg);
+}
+#endif
+
 static const struct file_operations xm_demux_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= xm_demux_ioctl,
+	NVT_COMPAT_IOCTL(xm_demux_compat_ioctl)
 	.llseek		= noop_llseek,
 };
 

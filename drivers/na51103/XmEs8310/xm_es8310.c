@@ -29,6 +29,7 @@
 
 #include <xm/xm_pins.h>
 #include <xm/xm_es8310.h>
+#include <nvt_compat.h>
 
 #include "es8310_seq.h"
 
@@ -198,9 +199,40 @@ static long xm_es8310_ioctl(struct file *file, unsigned int cmd,
 	}
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: the same 12-byte structure, but the AArch32 numbers
+ * encode its size (0xc00c4800 / 0x400c4801) where the AArch64 ones encode
+ * 8 (the vendor builds'); INIT is the same.
+ */
+#define XM_ES8310_READ_REG32	_IOWR('H', 0, struct xm_es8310_reg)
+#define XM_ES8310_WRITE_REG32	_IOW('H', 1, struct xm_es8310_reg)
+static_assert(XM_ES8310_READ_REG32 == 0xc00c4800);
+static_assert(XM_ES8310_WRITE_REG32 == 0x400c4801);
+
+static long xm_es8310_compat_ioctl(struct file *file, unsigned int cmd,
+				   unsigned long arg)
+{
+	switch (cmd) {
+	case XM_ES8310_READ_REG32:
+		cmd = XM_ES8310_READ_REG;
+		break;
+	case XM_ES8310_WRITE_REG32:
+		cmd = XM_ES8310_WRITE_REG;
+		break;
+	case XM_ES8310_INIT:
+		break;
+	default:
+		return -ENOTTY;
+	}
+	return xm_es8310_ioctl(file, cmd, (unsigned long)compat_ptr(arg));
+}
+#endif
+
 static const struct file_operations xm_es8310_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = xm_es8310_ioctl,
+	NVT_COMPAT_IOCTL(xm_es8310_compat_ioctl)
 	.llseek = no_llseek,
 };
 

@@ -26,6 +26,7 @@
 #include <linux/uaccess.h>
 
 #include <xm/xm_common.h>
+#include <xm/xm_compat.h>
 #include <xm/xm_e2prom.h>
 #include <xm/xm_gpioi2c.h>
 #include <xm/xm_pins.h>
@@ -373,35 +374,42 @@ static long e2_old_page256(void __user *uarg)
 	return ret;
 }
 
-static long e2_old_buf(void __user *uarg, bool read)
+/* old type 12/13 on a kernel copy of the buffer description */
+static long e2_old_buf_core(u8 dev, u32 reg, void __user *udata, u32 blen,
+			    bool read)
 {
-	struct xm_e2prom_buf b;
-	void __user *udata;
 	u32 len;
 	u8 *data;
 	long ret;
 
-	if (copy_from_user(&b, uarg, sizeof(b)))
-		return -EFAULT;
-	if (!b.len || b.len > E2_MAX_SIZE)
+	if (!blen || blen > E2_MAX_SIZE)
 		return -EINVAL;
-	udata = (void __user *)b.data;
 	if (read) {
-		data = kzalloc(b.len, GFP_KERNEL);
+		data = kzalloc(blen, GFP_KERNEL);
 		if (!data)
 			return -ENOMEM;
 	} else {
-		data = memdup_user(udata, b.len);
+		data = memdup_user(udata, blen);
 		if (IS_ERR(data))
 			return PTR_ERR(data);
 	}
-	len = b.len;
-	ret = e2_default_xfer(read, b.dev_addr, b.reg, data, &len);
+	len = blen;
+	ret = e2_default_xfer(read, dev, reg, data, &len);
 	/* the bytes past the end of the device read as 0, as allocated */
-	if (!ret && read && copy_to_user(udata, data, b.len))
+	if (!ret && read && copy_to_user(udata, data, blen))
 		ret = -EFAULT;
 	kfree(data);
 	return ret;
+}
+
+static long e2_old_buf(void __user *uarg, bool read)
+{
+	struct xm_e2prom_buf b;
+
+	if (copy_from_user(&b, uarg, sizeof(b)))
+		return -EFAULT;
+	return e2_old_buf_core(b.dev_addr, b.reg, (void __user *)b.data,
+			       b.len, read);
 }
 
 /* --- /dev/at24c16 ---------------------------------------------------------------- */
@@ -449,9 +457,76 @@ static long xm_e2prom_ioctl(struct file *file, unsigned int cmd,
 	}
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: the AArch32 numbers and layouts. CANCEL has the same
+ * number in both widths but a 32-bit handle here; READ / WRITE go to
+ * XmComm_I2C_processReadWrite(), which reads a compat task's AArch32
+ * xm_i2c_rw itself; old types 7..11 are laid out alike, 12/13 carry a
+ * pointer.
+ */
+static long xm_e2prom_compat_ioctl(struct file *file, unsigned int cmd,
+				   unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	struct xm_e2prom_request32 req32;
+	struct xm_e2prom_request req;
+	struct xm_e2prom_buf32 b32;
+	u32 handle;
+	int ret;
+
+	switch (cmd) {
+	case XM_IOC32(XM_E2PROM_REQUEST, struct xm_e2prom_request32):
+		if (copy_from_user(&req32, uarg, sizeof(req32)))
+			return -EFAULT;
+		req.handle = req32.handle;
+		xm_gpioi2c_request_from32(&req.i2c, &req32.i2c);
+		req.size = req32.size;
+		req.page_size = req32.page_size;
+		req.timeout_ms = req32.timeout_ms;
+		ret = XmE2promApi_request(&req, 0);
+		if (ret)
+			return ret;
+		req32.handle = req.handle;
+		xm_gpioi2c_request_to32(&req32.i2c, &req.i2c);
+		return copy_to_user(uarg, &req32, sizeof(req32)) ? -EFAULT : 0;
+	case XM_E2PROM_CANCEL_REQUEST:
+		if (copy_from_user(&handle, uarg, sizeof(handle)))
+			return -EFAULT;
+		return XmE2promApi_cancelRequest(handle);
+	case XM_IOC32(XM_E2PROM_READ, struct xm_i2c_rw32):
+		return XmComm_I2C_processReadWrite(uarg, XmE2promApi_read, 1);
+	case XM_IOC32(XM_E2PROM_WRITE, struct xm_i2c_rw32):
+		return XmComm_I2C_processReadWrite(uarg, XmE2promApi_write, 0);
+	case XM_E2PROM_OLD_WRITE_BYTE:
+	case XM_E2PROM_OLD_READ_BYTE:
+	case XM_E2PROM_OLD_WRITE_PAGE:
+	case XM_E2PROM_OLD_READ_PAGE:
+	case XM_E2PROM_OLD_WRITE_PAGE256:
+		return xm_e2prom_ioctl(file, cmd, (unsigned long)uarg);
+	case XM_E2PROM_OLD_WRITE_BUF:
+	case XM_E2PROM_OLD_READ_BUF:
+		if (copy_from_user(&b32, uarg, sizeof(b32)))
+			return -EFAULT;
+		return e2_old_buf_core(b32.dev_addr, b32.reg,
+				       compat_ptr(b32.data), b32.len,
+				       cmd == XM_E2PROM_OLD_READ_BUF);
+	default:
+		return -ENOTTY;
+	}
+}
+
+NVT_COMPAT_SIZE(struct xm_e2prom_request32, 0x58);
+NVT_COMPAT_SIZE(struct xm_e2prom_buf32, 0x14);
+static_assert(XM_IOC32(XM_E2PROM_REQUEST, struct xm_e2prom_request32) == 0x40584501);
+static_assert(XM_IOC32(XM_E2PROM_READ, struct xm_i2c_rw32) == 0xc00c4503);
+static_assert(XM_IOC32(XM_E2PROM_WRITE, struct xm_i2c_rw32) == 0x400c4504);
+#endif
+
 static const struct file_operations xm_e2prom_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = xm_e2prom_ioctl,
+	NVT_COMPAT_IOCTL(xm_e2prom_compat_ioctl)
 	.llseek = no_llseek,
 };
 
