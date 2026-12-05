@@ -159,3 +159,14 @@ against this header, so the AHB layout is used for both boards.
   the same so em sees what it saw before.
 - Whether em completes (and so frees) a job with a callback that
   `em_user_putjob()` refused.
+
+## AArch64
+
+The callers are our own modules, so the kernel structures here are pinned
+for AArch32 only (the vendor layouts, for mixing) and follow the headers
+in AArch64. Differences of the aarch64 build (usr_proc v2.17) that are
+followed: the parameter set's kernel address goes as two properties,
+`h26x_param_addr_l` / `h26x_param_addr_h` (em ids 0x810 / 0x811), and the
+vpe job sends `vpe_slice` (`usr_param_vpe_t.vpe_slice`, from vpd's
+v2.136 trigger) after `side_info_size`. `h26x_param_set` is 480 bytes
+there (the ms cache object follows).
