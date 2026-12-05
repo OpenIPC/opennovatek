@@ -973,7 +973,7 @@ unsigned int ms_get_buf_pa_idx(void *header, unsigned int index)
 }
 EXPORT_SYMBOL(ms_get_buf_pa_idx);
 
-unsigned int ms_get_buf_va_idx(void *header, unsigned int index)
+unsigned long ms_get_buf_va_idx(void *header, unsigned int index)
 {
 	struct msp_buf *b = header;
 
@@ -981,7 +981,7 @@ unsigned int ms_get_buf_va_idx(void *header, unsigned int index)
 		ms_err("Check header is NULL\n");
 		return 0;
 	}
-	return (unsigned int)(index == 1 && b->magic == MSP_VARLEN_MAGIC ? b->va2 : b->va);
+	return index == 1 && b->magic == MSP_VARLEN_MAGIC ? b->va2 : b->va;
 }
 EXPORT_SYMBOL(ms_get_buf_va_idx);
 
@@ -991,7 +991,7 @@ unsigned int ms_get_buf_pa(void *header)
 }
 EXPORT_SYMBOL(ms_get_buf_pa);
 
-unsigned int ms_get_buf_va(void *header)
+unsigned long ms_get_buf_va(void *header)
 {
 	return ms_get_buf_va_idx(header, 0);
 }
@@ -1296,7 +1296,7 @@ void ms_pool_exit(void)
 
 /* ---- user buffers, vpd's clean-up ---- */
 
-unsigned int ms_user_pa_to_va(unsigned int user_pa, unsigned int ddrid)
+unsigned long ms_user_pa_to_va(unsigned int user_pa, unsigned int ddrid)
 {
 	unsigned long flags, va;
 
@@ -1305,7 +1305,7 @@ unsigned int ms_user_pa_to_va(unsigned int user_pa, unsigned int ddrid)
 	spin_unlock_irqrestore(&msp_lock, flags);
 	if (!va)
 		ms_dbg(1, "user_pa=%#x is not in ms ddr%u pool\n", user_pa, ddrid);
-	return (unsigned int)va;
+	return va;
 }
 EXPORT_SYMBOL(ms_user_pa_to_va);
 

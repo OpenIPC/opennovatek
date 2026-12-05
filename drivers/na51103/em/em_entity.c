@@ -30,7 +30,8 @@ static struct em_type types[] = {
 	T(0, TYPE_CAPTURE, 1, 16, 0x4c, 1),
 	T(1, TYPE_DECODER, 1, 16, 0x30, 1),
 	T(2, TYPE_ENCODER, 1, 16, 0, 0),
-	T(3, TYPE_H26X_ENC, 1, 16, 0x234, 1),
+	/* 0x234 in AArch32; h26x_param_set is 12 bytes longer in AArch64 */
+	T(3, TYPE_H26X_ENC, 1, 16, sizeof(struct video_data_h26x_enc_t), 1),
 	T(4, TYPE_JPEG_ENC, 0, 16, 0x3c, 1),
 	T(5, TYPE_VPE, 1, 32, 0x124, 1),
 	T(6, TYPE_DI, 1, 16, 0x2c, 1),

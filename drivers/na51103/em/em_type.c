@@ -12,11 +12,12 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include "em_int.h"
+#include <nvt_abi.h>
 
 /* the em_set_param() data sizes of the vendor's type table, the spec sizes it fills */
 static_assert(sizeof(struct video_data_cap_t) == 0x4c, "cap data");
 static_assert(sizeof(struct video_data_decode_t) == 0x30, "decode data");
-static_assert(sizeof(struct video_data_h26x_enc_t) == 0x234, "h26x data");
+NVT_ABI_SIZE(struct video_data_h26x_enc_t, 0x234, 0x240);
 static_assert(sizeof(struct video_data_jpeg_e_t) == 0x3c, "jpeg data");
 static_assert(sizeof(struct video_data_vpe_t) == 0x124, "vpe data");
 static_assert(sizeof(struct video_data_di_t) == 0x2c, "di data");
@@ -161,7 +162,7 @@ static int complete_out(struct video_entity_job_t *job, unsigned int used[2])
 {
 	if (!em_buf_ops.buffer_complete_func)
 		return 0;
-	return em_buf_ops.buffer_complete_func(&job->out_buf, (int)(unsigned long)used);
+	return em_buf_ops.buffer_complete_func(&job->out_buf, (long)used);
 }
 
 /* h26x signals, per channel of the encoder entity */
@@ -201,8 +202,8 @@ static int h26x_pre(struct video_entity_job_t *job, void *param)
 			return -1;
 		}
 	}
-	em_log(1, "REALLOC(%d):%s jid(%u) va=0x%x\n", b->need_realloc_val, ename(job), job->id,
-	       b->addr_va);
+	em_log(1, "REALLOC(%d):%s jid(%u) va=0x%lx\n", b->need_realloc_val, ename(job), job->id,
+	       (unsigned long)b->addr_va);
 	idx = h26x_channel(job->entity, job->fd);
 	if (idx < 0)
 		return -1;
@@ -224,8 +225,8 @@ static int h26x_post(struct video_entity_job_t *job, void *param)
 	struct video_buf_t *b = &job->out_buf.buf[0];
 
 	if (bs == EM_PROPERTY_NULL_VALUE)
-		em_err("[ERROR]COMPLETE: %s jid(%u) va(0x%x) bs_size(0x%x) fail!\n", ename(job),
-		       job->id, b->addr_va, bs);
+		em_err("[ERROR]COMPLETE: %s jid(%u) va(0x%lx) bs_size(0x%x) fail!\n", ename(job),
+		       job->id, (unsigned long)b->addr_va, bs);
 	else
 		em_used_size(bs, b->size, used);
 	if (b->mtype == TYPE_VARI_MEM && complete_out(job, used) < 0) {
@@ -252,8 +253,8 @@ static int jpeg_pre(struct video_entity_job_t *job, void *param)
 			return -1;
 		}
 	}
-	em_log(1, "REALLOC(%d):%s jid(%u) va=0x%x\n", b->need_realloc_val, ename(job), job->id,
-	       b->addr_va);
+	em_log(1, "REALLOC(%d):%s jid(%u) va=0x%lx\n", b->need_realloc_val, ename(job), job->id,
+	       (unsigned long)b->addr_va);
 	return ret;
 }
 
@@ -264,8 +265,8 @@ static int jpeg_post(struct video_entity_job_t *job, void *param)
 	struct video_buf_t *b = &job->out_buf.buf[0];
 
 	if (bs == EM_PROPERTY_NULL_VALUE)
-		em_err("[ERROR]COMPLETE: %s jid(%u) va(0x%x) bs_size(0x%x) fail!\n", ename(job),
-		       job->id, b->addr_va, bs);
+		em_err("[ERROR]COMPLETE: %s jid(%u) va(0x%lx) bs_size(0x%x) fail!\n", ename(job),
+		       job->id, (unsigned long)b->addr_va, bs);
 	else
 		em_used_size(bs, b->size, used);
 	em_log(1, "postprocess %s id(%u) buf_sz(%u, %u) bs_len(%u) used_sz(%u, %u)\n", ename(job),
@@ -286,8 +287,8 @@ static int datain_pre(struct video_entity_job_t *job, void *param)
 		return 0;
 	if (b->need_realloc_val)
 		ret = realloc_out(job);
-	em_log(1, "ALLOC(%d):%s id(%u) va=0x%x 0x%x\n", b->need_realloc_val, ename(job), job->id,
-	       b->addr_va, job->out_buf.buf[1].addr_va);
+	em_log(1, "ALLOC(%d):%s id(%u) va=0x%lx 0x%lx\n", b->need_realloc_val, ename(job), job->id,
+	       (unsigned long)b->addr_va, (unsigned long)job->out_buf.buf[1].addr_va);
 	return ret;
 }
 
