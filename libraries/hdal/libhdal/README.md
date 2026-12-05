@@ -40,14 +40,16 @@ bytes before and after.
 
 | Unit | State |
 |---|---|
-| hd_common | init/uninit, mem_init (pools, decoder tile buffers), get_block/release/blk2pa, mmap/munmap, alloc/free, flush_cache/cache_sync, mem_get (INIT_CONFIG, POOL_CONFIG, VIRT_INFO), calc_buf_size, dmacopy, clear_all_blk/clear_pool_blk, get_pool_size, start_wait / max_queue_pathid (stored only: starts are applied at once). Not: hd_common_sysconfig (NA51103 has none), pcie (one chip), the share/pid helpers' secondary-process mode, encoder reference pools. |
-| hd_videodec | init/open/close, PATH_CONFIG, IN, SYSCAPS, DEVCOUNT, bind/unbind, start/stop(_list), send_list, push_in_buf (bound). Not: unbound push_in_buf (user trigger), pull_out_buf/release_out_buf, STATUS (zeros), IN_DESC (ignored: the decoder reads SPS/PPS from the stream). |
-| hd_videoproc | init/open/close, DEV_CONFIG, IN, OUT, IN_CROP(_PSR), SYSCAPS, bind, start/stop; in a bound line: scaling into a window of the display. Not: push_in_buf/pull_out_buf (user trigger), crop changes while running (VPD_UPDATE_ENTITY_SETTING), OUT_EX, masks, patterns, 3DNR, DI. |
-| hd_videoout | DEV_CONFIG (LCD310 MP init), MODE, FB_FMT, FB_ENABLE, FB_ATTR, FB_DIM, SYSCAPS, DEVCOUNT, IN_WIN_ATTR, IN_WIN_PSR_ATTR, CLEAR_WIN (VPD_CLEAR_WINDOW, as the vendor; open_vpd accepts it but does not paint). The video plane is painted black before a display's first graph (our choice: the vendor library leaves it zero, i.e. green). Not: LCD210 (device 1), EDID, OSG stamps/masks, push_in_buf (user trigger), writeback. |
+| hd_common | init/uninit, mem_init (pools, decoder tile buffers), get_block/release/blk2pa, mmap/munmap, alloc/free, flush_cache/cache_sync, mem_get (INIT_CONFIG, POOL_CONFIG, VIRT_INFO), calc_buf_size (decoder frames 264D/265D/JPGD and NVX4 as the vendor's), dmacopy, clear_all_blk/clear_pool_blk, get_pool_size, start batching (set/get_start_wait, set/get_max_queue_pathid, get_all_queue_pathid; a wakeup thread). Not: hd_common_sysconfig (NA51103 has none), pcie (one chip), the share/pid helpers' secondary-process mode, encoder reference pools. |
+| hd_videodec | init/open/close, PATH_CONFIG, IN, SYSCAPS, DEVCOUNT, bind/unbind, start/stop(_list), send_list, push_in_buf (bound: datain; unbound: USR_PROC_TRIGGER_DECODE into the caller's frame, optional sub-YUV frame in p_next), pull_out_buf (unbound: the job's result; bound: the decoder's next output, VPD_GET_VG_BUFFER), release_out_buf, STATUS get (unbound: left/done frames of the path's queue). Not: STATUS on a bound path (zeros; the vendor asks gs), STATUS set (reserved_ref_frame stored, not sent to gs), IN_DESC (ignored: the decoder reads SPS/PPS from the stream). |
+| hd_videoproc | init/open/close, DEV_CONFIG, IN, OUT, IN_CROP(_PSR) (a change while the line runs: VPD_UPDATE_ENTITY_SETTING), SYSCAPS, bind, start/stop; in a bound line: scaling into a window of the display; push_in_buf (unbound: USR_PROC_TRIGGER_VPE, out frame given or taken from the common pool), pull_out_buf / release_out_buf (unbound: the job's result; bound: the vpe's next output). OUT_EX / OUT_EX_CROP: HD_ERR_NG, as the vendor's (NA51103 has none). Not: send_list / poll_list (lines that start or end at a videoproc: HD_ERR_NOT_SUPPORT), push_in_buf into a running line, the vendor_media push-list (PUSH_LIST_VPE), masks, patterns, 3DNR, DI. |
+| hd_videoout | DEV_CONFIG (LCD310 MP init), MODE, FB_FMT, FB_ENABLE, FB_ATTR, FB_DIM, SYSCAPS, DEVCOUNT, IN_WIN_ATTR, IN_WIN_PSR_ATTR, CLEAR_WIN (VPD_CLEAR_WINDOW, as the vendor; open_vpd accepts it but does not paint). The video plane is painted black before a display's first graph (our choice: the vendor library leaves it zero, i.e. green). push_in_buf (unbound, LCD 0/1: USR_PROC_TRIGGER_LCD of a display-sized frame), pull_out_buf / release_out_buf (bound: the picture the display reads). Not: LCD210 (device 1), virtual displays 2..5 (OSG trigger), EDID, OSG stamps/masks, writeback. |
 | videocap, videoenc, audio*, gfx | declared; every call returns HD_ERR_NOT_SUPPORT |
 
 Flows: bound playback (videodec -> videoproc -> videoout, any number of
-windows on one display). Liveview (videocap) and encoding are not done.
+windows on one display); user-trigger playback (decode, scale, show with
+push_in_buf / pull_out_buf, nothing bound). Liveview (videocap) and
+encoding are not done.
 
 ## Behaviour notes (NA51103)
 
@@ -71,7 +73,30 @@ windows on one display). Liveview (videocap) and encoding are not done.
 - `HD_VIDEOOUT_MAX_IN` is 128 on NA51103 (the NA51068 headers say 32): it
   sizes `HD_VIDEOOUT_SYSCAPS`.
 - Kernel ABI: vpd v2.132 bitstream entries (176 bytes, as the vendor library
-  of these boards and Herospeed's), 268-byte vpe entities.
+  of these boards and Herospeed's), 268-byte vpe entities, v2.132 user
+  triggers and VG buffers (60-byte buffer descriptions: TRIGGER_DECODE 440,
+  TRIGGER_VPE 352, TRIGGER_LCD 192, VG buffer 248). open_vpd serves these
+  with `vendor_build=v2.132` (drivers/na51103, since 5b51c04); a v2.133
+  (AHB) vendor vpd would refuse the decode/vpe triggers and misread the
+  LCD one. Fixed at build time, as in the vendor library.
+- User triggers (unbound paths): every path gets an em fd and a result
+  queue at open. A push is one asynchronous job; pull_out_buf takes its
+  result. A frame that a job writes cannot be given to another job before
+  its result is pulled (vpd refuses it): scale windows into one frame one
+  job at a time (tools/hdal-play.c -u). videodec needs the frame's sign
+  to name the codec (`MAKEFOURCC('2','6','4','D')` etc.) and computes its
+  size with hd_common_mem_calc_buf_size; videoproc's input is
+  HD_VIDEOPROC_PARAM_IN (or the IN_CROP coordinates) and its source the
+  crop; videoout takes only display-sized frames in the plane's format,
+  and its input paths are not started (a start needs a binding).
+  release_out_buf frees through ms with the trigger tag, which does not
+  free a get_block block (the same with the vendor library and modules):
+  release such a block as a block. videoproc's release_out_buf returns
+  HD_OK where the vendor's returns HD_ERR_NOT_AVAIL even on success.
+- Start batching: with hd_common_set_max_queue_pathid(n > 1), single
+  starts are queued and carried out together (one graph apply per group)
+  when n are queued or start_wait ms (default 100) after; a stop first
+  carries out the queued starts.
 
 ## 64-bit
 
@@ -80,7 +105,12 @@ windows on one display). Liveview (videocap) and encoding are not done.
 vendor's and the library builds for AArch64. The kernel structures in
 `src/na51103/kapi.h` use `unsigned long` where the kernel does, giving the
 AArch64 layouts of the 64-bit modules; a 32-bit build on an AArch64 kernel
-uses the kernel's compat path.
+uses the kernel's compat path. Exception: the user-trigger and VG-buffer
+structures (src/na51103/trigger.c) are the AArch32 ones only; the 64-bit
+vendor vpd's sizes differ (TRIGGER_VPE 424, TRIGGER_DECODE 616,
+TRIGGER_LCD 224, VG buffer 280) and their fields were not mapped, so an
+AArch64 build returns HD_ERR_NOT_SUPPORT from push_in_buf / pull_out_buf
+on unbound paths and from pull_out_buf / release_out_buf on running lines.
 
 ## NA51068 (NT98321, NT98323)
 

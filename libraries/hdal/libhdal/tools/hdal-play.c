@@ -559,9 +559,10 @@ static unsigned long long now_ms(void)
 /*
  * The fake camera's colour bars in a YUV420 (Y plane, then interleaved
  * CbCr) picture at pa: the bars sampled across rectangle r of a w-wide
- * frame whose luma plane has h lines; how many of the 8 have their colour.
+ * frame whose luma plane has h lines; how many of the 8 have their colour
+ * (left_half: the left half of the picture across r, each bar twice).
  */
-static int bars_ok(UINTPTR pa, unsigned int w, unsigned int h, const HD_URECT *r)
+static int bars_ok(UINTPTR pa, unsigned int w, unsigned int h, const HD_URECT *r, int left_half)
 {
 	static const unsigned char want[8][3] = {
 		{ 255, 255, 255 }, { 255, 255, 0 }, { 0, 255, 255 }, { 0, 255, 0 },
@@ -578,13 +579,14 @@ static int bars_ok(UINTPTR pa, unsigned int w, unsigned int h, const HD_URECT *r
 		int Y = p[y * w + x], U = p[w * h + (y / 2) * w + (x & ~1u)] - 128,
 		    V = p[w * h + (y / 2) * w + (x & ~1u) + 1] - 128;
 		int c[3], i, ok = 1;
+		unsigned int b = left_half ? k / 2 : k;
 
 		Y = (Y - 16) * 298;
 		c[0] = (Y + 409 * V + 128) >> 8;
 		c[1] = (Y - 100 * U - 208 * V + 128) >> 8;
 		c[2] = (Y + 516 * U + 128) >> 8;
 		for (i = 0; i < 3; i++)
-			if (c[i] - want[k][i] > 60 || want[k][i] - c[i] > 60)
+			if (c[i] - want[b][i] > 60 || want[b][i] - c[i] > 60)
 				ok = 0;
 		good += ok;
 	}
@@ -602,7 +604,8 @@ static void pull_check(void)
 		HD_VIDEO_FRAME f;
 		HD_URECT rc = { 0, 0, opt.w, opt.h };
 		HD_RESULT r, rr;
-		int bars;
+		UINTPTR pa;
+		int bars, half;
 
 		memset(&f, 0, sizeof(f));
 		r = u == 0 ? hd_videodec_pull_out_buf(dec_path[0], &f, 1000) :
@@ -615,14 +618,17 @@ static void pull_check(void)
 		if (u)
 			win_rect(0, &rc);
 		/* a decoded picture's buffer has the decoder's (64-aligned) height */
+		pa = f.phy_addr[0];
 		bars = (UINT32)f.pxlfmt != HD_VIDEO_PXLFMT_YUV420 ? -2 :
-		       bars_ok(f.phy_addr[0], f.dim.w, u ? f.dim.h : ALIGN_CEIL(opt.h, 64), &rc);
+		       bars_ok(pa, f.dim.w, u ? f.dim.h : ALIGN_CEIL(opt.h, 64), &rc, 0);
+		half = (UINT32)f.pxlfmt != HD_VIDEO_PXLFMT_YUV420 ? -2 :
+		       bars_ok(pa, f.dim.w, u ? f.dim.h : ALIGN_CEIL(opt.h, 64), &rc, 1);
 		rr = u == 0 ? hd_videodec_release_out_buf(dec_path[0], &f) :
 		     u == 1 ? hd_videoproc_release_out_buf(proc_path[0], &f) :
 			      hd_videoout_release_out_buf(out_path[0], &f);
-		printf("hdal-play: pull %s: %ux%u fmt %#x at %#lx, bars %d/8, release %d\n", unit[u],
-		       (unsigned)f.dim.w, (unsigned)f.dim.h, (unsigned)f.pxlfmt, (unsigned long)f.phy_addr[0],
-		       bars, (int)rr);
+		printf("hdal-play: pull %s: %ux%u fmt %#x at %#lx, bars %d/8 (left half: %d/8), release %d\n",
+		       unit[u], (unsigned)f.dim.w, (unsigned)f.dim.h, (unsigned)f.pxlfmt, (unsigned long)pa, bars,
+		       half, (int)rr);
 	}
 }
 
