@@ -286,6 +286,29 @@ void vpd_usr_from_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
 void vpd_usr_to_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
 		      const unsigned short *bufs, int n);
 
+/*
+ * The encoder's v2.132 structures. USR_PROC_TRIGGER_ADV_ENCODE is 744
+ * bytes: the three buffers one word shorter (as above) and no
+ * force_keyframe word after enc_type (v2.133 +264); vpd_enc_from_v2132
+ * expands it, VPD_V2132_ENC_OUT_OFS is where out_bs_length (then
+ * out_slice_type) lies in it. Dataout bitstreams: v2.132's vpd_dout_bs_t is
+ * 168 bytes (no ddr_id, bs_pa, second part; see vpd_bs_to_v2132),
+ * vpd_get_copy_dout_t 232, a VPD_GET_COPY_MULTI_DOUT entry 456 (224 private
+ * + 232) and VPD_PULL_OUT_BUFFER's buffer 456: channel_fd +0, the
+ * bitstream words up to motion_ratio +48, ddr_id +208, bs_pa +212, bs_len
+ * +216, timeout_ms +220, the dout +224; VPD_RELEASE_OUT_BUFFER takes that
+ * 232-byte dout. The ioctl numbers of both say 248.
+ */
+#define VPD_V2132_ENC_SIZE	744
+#define VPD_V2132_ENC_OUT_OFS	728
+#define VPD_V2132_DOUT_SIZE	232
+#define VPD_V2132_MULTI_DOUT	456
+#define VPD_V2132_PULL_SIZE	456
+void vpd_enc_from_v2132(usr_proc_trigger_adv_encode_t *t, const void *src);
+void vpd_bs_to_v2132(unsigned int *k, const vpd_dout_bs_t *bs);
+void vpd_dout_from_v2132(vpd_get_copy_dout_t *d, const void *src);
+void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d);
+
 unsigned int vpd_din_entry_size(void);
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);
 void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs);

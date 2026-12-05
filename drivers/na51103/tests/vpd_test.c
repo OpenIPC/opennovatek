@@ -1169,9 +1169,87 @@ static void test_usr_v2132(void)
 	CHECK_EQ(l.p_user_data, 0x7bu);
 }
 
+/* the encoder's v2.132 structures: what the NBD libhdal sends and reads */
+static void test_enc_v2132(void)
+{
+	unsigned int u[744 / 4], k[42];
+	unsigned char o[232];
+	usr_proc_trigger_adv_encode_t t;
+	vpd_get_copy_dout_t d, d2;
+	vpd_dout_bs_t bs;
+	usr_buffer_info_t b;
+	int i;
+
+	for (i = 0; i < 744 / 4; i++)
+		u[i] = 0x2000 + i;
+	vpd_enc_from_v2132(&t, u);
+	CHECK_EQ(t.fd, 0x2000u);
+	memcpy(&b, &t.max_out_bs_buffer, sizeof(b));
+	CHECK_EQ(b.addr_pa, 0x2000u + 68 / 4);
+	CHECK_EQ(b.size, (int)(0x2000u + 76 / 4));
+	CHECK_EQ(t.in_frame_info.dim.w, (int)(0x2000u + 128 / 4));
+	CHECK_EQ(t.enc_type, 0x2000u + 248 / 4);
+	CHECK_EQ(t.force_keyframe, 0u);
+	CHECK_EQ(t.reserved67, 0x2000u + 252 / 4);		/* src_framerate */
+	CHECK_EQ(t.jpeg_fps_ratio, 0x2000u + 256 / 4);
+	CHECK_EQ(t.h26x.ver, 0x2000u + 260 / 4);
+	CHECK_EQ((unsigned int)t.out_bs_length, 0x2000u + VPD_V2132_ENC_OUT_OFS / 4);
+	CHECK_EQ(t.queue_handle, 0x2000u + 736 / 4);
+	CHECK_EQ(t.p_user_data, 0x2000u + 740 / 4);
+
+	memset(&bs, 0, sizeof(bs));
+	bs.bs_len = 1000;
+	bs.bs2_len = 24;
+	bs.codec = 1;
+	bs.bitstream_type = 2;
+	bs.timestamp = 0x123456789ull;
+	bs.sps_offset = 4;
+	bs.pps_offset = 20;
+	bs.vps_offset = 0xffffffff;
+	bs.bs_offset = 30;
+	bs.qp_value = 26;
+	bs.motion_ratio = 7;
+	bs.priv = 99;
+	vpd_bs_to_v2132(k, &bs);
+	CHECK_EQ(k[3], 1024u);
+	CHECK_EQ(k[5], 1u);
+	CHECK_EQ(k[6], 2u);
+	CHECK_EQ(k[10], 0x23456789u);
+	CHECK_EQ(k[11], 1u);
+	CHECK_EQ(k[16], 4u);
+	CHECK_EQ(k[17], 20u);
+	CHECK_EQ(k[18], 0xffffffffu);
+	CHECK_EQ(k[19], 30u);
+	CHECK_EQ(k[37], 26u);
+	CHECK_EQ(k[39], 7u);
+	CHECK_EQ(k[40], 99u);
+
+	memset(&d, 0, sizeof(d));
+	d.channel_fd.line_idx = 3;
+	d.channel_fd.id = 0x10002;
+	d.bs = bs;
+	d.bs_buf_len = 4096;
+	d.bs_buf = 0x7e000000;
+	d.retval = -2;
+	d.priv = 5;
+	vpd_dout_to_v2132(o, &d);
+	CHECK_EQ(*(unsigned int *)(o + 4), 0x10002u);
+	CHECK_EQ(*(unsigned int *)(o + 20 + 12), 1024u);	/* k3 at libhdal's +244 - 224 */
+	CHECK_EQ(*(unsigned int *)(o + 188), 4096u);
+	CHECK_EQ(*(unsigned int *)(o + 192), 0x7e000000u);
+	CHECK_EQ(*(int *)(o + 208), -2);			/* libhdal's +432 */
+	vpd_dout_from_v2132(&d2, o);
+	CHECK_EQ(d2.channel_fd.line_idx, 3);
+	CHECK_EQ(d2.channel_fd.id, 0x10002);
+	CHECK_EQ(d2.bs_buf_len, 4096u);
+	CHECK_EQ(d2.bs_buf, 0x7e000000u);
+	CHECK_EQ(d2.priv, 5);
+}
+
 int main(void)
 {
 	test_usr_v2132();
+	test_enc_v2132();
 	test_em_sizes();
 	test_dout();
 	test_usr_codec();

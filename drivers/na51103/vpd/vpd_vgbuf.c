@@ -321,7 +321,45 @@ static long release_vg_buffer(void __user *arg, int v2132)
 
 /* ---- pull / release a dataout bitstream ---- */
 
-static long pull_out_buffer(void __user *arg)
+/*
+ * v2.132: a 456-byte buffer (vpd_lib.h): channel_fd and timeout_ms in;
+ * the bitstream words, ddr_id, bs_pa, bs_len and the dout to release it
+ * with out. That build has no second part: a bitstream that wrapped round
+ * its buffer is reported with its first part only (and logged).
+ */
+#define VPD_PULL_OUT_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248)
+#define VPD_RELEASE_OUT_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248)
+
+static int pull_to_v2132(void __user *arg, const vpd_pull_t *p, const vpd_dout_bs_t *bs)
+{
+	unsigned char *u = kzalloc(VPD_V2132_PULL_SIZE, GFP_KERNEL);
+	vpd_get_copy_dout_t d;
+	unsigned int k[42];
+	int r;
+
+	if (!u)
+		return -ENOMEM;
+	if (bs->bs2_len)
+		printm("VP", "pull out buffer: a wrapped bitstream (%u + %u) for a v2.132 caller\n",
+		       bs->bs_len, bs->bs2_len);
+	memcpy(u, &p->channel_fd, sizeof(p->channel_fd));
+	vpd_bs_to_v2132(k, bs);
+	k[3] = bs->bs_len;
+	memcpy(u + 48, k, 160);
+	memcpy(u + 208, &bs->ddr_id, 4);
+	memcpy(u + 212, &bs->bs_pa, 4);
+	memcpy(u + 216, &bs->bs_len, 4);
+	memcpy(u + 220, &p->timeout_ms, 4);
+	memset(&d, 0, sizeof(d));
+	d.channel_fd = p->channel_fd;
+	d.bs = *bs;
+	vpd_dout_to_v2132(u + 224, &d);
+	r = copy_to_user(arg, u, VPD_V2132_PULL_SIZE) ? -EFAULT : 0;
+	kfree(u);
+	return r;
+}
+
+static long pull_out_buffer(void __user *arg, int v2132)
 {
 	vpd_pull_t *p;
 	vpd_dout_bs_t bs;
@@ -329,10 +367,16 @@ static long pull_out_buffer(void __user *arg)
 	unsigned int fd = 0;
 	long ret = -4;
 
-	p = kmalloc(sizeof(*p), GFP_KERNEL);
+	p = kzalloc(sizeof(*p), GFP_KERNEL);
 	if (!p)
 		return -1;
-	if (copy_from_user(p, arg, sizeof(*p))) {
+	if (v2132) {
+		if (copy_from_user(&p->channel_fd, arg, sizeof(p->channel_fd)) ||
+		    copy_from_user(&p->timeout_ms, (char __user *)arg + 220, 4)) {
+			kfree(p);
+			return 0;
+		}
+	} else if (copy_from_user(p, arg, sizeof(*p))) {
 		kfree(p);
 		return 0;
 	}
@@ -365,7 +409,9 @@ static long pull_out_buffer(void __user *arg)
 		bs.bs_va = bs.bs2_va = bs.extra_va = 0;
 		memcpy(p->bs, &bs, sizeof(p->bs));
 		p->channel_fd.gs_ver_id = fd;
-		if (copy_to_user(arg, p, sizeof(*p)))
+		if (v2132)
+			ret = pull_to_v2132(arg, p, &bs);
+		else if (copy_to_user(arg, p, sizeof(*p)))
 			ret = -EFAULT;
 	} else if (ret == -4) {
 		printm("VP", "pull out buffer: timeout (graph %#x line %d)\n", p->channel_fd.id,
@@ -376,13 +422,20 @@ static long pull_out_buffer(void __user *arg)
 }
 
 /* finishes the oldest pulled bitstream of the channel */
-static long release_out_buffer(void __user *arg)
+static long release_out_buffer(void __user *arg, int v2132)
 {
 	vpd_get_copy_dout_t d;
 	unsigned int fd;
 
-	if (copy_from_user(&d, arg, sizeof(d)))
+	if (v2132) {
+		unsigned char u[VPD_V2132_DOUT_SIZE];
+
+		if (copy_from_user(u, arg, sizeof(u)))
+			return 0;
+		vpd_dout_from_v2132(&d, u);
+	} else if (copy_from_user(&d, arg, sizeof(d))) {
 		return 0;
+	}
 	mutex_lock(&vpd_lock);
 	fd = vpd_channel_fd(d.channel_fd.id, d.channel_fd.line_idx, 0);
 	mutex_unlock(&vpd_lock);
@@ -399,8 +452,10 @@ long vpd_ioctl_vgbuf(unsigned int cmd, void __user *arg)
 	case VPD_RELEASE_VG_BUFFER:	return release_vg_buffer(arg, 0);
 	case VPD_GET_VG_BUFFER_V2132:	return get_vg_buffer(arg, 1);
 	case VPD_RELEASE_VG_BUFFER_V2132: return release_vg_buffer(arg, 1);
-	case VPD_PULL_OUT_BUFFER:	return pull_out_buffer(arg);
-	case VPD_RELEASE_OUT_BUFFER:	return release_out_buffer(arg);
+	case VPD_PULL_OUT_BUFFER:	return pull_out_buffer(arg, 0);
+	case VPD_RELEASE_OUT_BUFFER:	return release_out_buffer(arg, 0);
+	case VPD_PULL_OUT_BUFFER_V2132:	return pull_out_buffer(arg, 1);
+	case VPD_RELEASE_OUT_BUFFER_V2132: return release_out_buffer(arg, 1);
 	}
 	return -ENOTTY;
 }

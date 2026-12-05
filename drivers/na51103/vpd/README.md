@@ -112,14 +112,27 @@ Sizes are the AHB build's (v2.133, Aug 2023). The NBD build (v2.132, Feb
 - `usr_buffer_info_t` is one word shorter (60 bytes, as the SDK): the
   VG-buffer structures are 248 bytes and the triggers with buffers 4 bytes
   less per buffer before their padding to 8 (U10/U12 352, U11 440, U14
-  216, U17 752, U18/19 96). These sizes are in the ioctl numbers. This
-  module serves both layouts of V22/V23 (`VPD_GET/RELEASE_VG_BUFFER`) and
-  of U10, U11 and U12 at once (a v2.132 structure is expanded to the AHB
-  one, `vpd_usr_from_v2132()`); U15 and U16 (`TRIGGER_OSG`, `TRIGGER_LCD`)
-  come out the same size in both builds, so `vendor_build` says which
-  layout they are. U14, U17, U18/19 and V24/V25 are served in the AHB
-  layout only (their v2.132 numbers fail as unknown ioctls, -ENOTTY,
-  logged once).
+  216, U18/19 96). U17 (`TRIGGER_ADV_ENCODE`) is 744: its three buffers
+  are shorter and it has no `force_keyframe` word after `enc_type`, so
+  everything after that is 16 bytes earlier (`out_bs_length` /
+  `out_slice_type` at 728 / 732). These sizes are in the ioctl numbers.
+  This module serves both layouts of V22/V23 (`VPD_GET/RELEASE_VG_BUFFER`)
+  and of U10, U11, U12 and U17 at once (a v2.132 structure is expanded to
+  the AHB one, `vpd_usr_from_v2132()`, `vpd_enc_from_v2132()`); U15 and
+  U16 (`TRIGGER_OSG`, `TRIGGER_LCD`) come out the same size in both builds,
+  so `vendor_build` says which layout they are. U14 and U18/19 are served
+  in the AHB layout only (their v2.132 numbers fail as unknown ioctls,
+  -ENOTTY, logged once).
+- The dataout bitstream description (`vpd_dout_bs_t`) is 168 bytes (no
+  `ddr_id`, `bs_pa`, second part; `vpd_bs_to_v2132()`), so
+  `vpd_get_copy_dout_t` is 232 and a `VPD_GET_COPY_MULTI_DOUT` entry 456
+  (with `vendor_build=v2.132` the entries are read and written in that
+  layout); `VPD_PULL_OUT_BUFFER` / `RELEASE_OUT_BUFFER` (V24/V25) carry 248
+  in their numbers but pass a 456-byte buffer (channel +0, the bitstream
+  words +48, `ddr_id` / `bs_pa` / `bs_len` +208/+212/+216, `timeout_ms`
+  +220, the dout to release it with +224) and that 232-byte dout. Both
+  layouts are served; v2.132 has no second part, so a bitstream that
+  wrapped round its buffer is given with its first part (logged).
 
 As the vendor vpd, `USR_PROC_TRIGGER_VPE` / `PUSH_LIST_VPE` take a job
 group either linked through `p_next` or, as libhdal sends it (`p_next` 0,

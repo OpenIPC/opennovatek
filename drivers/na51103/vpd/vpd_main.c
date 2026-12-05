@@ -779,6 +779,8 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 	case VPD_RELEASE_OUT_BUFFER:
 	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 22, 248):	/* v2.132 VG buffers */
 	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 23, 248):
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248):	/* v2.132 pull / release out */
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248):
 		return vpd_ioctl_vgbuf(cmd, arg);
 	case VPD_CLEAR_WINDOW:
 	case VPD_GET_CLEAR_STATE:

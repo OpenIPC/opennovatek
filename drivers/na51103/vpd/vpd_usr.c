@@ -24,6 +24,7 @@
 #define USR_PROC_TRIGGER_VPE_V2132	V2132_IOC(USR_PROC_TRIGGER_VPE, 352)
 #define USR_PROC_PUSH_LIST_VPE_V2132	V2132_IOC(USR_PROC_PUSH_LIST_VPE, 352)
 #define USR_PROC_TRIGGER_DECODE_V2132	V2132_IOC(USR_PROC_TRIGGER_DECODE, 440)
+#define USR_PROC_TRIGGER_ADV_ENCODE_V2132 V2132_IOC(USR_PROC_TRIGGER_ADV_ENCODE, VPD_V2132_ENC_SIZE)
 
 static const unsigned short vpe_bufs[] = {
 	offsetof(usr_proc_trigger_vpe_t, in_frame_buffer),
@@ -440,8 +441,10 @@ out:
 	return ret;
 }
 
-static long trigger_encode(void __user *arg)
+static long trigger_encode(void __user *arg, int v2132)
 {
+	unsigned int out_ofs = v2132 ? VPD_V2132_ENC_OUT_OFS :
+				       offsetof(usr_proc_trigger_adv_encode_t, out_bs_length);
 	usr_proc_trigger_adv_encode_t *t;
 	usr_video_adv_h26xenc_param_t hp;
 	usr_video_jpeg_encode_param_t jp;
@@ -453,7 +456,17 @@ static long trigger_encode(void __user *arg)
 	t = kmalloc(sizeof(*t), GFP_KERNEL);
 	if (!t)
 		return -ENOMEM;
-	if (copy_from_user(t, arg, sizeof(*t))) {
+	if (v2132) {
+		void *u = kmalloc(VPD_V2132_ENC_SIZE, GFP_KERNEL);
+
+		if (!u || copy_from_user(u, arg, VPD_V2132_ENC_SIZE)) {
+			kfree(u);
+			kfree(t);
+			return u ? -EFAULT : -ENOMEM;
+		}
+		vpd_enc_from_v2132(t, u);
+		kfree(u);
+	} else if (copy_from_user(t, arg, sizeof(*t))) {
 		kfree(t);
 		return -EFAULT;
 	}
@@ -487,8 +500,8 @@ static long trigger_encode(void __user *arg)
 		ret = -1;
 	}
 	/* synchronous: bitstream length and slice type */
-	if (put_user(out.out_bs_length, &((usr_proc_trigger_adv_encode_t __user *)arg)->out_bs_length) ||
-	    put_user(out.slice_type, &((usr_proc_trigger_adv_encode_t __user *)arg)->out_slice_type))
+	if (put_user(out.out_bs_length, (int __user *)((char __user *)arg + out_ofs)) ||
+	    put_user(out.slice_type, (int __user *)((char __user *)arg + out_ofs + 4)))
 		ret = -EFAULT;
 out:
 	kfree(t);
@@ -635,7 +648,9 @@ long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
 	case USR_PROC_TRIGGER_DECODE:
 		return trigger_decode(arg, sizeof(usr_proc_trigger_decode_t));
 	case USR_PROC_TRIGGER_ADV_ENCODE:
-		return trigger_encode(arg);
+		return trigger_encode(arg, 0);
+	case USR_PROC_TRIGGER_ADV_ENCODE_V2132:
+		return trigger_encode(arg, 1);
 	case USR_PROC_RECV_DATA_CAPTURE:
 		return recv_data(arg, VPD_CB_CAP, sizeof(usr_proc_cap_cb_info_t), 4, -15);
 	case USR_PROC_RECV_DATA_VPE:
