@@ -84,7 +84,7 @@ int main(int argc, char **argv)
 		perror("XM_GPIOI2C_REQUEST");
 		return 1;
 	}
-	printf("bus handle 0x%x (SCL 0x%x, SDA 0x%x)\n",
+	printf("bus handle 0x%lx (SCL 0x%lx, SDA 0x%lx)\n",
 	       req.handle, req.scl.handle, req.sda.handle);
 
 	rw.handle = req.handle;

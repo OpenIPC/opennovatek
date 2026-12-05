@@ -17,6 +17,7 @@
 
 #include <linux/types.h>
 #include <linux/ioctl.h>
+#include <nvt_abi.h>
 
 #define XM_DEMUX_DEV_NAME	"xm_demux"
 #define XM_DEMUX_NAME_LEN	64
@@ -44,10 +45,14 @@ struct xm_demux_request {
 	__u32 ctrl_mask;			/* +0x50 XM_DEMUX_CTRL_* (GPIO names only) */
 };
 
-/* XM_DEMUX_REGISTER_FIXED argument (0x44 bytes); accepted and ignored. */
+/*
+ * XM_DEMUX_REGISTER_FIXED argument (0x44 / 0x48 bytes); accepted and
+ * ignored. The mask is a long in the vendor build (the AArch64 module
+ * loads it as 64 bits).
+ */
 struct xm_demux_fixed {
 	char  func_name[XM_DEMUX_NAME_LEN];	/* +0x00 */
-	__u32 ctrl_mask;			/* +0x40 */
+	unsigned long ctrl_mask;		/* +0x40 */
 };
 
 /* xm_demux_func_info.state bits for a GPIO name */
@@ -57,45 +62,55 @@ struct xm_demux_fixed {
 #define XM_DEMUX_STATE_PULLUP		0x00000100
 #define XM_DEMUX_STATE_PULLDOWN		0x00000200
 
-/* Current state of one function (0x4c bytes). */
+/*
+ * Current state of one function (0x4c / 0x58 bytes). id and reserved are
+ * longs in the vendor build: the AArch64 module stores -1 and 0 there as
+ * 64-bit values, at +0x00 and +0x50.
+ */
 struct xm_demux_func_info {
-	__s32 id;				/* +0x00 always -1 (libXmDvr treats 0 as invalid) */
-	__u32 state;				/* +0x04 GPIO: XM_DEMUX_STATE_*; FUNC: its pinmux config */
-	char  desc[XM_DEMUX_NAME_LEN];		/* +0x08 name, "NOT_GPIO", or "'Refer to top.h'" for FUNC */
-	__u32 reserved;				/* +0x48 0 */
+	long  id;				/* +0x00 always -1 (libXmDvr treats 0 as invalid) */
+	__u32 state;				/* +0x04 / +0x08 GPIO: XM_DEMUX_STATE_*; FUNC: its pinmux config */
+	char  desc[XM_DEMUX_NAME_LEN];		/* +0x08 / +0x0c name, "NOT_GPIO", or "'Refer to top.h'" for FUNC */
+	unsigned long reserved;			/* +0x48 / +0x50 0 */
 };
 
-/* One XM_DEMUX_GET_INFO result entry (0x9c bytes). */
+/* One XM_DEMUX_GET_INFO result entry (0x9c / 0xa8 bytes). */
 struct xm_demux_info {
 	char  func_name[XM_DEMUX_NAME_LEN];	/* +0x00 matched name */
 	char  owner[XM_DEMUX_OWNER_LEN];	/* +0x40 owner of a request for it, or "" */
 	struct xm_demux_func_info info;		/* +0x50 */
 };
 
-/* XM_DEMUX_GET_INFO argument (0x48 bytes). */
+/* XM_DEMUX_GET_INFO argument (0x48 / 0x50 bytes). */
 struct xm_demux_info_mgr {
 	char  pattern[XM_DEMUX_NAME_LEN];	/* +0x00 name, may contain '*' and '?' */
 	__s32 entries;				/* +0x40 in: capacity of infos[]; out: entries filled */
-	struct xm_demux_info *infos;		/* +0x44 user buffer of 'entries' elements */
+	struct xm_demux_info *infos;		/* +0x44 / +0x48 user buffer of 'entries' elements */
 };
 
-#if defined(__arm__) && !defined(__aarch64__)
-_Static_assert(sizeof(struct xm_demux_info_mgr) == 0x48, "ABI");
-#endif
-_Static_assert(sizeof(struct xm_demux_request) == 0x54, "ABI");
-_Static_assert(sizeof(struct xm_demux_fixed) == 0x44, "ABI");
-_Static_assert(sizeof(struct xm_demux_func_info) == 0x4c, "ABI");
-_Static_assert(sizeof(struct xm_demux_info) == 0x9c, "ABI");
+NVT_ABI_SIZE(struct xm_demux_request, 0x54, 0x54);
+NVT_ABI_SIZE(struct xm_demux_fixed, 0x44, 0x48);
+NVT_ABI_SIZE(struct xm_demux_func_info, 0x4c, 0x58);
+NVT_ABI_OFFSET(struct xm_demux_func_info, state, 0x04, 0x08);
+NVT_ABI_OFFSET(struct xm_demux_func_info, desc, 0x08, 0x0c);
+NVT_ABI_OFFSET(struct xm_demux_func_info, reserved, 0x48, 0x50);
+NVT_ABI_SIZE(struct xm_demux_info, 0x9c, 0xa8);
+NVT_ABI_OFFSET(struct xm_demux_info, info, 0x50, 0x50);
+NVT_ABI_SIZE(struct xm_demux_info_mgr, 0x48, 0x50);
+NVT_ABI_OFFSET(struct xm_demux_info_mgr, infos, 0x44, 0x48);
 
 #define XM_DEMUX_MAGIC	'D'
 #define XM_DEMUX_REQUEST	_IOW(XM_DEMUX_MAGIC, 1, struct xm_demux_request)	/* 0x40544401 */
 #define XM_DEMUX_CANCEL_REQUEST	_IOW(XM_DEMUX_MAGIC, 2, struct xm_demux_request)	/* 0x40544402 */
-#define XM_DEMUX_REGISTER_FIXED	_IOW(XM_DEMUX_MAGIC, 3, struct xm_demux_fixed)		/* 0x40444403 */
+#define XM_DEMUX_REGISTER_FIXED	_IOW(XM_DEMUX_MAGIC, 3, struct xm_demux_fixed)		/* 0x40444403 / 0x40484403 */
 #define XM_DEMUX_PRINT		_IOW(XM_DEMUX_MAGIC, 4, int)				/* 0x40044404 */
 /* the size field is that of one entry, though the argument is the manager */
-#define XM_DEMUX_GET_INFO	_IOWR(XM_DEMUX_MAGIC, 5, struct xm_demux_info)		/* 0xc09c4405 */
+#define XM_DEMUX_GET_INFO	_IOWR(XM_DEMUX_MAGIC, 5, struct xm_demux_info)		/* 0xc09c4405 / 0xc0a84405 */
 #define XM_DEMUX_CLEAR		_IOW(XM_DEMUX_MAGIC, 6, int)				/* 0x40044406 */
 #define XM_DEMUX_IS_SUPPORTED	_IOW(XM_DEMUX_MAGIC, 200, int)				/* 0x400444c8 */
+
+NVT_ABI_VALUE(XM_DEMUX_REGISTER_FIXED, 0x40444403, 0x40484403);
+NVT_ABI_VALUE(XM_DEMUX_GET_INFO, 0xc09c4405, 0xc0a84405);
 
 #ifdef __KERNEL__
 

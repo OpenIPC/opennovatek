@@ -30,8 +30,12 @@ Structure (`include/xm/xm_es8310.h`), 12 bytes:
 | Number | Name | Argument | Action |
 |---|---|---|---|
 | 0x00004802 | `XM_ES8310_INIT` (`_IO('H', 2)`) | none | run the start-up sequence; the only call Sofia makes |
-| 0x400c4801 | `XM_ES8310_WRITE_REG` (`_IOW('H', 1, 12)`) | `struct xm_es8310_reg *` | write `value` to `reg` |
-| 0xc00c4800 | `XM_ES8310_READ_REG` (`_IOWR('H', 0, 12)`) | `struct xm_es8310_reg *` | read `reg` into the low byte of `value`, copy the structure back |
+| 0x400c4801 / 0x40084801 | `XM_ES8310_WRITE_REG` (`_IOW('H', 1, 12 / 8)`) | `struct xm_es8310_reg *` | write `value` to `reg` |
+| 0xc00c4800 / 0xc0084800 | `XM_ES8310_READ_REG` (`_IOWR('H', 0, 12 / 8)`) | `struct xm_es8310_reg *` | read `reg` into the low byte of `value`, copy the structure back |
+
+Two numbers: AArch32 / AArch64. The AArch64 vendor module compares
+against 0x40084801 / 0xc0084800 (size field 8) but still copies the
+12-byte structure; the 64-bit App only issues `XM_ES8310_INIT`.
 
 Others return `-ENOTTY` (the vendor returned -1). I2C errors are returned
 (`-ENXIO`/`-EIO`); the vendor ignored them and returned 0.

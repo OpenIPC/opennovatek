@@ -133,7 +133,7 @@ int XmE2promApi_request(struct xm_e2prom_request *req, int fixed)
 }
 EXPORT_SYMBOL_GPL(XmE2promApi_request);
 
-int XmE2promApi_cancelRequest(u32 handle)
+int XmE2promApi_cancelRequest(unsigned long handle)
 {
 	struct e2_node *node;
 	int ret = -ENOENT;
@@ -279,7 +279,7 @@ EXPORT_SYMBOL_GPL(XmE2promApi_destroy);
 
 /* --- the default EEPROM (module parameters), "old type" access ------------ */
 
-static int e2_default_handle(u32 *handle)
+static int e2_default_handle(unsigned long *handle)
 {
 	struct xm_e2prom_request req = {
 		.i2c = {
@@ -411,7 +411,7 @@ static long xm_e2prom_ioctl(struct file *file, unsigned int cmd,
 {
 	void __user *uarg = (void __user *)arg;
 	struct xm_e2prom_request req;
-	u32 handle;
+	unsigned long handle;
 	int ret;
 
 	switch (cmd) {

@@ -23,7 +23,7 @@ Load first: open_XmDemux and open_XmGpioI2c depend on it (XmE2prom too).
 `struct xm_i2c_msg` / `struct xm_i2c_rw` (the I2C transaction ABI shared
 with XmGpioI2c and XmE2prom) are in `include/xm/xm_i2c.h`:
 
-    struct xm_i2c_msg {            /* 0x18 */
+    struct xm_i2c_msg {            /* 0x18 / 0x20 */
         u8  addr_bytes;     0x00   always 1, unused
         u8  reserved0;      0x01
         u16 dev_addr;       0x02   8-bit bus address, low byte used
@@ -32,9 +32,17 @@ with XmGpioI2c and XmE2prom) are in `include/xm/xm_i2c.h`:
         u32 reg_addr;       0x08
         u32 len;            0x0c
         u8 *data;           0x10
-        u32 delay_us;       0x14
+        u32 delay_us;       0x14 / 0x18
     };
-    struct xm_i2c_rw { u32 handle; u32 count; struct xm_i2c_msg *msgs; };  /* 0x0c */
+    struct xm_i2c_rw {             /* 0x0c / 0x18 */
+        unsigned long handle;  0x00
+        u32 count;             0x04 / 0x08
+        struct xm_i2c_msg *msgs; 0x08 / 0x10
+    };
+
+AArch32 / AArch64: the vendor's AArch64 XmCommon copies a 0x18-byte
+`xm_i2c_rw`; its XmGpioI2c walks the 0x20-byte messages (see
+[../XmGpioI2c/README.md](../XmGpioI2c/README.md)).
 
 ## Behaviour notes and differences from the vendor module
 

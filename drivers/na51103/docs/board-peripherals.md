@@ -503,3 +503,8 @@ libXmDvr's `Poe_Task` reads it every second with exactly that format.
 | 0x801c5003 `_IOR('P',3,28)` | `{u32 year, month, day, hour, min, sec, hw_rev}` | libXmDvr prints "hwRev buildtime" |
 | 0x40085004 `_IOW('P',4,8)` | `{u32 logical port; u32 on}` | port power (libXmDvr `POE_portPwrCtrl`) |
 | 0x00005005 `_IO('P',5)` | none | chip reset request |
+
+The numbers are the AArch32 vendor module's. The two pointer-carrying
+structures are 0x20 and 0x10 bytes LP64 (0xc0205000, 0x40205001,
+0x40105002); no AArch64 XmPse exists to compare with, see
+[../XmPse/README.md](../XmPse/README.md).

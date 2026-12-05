@@ -118,7 +118,8 @@ static const struct xm_i2c_bus_ops xm_gpioi2c_ops = {
 
 /* --- handles ------------------------------------------------------------ */
 
-static struct xm_gpioi2c_node *xm_gpioi2c_get(u32 handle)
+/* handle: pointer-sized in the user ABI (xm_i2c_rw), ours fit in an int */
+static struct xm_gpioi2c_node *xm_gpioi2c_get(unsigned long handle)
 {
 	struct xm_gpioi2c_node *node = NULL;
 
@@ -243,7 +244,7 @@ out:
 }
 EXPORT_SYMBOL_GPL(XmGpioI2cApi_request);
 
-int XmGpioI2cApi_cancelRequest(u32 handle)
+int XmGpioI2cApi_cancelRequest(unsigned long handle)
 {
 	struct xm_gpioi2c_node *node = NULL;
 	int ret = -ENOENT;
@@ -369,7 +370,7 @@ static long xm_gpioi2c_ioctl(struct file *file, unsigned int cmd,
 {
 	void __user *uarg = (void __user *)arg;
 	struct xm_gpioi2c_request req;
-	u32 handle;
+	unsigned long handle;
 	int ret;
 
 	switch (cmd) {
