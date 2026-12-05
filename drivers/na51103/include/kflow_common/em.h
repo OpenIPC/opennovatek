@@ -135,22 +135,26 @@ struct video_properties_t {
 #define EM_BEHAVIOR_NO_RESERVE	(1 << 1)	/* buf[0].behavior_bitmap: em does not reserve it */
 
 /*
- * A kernel virtual address in em's buffer descriptions: 32 bits in the
- * AArch32 build (the vendor layout, offsets below), unsigned long in
- * AArch64, where a kernel address does not fit 32 bits. Physical
- * addresses stay 32 bits (DRAM is the first GiB on both).
+ * Addresses in em's buffer descriptions: 32 bits in the AArch32 build (the
+ * vendor layout, offsets below), unsigned long in AArch64, where a kernel
+ * virtual address does not fit 32 bits and the vendor's aarch64 modules
+ * keep the physical address in 8 bytes too (kflow_videodec reads a job's
+ * in-buffer va, pa, ddr_id at 128, 136, 144). em_va_t for kernel virtual
+ * addresses, em_pa_t for physical ones (DRAM is the first GiB on both).
  */
 #if NVT_ABI_64
 typedef unsigned long em_va_t;
+typedef unsigned long em_pa_t;
 #else
 typedef unsigned int em_va_t;
+typedef unsigned int em_pa_t;
 #endif
 
 struct video_buf_t {			/* 0x34 bytes (AArch32) */
 	int mtype;			/* 0x00 memory type */
 	int btype;			/* 0x04 buffer format (buf_type_t) */
 	em_va_t addr_va;		/* 0x08 */
-	unsigned int addr_pa;		/* 0x0c */
+	em_pa_t addr_pa;		/* 0x0c */
 	unsigned int ddr_id;		/* 0x10 */
 	struct {			/* 0x14 buffer properties, passed downstream */
 		unsigned int max_p_num;
