@@ -72,7 +72,7 @@ int main(int argc, char **argv)
 			perror("LCD300_IOC_SET_MP_INIT");
 			return 1;
 		}
-		printf("mp_init: %ux%u desktop, otype %d, GUI at 0x%x+0x%x\n", w, h, mp.otype,
+		printf("mp_init: %ux%u desktop, otype %d, GUI at 0x%lx+0x%x\n", w, h, mp.otype,
 		       mp.plane[1].buf_paddr, mp.plane[1].buf_len);
 	} else if (argc >= 2 && !strcmp(argv[1], "uninit")) {
 		int arg = 0;
@@ -86,7 +86,7 @@ int main(int argc, char **argv)
 			perror("LCD300_IOC_GET_MP");
 			return 1;
 		}
-		printf("mp_init_done %d indim %d otype %d gui 0x%x+0x%x\n", done, mp.indim, mp.otype,
+		printf("mp_init_done %d indim %d otype %d gui 0x%lx+0x%x\n", done, mp.indim, mp.otype,
 		       mp.plane[1].buf_paddr, mp.plane[1].buf_len);
 	} else {
 		fprintf(stderr, "usage: lcd300mp init <indim> <otype> <gui_paddr> [video_paddr] | get | uninit\n");

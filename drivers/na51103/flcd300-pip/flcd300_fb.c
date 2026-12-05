@@ -39,7 +39,7 @@ static int bits_infmt(int infmt)
 
 static int pip_hw_cursor(struct pip *p, void __user *up)
 {
-	struct lcd300_fb_cursor32 c;
+	struct lcd300_fb_cursor c;
 	unsigned int col[15];
 	struct lcd310 *l = p->lcd;
 	int ret = 0, i;
@@ -49,13 +49,13 @@ static int pip_hw_cursor(struct pip *p, void __user *up)
 	if (copy_from_user(&c, up, sizeof(c)))
 		return -EFAULT;
 	if (c.set & FB_CUR_SETCMAP_) {
-		unsigned int n = min(c.cmap_len, 15u);
+		unsigned int n = min(c.image.cmap.len, 15u);
 		u16 r, g, b;
 
 		for (i = 0; i < n; i++) {
-			if (get_user(r, (u16 __user *)(uintptr_t)c.red + i) ||
-			    get_user(g, (u16 __user *)(uintptr_t)c.green + i) ||
-			    get_user(b, (u16 __user *)(uintptr_t)c.blue + i))
+			if (get_user(r, (u16 __user *)c.image.cmap.red + i) ||
+			    get_user(g, (u16 __user *)c.image.cmap.green + i) ||
+			    get_user(b, (u16 __user *)c.image.cmap.blue + i))
 				return -EFAULT;
 			col[i] = l3_cursor_color(r, g, b);
 		}
@@ -65,7 +65,8 @@ static int pip_hw_cursor(struct pip *p, void __user *up)
 		unsigned char *img, *mask;
 		unsigned int *font;
 
-		if (c.width != L3_CURSOR_SIZE || c.height != L3_CURSOR_SIZE || c.depth != 4) {
+		if (c.image.width != L3_CURSOR_SIZE || c.image.height != L3_CURSOR_SIZE ||
+		    c.image.depth != 4) {
 			pr_err("Hardware cursor only supports width:%d, height:%d, depth:%d!\n",
 			       L3_CURSOR_SIZE, L3_CURSOR_SIZE, 4);
 			return -EINVAL;
@@ -75,8 +76,8 @@ static int pip_hw_cursor(struct pip *p, void __user *up)
 			return -ENOMEM;
 		mask = img + 2048;
 		font = (unsigned int *)(img + 4096);
-		if (copy_from_user(img, (void __user *)(uintptr_t)c.data, 2048) ||
-		    (c.mask && copy_from_user(mask, (void __user *)(uintptr_t)c.mask, 2048)))
+		if (copy_from_user(img, (void __user *)c.image.data, 2048) ||
+		    (c.mask && copy_from_user(mask, (void __user *)c.mask, 2048)))
 			ret = -EFAULT;
 		if (!ret) {
 			l3_cursor_font(img, c.mask ? mask : NULL, font);
@@ -85,7 +86,7 @@ static int pip_hw_cursor(struct pip *p, void __user *up)
 		kfree(img);
 	}
 	if (!ret && (c.set & FB_CUR_SETPOS_)) {
-		int x = c.dx, y = c.dy;
+		int x = c.image.dx, y = c.image.dy;
 #ifdef CHIP_NA51068
 		struct lcd300_sysinfo info;
 
@@ -165,6 +166,7 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		struct lcd300_write_back wb16;
 		struct lcd300_wbaddr_ex wbx;
 		struct lcd300_wb_job job;
+		struct lcd300_scaleout so;
 		int wb56[4];
 		unsigned int u;
 		int i;
@@ -196,8 +198,9 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	case LCD300_IOC_SET_EDID:
 		break;			/* the vendor's table override: not kept */
 	case LCD300_IOC_GET_FBPADDR:
-		a.u = pl->pa;
-		break;
+		/* the vendor's copies an unsigned long, whatever the number says */
+		mutex_unlock(&p->lock);
+		return put_user((unsigned long)pl->pa, (unsigned long __user *)up);
 	case LCD300_IOC_GET_INDIM_OTYPE:
 		a.io.indim = p->indim;
 		a.io.otype = p->otype;
@@ -386,6 +389,11 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	case LCD300_IOC_GET_WBADDR_EX:
 	case LCD300_IOC_WB_52:
 		ret = pip_wb_ioctl(p, cmd, &a);	/* flcd300_wb.c */
+		break;
+	case LCD300_IOC_SET_SCALEOUT:
+		/* accepted for this LCD, not applied: the output scaler shows the whole desktop */
+		if (a.so.lcd_idx == 0)
+			p->scaleout = a.so;
 		break;
 	case LCD300_IOC_WB_56:
 		ret = pip_wb_ioctl(p, cmd, &a);

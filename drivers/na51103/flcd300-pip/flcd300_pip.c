@@ -34,6 +34,39 @@
 #include <kflow_common/em.h>
 #include <videoout/vg_lcdinfo.h>
 #include "flcd300_pip.h"
+#include <nvt_abi.h>
+
+/*
+ * The user ABI in both widths: the sizes the vendor's AArch32 (2.1.27)
+ * and AArch64 (2.1.31) flcd300-pip copy, from their handlers.
+ */
+NVT_ABI_SIZE(struct lcd300_mp, 0xd0, 0x110);
+NVT_ABI_OFFSET(struct lcd300_mp, plane[0].buf_paddr, 0x1c, 0x20);
+NVT_ABI_OFFSET(struct lcd300_mp, plane[0].rle_buf_paddr, 0x24, 0x30);
+NVT_ABI_OFFSET(struct lcd300_mp, plane[1].buf_paddr, 0x58, 0x70);
+NVT_ABI_OFFSET(struct lcd300_mp, reserved, 0xbc, 0xf8);
+NVT_ABI_SIZE(struct lcd300_fhd_wb, 0x20, 0x28);
+NVT_ABI_SIZE(struct lcd300_write_back_xm, 0x34, 0x38);
+NVT_ABI_SIZE(struct lcd300_wb_job, 0x2c, 0x30);
+NVT_ABI_OFFSET(struct lcd300_wb_job, wb_lx, 0x1c, 0x20);
+NVT_ABI_SIZE(struct lcd300_wbaddr_ex, 0x40, 0x60);
+NVT_ABI_OFFSET(struct lcd300_wbaddr_ex, piece_buffer_sz, 0x30, 0x48);
+NVT_ABI_OFFSET(struct lcd300_wbaddr_ex, share_mem_ba, 0x38, 0x50);
+NVT_ABI_OFFSET(struct lcd300_wbaddr_ex, share_mem_sz, 0x3c, 0x58);
+NVT_ABI_SIZE(struct lcd300_fb_cursor, 72, 104);
+NVT_ABI_OFFSET(struct lcd300_fb_cursor, image.data, 44, 56);
+NVT_ABI_OFFSET(struct lcd300_fb_cursor, image.cmap.red, 56, 72);
+NVT_ABI_VALUE(LCD300_IOC_SET_MP_INIT, 0x40d06723, 0x41106723);
+NVT_ABI_VALUE(LCD300_IOC_GET_MP, 0x80d06725, 0x81106725);
+NVT_ABI_VALUE(LCD300_IOC_SET_WRITEBACK, 0x40346716, 0x40386716);
+NVT_ABI_VALUE(LCD300_IOC_GET_FHD_WB, 0x8020672a, 0x8028672a);
+NVT_ABI_VALUE(LCD300_IOC_SET_FHD_WB, 0x4020672b, 0x4028672b);
+NVT_ABI_VALUE(LCD300_IOC_SET_WBADDR_EX, 0x40406732, 0x40606732);
+NVT_ABI_VALUE(LCD300_IOC_GET_WBADDR_EX, 0x80406733, 0x80606733);
+NVT_ABI_VALUE(LCD300_IOC_WB_52, 0x402c6734, 0x40306734);
+NVT_ABI_VALUE(LCD300_IOC_WB_53, 0x402c6735, 0x40306735);
+NVT_ABI_VALUE(LCD300_IOC_SET_SCALEOUT, 0x4014673d, 0x4014673d);
+NVT_ABI_VALUE(LCD300_IOC_GET_DEVICE_CAPABILITY, 0x94086731, 0x94086731);
 
 int suspend_state = 1;
 module_param(suspend_state, int, 0444);
@@ -206,7 +239,7 @@ int pip_plane_apply(struct pip *p, int n)
 	/* the scanout (from the pan offset on) stays inside the plane's buffer */
 	ext = ((u64)pl->yoffset + pl->src_h) * pl->src_w * bpp / 8;
 	if (hw.enable && (ext > pl->len || pl->pa + ext > 0x100000000ull)) {
-		pr_err_ratelimited("flcd300: plane %d: %ux%u (y offset %u) past its buffer 0x%x+%u: off\n",
+		pr_err_ratelimited("flcd300: plane %d: %ux%u (y offset %u) past its buffer 0x%lx+%u: off\n",
 				   n, pl->src_w, pl->src_h, pl->yoffset, pl->pa, pl->len);
 		hw.enable = 0;
 	}
@@ -216,7 +249,7 @@ int pip_plane_apply(struct pip *p, int n)
 	hw.bg_h = pl->src_h;
 	hw.w = pl->src_w;
 	hw.h = pl->src_h;
-	hw.pa = pl->pa + pl->yoffset * (pl->src_w * bpp / 8);
+	hw.pa = (u32)(pl->pa + pl->yoffset * (pl->src_w * bpp / 8));	/* below 4 GiB: checked */
 	hw.dst_x = pl->dst_x;
 	hw.dst_y = pl->dst_y;
 	hw.dst_w = pl->dst_w ? pl->dst_w : (n == 2 ? pl->src_w : dw);
@@ -392,7 +425,6 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 static const struct file_operations hdal_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= hdal_ioctl,
-	.compat_ioctl	= hdal_ioctl,
 };
 
 static struct miscdevice hdal_misc = {
@@ -415,7 +447,7 @@ static int pip_proc_show(struct seq_file *m, void *v)
 	for (n = 0; n < LCD300_PLANES; n++) {
 		const struct pip_plane *pl = &p->plane[n];
 
-		seq_printf(m, "fb%d: state %d infmt %d %ux%u mem 0x%08x+0x%x%s layer %d blend %d\n",
+		seq_printf(m, "fb%d: state %d infmt %d %ux%u mem 0x%08lx+0x%x%s layer %d blend %d\n",
 			   n, pl->state, pl->infmt, pl->src_w, pl->src_h, pl->pa, pl->len,
 			   pl->own ? " (own)" : "", p->layer[n], p->blend[n]);
 	}

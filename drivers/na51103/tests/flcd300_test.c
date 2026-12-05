@@ -3,6 +3,24 @@
 #include "host.h"
 #include <errno.h>
 #include "../flcd300-common/lcd310_logic.h"
+#include <nvt_abi.h>
+
+/*
+ * The user ABI as the vendor's AArch32 / AArch64 flcd300-pip copies it
+ * (the host lays it out as AArch64; the module checks its own width).
+ */
+NVT_ABI_SIZE(struct lcd300_mp, 0xd0, 0x110);
+NVT_ABI_OFFSET(struct lcd300_mp, plane[1].buf_paddr, 0x58, 0x70);
+NVT_ABI_SIZE(struct lcd300_fhd_wb, 0x20, 0x28);
+NVT_ABI_SIZE(struct lcd300_write_back_xm, 0x34, 0x38);
+NVT_ABI_SIZE(struct lcd300_wb_job, 0x2c, 0x30);
+NVT_ABI_SIZE(struct lcd300_wbaddr_ex, 0x40, 0x60);
+NVT_ABI_OFFSET(struct lcd300_wbaddr_ex, share_mem_sz, 0x3c, 0x58);
+NVT_ABI_SIZE(struct lcd300_fb_cursor, 72, 104);
+NVT_ABI_VALUE(LCD300_IOC_SET_MP_INIT, 0x40d06723, 0x41106723);
+NVT_ABI_VALUE(LCD300_IOC_SET_WBADDR_EX, 0x40406732, 0x40606732);
+NVT_ABI_VALUE(LCD300_IOC_WB_53, 0x402c6735, 0x40306735);
+NVT_ABI_VALUE(LCD300_IOC_SET_SCALEOUT, 0x4014673d, 0x4014673d);
 
 static unsigned int regs[0x1000 / 4 * 4];	/* 16 KiB window */
 static unsigned int writes;
