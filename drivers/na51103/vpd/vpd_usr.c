@@ -334,6 +334,17 @@ static long trigger_au_grab(void __user *arg, size_t usize)
 	err = usr_get(&t, sizeof(t), arg, usize, one_buf, 1, 0);
 	if (err)
 		return err;
+	/*
+	 * The record flow fills the buffer from its interrupt-thread callback,
+	 * where it cannot map one: a buffer given by physical address only
+	 * gets its kernel address here, as the playback trigger's does.
+	 */
+	if (!t.out_frame_buffer.addr_va && t.out_frame_buffer.addr_pa) {
+		t.out_frame_buffer.addr_va = ms_user_pa_to_va(t.out_frame_buffer.addr_pa,
+							      t.out_frame_buffer.ddr_id);
+		if (!t.out_frame_buffer.addr_va)
+			return -4;
+	}
 	c = new_ctx(t.queue_handle, VPD_CB_AU_GRAB, t.p_user_data, 1, &err);
 	if (err)
 		return -2;
