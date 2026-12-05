@@ -333,7 +333,7 @@ static inline int osg_graph_cfg(const struct osg_window_info_t *w, const struct 
 	memset(c, 0, sizeof(*c));
 	c->op = OSG_DRV_GRAPH;
 	osg_cfg_target(c, t);
-	if ((u64)w->st_grap.pa_addr > 0xffffffffull)
+	if ((u64)w->st_grap.pa_addr >> 32)
 		return -1;			/* the engine's addresses are 32 bits */
 	g->img_addr = (u32)w->st_grap.pa_addr;
 	OSG_SET_DDR_ID(g->img_ddr_id, w->st_grap.source_img_ddr_id);
@@ -393,7 +393,7 @@ static inline const char *osg_graph_win_check(const struct osg_window_info_t *w,
 		return "graphic size 0";
 	if (!w->st_grap.pa_addr)
 		return "graphic address 0";
-	if ((u64)w->st_grap.pa_addr > 0xffffffffull)
+	if ((u64)w->st_grap.pa_addr >> 32)
 		return "graphic address past 4 GiB";	/* the engine's are 32 bits */
 	if (w->colorkey.enable == 1 && w->colorkey.pal_sel > 15)
 		return "colour key entry > 15";

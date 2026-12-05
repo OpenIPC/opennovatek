@@ -24,7 +24,7 @@
 /* the engines take 32-bit addresses: refused, not truncated, past 4 GiB */
 static inline int gfx_addr32(uint32_t *d, uintptr_t a)
 {
-	if ((uint64_t)a > 0xffffffffull)
+	if ((uint64_t)a >> 32)		/* (no always-false compare in AArch32) */
 		return GFX_ERR_ADDR;
 	*d = (uint32_t)a;
 	return 0;
