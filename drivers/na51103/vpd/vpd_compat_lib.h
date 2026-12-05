@@ -24,6 +24,21 @@
 
 #include "vpd_lib.h"
 
+/*
+ * AArch32 offsets the special cases read directly; vpd_abi.c checks them
+ * against the AArch32 build's own structures.
+ */
+#define VPD32_GRAPH_LEN		24	/* vpd_graph_t.len */
+#define VPD32_GRAPH_ID		28	/* vpd_graph_t.id */
+#define VPD32_GRAPH_TYPE	36	/* vpd_graph_t.type */
+#define VPD32_GRAPH_ENTITY_OFFS	60	/* vpd_graph_t.entity_offs */
+#define VPD32_GRAPH_LINE_OFFS	64	/* vpd_graph_t.line_offs */
+#define VPD32_UPDATE_LEN	4	/* vpd_update_entity_t.len */
+#define VPD32_UPDATE_CHFD	8	/* .channel_fd (line index +8, graph id +12) */
+#define VPD32_UPDATE_ID		28	/* .id */
+#define VPD32_UPDATE_ENTITY	32	/* .entity */
+#define VPD32_UPDATE_DATA_OFFS	564	/* .entity_offs */
+
 #if NVT_ABI_64
 
 enum { VS_END, VS_R, VS_U, VS_P, VS_Q, VS_SUB, VS_BS };
@@ -82,15 +97,28 @@ int vpd_compat_entity_size(unsigned int type);
 /* an entity's data, AArch32 -> native (vpe: one word more, h26x: the set) */
 void vpd_compat_entity_in(unsigned int type, const void *d32, void *d64);
 
+/* why a conversion refused its input: the check, the AArch32 offset, values */
+struct vpd_compat_err {
+	const char *what;
+	unsigned int at;	/* offset in the caller's description */
+	unsigned int val;	/* the value found */
+	unsigned int lim;	/* what it was checked against */
+};
+
 /*
  * A whole graph description (VPD_SET_GRAPH) of len32 bytes into g64 (cap
- * bytes): entities and lines in order, their offsets remapped. 0 and
- * *len64, or -1 when the description is malformed or does not fit.
+ * bytes): entities and lines in order, their offsets remapped. It accepts
+ * what the AArch32 build's vpd_graph_check() accepts: entities chained
+ * from entity_offs, and line links naming any entity in the description
+ * (one off the chain is converted too, unchained). With g64 NULL it only
+ * checks and measures. 0 and *len64 (the native length), or -1 when the
+ * description is malformed or does not fit; *err (may be NULL) then says
+ * which check failed. o64 is scratch of VPD_COMPAT_GRAPH_SCRATCH(len32)
+ * bytes.
  */
-int vpd_compat_graph(const void *g32, unsigned int len32, void *g64, unsigned int cap,
-		     unsigned int *len64);
-/* the native size a description of len32 bytes needs at most */
-unsigned int vpd_compat_graph_cap(unsigned int len32);
+#define VPD_COMPAT_GRAPH_SCRATCH(len32)	(((len32) / 4 + 1) * sizeof(unsigned int))
+int vpd_compat_graph(const void *g32, unsigned int len32, unsigned int *o64, void *g64,
+		     unsigned int cap, unsigned int *len64, struct vpd_compat_err *err);
 
 /*
  * VPD_PUT_COPY_MULTI_DIN entries of the AArch32 builds (v2.133: 192 bytes,

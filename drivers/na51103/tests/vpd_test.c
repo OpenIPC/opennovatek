@@ -1588,7 +1588,7 @@ static void test_compat(void)
 	unsigned int i, len64;
 	unsigned char c32[224], o32[224];
 	usr_proc_trigger_capture_t t;
-	unsigned char g32[2048], *g64;
+	unsigned char g32[4096], *g64;
 	vpd_multi_din_v2132_t d;
 	unsigned char e32[192];
 	vpd_pull_t pl;
@@ -1667,13 +1667,36 @@ static void test_compat(void)
 		CHECK_EQ(te.queue_handle, 6);
 	}
 
-	/* a graph: a capture and an h26x entity, one line between them */
+	/*
+	 * a graph: a capture and an h26x entity chained, a vpe off the chain,
+	 * one line with two links (capture -> h26x, capture -> vpe)
+	 */
 	memset(g32, 0, sizeof(g32));
-	cput32(g32, 24, 0);	/* len, below */
-	cput32(g32, 36, GRAPH_ENCODE);
+	/* the header's offsets as the segment list moves them */
+	cput32(g32, VPD32_GRAPH_ENTITY_OFFS, 0x1111);
+	cput32(g32, VPD32_GRAPH_LINE_OFFS, 0x2222);
+	cput32(g32, VPD32_GRAPH_LEN, 0x3333);
+	cput32(g32, VPD32_GRAPH_TYPE, 0x4444);
 	{
-		unsigned int e1 = VPD32_GRAPH, e2 = e1 + 8 + VPD32_ENTITY + 128, l1;
+		vpd_graph_t gh;
 
+		memset(&gh, 0, sizeof(gh));
+		vpd_seg_in(vpd_seg_graph, g32, &gh);
+		CHECK_EQ(gh.entity_offs, 0x1111);
+		CHECK_EQ(gh.line_offs, 0x2222);
+		CHECK_EQ(gh.len, 0x3333);
+		CHECK_EQ(gh.type, 0x4444);
+	}
+	memset(g32, 0, sizeof(g32));
+	cput32(g32, VPD32_GRAPH_TYPE, GRAPH_ENCODE);
+	{
+		unsigned int e1 = VPD32_GRAPH, e2 = e1 + 8 + VPD32_ENTITY + 128;
+		unsigned int e3 = e2 + 8 + VPD32_ENTITY + 732, l1 = e3 + 8 + VPD32_ENTITY + 264;
+		unsigned int len32 = l1 + 16 + 16, need;
+		unsigned int *o64 = malloc(VPD_COMPAT_GRAPH_SCRATCH(len32));
+		struct vpd_compat_err err;
+
+		CHECK(len32 <= sizeof(g32));
 		cput32(g32, e1, VPD_ENTITY_MAGIC_NUM);
 		cput32(g32, e1 + 4, e2);
 		cput32(g32, e1 + 8, VPD_CAP_ENTITY_TYPE);
@@ -1684,38 +1707,94 @@ static void test_compat(void)
 		/* h26x data: param set ver and param_ver (AArch32 offset 464) */
 		cput32(g32, e2 + 8 + VPD32_ENTITY + 264, VIDEOENC_PARAM_H_VER);
 		cput32(g32, e2 + 8 + VPD32_ENTITY + 264 + 464, 77);
-		l1 = e2 + 8 + VPD32_ENTITY + 732;
+		cput32(g32, e3, VPD_ENTITY_MAGIC_NUM);
+		cput32(g32, e3 + 8, VPD_VPE_1_ENTITY_TYPE);
+		cput32(g32, e3 + 8 + 508, 0x20000003);
+		cput32(g32, e3 + 8 + VPD32_ENTITY + 260, 55);	/* sub_ratio_thld */
 		cput32(g32, l1, VPD_LINE_MAGIC_NUM);
 		cput32(g32, l1 + 8, 0);
-		cput32(g32, l1 + 12, 1);
+		cput32(g32, l1 + 12, 2);
 		cput32(g32, l1 + 16, e1);
 		cput32(g32, l1 + 20, e2);
-		cput32(g32, 64, e1);
-		cput32(g32, 68, l1);
-		cput32(g32, 24, l1 + 24);
-		CHECK(l1 + 24 <= sizeof(g32));
-		g64 = calloc(1, vpd_compat_graph_cap(l1 + 24));
-		CHECK_EQ(vpd_compat_graph(g32, l1 + 24, g64, vpd_compat_graph_cap(l1 + 24), &len64), 0);
-		CHECK_EQ(vpd_graph_check(g64, len64, 16), 2);
+		cput32(g32, l1 + 24, e1);
+		cput32(g32, l1 + 28, e3);
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, e1);
+		cput32(g32, VPD32_GRAPH_LINE_OFFS, l1);
+		cput32(g32, VPD32_GRAPH_LEN, len32);
+		/* measured, then converted */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), 0);
+		CHECK_EQ(need, sizeof(vpd_graph_t) + 3 * (8 + sizeof(vpd_entity_t)) +
+			 sizeof(vpd_cap_entity_t) + sizeof(vpd_h26x_enc_entity_t) +
+			 sizeof(vpd_vpe_1_entity_t) + 16 + 16);
+		g64 = calloc(1, need);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, g64, need, &len64, &err), 0);
+		CHECK_EQ(len64, need);
+		CHECK_EQ(vpd_graph_check(g64, len64, 16), 2);	/* the chain */
 		{
 			vpd_entity_t *a = vpd_graph_next_entity(g64, NULL);
 			vpd_entity_t *b = vpd_graph_next_entity(g64, a);
 			struct vpd_line ln;
 			vpd_h26x_enc_entity_t *h = vpd_entity_data(b);
+			vpd_vpe_1_entity_t *v;
 
 			CHECK_EQ(a->type, VPD_CAP_ENTITY_TYPE);
 			CHECK_EQ(a->sn, 0x10000001);
 			CHECK_EQ(b->type, VPD_H26X_ENC_ENTITY_TYPE);
+			CHECK(vpd_graph_next_entity(g64, b) == NULL);
 			CHECK_EQ(h->hdal_params.ver, VIDEOENC_PARAM_H_VER);
 			CHECK_EQ(h->hdal_params.param_ver, 77);
 			CHECK_EQ(vpd_graph_next_line(g64, &ln, 1), 1);
-			CHECK_EQ(ln.link_nr, 1);
-			CHECK(ln.in[0] == a && ln.out[0] == b);
+			CHECK_EQ(ln.link_nr, 2);
+			CHECK(ln.in[0] == a && ln.out[0] == b && ln.in[1] == a);
+			CHECK_EQ(ln.out[1]->type, VPD_VPE_1_ENTITY_TYPE);
+			CHECK_EQ(ln.out[1]->sn, 0x20000003);
+			v = vpd_entity_data(ln.out[1]);
+			CHECK_EQ(v->sub_ratio_thld, 55);
 		}
-		/* a broken chain is refused */
-		cput32(g32, e1 + 4, e1);
-		CHECK_EQ(vpd_compat_graph(g32, l1 + 24, g64, vpd_compat_graph_cap(l1 + 24), &len64), -1);
+		/* too little room is refused, not overrun */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, g64, need - 8, &len64, &err), -1);
+		/* the refusals say which check failed, at the caller's offset */
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, e1 + 8);	/* no entity head there */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity magic"));
+		CHECK_EQ(err.at, e1 + 8);
+		CHECK_EQ(err.val, VPD_CAP_ENTITY_TYPE);
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, l1);	/* the line, at the end */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity offset outside the description"));
+		CHECK_EQ(err.at, VPD32_GRAPH_ENTITY_OFFS);
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, e1);
+		cput32(g32, e1 + 4, e1);			/* a broken chain */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity chain does not move forward"));
+		CHECK_EQ(err.at, e1 + 4);
+		cput32(g32, e1 + 4, e2);
+		cput32(g32, l1 + 28, e3 + 4);			/* a link to no entity */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity magic"));
+		cput32(g32, l1 + 28, len32);			/* past the end */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity offset outside the description"));
+		CHECK_EQ(err.at, l1 + 28);
+		cput32(g32, l1 + 28, e3);
+		cput32(g32, VPD32_GRAPH_LEN, len32 - 4);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "len is not the size copied"));
+		cput32(g32, VPD32_GRAPH_LEN, len32);
+		/* offsets near 4 GiB do not wrap past the checks */
+		cput32(g32, l1 + 28, 0xfffffe00);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity offset outside the description"));
+		cput32(g32, l1 + 28, e3);
+		cput32(g32, VPD32_GRAPH_LINE_OFFS, 0xfffffff8);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "line offset outside the description"));
+		cput32(g32, VPD32_GRAPH_LINE_OFFS, l1);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), 0);
+		((vpd_graph_t *)g64)->entity_offs = 0xfffffe00;
+		CHECK(vpd_graph_check(g64, len64, 16) < 0);
 		free(g64);
+		free(o64);
 	}
 
 	/* datain entries of both AArch32 builds */

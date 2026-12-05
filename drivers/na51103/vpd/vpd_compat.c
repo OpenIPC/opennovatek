@@ -15,6 +15,8 @@
 #include <linux/compat.h>
 #include <linux/fs.h>
 #include <linux/mm.h>
+#include <linux/moduleparam.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <nvt_compat.h>
@@ -29,7 +31,69 @@
 
 #define VPD32_MAX_MULTI		256	/* as the native handler */
 #define VPD32_VPE_GROUP		16
-#define VPD32_GRAPH_MAX		0x1000000
+
+/*
+ * A refused graph description or entity update always says which check
+ * failed (the caller's offset, the value, what it was checked against).
+ * compat_dbg 1: so do the other refusals, and the refused structure is
+ * dumped too (its first 512 bytes, as little-endian words); a converted
+ * description the native check refuses is dumped in both forms.
+ * compat_dbg 2: also what the caller sent with every command that fails
+ * (timeouts and -EAGAIN aside).
+ */
+static unsigned int compat_dbg;
+module_param(compat_dbg, uint, 0644);
+MODULE_PARM_DESC(compat_dbg, "32-bit callers: 1 dump refused structures, 2 also failing converted commands");
+
+#define DUMP_MAX	512
+
+static void dump32(const char *what, const void *p, size_t n)
+{
+	pr_err("vpd: %s (32-bit), %zu bytes%s:\n", what, n, n > DUMP_MAX ? ", the first 512" : "");
+	print_hex_dump(KERN_ERR, "vpd32 ", DUMP_PREFIX_OFFSET, 16, 4, p, min_t(size_t, n, DUMP_MAX),
+		       false);
+}
+
+/* why a 32-bit structure was refused; with compat_dbg its bytes too */
+static void refused(const char *cmd, const struct vpd_compat_err *e, const void *p, size_t n)
+{
+	vpd_err("%s (32-bit): refused: %s at %#x (%#x, against %#x)\n", cmd, e->what, e->at,
+		e->val, e->lim);
+	if (compat_dbg && p)
+		dump32(cmd, p, n);
+}
+
+static long refuse(const char *cmd, const char *what, unsigned int at, unsigned int val,
+		   unsigned int lim, const void *p, size_t n, long r)
+{
+	struct vpd_compat_err e = { what, at, val, lim };
+
+	refused(cmd, &e, p, n);
+	return r;
+}
+
+/* compat_dbg 2: a converted command failed (timeouts and "nothing yet" aside) */
+static void failed(unsigned int cmd32, long r, const void *p, size_t n)
+{
+	char what[40];
+
+	if (compat_dbg < 2 || r >= 0 || r == -4 || r == -EAGAIN || !p)
+		return;
+	snprintf(what, sizeof(what), "ioctl %#x returned %ld", cmd32, r);
+	dump32(what, p, n);
+}
+
+#define VPD32_SET_GRAPH			_IOWR('V', 1, char[VPD32_GRAPH])
+#define VPD32_POLL			_IOWR('V', 3, char[12])
+#define VPD32_GET_COPY_MULTI_DOUT	_IOWR('V', 4, char[8])
+#define VPD32_PUT_COPY_MULTI_DIN	_IOWR('V', 5, char[12])
+#define VPD32_UPDATE_ENTITY_SETTING	_IOWR('V', 6, char[VPD32_UPDATE])
+#define VPD32_PULL_OUT_BUFFER		_IOWR('V', 24, char[256])
+#define VPD32_GET_HDAL_DDR_INFO		_IOWR('V', 87, char[16])
+static_assert(VPD32_SET_GRAPH == 0xc0485601 && VPD32_POLL == 0xc00c5603 &&
+	      VPD32_GET_COPY_MULTI_DOUT == 0xc0085604 && VPD32_PUT_COPY_MULTI_DIN == 0xc00c5605 &&
+	      VPD32_UPDATE_ENTITY_SETTING == 0xc2385606 && VPD32_PULL_OUT_BUFFER == 0xc1005618 &&
+	      VPD32_GET_HDAL_DDR_INFO == 0xc0105657, "the AArch32 numbers (vpd_abi.c)");
 
 static long kcall(struct file *f, unsigned int cmd, void *k)
 {
@@ -75,6 +139,7 @@ static long conv_cmd(struct file *f, const struct vpd_compat_cmd *c, void __user
 		for (groups = 0; groups < i; groups++)
 			t[groups].p_next = groups + 1 < i ? (unsigned long)&t[groups + 1] : 0;
 		r = kcall(f, c->cmd, b64);
+		failed(vpd_compat_cmd32(c), r, b32, n32);	/* the last job read */
 		goto out;	/* nothing comes back */
 	}
 	r = -EFAULT;
@@ -82,6 +147,7 @@ static long conv_cmd(struct file *f, const struct vpd_compat_cmd *c, void __user
 		goto out;
 	vpd_seg_in(c->seg, b32, b64);
 	r = kcall(f, c->cmd, b64);
+	failed(vpd_compat_cmd32(c), r, b32, n32);	/* before it is overwritten */
 	if ((_IOC_DIR(c->cmd) & _IOC_READ) || (c->flags & VPD_CC_OUT)) {
 		vpd_seg_out(c->seg, b64, b32);
 		if (copy_to_user(u, b32, n32))
@@ -97,40 +163,64 @@ out:
 
 static long set_graph32(struct file *f, void __user *u)
 {
-	unsigned int len32, len64, cap;
+	unsigned int hd[VPD32_GRAPH / 4], len32, len64;
+	struct vpd_compat_err e;
 	void *g32 = NULL, *g64 = NULL;
+	unsigned int *o64 = NULL;
 	long r;
 
-	if (get_user(len32, (unsigned int __user *)((char __user *)u + 24)))
+	if (copy_from_user(hd, u, sizeof(hd)))
 		return -EFAULT;
-	if (len32 < VPD32_GRAPH || len32 > VPD32_GRAPH_MAX)
-		return -EINVAL;
-	cap = vpd_compat_graph_cap(len32);
+	len32 = hd[VPD32_GRAPH_LEN / 4];
+	/* the AArch32 build's limits, at the caller's size */
+	if (len32 < VPD32_GRAPH || len32 >= vpd_graph_max_len(hd[VPD32_GRAPH_TYPE / 4]))
+		return refuse("set_graph", "len (the graph type's limit)", VPD32_GRAPH_LEN, len32,
+			      vpd_graph_max_len(hd[VPD32_GRAPH_TYPE / 4]), hd, sizeof(hd), -EINVAL);
 	g32 = kvmalloc(len32, GFP_KERNEL);
-	g64 = kvmalloc(cap, GFP_KERNEL);
+	o64 = kvmalloc(VPD_COMPAT_GRAPH_SCRATCH(len32), GFP_KERNEL);
 	r = -ENOMEM;
-	if (!g32 || !g64)
+	if (!g32 || !o64)
 		goto out;
 	r = -EFAULT;
 	if (copy_from_user(g32, u, len32))
 		goto out;
 	r = -EINVAL;
-	if (vpd_compat_graph(g32, len32, g64, cap, &len64)) {
-		vpd_err("set_graph (32-bit): bad description\n");
+	memset(&e, 0, sizeof(e));
+	if (vpd_compat_graph(g32, len32, o64, NULL, 0, &len64, &e)) {
+		refused("set_graph", &e, g32, len32);
+		goto out;
+	}
+	g64 = kvmalloc(len64, GFP_KERNEL);
+	r = -ENOMEM;
+	if (!g64)
+		goto out;
+	r = -EINVAL;
+	if (vpd_compat_graph(g32, len32, o64, g64, len64, &len64, &e)) {
+		refused("set_graph", &e, g32, len32);
 		goto out;
 	}
 	r = kcall(f, VPD_SET_GRAPH, g64);
-	if (!r && put_user(((vpd_graph_t *)g64)->id, (int __user *)((char __user *)u + 28)))
+	if (r && compat_dbg) {
+		/* the native check refused the converted form (its line says why) */
+		dump32("set_graph: the caller's description", g32, len32);
+		pr_err("vpd: set_graph: converted, %u bytes:\n", len64);
+		print_hex_dump(KERN_ERR, "vpd64 ", DUMP_PREFIX_OFFSET, 16, 4, g64,
+			       min_t(size_t, len64, DUMP_MAX), false);
+	}
+	if (!r && put_user(((vpd_graph_t *)g64)->id,
+			   (int __user *)((char __user *)u + VPD32_GRAPH_ID)))
 		r = -EFAULT;
 out:
 	kvfree(g64);
+	kvfree(o64);
 	kvfree(g32);
 	return r;
 }
 
 /*
  * AArch32: magic 0, len 4, id 8, channel_fd 12, entity 32, entity_offs 564,
- * the entity data at entity_offs.
+ * the entity data at entity_offs. The AArch32 build's checks, at the
+ * caller's sizes; the native handler checks magic and type again.
  */
 static long update_entity32(struct file *f, void __user *u)
 {
@@ -139,10 +229,11 @@ static long update_entity32(struct file *f, void __user *u)
 	int s32, s64;
 	long r;
 
-	if (get_user(len32, (unsigned int __user *)((char __user *)u + 4)))
+	if (get_user(len32, (unsigned int __user *)((char __user *)u + VPD32_UPDATE_LEN)))
 		return -EFAULT;
 	if (len32 < VPD32_UPDATE || len32 > VPD32_UPDATE + 8192)
-		return -EINVAL;
+		return compat_dbg ? refuse("update_entity", "len", VPD32_UPDATE_LEN, len32,
+					   VPD32_UPDATE, NULL, 0, -EINVAL) : -EINVAL;
 	u32 = kmalloc(len32, GFP_KERNEL);
 	r = -ENOMEM;
 	if (!u32)
@@ -150,25 +241,38 @@ static long update_entity32(struct file *f, void __user *u)
 	r = -EFAULT;
 	if (copy_from_user(u32, u, len32))
 		goto out;
-	memcpy(&type, u32 + 32, 4);
-	memcpy(&offs, u32 + 564, 4);
+	memcpy(&type, u32 + VPD32_UPDATE_ENTITY, 4);
+	memcpy(&offs, u32 + VPD32_UPDATE_DATA_OFFS, 4);
 	s32 = vpd_compat_entity_size(type);
 	s64 = vpd_entity_data_size(type);
 	r = -EINVAL;
-	if (s32 < 0 || s64 < 0 || offs < 564 || offs + s32 > len32)
+	if (s32 < 0 || s64 < 0) {
+		refuse("update_entity", "entity type", VPD32_UPDATE_ENTITY, type,
+		       VPD_TOTAL_ENTITY_CNT, u32, len32, 0);
 		goto out;
+	}
+	if (offs < VPD32_UPDATE_DATA_OFFS || offs > len32 || len32 - offs < (unsigned int)s32 ||
+	    VPD32_UPDATE_DATA_OFFS + s32 > len32) {
+		refuse("update_entity", "entity_offs (data outside len)", VPD32_UPDATE_DATA_OFFS,
+		       offs, len32, u32, len32, 0);
+		goto out;
+	}
 	nlen = sizeof(vpd_update_entity_t) + s64;
 	n = kzalloc(nlen, GFP_KERNEL);
 	r = -ENOMEM;
 	if (!n)
 		goto out;
-	memcpy(n, u32, 12);
-	vpd_seg_in(vpd_seg_chfd, u32 + 12, n + offsetof(vpd_update_entity_t, channel_fd));
-	vpd_seg_in(vpd_seg_entity, u32 + 32, n + offsetof(vpd_update_entity_t, entity));
+	memcpy(n, u32, VPD32_UPDATE_CHFD);	/* magic, len */
+	vpd_seg_in(vpd_seg_chfd, u32 + VPD32_UPDATE_CHFD,
+		   n + offsetof(vpd_update_entity_t, channel_fd));
+	memcpy(n + offsetof(vpd_update_entity_t, id), u32 + VPD32_UPDATE_ID, 4);
+	vpd_seg_in(vpd_seg_entity, u32 + VPD32_UPDATE_ENTITY,
+		   n + offsetof(vpd_update_entity_t, entity));
 	vpd_compat_entity_in(type, u32 + offs, n + sizeof(vpd_update_entity_t));
 	((vpd_update_entity_t *)n)->len = nlen;
 	((vpd_update_entity_t *)n)->entity_offs = sizeof(vpd_update_entity_t);
 	r = kcall(f, VPD_UPDATE_ENTITY_SETTING, n);
+	failed(VPD32_UPDATE_ENTITY_SETTING, r, u32, len32);
 out:
 	kfree(n);
 	kfree(u32);
@@ -187,9 +291,10 @@ static long poll32(struct file *f, void __user *u)
 	long r;
 
 	if (copy_from_user(h, u, sizeof(h)))
-		return -EFAULT;
+		return -1;	/* as the native handler */
 	if (!h[1] || h[1] > VPD32_MAX_MULTI)
-		return -1;
+		return compat_dbg ? refuse("poll", "nr_poll", 4, h[1], VPD32_MAX_MULTI, h,
+					   sizeof(h), -1) : -1;
 	a32 = kvmalloc_array(h[1], VPD32_POLL_OBJ, GFP_KERNEL);
 	a64 = kvcalloc(h[1], sizeof(vpd_poll_obj_t), GFP_KERNEL);
 	r = -ENOMEM;
@@ -226,7 +331,8 @@ static long getcp32(struct file *f, void __user *u)
 	if (copy_from_user(h, u, sizeof(h)))
 		return -1;
 	if (!h[0] || h[0] > VPD32_MAX_MULTI)
-		return -1;
+		return compat_dbg ? refuse("get_copy_multi_dout", "nr_bs", 0, h[0],
+					   VPD32_MAX_MULTI, h, sizeof(h), -1) : -1;
 	a32 = kvmalloc_array(h[0], VPD32_MULTI_DOUT, GFP_KERNEL);
 	a64 = kvcalloc(h[0], sizeof(vpd_multi_dout_t), GFP_KERNEL);
 	r = -1;
@@ -266,7 +372,8 @@ static long putcp32(struct file *f, void __user *u)
 	if (copy_from_user(h, u, sizeof(h)))
 		return -1;
 	if (!h[0] || h[0] > VPD32_MAX_MULTI)
-		return -1;
+		return compat_dbg ? refuse("put_copy_multi_din", "nr_bs", 0, h[0],
+					   VPD32_MAX_MULTI, h, sizeof(h), -1) : -1;
 	a32 = kvmalloc_array(h[0], es, GFP_KERNEL);
 	a64 = kvcalloc(h[0], sizeof(*a64), GFP_KERNEL);
 	r = -1;
@@ -278,6 +385,7 @@ static long putcp32(struct file *f, void __user *u)
 	p.timeout_ms = (int)h[1];
 	p.multi_bs = (unsigned long)a64;
 	r = kcall(f, VPD_PUT_COPY_MULTI_DIN, &p);
+	failed(VPD32_PUT_COPY_MULTI_DIN, r, a32, (size_t)h[0] * es);
 	for (i = 0; i < h[0]; i++)
 		vpd_compat_din_out(&a64[i], vpd_compat_din_v2132, a32 + i * es);
 	if (copy_to_user(compat_ptr(h[2]), a32, h[0] * es))
@@ -304,6 +412,7 @@ static long pull32(struct file *f, void __user *u)
 		goto out;
 	vpd_compat_pull_in(p32, n);
 	r = kcall(f, VPD_PULL_OUT_BUFFER, n);
+	failed(VPD32_PULL_OUT_BUFFER, r, p32, VPD32_PULL);
 	vpd_compat_pull_out(n, p32);
 	if (copy_to_user(u, p32, VPD32_PULL))
 		r = -EFAULT;
@@ -332,22 +441,11 @@ static long ddr_info32(struct file *f, void __user *u)
 
 /* ---- the entry ---- */
 
-#define VPD32_SET_GRAPH			_IOWR('V', 1, char[VPD32_GRAPH])
-#define VPD32_POLL			_IOWR('V', 3, char[12])
-#define VPD32_GET_COPY_MULTI_DOUT	_IOWR('V', 4, char[8])
-#define VPD32_PUT_COPY_MULTI_DIN	_IOWR('V', 5, char[12])
-#define VPD32_UPDATE_ENTITY_SETTING	_IOWR('V', 6, char[VPD32_UPDATE])
-#define VPD32_PULL_OUT_BUFFER		_IOWR('V', 24, char[256])
-#define VPD32_GET_HDAL_DDR_INFO		_IOWR('V', 87, char[16])
-static_assert(VPD32_SET_GRAPH == 0xc0485601 && VPD32_POLL == 0xc00c5603 &&
-	      VPD32_GET_COPY_MULTI_DOUT == 0xc0085604 && VPD32_PUT_COPY_MULTI_DIN == 0xc00c5605 &&
-	      VPD32_UPDATE_ENTITY_SETTING == 0xc2385606 && VPD32_PULL_OUT_BUFFER == 0xc1005618 &&
-	      VPD32_GET_HDAL_DDR_INFO == 0xc0105657, "the AArch32 numbers (vpd_abi.c)");
-
 long vpd_compat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	void __user *u = compat_ptr(arg);
 	const struct vpd_compat_cmd *c;
+	long r;
 
 	switch (cmd) {
 	case VPD32_SET_GRAPH:			return set_graph32(f, u);
@@ -361,7 +459,15 @@ long vpd_compat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	c = vpd_compat_find(cmd);
 	if (c)
 		return conv_cmd(f, c, u);
-	return vpd_native_ioctl(f, cmd, (unsigned long)u);	/* laid out alike */
+	r = vpd_native_ioctl(f, cmd, (unsigned long)u);	/* laid out alike */
+	if (compat_dbg >= 2 && r < 0 && r != -4 && r != -EAGAIN && (_IOC_DIR(cmd) & _IOC_WRITE)) {
+		unsigned char b[DUMP_MAX];
+		size_t n = min_t(size_t, _IOC_SIZE(cmd), sizeof(b));
+
+		if (!copy_from_user(b, u, n))
+			failed(cmd, r, b, n);
+	}
+	return r;
 }
 
 /* every list against both numbers: the module does not load on a mismatch */

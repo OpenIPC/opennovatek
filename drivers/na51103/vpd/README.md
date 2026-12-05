@@ -175,13 +175,22 @@ handler with the address limit raised (as NA51068's front does) and
 converts the result back; the layouts are segment lists in
 `vpd_compat_lib.c` (both sizes checked at load and by the host test).
 Graph descriptions are rebuilt entity by entity (vpe data one word
-longer, the h26x parameter set 480 bytes, offsets remapped); poll,
+longer, the h26x parameter set 480 bytes, offsets remapped), accepting
+what the AArch32 build's check accepts (size limit at the caller's size,
+line links to entities off the chain too); poll,
 dataout and datain lists are converted entry by entry; vpe job chains
 become one kernel array; `read()` hands a 32-bit caller the 64-byte
 notification. Result queue handles are small numbers for every caller.
 A pulled bitstream describes no wrapped second part there. It relies on
 `set_fs()` and on no PAN (CONFIG_ARM64_PAN off; the NA51103 Cortex-A53
 has none), checked at build time.
+
+A refused 32-bit graph description or entity update logs the check that
+failed, with the caller's offset, the value and the limit. Only this
+module has `compat_dbg` (0): 1 also logs the other refusals and dumps the
+refused structure (first 512 bytes, as little-endian words), and a
+converted description the native check refuses in both forms; 2 also
+dumps what the caller sent with every failing command (timeouts aside).
 
 ### Graphs (what apply does)
 

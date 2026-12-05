@@ -16,6 +16,7 @@
 #endif
 #include <kflow_common/vpd.h>
 #include <nvt_abi.h>
+#include "vpd_compat_lib.h"
 
 #define SIZE(t, n) VPD_ABI_ASSERT(sizeof(t) == (n), #t " is " #n " bytes")
 #define OFFS(t, f, n) VPD_ABI_ASSERT(offsetof(t, f) == (n), #t "." #f " at " #n)
@@ -41,17 +42,18 @@ OFFS(vpd_pool_t, gs_flow_rate, 88);
 OFFS(vpd_pool_t, count_decuple, 108);
 OFFS(vpd_pool_t, enable, 120);
 SIZE2(vpd_graph_t, 72, 80);
-OFFS(vpd_graph_t, len, 24);
-OFFS(vpd_graph_t, id, 28);
-OFFS(vpd_graph_t, type, 36);
+OFFS(vpd_graph_t, len, VPD32_GRAPH_LEN);
+OFFS(vpd_graph_t, id, VPD32_GRAPH_ID);
+OFFS(vpd_graph_t, type, VPD32_GRAPH_TYPE);
 OFFS(vpd_graph_t, entity_nr, 40);
-OFFS2(vpd_graph_t, entity_offs, 60, 72);
-OFFS2(vpd_graph_t, line_offs, 64, 76);
+OFFS2(vpd_graph_t, entity_offs, VPD32_GRAPH_ENTITY_OFFS, 72);
+OFFS2(vpd_graph_t, line_offs, VPD32_GRAPH_LINE_OFFS, 76);
 SIZE2(vpd_update_entity_t, 568, 584);
-OFFS(vpd_update_entity_t, channel_fd, 8);
-OFFS2(vpd_update_entity_t, id, 28, 32);
-OFFS2(vpd_update_entity_t, entity, 32, 36);
-OFFS2(vpd_update_entity_t, entity_offs, 564, 580);
+OFFS(vpd_update_entity_t, len, VPD32_UPDATE_LEN);
+OFFS(vpd_update_entity_t, channel_fd, VPD32_UPDATE_CHFD);
+OFFS2(vpd_update_entity_t, id, VPD32_UPDATE_ID, 32);
+OFFS2(vpd_update_entity_t, entity, VPD32_UPDATE_ENTITY, 36);
+OFFS2(vpd_update_entity_t, entity_offs, VPD32_UPDATE_DATA_OFFS, 580);
 SIZE(vpd_get_fd_t, 40);
 OFFS2(vpd_get_fd_t, type, 28, 32);
 OFFS2(vpd_get_fd_t, get_fd, 32, 36);
