@@ -74,7 +74,16 @@ struct vpd_cb_ctx {
 	int type;		/* VPD_CB_* */
 	unsigned int user_data;
 	int put;		/* 0: count the job done without a result */
+	unsigned int held_pa, held_ddr;	/* an ms buffer the job holds until it is done (0: none) */
 };
+
+/* gives back the buffer a job held */
+static void ctx_unhold(struct vpd_cb_ctx *c)
+{
+	if (c->held_pa)
+		ms_release_buffer((void *)(unsigned long)c->held_pa, MS_USR, c->held_ddr);
+	c->held_pa = 0;
+}
 
 /* a queue item: usr_proc's cb_info, then the user's p_user_data */
 struct vpd_cb_item {
@@ -91,6 +100,7 @@ static int vpd_usr_callback(void *cb_info, void *user_data)
 
 	if (!c)
 		return 0;
+	ctx_unhold(c);
 	if (c->put && (size = vpd_cb_info_size(c->type)) > 0) {
 		it = kmalloc(sizeof(*it) + size, GFP_ATOMIC);
 		if (it) {
@@ -147,6 +157,7 @@ static void drop_ctx(struct vpd_cb_ctx *c)
 {
 	if (!c)
 		return;
+	ctx_unhold(c);
 	vg_del_count_to_queue(c->queue);
 	kfree(c);
 }
@@ -379,6 +390,23 @@ static long trigger_au_render(void __user *arg, size_t usize)
 	c = new_ctx(t.queue_handle, VPD_CB_AU_RENDER, t.p_user_data, t.is_cb_put_queue, &err);
 	if (err)
 		return -3;
+	/*
+	 * As the vendor's: an ms buffer (a block of a pool) is held until it
+	 * is played, so that the caller can give its block back at once (the
+	 * HDAL samples do) without the next block, the same one, being
+	 * written while this one plays. One ms will not hold (given back
+	 * already): -2, the vendor's (its library: "still in use").
+	 */
+	if (c && t.in_frame_buffer.addr_pa &&
+	    !ms_check_user_buffer((void *)(unsigned long)t.in_frame_buffer.addr_pa, t.in_frame_buffer.ddr_id)) {
+		if (ms_reserve_buffer((void *)(unsigned long)t.in_frame_buffer.addr_pa, MS_USR,
+				      t.in_frame_buffer.ddr_id, t.fd) < 0) {
+			drop_ctx(c);
+			return -2;
+		}
+		c->held_pa = t.in_frame_buffer.addr_pa;
+		c->held_ddr = t.in_frame_buffer.ddr_id;
+	}
 	r = usr_trigger_au_render(t.fd, &t.in_frame_buffer, &t.au_render_param,
 				  c ? &queue_cb : NULL, c);
 	if (r < 0) {
