@@ -116,17 +116,24 @@ Per running version:
   are skipped); without an output buffer available it waits (or, with
   `MODE_ENTITY_NON_BLOCKING`, skips the frame);
 - `MODE_FLOW_BY_TICK` nodes take the newest ready frame per tick of the
-  version's reference clock (`gs_set_reference_clock`: `em_register_clock(fd,
-  clk)`; the entity calls `video_process_tick`, em calls gs's
-  `entity_clock_tick`; if the entity has no clock, gs ticks at the given
-  fps), and repeat the last frame when nothing new came;
+  version's reference clock, and repeat the last frame when nothing new
+  came: every tick, so a display's video windows are all drawn again on
+  each display tick (the vendor's time-sync jobs). The clock
+  (`gs_set_reference_clock(ver, fd, fps)`; vpd sets it on the display at
+  its `src_frame_rate`): `em_register_clock(fd, clk)`, then the entity
+  reports its time with `video_process_tick` (em calls gs's
+  `entity_clock_tick`, e.g. every display frame) and gs ticks once
+  1000 / fps ms of it have passed (`fn_entity_clock_tick`); an entity
+  without a clock is simulated at fps (100 without one);
 - `MODE_ENODE_STATUS`: `ENODE_NO_PJ` puts nothing, `ENODE_DIRECT_CB` and
   `ENODE_DIRECT_CB_WITH_BUF` take frames without a job;
   `MODE_DO_NOT_CARE_CALLBACK_FAIL` passes failed output on;
   `MODE_JOB_FLOW_PRIORITY` PRIO_HIGH: scheduled first, `PRIORITY_HIGH` jobs;
   `MODE_DIR_STOP_WHEN_APPLY`: em_stopjob at the next apply even if kept;
   `MODE_TICK_ONE_JOB`: no tick job while one is out; `MODE_NEED_INBUF`:
-  no repeat;
+  the tick sources of a buffer node put nothing until every one of them
+  with this mode had a first input frame (or a failed one), as the
+  vendor's `TICK_WAIT` (`tick_waits` in `/proc/videograph/graph`);
 - nodes of one group (`gs_set_entity_group_action`, same id, same entity
   type) that take the same frame in one pass go to em as one chain
   (`next_job`), the higher group priority first;
@@ -156,7 +163,11 @@ old version is reported idle when its jobs are back (or after 3.5 s,
 Locking: a mutex for the graph-building API (process context), a
 spinlock (interrupts off) for the run state; `em_putjob`, `em_stopjob`
 and `em_register_clock` are called with neither held, in the order the
-scheduler decided them. Notifications run from a work item.
+scheduler decided them. The scheduler runs on one CPU at a time: a
+callback or tick while it runs only asks it for another round.
+Notifications run from a work item, woken when a version finished; the
+service work (retries, simulated clocks, group and apply timeouts) runs
+when the next of those is due.
 
 ## em buffer operations
 

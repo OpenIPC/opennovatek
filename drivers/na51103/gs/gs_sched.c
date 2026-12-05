@@ -38,8 +38,26 @@
 
 #define BIT64(i)	(1ULL << (i))
 
-static int need_service;
+/* when gs_service() should run next (ms from now), 0: not needed */
+static unsigned int service_ms;
 static unsigned int rb_frees;	/* counts rb_free() calls */
+
+static void want_service(unsigned long long ms)
+{
+	if (!ms)
+		ms = 1;
+	if (ms > GS_RETRY_MS * 100)
+		ms = GS_RETRY_MS * 100;
+	if (!service_ms || ms < service_ms)
+		service_ms = (unsigned int)ms;
+}
+
+/* a version became notify_pending: wake the notification work */
+static void notify_soon(struct gs_ver *v)
+{
+	v->notify_pending = 1;
+	gs.notify_wanted = 1;
+}
 
 /* ---- actions ---- */
 
@@ -69,6 +87,14 @@ void gs_queue_action_locked(int type, ENTITY_FD fd, struct gs_job *job, struct g
 	gs_list_add_tail(&a->link, &gs.actions);
 }
 
+/* a simulated clock's period (ms) */
+static unsigned int clk_period(struct gs_clk *c)
+{
+	unsigned int p = c->fps > 0 ? 1000 / c->fps : 10;
+
+	return p ? p : 1;
+}
+
 static void run_action(struct gs_action *a)
 {
 	unsigned long flags;
@@ -92,7 +118,7 @@ static void run_action(struct gs_action *a)
 				j->em.status = JOB_STATUS_FAIL;
 				job_done_locked(j);
 			}
-			need_service = 1;
+			want_service(GS_RETRY_MS);
 			gsp_unlock(flags);
 		}
 		break;
@@ -104,15 +130,18 @@ static void run_action(struct gs_action *a)
 		r = em_register_clock((int)a->fd, a->clk);
 		if (a->clk && r < 0) {
 			gsp_lock(&flags);
-			if (a->clk->used && a->clk->fd == a->fd && a->clk->fps > 0) {
-				/* the entity has no clock: tick it ourselves (the vendor's sim clock) */
+			if (a->clk->used && a->clk->fd == a->fd) {
+				/*
+				 * the entity has no clock: tick it ourselves at its fps
+				 * (the vendor's sim clock; 100 without an fps, as its)
+				 */
 				a->clk->sim = 1;
-				a->clk->next_ms = gsp_now_ms() + 1000 / a->clk->fps;
-				need_service = 1;
+				a->clk->next_ms = gsp_now_ms() + clk_period(a->clk);
+				want_service(clk_period(a->clk));
 			}
 			gsp_unlock(flags);
-			gsp_log(1, "clock of fd %x: em_register_clock %d, %s\n", a->fd, r,
-				a->clk->fps > 0 ? "simulated" : "none");
+			gsp_log(1, "clock of fd %x: em_register_clock %d, simulated at %d fps\n", a->fd,
+				r, a->clk->fps > 0 ? a->clk->fps : 100);
 		} else if (a->clk) {
 			a->clk->registered = 1;
 		}
@@ -722,6 +751,13 @@ static void job_done_locked(struct gs_job *j)
 	if (j->out) {
 		struct gs_rb *rb = j->out;
 
+		if (!ok && rb->bn) {
+			int i;
+
+			/* the tick nodes it feeds stop waiting for a first frame (vendor: fail bit) */
+			for (i = 0; i < rb->bn->ndst; i++)
+				rb->bn->dst[i]->ts_ready = 1;
+		}
 		if (ok && v->state == VS_RUNNING) {
 			em_va_t hdrs[EM_MAX_BUF_COUNT];
 			int i;
@@ -788,8 +824,7 @@ int gs_job_callback(void *p)
 		job_done_locked(j);
 	}
 	gsp_unlock(flags);
-	gs_kick();
-	gsp_wake_notify();
+	gs_kick();		/* also wakes the notifications when a version finished */
 	gsp_module_hold(0);
 	return 0;
 }
@@ -911,7 +946,7 @@ static void sched_consumer(struct gs_enode *e, int ticked)
 		}
 		if (newest) {
 			take(e, newest);
-		} else if (e->keep && !e->jobs && !(e->flags & EN_NEED_INBUF)) {
+		} else if (e->keep && !e->jobs) {
 			struct gs_rb *out = NULL;
 			struct gs_job *j;
 			int nobuf;
@@ -948,6 +983,66 @@ static void sched_consumer(struct gs_enode *e, int ticked)
 	}
 }
 
+/* e (a tick node) has a frame waiting for it, or has shown one */
+static int ts_has_input(struct gs_enode *e)
+{
+	struct gs_list *l;
+
+	if (e->ts_ready || e->keep)
+		return 1;
+	if (!e->in || e->dst_idx < 0)
+		return 0;
+	gs_for_each(l, &e->in->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state == RB_READY && (rb->pending & BIT64(e->dst_idx)))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * MODE_NEED_INBUF (the vendor's TICK_WAIT): the tick sources of a buffer
+ * node put nothing on a tick until every one of them with this mode (and
+ * jobs) has had its first input frame, or a failed one; then each takes
+ * its newest frame or repeats its last, on every tick. 1: e may go.
+ */
+static int tick_gate_open(struct gs_enode *e)
+{
+	struct gs_bnode *b = e->out;
+	unsigned long long now;
+	int i, open = 1;
+
+	if (!b)
+		return 1;
+	for (i = 0; i < b->nsrc; i++) {
+		struct gs_enode *m = b->src[i];
+
+		if ((m->flags & (EN_FLOW_BY_TICK | EN_NEED_INBUF)) !=
+		    (EN_FLOW_BY_TICK | EN_NEED_INBUF) || m->status == ENODE_NO_PJ || !m->in)
+			continue;
+		if (ts_has_input(m))
+			m->ts_ready = 1;
+		else
+			open = 0;
+	}
+	if (open) {
+		b->tick_wait_ms = 0;
+		return 1;
+	}
+	now = gsp_now_ms();
+	if (!b->tick_wait_ms) {
+		b->tick_wait_ms = now;
+		b->tick_wait_logged = now;
+		b->tick_waits++;
+	} else if (now - b->tick_wait_logged >= 2000) {
+		b->tick_wait_logged = now;
+		gsp_log(1, "%s: its tick sources wait for a first input frame (%llu ms)\n",
+			b->name, now - b->tick_wait_ms);
+	}
+	return 0;
+}
+
 static void sched_enode(struct gs_enode *e)
 {
 	int ticked = 0;
@@ -962,6 +1057,8 @@ static void sched_enode(struct gs_enode *e)
 		if (!e->tick_due)
 			return;
 		e->tick_due = 0;
+		if (!tick_gate_open(e))
+			return;
 		if ((e->flags & EN_TICK_ONE_JOB) && e->jobs)
 			return;
 		ticked = 1;
@@ -977,28 +1074,44 @@ static int clk_active(struct gs_clk *c)
 	return c->used && c->magic == GS_CLK_MAGIC;
 }
 
+/*
+ * When the service has to run next: the group timeout, the next tick of a
+ * simulated clock, a version stopping, a node waiting for a buffer or
+ * after a refused job. Only as often as that: a clock alone does not
+ * wake it every GS_RETRY_MS.
+ */
 static void update_need_service(void)
 {
+	unsigned long long now = gsp_now_ms();
 	struct gs_list *gl, *l;
 	int i;
 
-	if (!gs_list_empty(&gs.groups))
-		need_service = 1;	/* the group timeout */
-	for (i = 0; i < GS_MAX_CLOCKS; i++)
-		if (clk_active(&gs.clk[i]) && gs.clk[i].sim)
-			need_service = 1;
+	gs_for_each(l, &gs.groups) {
+		struct gs_grp *g = gs_entry(l, struct gs_grp, link);
+		unsigned long long due = g->first_ms + GS_GROUP_TIMEOUT_MS;
+
+		want_service(due > now ? due - now : 1);
+	}
+	for (i = 0; i < GS_MAX_CLOCKS; i++) {
+		struct gs_clk *c = &gs.clk[i];
+
+		if (clk_active(c) && c->sim)
+			want_service(c->next_ms > now ? c->next_ms - now : 1);
+	}
 	gs_for_each(gl, &gs.vers) {
 		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
 
 		if (v->state == VS_STOPPING)
-			need_service = 1;
+			want_service(GS_RETRY_MS);
 		if (v->state != VS_RUNNING)
 			continue;
 		gs_for_each(l, &v->enodes) {
 			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
 
-			if (e->blocked || e->pj_error)
-				need_service = 1;
+			if (e->blocked || e->pj_error) {
+				want_service(GS_RETRY_MS);
+				break;
+			}
 		}
 	}
 }
@@ -1045,21 +1158,42 @@ void gs_sched_locked(void)
 	update_need_service();
 }
 
+/*
+ * Schedule and run what it decided. One CPU at a time: a kick while
+ * another runs (a callback on another CPU, or from inside em_putjob) only
+ * asks it to go round once more, instead of spinning on the lock for a
+ * scheduling run of its own.
+ */
 void gs_kick(void)
 {
 	unsigned long flags;
-	int svc;
+	unsigned int svc;
+	int wake;
 
 	gsp_lock(&flags);
-	gs_sched_locked();
-	gsp_unlock(flags);
-	gs_drain();
-	gsp_lock(&flags);
-	svc = need_service;
-	need_service = 0;
+	if (gs.kicking) {
+		gs.kick_again = 1;
+		gsp_unlock(flags);
+		return;
+	}
+	gs.kicking = 1;
+	do {
+		gs.kick_again = 0;
+		gs_sched_locked();
+		gsp_unlock(flags);
+		gs_drain();
+		gsp_lock(&flags);
+	} while (gs.kick_again);
+	gs.kicking = 0;
+	svc = service_ms;
+	service_ms = 0;
+	wake = gs.notify_wanted;
+	gs.notify_wanted = 0;
 	gsp_unlock(flags);
 	if (svc)
-		gsp_service_later();
+		gsp_service_later(svc);
+	if (wake)
+		gsp_wake_notify();
 }
 
 /* ---- reference clocks ---- */
@@ -1108,6 +1242,37 @@ static void tick_locked(struct gs_clk *c)
 	}
 }
 
+/*
+ * An entity's report of its time (ms, e.g. at every display frame): a gs
+ * tick once 1000 / fps ms of it have passed, as the vendor's
+ * fn_entity_clock_tick (a display at 60 Hz drives a 25 fps clock). The
+ * first report only sets the start. Without an fps every report ticks.
+ */
+static int ent_report_locked(struct gs_clk *c, unsigned int now)
+{
+	unsigned int diff;
+
+	c->ent_calls++;
+	if (c->fps <= 0)
+		return 1;
+	if (!c->ent_seen) {
+		c->ent_seen = 1;
+		c->ent_last = now;
+		return 0;
+	}
+	diff = now - c->ent_last;
+	c->ent_last = now;
+	if (diff > 1000)
+		diff = 1000;		/* a long pause: one tick, not a burst */
+	c->ent_acc += diff * (unsigned int)c->fps;
+	if (c->ent_acc < 1000)
+		return 0;
+	c->ent_acc -= 1000;
+	if (c->ent_acc >= 1000)
+		c->ent_acc = 0;		/* after a pause: start over */
+	return 1;
+}
+
 /* em's entity_clock_tick: an entity (display) reports its frame clock */
 int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job)
 {
@@ -1115,12 +1280,13 @@ int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job)
 	unsigned long flags;
 	int i, ok = 0;
 
-	(void)last_jiffies;
 	(void)last_job;
 	gsp_lock(&flags);
 	for (i = 0; i < GS_MAX_CLOCKS; i++)
 		if (c == &gs.clk[i] && clk_active(c))
 			ok = 1;
+	if (ok)
+		ok = ent_report_locked(c, last_jiffies);
 	if (ok)
 		tick_locked(c);
 	gsp_unlock(flags);
@@ -1268,7 +1434,7 @@ void gs_ver_check_finished_locked(struct gs_ver *v)
 	if (v->rbs)
 		return;
 	v->state = VS_FINISHED;
-	v->notify_pending = 1;
+	notify_soon(v);
 	gsp_log(1, "graph %s ver %d finished\n", v->name, v->ver_no);
 }
 
@@ -1349,11 +1515,9 @@ void gs_service(void)
 		struct gs_clk *c = &gs.clk[i];
 		unsigned long long period;
 
-		if (!clk_active(c) || !c->sim || c->fps <= 0)
+		if (!clk_active(c) || !c->sim)
 			continue;
-		period = 1000 / c->fps;
-		if (!period)
-			period = 1;
+		period = clk_period(c);
 		if (now >= c->next_ms) {
 			tick_locked(c);
 			c->next_ms += period;
@@ -1373,7 +1537,7 @@ void gs_service(void)
 			gsp_log(0, "graph %s ver %d: %d job(s), %d buffer(s) still out after %d ms\n",
 				v->name, v->ver_no, v->jobs, v->rbs, gs.apply_timeout_ms);
 			v->state = VS_FINISHED;
-			v->notify_pending = 1;
+			notify_soon(v);
 			gs.forced++;
 			notify = 1;
 		}

@@ -87,6 +87,8 @@ static void show_ver(struct gs_out *o, struct gs_ver *v, int mode)
 		gs_printf(o, " dst");
 		for (i = 0; i < b->ndst; i++)
 			gs_printf(o, " %s(%x)", b->dst[i]->name, b->dst[i]->fd);
+		if (b->tick_waits)
+			gs_printf(o, " tick_waits %u%s", b->tick_waits, b->tick_wait_ms ? " (waiting)" : "");
 		gs_printf(o, "\n");
 	}
 	gs_for_each(l, &v->enodes) {
@@ -162,9 +164,10 @@ void gs_show_sch(struct gs_out *o)
 		struct gs_clk *c = &gs.clk[i];
 
 		if (c->used)
-			gs_printf(o, "clock %d fd %x fps %d %s ticks %u time %llu\n", i, c->fd, c->fps,
+			gs_printf(o, "clock %d fd %x fps %d %s ticks %u time %llu reports %u\n", i,
+				  c->fd, c->fps,
 				  c->sim ? "simulated" : c->registered ? "entity" : "pending",
-				  c->ticks, c->time_ms);
+				  c->ticks, c->time_ms, c->ent_calls);
 	}
 	gs_for_each(l, &gs.jobs) {
 		struct gs_job *j = gs_entry(l, struct gs_job, link);

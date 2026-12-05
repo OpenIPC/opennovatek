@@ -353,8 +353,10 @@ frame request upstream).
   (also at load), as the vendor, with every capture entry's scaler limits
   from `/proc/vcap316/vcap0/ability` (`slvsys_parsing_cap_ability`); the
   `vpe308` part stays as user space last wrote it. Unused entries are -1, as the vendor's.
-- Entity features `VPD_FLAG_REFERENCE_CLOCK` and `VPD_FLAG_SYNC_TUNING`
-  (they need that platform info).
+- Entity feature `VPD_FLAG_SYNC_TUNING` (it needs the capture info).
+  `VPD_FLAG_REFERENCE_CLOCK` is set: `gs_set_reference_clock` on the
+  entity's fd at its `src_frame_rate` (display or dataout), as the
+  vendor's `vplib_get_reference_clock_fps_by_fd`.
 - The user-trigger buffer checks (`ms_reserve_buffer` on the user's
   buffers while a job runs, per `chk_trigger_buf`): the switches are kept,
   the reservation is not done.
