@@ -1236,8 +1236,8 @@ static int chn_init(struct venc_chn *ch, const KDRV_VDOENC_INIT *in)
 		/* the vendor's buf_addr is a kernel virtual address */
 		pa = vos_cpu_get_phy_addr(in->buf_addr);
 		if (pa == VOS_ADDR_INVALID) {
-			venc_wrn("channel %u: 0x%08x is not a mapped address, taking it as physical\n",
-				 ch->id, in->buf_addr);
+			venc_wrn("channel %u: 0x%08lx is not a mapped address, taking it as physical\n",
+				 ch->id, (unsigned long)in->buf_addr);
 			pa = in->buf_addr;
 		}
 		ch->work_pa = pa;
@@ -1467,7 +1467,7 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 		return -1;
 	}
 	if (pid == VDOENC_SET_REF_BUF)
-		venc_dbg("chip %u reference buffer %u: 0x%x+%u\n",
+		venc_dbg("chip %u reference buffer %u: 0x%lx+%u\n",
 			 b->chip_id, b->buf_id, b->addr_pa, b->size);
 	return 0;
 }
@@ -1600,11 +1600,11 @@ void venc_ref_pool_show(struct seq_file *m)
 	spin_lock_irqsave(&venc_ref_lock, flags);
 	for (i = 0; i < VENC_REF_BUF_MAX; i++)
 		if (venc_ref_buf[0][i].size && venc_ref_owner[0][i])
-			seq_printf(m, "  buffer %d: 0x%08x %u bytes, in use by channel %u for %u\n",
+			seq_printf(m, "  buffer %d: 0x%08lx %u bytes, in use by channel %u for %u\n",
 				   i, venc_ref_buf[0][i].addr_pa, venc_ref_buf[0][i].size,
 				   venc_ref_owner[0][i] - 1, venc_ref_need[0][i]);
 		else if (venc_ref_buf[0][i].size)
-			seq_printf(m, "  buffer %d: 0x%08x %u bytes, free\n", i,
+			seq_printf(m, "  buffer %d: 0x%08lx %u bytes, free\n", i,
 				   venc_ref_buf[0][i].addr_pa, venc_ref_buf[0][i].size);
 	spin_unlock_irqrestore(&venc_ref_lock, flags);
 }
@@ -1641,7 +1641,7 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 		if (!param || id >= h26x_enc_max_chip)
 			return -1;
 		venc_info_buf = *(KDRV_VDOENC_INFO_BUF_INFO *)param;
-		venc_dbg("info buffer 0x%x+%u (not needed: channels have their own)\n",
+		venc_dbg("info buffer 0x%lx+%u (not needed: channels have their own)\n",
 			 venc_info_buf.addr_pa, venc_info_buf.size);
 		return 0;
 	}
@@ -1918,7 +1918,7 @@ INT32 kdrv_videoenc_get(UINT32 id, KDRV_VDOENC_GET_PARAM_ID pid, VOID *param)
 	case VDOENC_GET_DESC: {
 		KDRV_VDOENC_DESC *d = param;
 
-		d->addr = (UINT32)(uintptr_t)ch->ctx.seq_hdr;
+		d->addr = (uintptr_t)ch->ctx.seq_hdr;
 		d->size = ch->ctx.seq_len;
 		break;
 	}

@@ -10,6 +10,7 @@
 
 #include <kflow_common/em.h>
 #include <kflow_common/h26x_param.h>
+#include <nvt_abi.h>
 #include <kdrv_videoenc/kdrv_videoenc.h>
 #include <kdrv_videojpeg/kdrv_videoenc_jpeg.h>
 
@@ -33,7 +34,8 @@ static inline unsigned int venc_sce_lofs(unsigned int w)
 #define VENC_PROP_FLIP_ROT	0x403
 #define VENC_PROP_SLICE_TYPE	0x809	/* in: 2 asks for an I picture */
 #define VENC_PROP_FORCE_INTRA	0x80c	/* from a preprocess hook: 1 forces an IDR */
-#define VENC_PROP_H26X_PARAM	0x810	/* address of an h26x_param_set */
+#define VENC_PROP_H26X_PARAM	0x810	/* address of an h26x_param_set (low 32 bits) */
+#define VENC_PROP_H26X_PARAM_HI	0x811	/* its high 32 bits (the AArch64 build) */
 #define VENC_PROP_RESTART	0x801
 #define VENC_PROP_IMG_QUALITY	0x802	/* JPEG: quality 1..100 */
 #define VENC_PROP_QUALITY	0x853	/* JPEG: rate control base quality (qp_value) */
@@ -111,7 +113,7 @@ struct venc_h26x_in {
 	unsigned int src_dim;
 	unsigned int src_frm_rate;
 	unsigned int fps_ratio;
-	unsigned int param_addr;
+	uintptr_t param_addr;		/* kernel address: 0x810 | 0x811 << 32 */
 	unsigned int force_idr;		/* the job asks for slice type I (usr_proc) */
 };
 

@@ -6,7 +6,7 @@
 #include "host.h"
 #include <stddef.h>
 #include "../kflow_videoenc/venc_map.c"
-#include <nvt_abi.h>
+#include <kflow_videoenc/kflow_videoenc_h26x.h>
 
 static void prop(struct video_property_t *p, unsigned int id, unsigned int v)
 {
@@ -59,6 +59,11 @@ static void test_layout(void)
 	CHECK_EQ(offsetof(h26x_param_set, aq), NVT_ABI(372, 384));
 	CHECK_EQ(offsetof(h26x_param_set, param_ver), NVT_ABI(464, 476));
 	CHECK_EQ(sizeof(h26x_param_set), NVT_ABI(468, 480));
+	/* /dev/videoenc: the vendor's ioctl numbers in this width */
+	CHECK_EQ(H26X_ENC_IOC_SET_OSG_WIN, NVT_ABI(0x40306583u, 0x40486583u));
+	CHECK_EQ(H26X_ENC_IOC_SET_BUFFER_INFO, NVT_ABI(0x4014658cu, 0x4018658cu));
+	CHECK_EQ(H26X_ENC_IOC_SET_INFO_BUFFER_INFO, NVT_ABI(0x400c6596u, 0x40186596u));
+	CHECK_EQ(offsetof(FD_H26XENC_OSG_WIN, st_osg_win.st_grap.pa_addr), NVT_ABI(0x14, 0x20));
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +
 		 offsetof(struct venc_rc_common, init_i_qp), 108);
 	CHECK_EQ(offsetof(h26x_param_set, rate_control) + 4 +
@@ -90,9 +95,16 @@ static void test_props_and_update(void)
 	CHECK_EQ(cfg.in.src_fmt, VENC_FMT_YUV420);
 	CHECK_EQ(cfg.in.src_dim, 1920 << 16 | 1080);
 	CHECK_EQ(cfg.in.src_frm_rate, 25);
-	CHECK_EQ(cfg.in.param_addr, 0x1234);
+	/* AArch64: an address without its high word (0x811) is not followed */
+	CHECK_EQ(cfg.in.param_addr, NVT_ABI(0x1234, 0));
 	CHECK_EQ(cfg.in.force_idr, 1);
 	CHECK(cfg.changed & VENC_CHG_SRC);
+#if NVT_ABI_64
+	prop(&p[5], VENC_PROP_H26X_PARAM_HI, 0xffffff80);
+	venc_h26x_parse_props(&cfg, p, 8);
+	CHECK_EQ(cfg.in.param_addr, 0xffffff8000001234ul);
+	prop(&p[5], 0, 0);
+#endif
 
 	CHECK_EQ(venc_h26x_check(&cfg, &ps, &why), 0);
 	CHECK(venc_h26x_check(&cfg, NULL, &why) < 0);

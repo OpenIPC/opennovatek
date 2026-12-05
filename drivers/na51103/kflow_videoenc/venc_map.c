@@ -37,10 +37,10 @@ void venc_h26x_parse_props(struct venc_h26x_cfg *cfg, const struct video_propert
 			   unsigned int max)
 {
 	struct venc_h26x_in *in = &cfg->in;
+	unsigned int hi_lo[2] = { 0, 0 };	/* [0] low, [1] high */
 	unsigned int i;
 
 	in->force_idr = 0;
-	in->param_addr = 0;
 
 	for (i = 0; p && i < max && p[i].id; i++) {
 		unsigned int v = p[i].value;
@@ -67,13 +67,26 @@ void venc_h26x_parse_props(struct venc_h26x_cfg *cfg, const struct video_propert
 			in->fps_ratio = v;
 			break;
 		case VENC_PROP_H26X_PARAM:
-			in->param_addr = v;
+			hi_lo[0] = v;
+			break;
+		case VENC_PROP_H26X_PARAM_HI:
+			hi_lo[1] = v;
 			break;
 		case VENC_PROP_SLICE_TYPE:
 			in->force_idr = v == 2;
 			break;
 		}
 	}
+	/*
+	 * The aarch64 vendor module (0x01001900) takes the set's address
+	 * from 0x810 and 0x811 as low and high words; em's property values
+	 * are 32 bits in both builds. In AArch64 a kernel address never has
+	 * a zero high word: without 0x811 the set is taken as not given
+	 * (the job fails, or the last set is kept) rather than followed.
+	 */
+	if (NVT_ABI_64 && !hi_lo[1])
+		hi_lo[0] = 0;
+	in->param_addr = (uintptr_t)(((unsigned long long)hi_lo[1] << 32) | hi_lo[0]);
 }
 
 /* 0, or -1 with *why saying what is wrong */
