@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <nvt_compat.h>
 #include "vcap_int.h"
 
 #define VCAP_IOC_MAGIC	'V'
@@ -213,6 +214,17 @@ static bool cmd_known(unsigned int cmd)
 	return false;
 }
 
+/* a known command (native number) on its structure in the kernel: the version check, then it */
+static long vcap_misc_do(unsigned int cmd, void *buf)
+{
+	if (!vcap_ioc_version_ok(((struct vcap_ioc_hdr_t *)buf)->version)) {
+		vcap_err("ioctl command[%x] version(%08x) not compatible(%08x)\n", cmd,
+			 ((struct vcap_ioc_hdr_t *)buf)->version, VCAP_IOC_VERSION);
+		return -EFAULT;
+	}
+	return dispatch(cmd, buf) ? -EFAULT : 0;
+}
+
 static long vcap_misc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	void __user *ua = (void __user *)arg;
@@ -237,18 +249,8 @@ static long vcap_misc_ioctl(struct file *file, unsigned int cmd, unsigned long a
 		r = -EFAULT;
 		goto out;
 	}
-	if (!vcap_ioc_version_ok(((struct vcap_ioc_hdr_t *)buf)->version)) {
-		vcap_err("ioctl command[%x] version(%08x) not compatible(%08x)\n", cmd,
-			 ((struct vcap_ioc_hdr_t *)buf)->version, VCAP_IOC_VERSION);
-		r = -EFAULT;
-		goto out;
-	}
-	r = dispatch(cmd, buf);
-	if (r) {
-		r = -EFAULT;
-		goto out;
-	}
-	if (VCAP_IOC_IS_READ(cmd) && copy_to_user(ua, buf, size))
+	r = vcap_misc_do(cmd, buf);
+	if (!r && VCAP_IOC_IS_READ(cmd) && copy_to_user(ua, buf, size))
 		r = -EFAULT;
 out:
 	if (buf != stack)
@@ -256,11 +258,118 @@ out:
 	return r;
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * AArch32 callers: the same numbers and layouts, except the two motion
+ * detection commands whose structures hold buffer addresses (32 bits
+ * there); those are converted, the rest goes to the native handler.
+ */
+struct vcap_ioc_md_info32 {			/* 0x64 */
+	u32 version;
+	u8 chip, vcap, vi, ch;
+	u32 enable;
+	u32 mb_x_start, mb_y_start, mb_x_num, mb_y_num, mb_x_size, mb_y_size;
+	u32 event_pa, event_va, event_size, event_ddrid;
+	u32 level_pa, level_va, level_size, level_ddrid;
+	u32 reserved[8];
+};
+struct vcap_ioc_md_buf32 {			/* 0x58 */
+	u32 version;
+	u8 chip, vcap, vi, ch;
+	u32 mb_x_num_max, mb_y_num_max;
+	struct {
+		u32 paddr, size, ddr_id;
+	} b[6];					/* sta, event, level, ep_sta, ep_event, ep_level */
+};
+NVT_COMPAT_SIZE(struct vcap_ioc_md_info32, 0x64);
+NVT_COMPAT_SIZE(struct vcap_ioc_md_buf32, 0x58);
+#define VCAP_IOC_MD_GET_INFO32		0x80645633
+#define VCAP_IOC_MD_BUFFER_ASSIGN32	0x40585637
+
+static long vcap_compat_md_info(void __user *ua)
+{
+	struct vcap_ioc_md_info32 s;
+	struct vcap_ioc_md_info_t d;
+	long r;
+
+	if (copy_from_user(&s, ua, sizeof(s)))
+		return -EFAULT;
+	memset(&d, 0, sizeof(d));
+	d.version = s.version;
+	d.chip = s.chip;
+	d.vcap = s.vcap;
+	d.vi = s.vi;
+	d.ch = s.ch;
+	r = vcap_misc_do(VCAP_IOC_MD_GET_INFO, &d);
+	if (r)
+		return r;
+	s.enable = d.enable;
+	s.mb_x_start = d.mb_x_start;
+	s.mb_y_start = d.mb_y_start;
+	s.mb_x_num = d.mb_x_num;
+	s.mb_y_num = d.mb_y_num;
+	s.mb_x_size = d.mb_x_size;
+	s.mb_y_size = d.mb_y_size;
+	/* physical addresses (below 4 GiB); the kernel addresses mean nothing to the caller */
+	s.event_pa = (u32)d.event_pa;
+	s.event_va = (u32)d.event_va;
+	s.event_size = d.event_size;
+	s.event_ddrid = d.event_ddrid;
+	s.level_pa = (u32)d.level_pa;
+	s.level_va = (u32)d.level_va;
+	s.level_size = d.level_size;
+	s.level_ddrid = d.level_ddrid;
+	return copy_to_user(ua, &s, sizeof(s)) ? -EFAULT : 0;
+}
+
+static long vcap_compat_md_buf(void __user *ua)
+{
+	struct vcap_ioc_md_buf32 s;
+	struct vcap_ioc_md_buf_t d;
+
+	if (copy_from_user(&s, ua, sizeof(s)))
+		return -EFAULT;
+	memset(&d, 0, sizeof(d));
+	d.version = s.version;
+	d.chip = s.chip;
+	d.vcap = s.vcap;
+	d.vi = s.vi;
+	d.ch = s.ch;
+	d.mb_x_num_max = s.mb_x_num_max;
+	d.mb_y_num_max = s.mb_y_num_max;
+#define MD_BUF32(f, i) do { \
+		d.f.paddr = s.b[i].paddr; d.f.size = s.b[i].size; d.f.ddr_id = s.b[i].ddr_id; \
+	} while (0)
+	MD_BUF32(sta, 0);
+	MD_BUF32(event, 1);
+	MD_BUF32(level, 2);
+	MD_BUF32(ep_sta, 3);
+	MD_BUF32(ep_event, 4);
+	MD_BUF32(ep_level, 5);
+#undef MD_BUF32
+	return vcap_misc_do(VCAP_IOC_MD_BUFFER_ASSIGN, &d);
+}
+
+static long vcap_misc_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	void __user *ua = compat_ptr(arg);
+
+	switch (cmd) {
+	case VCAP_IOC_MD_GET_INFO32:
+		return vcap_compat_md_info(ua);
+	case VCAP_IOC_MD_BUFFER_ASSIGN32:
+		return vcap_compat_md_buf(ua);
+	}
+	return vcap_misc_ioctl(file, cmd, (unsigned long)ua);
+}
+#endif
+
 static const struct file_operations vcap_misc_fops = {
 	.owner = THIS_MODULE,
 	.open = vcap_misc_open,
 	.release = vcap_misc_release,
 	.unlocked_ioctl = vcap_misc_ioctl,
+	NVT_COMPAT_IOCTL(vcap_misc_compat_ioctl)
 };
 
 int vcap_misc_register(struct vcap_host *h)
