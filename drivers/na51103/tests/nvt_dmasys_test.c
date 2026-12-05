@@ -2,6 +2,13 @@
 /* Host tests for open_nvt_dmasys: splitting into HWCOPY jobs. */
 #include "host.h"
 #include "../nvt_dmasys/dmasys_logic.h"
+#include <nvt_abi.h>
+#include <comm/nvt_dmasys.h>
+
+/* /dev/dma_util: the host is LP64, so the AArch64 numbers */
+NVT_ABI_SIZE(dma_util_t, 0x18, 0x28);
+NVT_ABI_OFFSET(dma_util_t, pattern, 0x14, 0x24);
+NVT_ABI_VALUE(DMA_UTIL_DO_DMA_MEMSET, 0x40186802, 0x40286802);
 
 struct rec {
 	int n, fail_at;
