@@ -19,7 +19,7 @@ Function names, the control mask and the hardware mapping are described in
 
 | What | How |
 |---|---|
-| GPIO mode of `GPIO<g>_<n>` | set bit in TOP 0xa0..0xc4 (own mapping of the `nvt,nvt_top` region, spinlocked RMW) |
+| GPIO mode of `GPIO<g>_<n>` | set bit in TOP 0xa0..0xc4 (own mapping of the `nvt,nvt_top` region, spinlocked RMW; without that node TOP at 0xf0010000, in AArch64 0x2_f001_0000) |
 | `<FUNC>:<cfg>` | `nvt_pinmux_update({PIN_FUNC_<FUNC>, cfg}, 1)` |
 | pull / drive | `pad_set_pull_updown()`, `pad_set_drivingsink()` |
 

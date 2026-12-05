@@ -20,10 +20,17 @@
 #include <plat/pad.h>
 #include <plat/top.h>
 
+#include <nvt_abi.h>
+
 #include "xm_demux_core.h"
 #include "xm_demux_hw.h"
 
-#define XM_TOP_PHYS	0xf0010000	/* fallback if the DT has no TOP node */
+/*
+ * Fallback if the DT has no TOP node: the register blocks sit at
+ * 0xf000_0000 in AArch32 and at 0x2_f000_0000 in AArch64 (the stock
+ * 64-bit tree's top@2,f0010000).
+ */
+#define XM_TOP_PHYS	((phys_addr_t)NVT_ABI(0xf0010000ULL, 0x2f0010000ULL))
 #define XM_TOP_SIZE	0x1000
 
 static void __iomem *xm_top;
@@ -129,9 +136,11 @@ int xm_demux_hw_init(void)
 		of_node_put(np);
 	}
 	if (!xm_top) {
-		pr_warn("xm_demux: no nvt,nvt_top node, using TOP at %#x\n",
-			XM_TOP_PHYS);
-		xm_top = ioremap(XM_TOP_PHYS, XM_TOP_SIZE);
+		phys_addr_t top = XM_TOP_PHYS;
+
+		pr_warn("xm_demux: no nvt,nvt_top node, using TOP at %pa\n",
+			&top);
+		xm_top = ioremap(top, XM_TOP_SIZE);
 	}
 	return xm_top ? 0 : -ENOMEM;
 }
