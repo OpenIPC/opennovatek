@@ -1276,8 +1276,59 @@ static void test_enc_v2132(void)
 	CHECK_EQ(d2.priv, 5);
 }
 
+/* clear window: a picture scaled into a rectangle of a 4:2:0 and a 4:2:2 frame */
+static void test_clrwin(void)
+{
+	unsigned char pic[8 * 4 * 2], f420[16 * 8 * 3 / 2], f422[16 * 8 * 2];
+	unsigned int x, y;
+
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV420, 16, 8), 192u);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV422, 16, 8), 256u);
+	CHECK_EQ(vpd_clrwin_size(0x33, 16, 8), 0u);
+	/* an 8x4 4:2:0 picture: Y = 10 + x + 10 * y, Cb 100, Cr 200 */
+	for (y = 0; y < 4; y++)
+		for (x = 0; x < 8; x++)
+			pic[y * 8 + x] = 10 + x + 10 * y;
+	for (x = 0; x < 16; x += 2) {
+		pic[32 + x] = 100;
+		pic[32 + x + 1] = 200;
+	}
+	memset(f420, 0x55, sizeof(f420));
+	/* into (3, 1) 9x5: made (2, 0) 8x4, the picture at its own size */
+	CHECK_EQ(vpd_clrwin_paint(f420, VPD_CLRWIN_YUV420, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 3, 1, 9, 5), 0);
+	CHECK_EQ(f420[0 * 16 + 2], 10);
+	CHECK_EQ(f420[3 * 16 + 9], 10 + 7 + 30);
+	CHECK_EQ(f420[0 * 16 + 1], 0x55);
+	CHECK_EQ(f420[0 * 16 + 10], 0x55);
+	CHECK_EQ(f420[4 * 16 + 2], 0x55);
+	CHECK_EQ(f420[128 + 2], 100);
+	CHECK_EQ(f420[128 + 3], 200);
+	CHECK_EQ(f420[128 + 16 + 9], 200);
+	CHECK_EQ(f420[128 + 0], 0x55);
+	CHECK_EQ(f420[128 + 2 * 16 + 2], 0x55);
+	/* doubled into a 4:2:2 frame (U Y V Y), clipped at the right edge */
+	memset(f422, 0x55, sizeof(f422));
+	CHECK_EQ(vpd_clrwin_paint(f422, VPD_CLRWIN_YUV422, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 4, 0, 16, 8), 0);
+	CHECK_EQ(f422[4 * 2 + 0], 100);		/* pixel 4: U */
+	CHECK_EQ(f422[4 * 2 + 1], 10);		/* Y of picture pixel 0 */
+	CHECK_EQ(f422[4 * 2 + 2], 200);		/* V */
+	CHECK_EQ(f422[5 * 2 + 1], 10);		/* pixel 5: picture pixel 0 again */
+	CHECK_EQ(f422[6 * 2 + 1], 11);
+	CHECK_EQ(f422[7 * 16 * 2 + 15 * 2 + 1], 10 + 5 + 30);	/* (15, 7): picture (5, 3) */
+	CHECK_EQ(f422[3 * 2 + 1], 0x55);
+	/* back from 4:2:2 into 4:2:0 */
+	memset(f420, 0x55, sizeof(f420));
+	CHECK_EQ(vpd_clrwin_paint(f420, VPD_CLRWIN_YUV420, 16, 8, f422, VPD_CLRWIN_YUV422, 16, 8, 0, 0, 16, 8), 0);
+	CHECK_EQ(f420[7 * 16 + 15], 10 + 5 + 30);
+	CHECK_EQ(f420[0], 0x55);
+	CHECK_EQ(f420[128 + 4], 100);
+	CHECK_EQ(f420[128 + 5], 200);
+	CHECK_EQ(vpd_clrwin_paint(f420, 0x33, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 0, 0, 8, 4), -1);
+}
+
 int main(void)
 {
+	test_clrwin();
 	test_usr_v2132();
 	test_enc_v2132();
 	test_em_sizes();

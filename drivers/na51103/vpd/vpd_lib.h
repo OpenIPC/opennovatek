@@ -309,6 +309,19 @@ void vpd_bs_to_v2132(unsigned int *k, const vpd_dout_bs_t *bs);
 void vpd_dout_from_v2132(vpd_get_copy_dout_t *d, const void *src);
 void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d);
 
+/*
+ * Clear window: a picture (YUV420 semi-planar 0x10 or YUV422 packed U Y V Y
+ * 0x20) scaled (nearest sample) into a rectangle of a display frame of either
+ * format. The rectangle and the picture's size are made even; the part out
+ * of the frame is left. 0, or -1 for a format it does not know.
+ */
+#define VPD_CLRWIN_YUV420	0x10
+#define VPD_CLRWIN_YUV422	0x20
+unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h);
+int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+		     const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+		     int x, int y, int w, int h);
+
 unsigned int vpd_din_entry_size(void);
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);
 void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs);
