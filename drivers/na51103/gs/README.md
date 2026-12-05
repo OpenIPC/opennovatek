@@ -133,7 +133,10 @@ Per running version:
   `MODE_TICK_ONE_JOB`: no tick job while one is out; `MODE_NEED_INBUF`:
   the tick sources of a buffer node put nothing until every one of them
   with this mode had a first input frame (or a failed one), as the
-  vendor's `TICK_WAIT` (`tick_waits` in `/proc/videograph/graph`);
+  vendor's `TICK_WAIT`; one still without a frame 2 s after the first
+  tick counts as failed (a window without a camera), as the vendor's
+  ("display waits buffer for 2 sec", "Set ... failed and start")
+  (`tick_waits` and `timeouts` in `/proc/videograph/graph`);
 - nodes of one group (`gs_set_entity_group_action`, same id, same entity
   type) that take the same frame in one pass go to em as one chain
   (`next_job`), the higher group priority first;

@@ -1653,6 +1653,101 @@ static void test_group_frame(void)
 	CHECK_EQ(bufs_used(msc), 0);
 }
 
+/*
+ * One camera on a many-window layout (the 32-bit NBD App's 25/36 split
+ * with one camera, the 64-bit App's 1+5 with one): the windows without a
+ * camera never get a frame. The ticks wait GS_TICK_WAIT_MS for them (the
+ * vendor's TICK_WAIT), then count them as failed and the camera's window
+ * is drawn on every tick; the empty ones do not hold its frames back.
+ */
+static void test_one_of_n_windows(void)
+{
+	BUFFER_POOL_HDL pc[4] = { 0 }, pd[4] = { 0 };
+	static const ENTITY_FD vpe[3] = { VPE_FD, VPE2_FD, VPE3_FD };
+	static const ENTITY_FD cap[3] = { CAP_FD, CAP2_FD, CAP3_FD };
+	struct video_entity_job_t *r;
+	struct gs_bnode *b;
+	struct gs_clk *cd;
+	unsigned long long t0;
+	GRAPH_HDL g;
+	int msc, msd, id, i, n;
+
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv32");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_TICK_ONE_JOB, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2010000, 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_buffer_count(id, "d", 3, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	CHECK(cd != NULL);
+	b = gs_find_running_enode(VPE_FD)->out;
+
+	/* only camera 0 sends; the empty windows' captures never finish */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	t0 = now_ms;
+	for (n = 0; now_ms - t0 <= GS_TICK_WAIT_MS; n++) {
+		now_ms += 40;
+		etick(cd);
+		CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+	}
+	CHECK_EQ(b->tick_waits, 1);
+	CHECK_EQ(b->tick_timeouts, 0);
+	/* past GS_TICK_WAIT_MS: the empty windows count as failed, camera 0 is drawn */
+	now_ms += 40;
+	etick(cd);
+	CHECK_EQ(b->tick_timeouts, 1);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	CHECK_EQ(count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+	CHECK_EQ(gs.grp_timeout, 0);
+	complete(r, JOB_STATUS_FINISH);
+	/* from now on every tick: its new frame or its last one again */
+	for (i = 0; i < 5; i++) {
+		if (i == 2)
+			CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+		now_ms += 40;
+		etick(cd);
+		r = find_job(VPE_FD);
+		CHECK(r != NULL);
+		CHECK_EQ(chain_len(r), 1);
+		complete(r, JOB_STATUS_FINISH);
+		complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	}
+	CHECK(gs_find_running_enode(VPE_FD)->cnt.repeat >= 3);
+	CHECK_EQ(b->tick_waits, 1);
+	CHECK_EQ(gs.grp_timeout, 0);
+	/* a second camera that starts later is drawn too, without waiting */
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	now_ms += 40;
+	etick(cd);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	complete(r, JOB_STATUS_FINISH);
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(msd), 0);
+}
+
 static void test_onsite(void)
 {
 	BUFFER_POOL_HDL pools[4] = { 0 };
@@ -1774,6 +1869,7 @@ int main(int argc, char **argv)
 	test_tick();
 	test_group_modes();
 	test_group_frame();
+	test_one_of_n_windows();
 	test_onsite();
 	test_putjob_fail_and_reset();
 	test_show();
