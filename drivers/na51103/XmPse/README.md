@@ -33,23 +33,27 @@ Register maps, state tables and the exact /proc format:
 
 | Number | Name | Argument | Action |
 |---|---|---|---|
-| 0xc0185000 | `XM_PSE_REG_READ` | `struct xm_pse_reg` | read len (1..4096) bytes from dev/page/reg; struct copied back |
-| 0x40185001 | `XM_PSE_REG_WRITE` | `struct xm_pse_reg` | write |
-| 0x40085002 | `XM_PSE_SET_PORT_MAP` | `{u32 count; u32 *ports}` | logical -> physical map, 1..8 distinct ports < 8 |
+| 0xc0185000 / 0xc0205000 | `XM_PSE_REG_READ` | `struct xm_pse_reg` | read len (1..4096) bytes from dev/page/reg; struct copied back |
+| 0x40185001 / 0x40205001 | `XM_PSE_REG_WRITE` | `struct xm_pse_reg` | write |
+| 0x40085002 / 0x40105002 | `XM_PSE_SET_PORT_MAP` | `{u32 count; u32 *ports}` | logical -> physical map, 1..8 distinct ports < 8 |
 | 0x801c5003 | `XM_PSE_GET_VERSION` | `{u32 year, month, day, hour, min, sec, hw_rev}` | driver date (fixed 2026-12-02 00:00:00) and chip revision |
 | 0x40085004 | `XM_PSE_SET_PORT_POWER` | `{u32 port; u32 on}` | logical port on/off; IP808AR only in manual mode (-EPERM) |
 | 0x00005005 | `XM_PSE_RESET` | none | ask the thread to reset and reconfigure the chip |
 
-    struct xm_pse_reg {          /* 0x18 */
-        u32 dev_addr;             0x00 low byte
-        u32 page;                 0x04 IP808AR page 0/1, TME7628R ignored
+    struct xm_pse_reg {          /* 0x18 / 0x20 */
+        u32 dev_addr;             0x00        low byte
+        u32 page;                 0x04        IP808AR page 0/1, TME7628R ignored
         u32 reg;                  0x08
-        u8 *data;                 0x0c user buffer
-        u32 len;                  0x10
-        u32 reserved;             0x14
+        u8 *data;                 0x0c / 0x10 user buffer
+        u32 len;                  0x10 / 0x18
+        u32 reserved;             0x14 / 0x1c
     };
 
-Others: -ENOTTY. Errors are negative errno.
+Others: -ENOTTY. Errors are negative errno. Two numbers: AArch32 (the
+vendor module) / AArch64; no AArch64 XmPse.ko exists (the 64-bit NBD
+firmware does not ship one), so the AArch64 numbers are the structures'
+natural LP64 layout (pointers 8 bytes), not checked against a vendor
+build.
 
 ## Differences from the vendor module
 
