@@ -533,6 +533,29 @@ static HD_RESULT group_update(unsigned int g, const struct hd_port *const *resta
 	d.nr_lines = nr;
 	d.prev = gr->lines;
 	d.nr_prev = gr->nr;
+	/*
+	 * A running live view whose capture output size changed: as the vendor
+	 * library, the graph without the live-view lines first, then the whole.
+	 */
+	if (nr && gr->graph_id) {
+		int changed = 0, ntmp = 0;
+
+		for (n = 0; n < nr && !changed; n++)
+			changed = hd_cap_lv_changed(&lines[n]);
+		if (changed) {
+			static struct hd_line tmp[HD_GROUP_LINES];
+			struct hd_group_desc t = d;
+
+			for (n = 0; n < nr; n++)
+				if (!hd_cap_lv_line(&lines[n]))
+					tmp[ntmp++] = lines[n];
+			t.lines = tmp;
+			t.nr_lines = ntmp;
+			if (hd_chip_graph_apply(&t) != HD_OK)
+				return HD_ERR_NG;
+			d.graph_id = t.graph_id;
+		}
+	}
 	if (nr)
 		r = hd_chip_graph_apply(&d);
 	else if (gr->graph_id)
@@ -544,6 +567,8 @@ static HD_RESULT group_update(unsigned int g, const struct hd_port *const *resta
 	gr->graph_id = nr ? d.graph_id : 0;
 	if (!nr)
 		gr->groupfd = 0;
+	for (n = 0; n < nr; n++)
+		hd_cap_lv_applied(&lines[n]);
 	memcpy(gr->lines, lines, nr * sizeof(lines[0]));
 	gr->nr = nr;
 	return HD_OK;
