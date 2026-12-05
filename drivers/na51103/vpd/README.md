@@ -145,6 +145,25 @@ and the buffer only), by the buffer's address. `VPD_UPDATE_ENTITY_SETTING`
 reads the line index at +8 and the graph id at +12, where libhdal puts
 them.
 
+### AArch64 (vpd v2.136, NBD80N36RA-KL-V3)
+
+In the AArch64 build the ABI is the vendor's aarch64 vpd v2.136 (the
+only `vendor_build` there; its handlers' copy sizes and offsets, pinned
+in `vpd_abi.c` for both widths): pointers, queue handles, `p_user_data`
+and addresses are longs, `usr_buffer_info_t` 88 bytes, `vpd_channel_fd_t`
+24 (an 8-byte `entity_fd`), and so the numbers: U10/12 0xc1a8, U11
+0xc268, U14 0xc100, U15 0xc0b0, U16 0xc0e0, U17 0xc358, U18/19 0xc088,
+U30..37 0x38 0x28 0x68 0xa0 0x28 0x28 0x120 0x20, U7 0x30; V1 0x50, V3/4/5
+0x10, V6 0x248, V20 0x18, V22..25 0x118 (PULL_OUT copies 544), V40 0x58,
+V51 0x10, V52/53 8400, V55 0x50, V60 (timestamp2) 0x10, V71 0x10, V74
+0x1d00, V76 0x38, V78/81 0x18, V80 0x10, V87 0x20 (256 bytes written).
+Datain entries are the short (v2.132) layout with longs, 208 bytes;
+dataout entries 520, their bitstream head differs (bs_len at 24, the
+physical address with the DDR id in [3:0] at 48) and a pull describes
+no wrapped second part. v2.136 adds `vpe_slice` to the vpe trigger
+(sent on as the em property `vpe_slice`) and a word to the vpe entity
+(268 bytes, use unknown).
+
 ### Graphs (what apply does)
 
 For each graph named in the mask, in slot order:
