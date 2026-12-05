@@ -1,29 +1,50 @@
-# open_kdrv_ai (vendor `hdal/kdrv_ai/kdrv_ai.ko`, 01.04.2212210): device and version, no engines
+# open_kdrv_ai (vendor `hdal/kdrv_ai/kdrv_ai.ko`, 01.04.2212210): the CNN, NUE and NUE2 engines
 
-The NA51103's neural-network engines' driver as far as user space sees it.
-The engines themselves are **not implemented yet**: see
-[docs/ai.md](../docs/ai.md).
+The NA51103's neural-network engines' driver: it sets the three engines
+up and runs link lists on them for `open_kflow_ai`, and answers the
+version check libvendor_ai makes on `/dev/nvt_ai_module0`. The hardware,
+the list format and what the networks look like: [docs/ai.md](../docs/ai.md).
 
 Load order (`Load_NT98331`): after the media drivers, before
-`open_kflow_ai`: `insmod open_kdrv_ai.ko`.
+`open_kflow_ai`: `insmod open_kdrv_ai.ko` (`ai_net_supported_num=16`,
+`timeout_ms=2000`: a list's default timeout).
 
 ## What it does
 
-- Binds the board's `ai@f0420000` node (`"nvt,kdrv_ai"`: NUE `0xF0420000`,
-  NUE2 `0xF0430000`, CNN `0xF0400000`, SPI 72 / 73 / 75) and creates
-  `/dev/nvt_ai_module0` (class `nvt_ai_module`), as the vendor.
-- `AI_IOC_GET_VER` (`'M'` 35, `0xc0044d23`): copies the vendor's version
-  string, `"01.04.2212210"`, into the caller's buffer (the argument is the
-  buffer). libvendor_ai parses it as hex `major.minor` and wants major 1,
-  minor 2 or more; without the node it read an uninitialised word
-  (`kdrv version(0x20015)`) and refused to open any network.
-- Every other `'M'` command drives the engines (open / trigger / wait done
-  of a link list in the vendor's `nvt_ai_drv_ioctl`); the App's
-  libvendor_ai does not issue them. They fail with `-EIO`, logged once
-  each ("the AI engines are not implemented").
-- `/proc/kdrv_ai/info`: version, the engines' windows and interrupts, and
-  how often each command was called.
+- Binds the board's `ai@f0420000` node (`"nvt,kdrv_ai"`: NUE
+  `0xF0420000`, NUE2 `0xF0430000`, CNN `0xF0400000`, SPI 72 / 73 / 75)
+  and creates `/dev/nvt_ai_module0` (class `nvt_ai_module`), as the vendor.
+- Each engine: its clock from the tree (`f0400000.ai` ...) on `pll8`
+  (600 MHz, as the vendor's `cnn_pt_set_clock_rate`), its SRAM out of
+  shutdown (`nvt_disable_sram_shutdown`, ids 13 / 14 / 15), a reset, its
+  interrupt (`kdrv_ai_eng.c`).
+- Jobs (`include/kdrv_ai/kdrv_ai.h`): `kdrv_ai_submit()` queues a link
+  list on an engine; the engine runs them in order, one at a time: the
+  list's address (NA51103's bits 35:32 too), the list interrupts on, list
+  fire. List end completes the job (status 0), list error fails it
+  (`-EIO`), a list past its timeout fails it (`-ETIMEDOUT`); both reset
+  the engine (DMA disable, wait for idle, software reset) before the next
+  job. `kdrv_ai_run()` runs one and waits; `kdrv_ai_cancel()` takes queued
+  jobs back; `kdrv_ai_engine_reset()` is the recovery path. The
+  sequences follow Novatek's GPL kdrv_ai of the NT9856x SDK (rtos tree:
+  `cnn_lib.c` `cnn_ll_setmode` / `cnn_ll_isr_start` / `cnn_ll_pause` /
+  `cnn_reset` / `cnn_isr`, and the `nue_lib.c` / `nue2_lib.c` ones), the
+  register offsets the vendor 01.04 module's (`kdrv_ai_regs.h`).
+- `AI_IOC_GET_VER` (`'M'` 35, `0xc0044d23`): the vendor's version string,
+  `"01.04.2212210"`, into the caller's buffer (libvendor_ai parses it as
+  hex `major.minor` and wants major 1, minor 2 or more).
+- The vendor's other `'M'` commands (user-space list triggering with its
+  own structures) are not implemented (`-EIO`, logged once): libvendor_ai
+  runs its networks through `/dev/kflow_ai_net`.
+- `/proc/kdrv_ai/info`: per engine its window, interrupt, clock, lists
+  run, errors, timeouts, resets, busy time, queue, state; the ioctl calls.
 
-The device layout follows Novatek's GPL `kdrv_ai` (`ai_main.c`,
-`ai_ioctl.c` of the NT9856x SDK, kdrv_ai 01.16); the version and the
-command number are the AHB80N04R-MH-V3 module's.
+The vendor's in-kernel interface (`kdrv_ai_open/set/trigger/waitdone` with
+its parameter structures) is not reproduced: the open modules use
+`kdrv_ai.h`, so the vendor's `kflow_ai.ko` does not run on this module.
+
+## Tests
+
+`tests/kflow_ai_test.c` (host: the list format, the register table);
+`tools/kflow_ai` and `tools/ai_run` (on target / qemu-bench, through
+`open_kflow_ai`).

@@ -1,185 +1,149 @@
-# The AI engines (kdrv_ai, kflow_ai): the ABI layer, no engines yet
+# The AI engines (kdrv_ai, kflow_ai)
 
-The vendor's `hdal/kdrv_ai/kdrv_ai.ko` and `hdal/kflow_ai/kflow_ai.ko`
-drive Novatek's neural-network accelerators. `open_kdrv_ai` and
-`open_kflow_ai` replace them **as far as user space sees them**: the
-device nodes, the version checks and every call libvendor_ai makes to
-open, set up and run a network ([kdrv_ai/README.md](../kdrv_ai/README.md),
-[kflow_ai/README.md](../kflow_ai/README.md)). **The NPU engines are not
-implemented yet**: no network is executed, and every network the App
-runs is reported failed in the vendor's own way (PULL_JOB info -1,
-HD_ERR_FAIL; libvendor_ai logs "vendor_ais_pull_net() ... wait job
-fail=-19" and the App carries on). This page records the hardware, the
-ABI, what the App does with it, and what the engine side still needs.
+The vendor's `hdal/kdrv_ai/kdrv_ai.ko` (01.04.2212210) and
+`hdal/kflow_ai/kflow_ai.ko` (02.10.2212121 on AHB80N04R-MH-V3, 02.05 on
+NBD80N32RA-KL-V3) drive Novatek's neural-network accelerators.
+`open_kdrv_ai` and `open_kflow_ai` replace them: the App's `libvendor_ai`
+(statically linked) opens its networks through `/dev/kflow_ai_net`, the
+open modules run them on the CNN, NUE and NUE2 engines and hand the
+results back ([kdrv_ai/README.md](../kdrv_ai/README.md),
+[kflow_ai/README.md](../kflow_ai/README.md)).
 
-## The hardware
+## The engines
 
 From the boards' device tree (`ai@f0420000`, `"nvt,kdrv_ai"`), in
 kdrv_ai's order:
 
-| Engine | Window | Size | SPI | Clock |
-|---|---|---|---|---|
-| NUE | `0xF0420000` | 0x240 | 72 | 600 MHz |
-| NUE2 | `0xF0430000` | 0x174 | 73 | 600 MHz |
-| CNN | `0xF0400000` | 0x280 | 75 | 600 MHz |
+| Engine | Window | Size | SPI | Clock (tree name) | SRAM id |
+|---|---|---|---|---|---|
+| NUE | `0xF0420000` | 0x240 | 72 | `f0420000.ai`, 600 MHz | 14 |
+| NUE2 | `0xF0430000` | 0x174 | 73 | `f0430000.ai`, 600 MHz | 15 |
+| CNN | `0xF0400000` | 0x280 | 75 | `f0400000.ai`, 600 MHz | 13 |
 
-NUE is the "neural" unit (fully connected, pooling, ROI pooling, SVM,
-softmax, reorg, permute), NUE2 the preprocessing unit (scaling, colour
-conversion, mean subtraction), CNN the convolution engine. All three run
-**link lists**: chains of register-update commands in DRAM that the engine
-fetches and executes itself (kdrv_ai's `cnn_ll_*`, `nue_ll_*`,
-`nue2_ll_*`: `upd`, `nextupd`, `nextll`, `null` command words). The kernel
-writes a list's base address and starts the engine; the lists themselves
-are part of the compiled network.
+CNN is the convolution engine (convolution, BN / bias, activation,
+pooling, element-wise, deconvolution and scale-up), NUE the "neural"
+unit (fully connected / SVM, ROI pooling, softmax, reorg, permute), NUE2
+the preprocessing unit (YUV to RGB, scaling, mean subtraction, padding).
 
-## Who builds what
+### Which generation
 
-- The networks are compiled offline by Novatek's closed model toolchain
-  into a binary model whose bulk is those link lists plus weights.
-- User space (`libvendor_ai` linked into `App`) loads the model, maps its
-  memory, and hands nets, input buffers and jobs to `kflow_ai` through
-  `/dev/kflow_ai_net` (`VENDOR_AIS_FLOW_IOC_*`: `MEM_INFO`, `GET_NUM`,
-  `NET_INIT`, `NET_RESET`, `NET_LOCK`, `REMAP_ADDR`, ...).
-- `kflow_ai` parses the net, patches the link lists' addresses for the
-  memory it was given, schedules the layers over the engines and the CPU
-  and DSP callbacks, and calls `kdrv_ai` (`kdrv_ai_open/set/trigger/
-  waitdone`, 12 of its 154 exports).
-- `kdrv_ai` owns the engines (`/dev/nvt_ai_module0` for its debug
-  ioctls, and its own /proc entries), resets and clocks them, starts link
-  lists and fields the interrupts.
+Worked out from the vendor module's register accesses (its `cnn_*`,
+`nue_*`, `nue2_*` setters, not stripped) against the GPL kdrv_ai sources
+of the sibling SDKs:
 
-## Why the engines are not implemented
+- **CNN** is NA51089's (`cnn_reg.h` of the NT9856x SDK, the rtos tree's
+  `vendor/ai/drivers/k_driver/source/kdrv_ai/cnn`): the same datapath
+  registers 0x004..0x0D4, list address 0x040, list base 0x204, terminate
+  0x1F8, control 0x000 (bit 0 reset, 1 start, 28 list fire), interrupt
+  enable / status 0x008 / 0x00C. NA51103 adds address bits 35:32 for each
+  DMA address (0x240 SAI0, 0x244 SAI4, 0x248 SAI5, 0x24C SAI6, 0x250 SAI7,
+  0x254 SAILL, 0x258 SAO0, 0x25C SAO1, 0x260 list base), moves DMA disable
+  / idle to 0x214 (bit 0 / bit 16), and has a 12-bit leaky slope and a few
+  new mode bits (0x004: 7 batch, 15 relu value mode, 21..22 FCD
+  quantisation, 23..24 bias mode).
+- **NUE** is NA51089's (`nue_reg.h`, ending at 0x23C): enable / status
+  0x038 / 0x03C, list 0x024, base 0x1CC, terminate 0x1C8, idle 0x1AC bit 15.
+- **NUE2** is the NT98533 / NT98690 generation (`nue2_eng_int_reg.h` of
+  the NS02501 SDK, ending at 0x170): 13-bit sizes, the mean scale-shift at
+  0x07C and 0x168..0x170, enable / status 0x03C / 0x040, list 0x014, base
+  0x09C, terminate 0x094, idle 0x0F0 bit 31.
 
-1. **The part that matters is binary-only everywhere.** The Novatek SDKs
-   here ship the AI drivers' Linux glue as source (NT9856x v1.01.007
-   `vendor/ai/drivers/k_driver/source/kdrv_ai/{ai_main,ai_drv,ai_ioctl,
-   ai_proc}.c`, `vendor/ai2/drivers/k_flow/source/kflow_ai_net/linux/
-   {kflow_ai_net_ioctl,kflow_ai_net_proc,kflow_ai_net_platform}.c`; the
-   same split in NS02501's `vendor/ai3`), but the engine libraries
-   (`cnn_lib`, `cnn_ll_cmd`, `nue_lib`, `nue2_lib`, `kdrv_ai_api`,
-   `kdrv_ai_int`, `ai_lib`) and the whole net flow (`kflow_ai_core`,
-   `kflow_ai_core_tsk`, `kflow_ai_core_callback`, `kflow_ai_net_flow`,
-   `kflow_ai_net_queue`) are prebuilt `.o` files. The glue is a thin
-   ioctl switch into those objects.
-2. **The command stream has no specification.** The register headers that
-   are in the SDK (`cnn_reg.h`, `nue_reg.h`, `nue2_reg.h`, for the
-   NT9852x/NT9856x generation; NUE's ends at 0x23C, matching this chip's
-   0x240 window, CNN's and NUE2's do not match this chip's sizes) name
-   registers, not what a network needs written into them. The link lists
-   come out of the closed compiler, and `kflow_ai` rewrites them in ways
-   only its object code documents.
-3. **The ABI moves with every build.** `libvendor_ai` checks component
-   versions (`vendor_ais_check_component_ver`) and the structures behind
-   the ioctls change between versions. The two reference boards already
-   differ: kdrv_ai 01.04.2212210 on both, but kflow_ai 02.10.2212121 on
-   AHB80N04R-MH-V3 and 02.05.2203180 on NBD80N32RA-KL-V3 (with different
-   exports: `kflow_ai_cpu_cb2/cb3`, `*_uninit_cb_path` only in 02.10).
-   The SDK sources are 01.16 / 02.11, a third pair.
+All three run **link lists**: 64-bit commands in DRAM that the engine
+fetches itself (`include/kdrv_ai/kdrv_ai_ll.h`):
 
-Re-deriving the flow layer and the link-list patching from the vendor
-binaries would mean reconstructing several hundred KB of object code with
-no spec to check it against and no engine model to run it on (qemu-bench
-has no NA51103 AI engine), only to serve two incompatible user-space
-versions. That is out of proportion to the feature (person/vehicle
-detection in `App`).
+    update   8 << 60 | byte enables << 44 | register << 32 | value
+    next ll  2 << 60 | address << 8 | table index   (job set up: run it, go on there)
+    next upd 4 << 60 | address << 8                 (go on reading there)
+    null     table index                             (the last job: the list ends)
 
-What can be done without any of that is the layer the App talks to, and
-that is what the open modules are.
+The list's end raises status bit 8 (list end), a command the engine does
+not know bit 9 (list error).
 
-## The ABI layer
+## The networks
 
-Without any AI driver the App's set-up failed ("Open kdrv_ai fail!",
-`XM_IA_Create` failing for the target and face detectors) and then went
-wrong in the App itself (below). So the user-space side is replaced:
+The App's models (`/usr/res/*_ntnpu.bin`: `pd_pbc_d1` the person detector,
+`fd_pag_w8_640x360` the face detector, `face_blur_angela_w8`) are
+Novatek's compiled format (`NN_GEN_MODEL_HEAD` / `NN_GEN_MODE_CTRL` of the
+GPL `nn_net.h`, `CNN_FMT_V4`): a 44-byte head, a 92-byte mode-control
+entry per layer (or stripe of one), the input / output tables (`NN_DATA`
+records), the layer id lists, and for every layer a `KDRV_AI_LL_HEAD`
+(mode, program offset, size, engine) and its link-list program; then the
+weights. Every layer of these three is a link-list layer: NUE2
+preprocessing first, then CNN convolution / deconvolution / depthwise /
+element-wise / scale-up (and NUE SVM in the face blur). Addresses in the
+programs are tagged: `0x2xxxxxxx` is an offset in the weights,
+`0x4xxxxxxx` one in the I/O buffer; the first layer's input addresses are
+0.
 
-- `/dev/nvt_ai_module0` answers the version ioctl (`'M'` 35) with the
-  vendor's `01.04.2212210`. libvendor_ai parses `major.minor` as hex and
-  wants kdrv_ai 1.≥2 and kflow_ai 2.≥5.
-- `/dev/kflow_ai_net` answers the `'f'` commands of kflow_ai 02.10 with
-  the structures of Novatek's GPL `kflow_ai_net.h` (NT9856x SDK, 02.11;
-  the sizes the App encodes match, with a 4-word memory descriptor). The
-  set-up is answered as the vendor's module does (`NET_INIT` reports the
-  16 networks of kdrv_ai's `ai_net_supported_num`, which libvendor_ai
-  checks; `CORE_INIT` grants CNN 2, NUE 1, NUE2 1; jobs and job lists are
-  recorded), so `XM_IA_Init` and both detectors' `XM_IA_Create` succeed
-  ("XM_IA_Init() done", "CNNMemory: 4572704 bulk 0 mmz 4572704").
-- Running: a network pushed (`PUSH_JOB` begin, jobs, end) is pulled back
-  failed (`PULL_JOB` `rv` -3, `info` -1, its first job), the vendor's
-  answer when its engines fail a network. libvendor_ai turns that into
-  -19 for `nt32x_run`, the App's detector logs it and takes the next
-  picture.
-- The library's CPU and DSP layer threads (`WAI_CPU` / `WAI_DSP`) sleep:
-  no layer is ever handed out to them. They are released, with the
-  vendor's "stopped" job id, when the network or the core closes.
-  (Answering those immediately, as an early version did, set them
-  spinning: 17000 calls in ten minutes.)
+### What kflow does with one
 
-### What the AHB80N04R-MH-V3 `App` did without them (qemu)
+As the vendor's kflow_ai 02.10 does it (learnt from its behaviour, written
+fresh: `kflow_ai/kflow_ai_net.c`):
 
-Run in qemu-bench with the open modules, the App gets
-to its intelligent-analysis set-up in `CAlarm::Start()` and fails as any
-board without kdrv_ai would: `libvendor_ai` cannot open
-`/dev/nvt_ai_module0`, then checks the component version it could not
-read (`kdrv version(0x20015), check_ver(0x10002)`), `xmnn_reset()` fails
-(`nt32x_reset` -10) and `XM_IA_Create()` fails for the target and face
-detectors (`TdCreated` / `FdrCreated`, xmimp_comm.c). Their caller ignores
-both results and starts the detectors' worker threads anyway. What follows
-is not stable: in two runs of three the face detector's NN wrapper called
-`nt32x_destroy` twice after its second `nt32x_init`, and the main thread
-never left `CAlarm::Start()` (spinning in uClibc's malloc code, later
-blocked on a futex, its resident size frozen); with less Linux memory one
-run died of an uncaught `std::bad_alloc` (SIGABRT, `operator new(0xec30)`)
-there, an older one of SIGSEGV. When the main thread stops there the GUI
-never starts, and the App's own health check (`CMagicBox::onWatch`, a
-40 s thread check before each keep-alive it asks XmServices_Mgr for)
-stops the watchdog keep-alives (every 25 s or so while the App is
-healthy), so the board resets once the watchdog's 80 s run out. In the run that
-got past it the GUI came up with live view. None of this path touches the
-open modules; it is the App's handling of a missing NPU driver, the same
-on a board running OpenIPC without kdrv_ai.
+1. `REMAP_ADDR`: libvendor_ai hands in four contiguous HDAL buffers, the
+   parameters (`user_parm`), the weights (`user_model`), the I/O buffer
+   (`user_buff`) and a second parameter-sized one (`kerl_parm`). kflow
+   copies the parameters into `kerl_parm`: the engines run the copy.
+2. `PARS_MODEL`: in the copy, every tagged address becomes physical: the
+   I/O tables (once per layer, the stripes share them), each program's
+   address commands (the first 7 of a CNN program -- SAI0, SAI7, SAO0,
+   SAO1, SAI4, SAI5, SAI6 -- 8 of a NUE one, 6 of a NUE2 one), and the
+   programs' next-ll commands (offsets in the parameters). Depthwise and
+   correlation layers are multi-list programs: a block of address
+   commands after each next ll.
+3. `INPUT_INIT` (each run): the input buffers' physical addresses are
+   added to the first layer's input address commands (NUE2 SAI0..2: Y,
+   UV); `INPUT_UNINIT` takes them back out.
+4. The job graph: `SET_JOB` names a job's layer (its `info` is the user
+   address of the layer's mode-control entry) and engine (0 CNN, 1 NUE,
+   2 NUE2, 8 CPU, 9 DSP), `BIND_JOB` a job's next job.
+5. A run: `PUSH_JOB` of the head jobs; each job whose parents have all
+   ended is queued on its engine (open_kdrv_ai: a FIFO an engine, one list
+   at a time, list end -> the next); `PULL_JOB` (0xf0000004) returns once
+   every job without children has ended -- `info` 0, `job_id` the last
+   job -- or, at the first failure (a broken list, a list past its
+   timeout), `rv` -3 / `info` -1. CPU / DSP layers go to libvendor_ai's
+   `WAI_CPU` / `SIG_CPU` threads (the App's models have none).
 
-### With the ABI layer (qemu)
+The I/O buffer's cache lines are cleaned and invalidated before a run and
+invalidated after it; the copy is cleaned after every patch.
 
-The App's AI set-up succeeds ("XM_IA_Init() done", the person, face and
-face-blur models loaded, "CNNMemory" allotted) and it takes its normal
-path: `nt32x_destroy` is no longer reached at start-up, `CGUI::Start()`
-follows and channel 0 comes up live. The person detector then runs one
-network per picture; each is pulled back failed, libvendor_ai logs
-"vendor_ais_pull_net() proc_id(0) wait job fail=-19" / "net pull
-fail=-19", and the detector takes the next picture (625 networks in an
-18-minute run, all failed, none pending; the App never exited).
+## Checks
 
-In qemu the App's start-up is close to the watchdog's limit: the
-keep-alives come from XmServices_Mgr only while the App's own check
-passes, the timeout is 60 s (the App's request for 600 s is beyond the
-driver's 178 s maximum and refused, by the stock 4.19 kernel too: its
-nvt_ivot_wdt sets max_timeout 178 and no max_hw_heartbeat_ms, so the
-watchdog core turns 600 down there as well; NA51068's driver stops at
-89 s). The longest gap between
-keep-alives was 26 s in one run and 50 s in another whose host briefly
-ran at four times its core count; a guest starved longer than that
-misses the 60 s and is reset. That is the emulator's timing (TCG
-threads competing for the host), not the AI path.
+- Host: `tests/kflow_ai_test.c` -- the ABI numbers and sizes, the list
+  format, a synthetic model's patching (two-stripe layer, a multi-list
+  layer, input in and out), the job graph's runs (fan-out / fan-in, two
+  heads, failure, abort); with `KAI_MODELS=dir` every stock model checks
+  and patches with all address commands inside the net's memory.
+- qemu-bench (`nt98331` / `nt98332`, the NA51103 AI engines of branch
+  `novatek-npu`; `-nic none`):
+  - `tools/kflow_ai` runs a three-layer network (NUE2 preprocessing, a 3x3
+    and a 1x1 convolution) through `/dev/kflow_ai_net` and checks every
+    output byte against its own reference; a broken list fails the run
+    and the next run works;
+  - `tools/ai_run` runs a model file on an NV12 picture: the stock person
+    detector (75 layers, 200 CNN lists, 3.2 GMAC) takes about 1 s of host
+    time a picture under TCG, the face detector about 0.55 s; their output
+    tensors are byte-identical to a numpy implementation of the same
+    engine rules (the bit-exact CNN rules measured on NA51089 silicon).
+
+## What is not covered
+
+- The engines' arithmetic is the NA51089 CNN as measured on that die
+  (NA51103's CNN shares its registers); NA51103 silicon itself was not
+  measured. NUE2's output colour order (B, G, R to outputs 0, 1, 2) and
+  its scaling are taken from the models (their mean coefficients) and
+  NA51089's model, not measured.
+- The vendor's `/dev/nvt_ai_module0` commands other than the version
+  (user-space LL triggering) are not implemented; libvendor_ai does not
+  use them.
+- AArch64: the 64-bit firmware's kflow_ai is another version (02.14.2303150)
+  whose ioctl structures are wider (`0xc030....` etc.); its ABI is not
+  implemented yet.
 
 ## NA51068 boards
 
 The NA51068 boards here (AHB80N16T-LM-V2, NBD80N32RA-KL, AHB80N04R-MH)
-load no AI modules and their `Sofia` links neither libvendor_ai nor
-anything that opens `/dev/kflow_ai_net`, so this ABI does not apply to
-them and the modules are not built there.
-
-## What the engines still need
-
-- The NA51103 engines in a model (window layout above, link-list fetch,
-  completion interrupts), or a board to trace on.
-- A check of the ABI against the other App builds. The layer answers as
-  kflow_ai 02.10 (AHB80N04R-MH-V3's); NBD80N32RA-KL-V3's App was linked
-  against 02.05.2203180, which the version check also accepts, but its
-  structures have not been compared.
-- The work behind `PULL_JOB`: patching the network's link lists for the
-  memory it was mapped at, scheduling the layers over the engines and
-  the library's CPU / DSP threads (`WAI_CPU` / `SIG_CPU`), and reporting
-  a network done instead of failed.
-- The link-list patching rules (address relocation of each command), to
-  be worked out from `kflow_ai`'s `nvt_ai_map_ai_ll_addr`,
-  `nvt_ai_set_nextll_addr_cmd`, `nvt_ai_ll_nextupd_cmd` and friends.
+have no NPU: they load no AI modules and their `Sofia` links neither
+libvendor_ai nor anything that opens `/dev/kflow_ai_net`, so the modules
+are not built there.
