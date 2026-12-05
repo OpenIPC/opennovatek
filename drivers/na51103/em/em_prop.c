@@ -118,7 +118,13 @@ static const struct prop_name names[] = {
 	{ 0x803, "idr_interval" }, { 0x804, "src_out_buf_pa" }, { 0x806, "vui_format_param" },
 	{ 0x807, "vui_sar_param" }, { 0x809, "slice_type" }, { 0x80a, "profile" },
 	{ 0x80b, "checksum" }, { 0x80c, "force_intra" }, { 0x80d, "slice_offset1" },
-	{ 0x80e, "slice_offset2" }, { 0x80f, "slice_offset3" }, { 0x810, "h26x_param_addr" },
+	{ 0x80e, "slice_offset2" }, { 0x80f, "slice_offset3" },
+#if NVT_ABI_64
+	/* the aarch64 build splits the kernel address in two */
+	{ 0x810, "h26x_param_addr_l" }, { 0x811, "h26x_param_addr_h" },
+#else
+	{ 0x810, "h26x_param_addr" },
+#endif
 	{ 0x812, "sps_offset" }, { 0x813, "pps_offset" }, { 0x814, "vps_offset" },
 	{ 0x815, "bs_offset" }, { 0x816, "svc_layer_type" }, { 0x820, "slice_offset0" },
 	{ 0x830, "intra_16_mb_num" }, { 0x831, "intra_8_mb_num" }, { 0x832, "intra_4_mb_num" },
@@ -315,10 +321,16 @@ int em_user_build_job(struct video_user_work_t *w, struct video_entity_job_t *jo
 		case ID_DST_FMT:	dst_fmt = value; break;
 		case ID_DST_BG_DIM:	dst_bg = value; break;
 		case ID_DUP_DST_BG_DIM:	dup_bg = value; break;
-		case ID_H26X_PARAM_ADDR:
+		case ID_H26X_PARAM_ADDR:	/* AArch64: the low half */
 			if (extra)
-				value = (unsigned int)(unsigned long)extra;
+				value = (unsigned int)(uintptr_t)extra;
 			break;
+#if NVT_ABI_64
+		case ID_H26X_PARAM_ADDR2:	/* the high half */
+			if (extra)
+				value = (unsigned int)((uintptr_t)extra >> 32);
+			break;
+#endif
 		}
 		if (n >= (int)job->in_prop.max_p_num)
 			break;

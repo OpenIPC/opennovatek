@@ -143,8 +143,12 @@ static void build_h26x(struct plist *w, struct video_data_h26x_enc_t *d, int ver
 	if (d->hdal_params.ver) {
 		/* the encoder reads everything else from the parameter set */
 		d->hdal_params.param_ver = (unsigned int)ver;
-		pl_add(w, c, ID_H26X_PARAM_ADDR,
-		       (unsigned int)(unsigned long)&d->hdal_params);
+		pl_add(w, c, ID_H26X_PARAM_ADDR, (unsigned int)(uintptr_t)&d->hdal_params);
+#if NVT_ABI_64
+		/* a kernel address: the high half in the next id (vendor aarch64 em) */
+		pl_add(w, c, ID_H26X_PARAM_ADDR2,
+		       (unsigned int)((uintptr_t)&d->hdal_params >> 32));
+#endif
 		return;
 	}
 	pl_add(w, c, ID_SRC_FRAME_RATE, d->src_frame_rate);

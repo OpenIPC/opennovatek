@@ -258,8 +258,9 @@ ms_check_result_t ms_check_fixed_buf(ms_pool_t *ms_pool[], unsigned int size[],
 ms_check_result_t ms_get_fixed_buf_nr(ms_pool_t *ms_pool[], unsigned int size[],
 				      unsigned int *pool_nr[], const user_token_t user, char *name);
 unsigned int ms_get_buf_pa(void *header);
-unsigned int ms_get_buf_va(void *header);
-unsigned int ms_user_pa_to_va(unsigned int user_pa, unsigned int ddrid);
+/* kernel virtual addresses: unsigned long (they were 32 bits in the AArch32 prototypes) */
+unsigned long ms_get_buf_va(void *header);
+unsigned long ms_user_pa_to_va(unsigned int user_pa, unsigned int ddrid);
 unsigned int ms_get_ddr_id(void *header);
 unsigned int ms_fixed_buf_query_wait(ms_pool_t *ms_pool);
 int ms_reserve_varlen_buffer(void *buf, enum MS_TAG caller);
@@ -301,7 +302,7 @@ unsigned int ms_get_buf_pa_idx(void *header, unsigned int index);
  */
 int ms_varlen_buf_complete_sz(ms_pool_t *pool, unsigned int slot_id, void *buf,
 			      const unsigned int complete_sz[2]);
-unsigned int ms_get_buf_va_idx(void *header, unsigned int index);
+unsigned long ms_get_buf_va_idx(void *header, unsigned int index);
 #endif /* __KERNEL__ */
 
 #endif /* _KFLOW_COMMON_MS_H_ */

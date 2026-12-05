@@ -22,7 +22,8 @@
 #ifndef _NVT_ABI_H_
 #define _NVT_ABI_H_
 
-#ifdef __KERNEL__
+/* host tests define __KERNEL__ for prototypes, and HOST_TEST */
+#if defined(__KERNEL__) && !defined(HOST_TEST)
 #include <linux/build_bug.h>
 #include <linux/stddef.h>
 #else
