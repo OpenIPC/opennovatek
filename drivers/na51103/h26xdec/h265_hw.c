@@ -307,7 +307,7 @@ int h265d_sub_layout(u32 ratio, u32 w, u32 h, u32 ctb, u32 *word, u32 *out_fmt,
 	*stride = (sw + 15) & ~15u;
 	*lines = (shh + 1) & ~1u;
 	*out_fmt = 1u << 31 | code << 29;
-	*word = 1 | (code ? code << 8 : 0);
+	*word = 1 | code << 8 | code << 12;	/* width, height: as H264D_SUB_CTRL_WORD */
 	return 1;
 }
 
