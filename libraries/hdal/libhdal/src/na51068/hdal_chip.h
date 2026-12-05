@@ -23,6 +23,9 @@
 /* a decoder's output frame is the picture alone (64-aligned), as the vendor library sizes it */
 #define VDEC_FRAME_SIDE_INFO	0
 
+/* the capture's ioctl structures (vcap316 0.2.12, the SDK's vcap_ioctl.h 0.2.3) */
+#define VCAP_IOC_VERSION	0x203
+
 /* hd_common_mem_uninit takes the pools down, as the vendor library (VPD_SET_MEM_UNINIT) */
 #define HDAL_MEM_UNINIT_CLEARS	1
 

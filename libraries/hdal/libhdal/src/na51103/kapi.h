@@ -21,6 +21,8 @@
 #include <stdint.h>
 #include <sys/ioctl.h>
 
+#include <hdal_chip.h>	/* what the chip built for changes (VCAP_IOC_VERSION) */
+
 #define KAPI_PACKED	__attribute__((packed, aligned(8)))
 #define KAPI_LP64	(UINTPTR_MAX > 0xffffffffu)
 /* compile-time size check: AArch32 value, AArch64 value */
@@ -887,7 +889,9 @@ KAPI_OFFS(usr_recv_cap_t, addr_pa, 24, 28);
  * _VI_CH_PARAM, _VI_CH_NORM3), so the library copies those after it. No
  * pointers or longs: the same in AArch32 and AArch64.
  */
+#ifndef VCAP_IOC_VERSION
 #define VCAP_IOC_VERSION	0x301
+#endif
 
 typedef struct {
 	uint32_t version;

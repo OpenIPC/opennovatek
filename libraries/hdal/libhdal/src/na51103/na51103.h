@@ -5,8 +5,8 @@
 
 #include <stddef.h>
 
-#include "kapi.h"
 #include <hdal_chip.h>
+#include "kapi.h"
 
 /* an em entity fd of the chip's encoding (hdal_chip.h) */
 #define EM_FD(type, chip, engine, minor) \

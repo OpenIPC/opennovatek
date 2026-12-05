@@ -383,6 +383,7 @@ struct hd_cap_info {			/* videocap device n = the platform's capture channel n *
 	unsigned int chip, paths, fps;	/* paths: output paths it has */
 	unsigned int w, h;		/* its input */
 	unsigned int fd;		/* the em fd of its path 0 */
+	unsigned int engine, minor;	/* of that fd (the chip's encoding) */
 	unsigned int max_w;		/* the scaler's largest output width */
 };
 /* 0 and *ci if device dev is a capture channel; refresh: read the platform information first */

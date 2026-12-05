@@ -19,8 +19,8 @@
 #include <unistd.h>
 
 #include "hdal_int.h"
-#include "kapi.h"
 #include <hdal_chip.h>
+#include "kapi.h"
 
 static pthread_mutex_t common_lock = PTHREAD_MUTEX_INITIALIZER;
 static int init_count;
