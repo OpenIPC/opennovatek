@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* NA51103 chip layer: state and helpers shared by its files. */
 #ifndef HDAL_NA51103_H
 #define HDAL_NA51103_H

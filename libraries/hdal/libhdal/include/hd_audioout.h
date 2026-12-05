@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: audio output unit.
  * Declared for API compatibility; not implemented yet (HD_ERR_NOT_SUPPORT).

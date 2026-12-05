@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * hdal-play: play an H.264/H.265 file (Annex B) on the display through the
  * HDAL API: videodec -> videoproc -> videoout, 1 or 4 windows.

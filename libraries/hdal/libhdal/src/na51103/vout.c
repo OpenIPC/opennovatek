@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * NA51103: the displays. videoout device 0 is LCD310 ("lcd300" in the
  * driver's names: /dev/hdal_lcd300_0 for its set-up, /dev/fb0..2 for its

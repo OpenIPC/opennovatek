@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Open HDAL: the one header applications include. */
 #ifndef _HDAL_H_
 #define _HDAL_H_

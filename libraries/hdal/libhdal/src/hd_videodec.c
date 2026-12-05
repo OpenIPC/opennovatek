@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * Open HDAL: hd_videodec. Paths are input n / output n of device 0.
  * Bound (output bound to a videoproc input and the line started), bitstreams

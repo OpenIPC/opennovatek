@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Open HDAL: small utilities (time stamps, console number input). */
 #ifndef _HD_UTIL_H_
 #define _HD_UTIL_H_

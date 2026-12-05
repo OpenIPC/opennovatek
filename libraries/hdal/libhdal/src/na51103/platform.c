@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * NA51103: start-up of /dev/vpd and friends, the platform information, the
  * memory pools.

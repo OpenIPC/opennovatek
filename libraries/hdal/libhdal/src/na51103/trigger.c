@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * NA51103: user-trigger plumbing. Every opened path gets an em fd of its
  * entity type (VPD_ALLOC_USR_PROC_FD) and a result queue, as the vendor

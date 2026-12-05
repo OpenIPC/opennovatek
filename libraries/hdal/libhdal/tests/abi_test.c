@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-2.1-or-later
 /*
  * Host test: the AArch32 layout of every public structure (offset of each
  * member and size), as Novatek's 32-bit HDAL has it. Built and run for 32-bit

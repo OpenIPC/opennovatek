@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 #ifndef HDAL_FAKE_SYS_H
 #define HDAL_FAKE_SYS_H
 

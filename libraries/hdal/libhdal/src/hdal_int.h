@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * Open HDAL: what the library's parts share. The chip layer (src/<chiparch>,
  * the kernel interface) is behind the hd_chip_* functions declared here, so
