@@ -364,7 +364,8 @@ static void test_em_others(void)
 	CHECK_EQ(vpd_build_em_data(ent(h_vpe), &d), -1);
 	CHECK_EQ(d.err, 2);
 
-	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + 117);
+	/* h26x_param_set: 117 words, 120 in AArch64 (the LP64 host) */
+	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + NVT_ABI(117, 120));
 	CHECK_EQ(d.w[0], 7);
 	CHECK_EQ(d.w[4], (1280u << 16) | 720);
 	CHECK_EQ(d.w[5], 0);			/* h264: bit 0 clear */
@@ -688,7 +689,7 @@ static void test_usr(void)
 	ci.out_addr_pa = 0x8000000;
 	ci.out_w = 704;
 	ci.out_fmt = 0x10;
-	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_CAP, &ci, 0xabc, &co), 48);
+	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_CAP, &ci, 0xabc, &co), NVT_ABI(48, 56));
 	CHECK_EQ(co.fd, 0x10000001);
 	CHECK_EQ(co.timestamp, 0x123456789ULL);
 	CHECK_EQ(co.addr_pa, 0x8000000);
@@ -720,7 +721,7 @@ static void test_usr(void)
 	memset(&gi, 0, sizeof(gi));
 	gi.timestamp = 5;
 	gi.ch[31].size = 99;
-	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_AU_GRAB, &gi, 1, &go), 280);
+	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_AU_GRAB, &gi, 1, &go), NVT_ABI(280, 288));
 	CHECK_EQ(go.timestamp, 5);
 	CHECK_EQ(go.ch[31].size, 99);
 	CHECK_EQ(go.p_user_data, 1);
@@ -861,9 +862,9 @@ static void test_usr_codec(void)
 	CHECK_EQ(hp.force_keyframe, 1);
 	CHECK_EQ((int)hp.slice_type, -1);
 	CHECK_EQ(hp.in_frame_info.dim.w, 1920);
-	CHECK((char *)hp.params.p_enc_feature == (char *)&t + 300);
-	CHECK((char *)hp.params.p_rate_control == (char *)&t + 368);
-	CHECK((char *)hp.params.p_motion_aq == (char *)&t + 732);
+	CHECK((char *)hp.params.p_enc_feature == (char *)&t + NVT_ABI(300, 372));
+	CHECK((char *)hp.params.p_rate_control == (char *)&t + NVT_ABI(368, 440));
+	CHECK((char *)hp.params.p_motion_aq == (char *)&t + NVT_ABI(732, 816));
 	CHECK(hp.params.p_vui == NULL);
 	CHECK(hp.params.p_mask_win == NULL);
 	CHECK_EQ(hp.param_ver, 9);
@@ -1016,13 +1017,28 @@ static void din_write_back(unsigned char *arr, const vpd_multi_din_t *m, unsigne
 	}
 }
 
+#if !NVT_ABI_64
+static void din_test_v2133(vpd_multi_din_t *m);
+#endif
+
 static void test_din_builds(void)
 {
-	unsigned char arr[DIN_N * 176 + 64], ref[sizeof(arr)], arr2[DIN_N * 192];
+	unsigned char arr[DIN_N * sizeof(vpd_multi_din_v2132_t) + 64], ref[sizeof(arr)];
 	vpd_multi_din_v2132_t *u = (vpd_multi_din_v2132_t *)arr;
-	vpd_multi_din_t m[DIN_N], *a = (vpd_multi_din_t *)arr2;
+	vpd_multi_din_t m[DIN_N];
 	unsigned int i, k, of, ot;
 
+#if NVT_ABI_64
+	/* AArch64 (the LP64 host): v2.136, the short entry with longs, 208 bytes */
+	CHECK_EQ(vpd_build, VPD_BUILD_V2136);
+	CHECK_EQ(vpd_set_vendor_build("v2.133"), -1);
+	CHECK_EQ(vpd_set_vendor_build("v2.136"), 0);
+	CHECK(!strcmp(vpd_vendor_build_name(), "v2.136"));
+	CHECK_EQ(vpd_din_entry_size(), 208);
+	vpd_din_out_offsets(&of, &ot);
+	CHECK_EQ(of, 128);
+	CHECK_EQ(ot, 136);
+#else
 	CHECK_EQ(vpd_build, VPD_BUILD_V2133);
 	CHECK_EQ(vpd_set_vendor_build("v2.134"), -1);
 	CHECK_EQ(vpd_build, VPD_BUILD_V2133);
@@ -1032,6 +1048,7 @@ static void test_din_builds(void)
 	vpd_din_out_offsets(&of, &ot);
 	CHECK_EQ(of, 104);
 	CHECK_EQ(ot, 112);
+#endif
 
 	for (k = 0; k < sizeof(arr); k++)
 		arr[k] = (unsigned char)(k * 7 + 1);
@@ -1085,6 +1102,17 @@ static void test_din_builds(void)
 		u[i].din.din_buf.time_ofs = ((vpd_multi_din_v2132_t *)ref)[i].din.din_buf.time_ofs;
 	}
 	CHECK(!memcmp(arr, ref, sizeof(arr)));
+#if !NVT_ABI_64
+	din_test_v2133(m);
+#endif
+}
+
+#if !NVT_ABI_64
+static void din_test_v2133(vpd_multi_din_t *m)
+{
+	unsigned char arr2[DIN_N * 192];
+	vpd_multi_din_t *a = (vpd_multi_din_t *)arr2;
+	unsigned int i, of, ot;
 
 	/* v2.133: the entry as it is, the same tail copies, +120 and +128 */
 	CHECK_EQ(vpd_set_vendor_build(NULL), 0);
@@ -1111,6 +1139,7 @@ static void test_din_builds(void)
 	din_write_back(arr2, m, DIN_N);
 	CHECK_EQ(a[1].din.din_buf.fail_job_count, 7);
 }
+#endif
 
 int main(void)
 {

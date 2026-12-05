@@ -974,6 +974,11 @@ void vpd_usr_vpe_param(const usr_proc_trigger_vpe_t *t, usr_param_vpe_t *p)
 	p->sub_ratio_thld = t->sub_ratio_thld;
 	p->side_info_ofs = t->side_info_ofs;
 	p->side_info_size = t->side_info_size;
+#if NVT_ABI_64
+	/* v2.136: a slice count, sent to the scaler as [15:0] with bit 31 set */
+	if (t->vpe_slice != VPLIB_NULL_VALUE)
+		p->vpe_slice = (t->vpe_slice & 0xffff) | 0x80000000u;
+#endif
 }
 
 void vpd_usr_decode_info(const usr_proc_trigger_decode_t *t, usr_video_frame_info_t *i)
@@ -1058,7 +1063,7 @@ int vpd_cb_info_size(int type)
 	return -1;
 }
 
-int vpd_usr_recv_fill(int type, const void *info, unsigned int user, void *out)
+int vpd_usr_recv_fill(int type, const void *info, unsigned long user, void *out)
 {
 	switch (type) {
 	case VPD_CB_CAP: {
@@ -1609,6 +1614,23 @@ void vpd_au_info_build(unsigned char *au, const char *text)
 
 /* ---- the vendor build: VPD_PUT_COPY_MULTI_DIN entries ---- */
 
+#if NVT_ABI_64
+int vpd_build = VPD_BUILD_V2136;
+
+/* AArch64: only the aarch64 build exists (v2.136) */
+int vpd_set_vendor_build(const char *name)
+{
+	if (name && *name && strcmp(name, "v2.136"))
+		return -1;
+	vpd_build = VPD_BUILD_V2136;
+	return 0;
+}
+
+const char *vpd_vendor_build_name(void)
+{
+	return "v2.136";
+}
+#else
 int vpd_build = VPD_BUILD_V2133;
 
 int vpd_set_vendor_build(const char *name)
@@ -1626,22 +1648,29 @@ const char *vpd_vendor_build_name(void)
 {
 	return vpd_build == VPD_BUILD_V2132 ? "v2.132" : "v2.133";
 }
+#endif
+
+/* the user's datain entries have no second fragment (v2.132, v2.136) */
+static int din_short(void)
+{
+	return vpd_build != VPD_BUILD_V2133;
+}
 
 unsigned int vpd_din_entry_size(void)
 {
-	return vpd_build == VPD_BUILD_V2132 ? sizeof(vpd_multi_din_v2132_t) :
-					      sizeof(vpd_multi_din_t);
+	return din_short() ? sizeof(vpd_multi_din_v2132_t) : sizeof(vpd_multi_din_t);
 }
 
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry)
 {
 	vpd_put_copy_din_t *d = &m->din;
 
-	if (vpd_build == VPD_BUILD_V2132) {
+	if (din_short()) {
 		const vpd_multi_din_v2132_t *u = entry;
 		const vpd_din_buf_v2132_t *ub = &u->din.din_buf;
 
 		memset(m, 0, sizeof(*m));
+		/* the gmlib words open_vpd keeps (12; the v2.136 entry has 14) */
 		memcpy(m->user_private, u->user_private, sizeof(m->user_private));
 		d->channel_fd = u->din.channel_fd;
 		d->bs_len = u->din.bs_len;
@@ -1672,7 +1701,7 @@ void vpd_din_from_user(vpd_multi_din_t *m, const void *entry)
 
 void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs)
 {
-	if (vpd_build == VPD_BUILD_V2132) {
+	if (din_short()) {
 		*fail_job_count = offsetof(vpd_multi_din_v2132_t, din.din_buf.fail_job_count);
 		*time_ofs = offsetof(vpd_multi_din_v2132_t, din.din_buf.time_ofs);
 	} else {

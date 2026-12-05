@@ -429,16 +429,16 @@ unsigned int dt_next_win_size(unsigned int fd, int *p_bs_len, int *p_extra_len, 
 EXPORT_SYMBOL(dt_next_win_size);
 
 /* a kernel address for a buffer: em's va, the linear map, or an ioremap */
-static unsigned int kaddr(unsigned int va, unsigned int pa, unsigned int size, void __iomem **map)
+static unsigned long kaddr(unsigned long va, unsigned int pa, unsigned int size, void __iomem **map)
 {
 	if (va)
 		return va;
 	if (!pa)
 		return 0;
 	if (pfn_valid(pa >> PAGE_SHIFT))
-		return (unsigned int)(unsigned long)phys_to_virt(pa);
+		return (unsigned long)phys_to_virt(pa);
 	*map = ioremap(pa, PAGE_ALIGN(size));
-	return (unsigned int)(unsigned long)*map;
+	return (unsigned long)*map;
 }
 
 /* dataout timestamp: the job's timestamp_h/l, else its root time (ms) in us */
