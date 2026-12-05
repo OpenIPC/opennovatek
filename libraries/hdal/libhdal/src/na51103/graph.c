@@ -882,7 +882,8 @@ int hd_chip_line_buf(const struct hd_line *l, int graph_id, enum hd_unit u, stru
 	int minor;
 
 	memset(lb, 0, sizeof(*lb));
-	lb->linefd = groupfd << 24 | (l->idx & 0xff) << 16;
+	/* group fd, line index, first and "end 1" entity of the line (decoder line: 0 and 2) */
+	lb->linefd = groupfd << 24 | (l->idx & 0xff) << 16 | 2;
 	switch (u) {
 	case HD_UNIT_VIDEODEC:
 		m = &l->m[0];

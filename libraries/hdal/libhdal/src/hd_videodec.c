@@ -391,8 +391,11 @@ HD_RESULT hd_videodec_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32 
 		return HD_ERR_STATE;
 	c->pull_busy = 1;
 	if (bound) {
+		/* any failure is HD_ERR_NG here (the vendor's), a time-out too */
 		r = hd_chip_line_buf(&l, gid, HD_UNIT_VIDEODEC, &lb) < 0 ? HD_ERR_NG :
 		    hd_chip_line_pull(&lb, f, wait_ms);
+		if (r != HD_OK)
+			r = HD_ERR_NG;
 	} else {
 		trig_of(c, &t);
 		r = hd_chip_dec_pull(&t, f, wait_ms);
