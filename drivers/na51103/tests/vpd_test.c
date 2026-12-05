@@ -1112,8 +1112,66 @@ static void test_din_builds(void)
 	CHECK_EQ(a[1].din.din_buf.fail_job_count, 7);
 }
 
+/* the v2.132 trigger layouts (60-byte buffers) expanded and back */
+static void test_usr_v2132(void)
+{
+	static const unsigned short bufs[] = {
+		offsetof(usr_proc_trigger_decode_t, in_bs_buffer),
+		offsetof(usr_proc_trigger_decode_t, out_frame_buffer),
+		offsetof(usr_proc_trigger_decode_t, vps_buffer),
+		offsetof(usr_proc_trigger_decode_t, sps_buffer),
+		offsetof(usr_proc_trigger_decode_t, pps_buffer),
+		offsetof(usr_proc_trigger_decode_t, ref_frame_buffer),
+	};
+	static const unsigned short lcd_buf[] = { 4 };
+	unsigned int u[440 / 4], back[440 / 4], w;
+	usr_proc_trigger_decode_t d;
+	usr_proc_trigger_lcd_t l;
+	usr_buffer_info_t b;
+	int i;
+
+	/* what libhdal of the NBD build sends: fd, bs {ddr, pa, va, size, pa2..}, out ... */
+	for (i = 0; i < 440 / 4; i++)
+		u[i] = 0x1000 + i;
+	vpd_usr_from_v2132(&d, sizeof(d), u, sizeof(u), bufs, 6);
+	CHECK_EQ(d.fd, 0x1000u);
+	memcpy(&b, &d.in_bs_buffer, sizeof(b));
+	CHECK_EQ(b.addr_pa, 0x1002u);
+	CHECK_EQ(b.size, 0x1004);
+	CHECK_EQ(b.reserved, 0u);
+	CHECK_EQ(b.addr_pa2, 0x1005u);
+	CHECK_EQ(b.size2, 0x1007);
+	memcpy(&b, &d.out_frame_buffer, sizeof(b));
+	CHECK_EQ((unsigned int)b.ddr_id, 0x1000u + 64 / 4);	/* v2.132 +64 */
+	CHECK_EQ(b.addr_pa, 0x1000u + 68 / 4);
+	CHECK_EQ(b.addr_pa2, 0x1000u + 80 / 4);
+	memcpy(&w, (char *)&d + offsetof(usr_proc_trigger_decode_t, decoded_out_frame_info), 4);
+	CHECK_EQ(w, 0x1000u + 364 / 4);				/* frame info: v2.132 +364 */
+	CHECK_EQ(d.queue_handle, 0x1000u + 428 / 4);
+	CHECK_EQ(d.p_user_data, 0x1000u + 432 / 4);
+	vpd_usr_to_v2132(back, sizeof(back), &d, sizeof(d), bufs, 6);
+	CHECK_EQ(memcmp(back, u, 436), 0);
+
+	/* the display trigger: same size in both builds, fields 4 bytes earlier in v2.132 */
+	memset(u, 0, sizeof(u));
+	u[0] = 0x60000000;
+	u[2] = 0x19000000;				/* addr_pa */
+	u[64 / 4] = 0x10;				/* in_frame_info.type */
+	u[132 / 4] = 30;				/* src_fps */
+	u[180 / 4] = 0xabcd;				/* queue_handle */
+	u[184 / 4] = 0x7b;				/* p_user_data */
+	vpd_usr_from_v2132(&l, sizeof(l), u, sizeof(l), lcd_buf, 1);
+	CHECK_EQ(l.fd, 0x60000000u);
+	CHECK_EQ(l.in_frame_buffer.addr_pa, 0x19000000u);
+	CHECK_EQ(l.in_frame_info.type, 0x10u);
+	CHECK_EQ(l.lcd_param.src_fps, 30);
+	CHECK_EQ(l.queue_handle, 0xabcdu);
+	CHECK_EQ(l.p_user_data, 0x7bu);
+}
+
 int main(void)
 {
+	test_usr_v2132();
 	test_em_sizes();
 	test_dout();
 	test_usr_codec();

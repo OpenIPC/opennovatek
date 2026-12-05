@@ -1627,6 +1627,60 @@ const char *vpd_vendor_build_name(void)
 	return vpd_build == VPD_BUILD_V2132 ? "v2.132" : "v2.133";
 }
 
+#define V2133_BUF_SIZE	sizeof(usr_buffer_info_t)	/* 64 */
+#define V2132_BUF_SIZE	(V2133_BUF_SIZE - 4)
+#define BUF_GAP_AT	16				/* the word v2.132 lacks */
+
+void vpd_usr_from_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+			const unsigned short *bufs, int n)
+{
+	unsigned char *d = dst;
+	const unsigned char *s = src;
+	size_t dp = 0, sp = 0, len;
+	int i;
+
+	memset(dst, 0, dsize);
+	for (i = 0; i < n; i++) {
+		len = bufs[i] - dp;
+		if (dp + len + V2133_BUF_SIZE > dsize || sp + len + V2132_BUF_SIZE > ssize)
+			return;
+		memcpy(d + dp, s + sp, len);
+		dp += len;
+		sp += len;
+		memcpy(d + dp, s + sp, BUF_GAP_AT);
+		memcpy(d + dp + BUF_GAP_AT + 4, s + sp + BUF_GAP_AT, V2132_BUF_SIZE - BUF_GAP_AT);
+		dp += V2133_BUF_SIZE;
+		sp += V2132_BUF_SIZE;
+	}
+	len = dsize - dp < ssize - sp ? dsize - dp : ssize - sp;
+	memcpy(d + dp, s + sp, len);
+}
+
+void vpd_usr_to_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+		      const unsigned short *bufs, int n)
+{
+	unsigned char *d = dst;
+	const unsigned char *s = src;
+	size_t dp = 0, sp = 0, len;
+	int i;
+
+	memset(dst, 0, dsize);
+	for (i = 0; i < n; i++) {
+		len = bufs[i] - sp;
+		if (sp + len + V2133_BUF_SIZE > ssize || dp + len + V2132_BUF_SIZE > dsize)
+			return;
+		memcpy(d + dp, s + sp, len);
+		dp += len;
+		sp += len;
+		memcpy(d + dp, s + sp, BUF_GAP_AT);
+		memcpy(d + dp + BUF_GAP_AT, s + sp + BUF_GAP_AT + 4, V2132_BUF_SIZE - BUF_GAP_AT);
+		dp += V2132_BUF_SIZE;
+		sp += V2133_BUF_SIZE;
+	}
+	len = dsize - dp < ssize - sp ? dsize - dp : ssize - sp;
+	memcpy(d + dp, s + sp, len);
+}
+
 unsigned int vpd_din_entry_size(void)
 {
 	return vpd_build == VPD_BUILD_V2132 ? sizeof(vpd_multi_din_v2132_t) :
