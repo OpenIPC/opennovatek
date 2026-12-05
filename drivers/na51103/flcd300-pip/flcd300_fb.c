@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <nvt_compat.h>
 #include "flcd300_pip.h"
 
 /* ---- the ioctls (used without CONFIG_FB too: nothing calls them then) ---- */
@@ -37,17 +38,16 @@ static int bits_infmt(int infmt)
 #define FB_CUR_SETCMAP_		0x08
 #define FB_CUR_SETSHAPE_	0x10
 
-static int pip_hw_cursor(struct pip *p, void __user *up)
+/* c: copied in (the pointers in it are the caller's) */
+static int pip_hw_cursor(struct pip *p, const struct lcd300_fb_cursor *cp)
 {
-	struct lcd300_fb_cursor c;
+	const struct lcd300_fb_cursor c = *cp;
 	unsigned int col[15];
 	struct lcd310 *l = p->lcd;
 	int ret = 0, i;
 
 	if (!l)
 		return -ENODEV;
-	if (copy_from_user(&c, up, sizeof(c)))
-		return -EFAULT;
 	if (c.set & FB_CUR_SETCMAP_) {
 		unsigned int n = min(c.image.cmap.len, 15u);
 		u16 r, g, b;
@@ -143,11 +143,8 @@ static void iq_to_hdal(struct lcd300_iq *iq, const struct l3_iq *q)
 	}
 }
 
-long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
-{
-	void __user *up = (void __user *)arg;
-	struct pip_plane *pl = &p->plane[n];
-	union {
+/* an ioctl's argument, copied in (and out) */
+union pip_ioc_arg {
 		struct lcd300_edid edid;
 		struct lcd300_indim_otype io;
 		struct lcd300_ckey ckey;
@@ -167,133 +164,130 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 		struct lcd300_wbaddr_ex wbx;
 		struct lcd300_wb_job job;
 		struct lcd300_scaleout so;
+		struct lcd300_fb_cursor cur;
 		int wb56[4];
+		unsigned long ul;
 		unsigned int u;
 		int i;
-	} a;
+};
+
+/*
+ * The commands' native core: a holds the copied-in argument and gets what
+ * is copied out; up is the caller's pointer (for the commands that copy
+ * more themselves). The compat layer converts around it.
+ */
+static long pip_ioctl_core(struct pip *p, int n, unsigned int cmd, union pip_ioc_arg *ap,
+			   void __user *up)
+{
+	struct pip_plane *pl = &p->plane[n];
 	struct edid_info *cap;
 	struct l3_iq q;
 	long ret = 0;
 	int i;
 
-	if (_IOC_TYPE(cmd) != LCD300_IOC_MAGIC)
-		return -ENOTTY;
-	/* SET_ALPHA_ARGB1555 is an _IOR number that brings its argument (the vendor's) */
-	if (((_IOC_DIR(cmd) & _IOC_WRITE) || cmd == LCD300_IOC_SET_ALPHA_ARGB1555) &&
-	    _IOC_SIZE(cmd) <= sizeof(a) && copy_from_user(&a, up, _IOC_SIZE(cmd)))
-		return -EFAULT;
-	if (cmd == LCD300_IOC_WB_53) {
-		/* a finished write-back job, out through an _IOW number (the vendor's) */
-		ret = pip_wb_job_get(p, &a.job);
-		if (!ret && copy_to_user(up, &a.job, sizeof(a.job)))
-			ret = -EFAULT;
-		return ret;
-	}
-
 	mutex_lock(&p->lock);
 	switch (cmd) {
 	case LCD300_IOC_GET_EDID:
-		pip_get_edid(p, &a.edid);
+		pip_get_edid(p, &ap->edid);
 		break;
 	case LCD300_IOC_SET_EDID:
 		break;			/* the vendor's table override: not kept */
 	case LCD300_IOC_GET_FBPADDR:
-		/* the vendor's copies an unsigned long, whatever the number says */
-		mutex_unlock(&p->lock);
-		return put_user((unsigned long)pl->pa, (unsigned long __user *)up);
+		ap->ul = pl->pa;		/* copied out by the callers */
+		break;
 	case LCD300_IOC_GET_INDIM_OTYPE:
-		a.io.indim = p->indim;
-		a.io.otype = p->otype;
+		ap->io.indim = p->indim;
+		ap->io.otype = p->otype;
 		break;
 	case LCD300_IOC_SET_INDIM_OTYPE:
-		ret = pip_set_mode(p, a.io.indim, a.io.otype);
+		ret = pip_set_mode(p, ap->io.indim, ap->io.otype);
 		break;
 	case LCD300_IOC_SET_IOCURSOR:
-		ret = pip_hw_cursor(p, up);
+		ret = pip_hw_cursor(p, &ap->cur);	/* copied in by the callers */
 		break;
 	case LCD300_IOC_RLE_FORCE_REFRESH:
 	case LCD300_IOC_RLE_SET_INTVAL:
 		break;			/* no RLE compression: the GUI is read as is */
 	case LCD300_IOC_RLE_GET_INTVAL:
-		a.u = 0;
+		ap->u = 0;
 		break;
 	case LCD300_IOC_SET_COLOR_KEY:
-		if (a.ckey.fb_idx < 0 || a.ckey.fb_idx >= LCD300_PLANES) {
+		if (ap->ckey.fb_idx < 0 || ap->ckey.fb_idx >= LCD300_PLANES) {
 			ret = -EINVAL;
 			break;
 		}
-		p->plane[a.ckey.fb_idx].ckey = a.ckey;
+		p->plane[ap->ckey.fb_idx].ckey = ap->ckey;
 		if (p->lcd)
-			ret = lcd310_set_ckey(p->lcd, a.ckey.fb_idx, a.ckey.enable, a.ckey.ckey_r,
-					      a.ckey.ckey_g, a.ckey.ckey_b);
+			ret = lcd310_set_ckey(p->lcd, ap->ckey.fb_idx, ap->ckey.enable, ap->ckey.ckey_r,
+					      ap->ckey.ckey_g, ap->ckey.ckey_b);
 		break;
 	case LCD300_IOC_GET_INFMT:
-		a.u = pl->infmt;
+		ap->u = pl->infmt;
 		break;
 	case LCD300_IOC_SET_INFMT:
-		if (!bits_infmt(a.u)) {
+		if (!bits_infmt(ap->u)) {
 			ret = -EINVAL;
 			break;
 		}
-		pl->infmt = a.u;
+		pl->infmt = ap->u;
 		ret = pip_plane_apply(p, n);
 		pip_fb_update(p, n);
 		break;
 	case LCD300_IOC_GET_ALPHA_ARGB1555:
-		a.alpha = pl->alpha;
+		ap->alpha = pl->alpha;
 		break;
 	case LCD300_IOC_SET_ALPHA_ARGB1555:
-		pl->alpha = a.alpha;
+		pl->alpha = ap->alpha;
 		ret = pip_plane_apply(p, n);
 		break;
 	case LCD300_IOC_GET_PLANE_STATE:
 		for (i = 0; i < LCD300_PLANES; i++)
-			a.ps.plane_state[i] = p->plane[i].state;
+			ap->ps.plane_state[i] = p->plane[i].state;
 		break;
 	case LCD300_IOC_SET_PLANE_STATE:
 		for (i = 0; i < LCD300_PLANES; i++) {
-			p->plane[i].state = !!a.ps.plane_state[i];
+			p->plane[i].state = !!ap->ps.plane_state[i];
 			pip_plane_apply(p, i);
 		}
 		break;
 	case LCD300_IOC_GET_LAYER_MAPPING:
-		memcpy(a.lm.layerid, p->layer, sizeof(p->layer));
+		memcpy(ap->lm.layerid, p->layer, sizeof(p->layer));
 		break;
 	case LCD300_IOC_SET_LAYER_MAPPING:
-		ret = p->lcd ? lcd310_set_mixer(p->lcd, a.lm.layerid) : -ENODEV;
+		ret = p->lcd ? lcd310_set_mixer(p->lcd, ap->lm.layerid) : -ENODEV;
 		if (!ret)
-			memcpy(p->layer, a.lm.layerid, sizeof(p->layer));
+			memcpy(p->layer, ap->lm.layerid, sizeof(p->layer));
 		break;
 	case LCD300_IOC_GET_BLENDING:
-		memcpy(a.bl.blend, p->blend, sizeof(p->blend));
+		memcpy(ap->bl.blend, p->blend, sizeof(p->blend));
 		break;
 	case LCD300_IOC_SET_BLENDING:
 		for (i = 0; i < LCD300_PLANES; i++)
-			p->blend[i] = clamp(a.bl.blend[i], 0, 255);
+			p->blend[i] = clamp(ap->bl.blend[i], 0, 255);
 		ret = p->lcd ? lcd310_set_blend(p->lcd, p->blend) : -ENODEV;
 		break;
 	case LCD300_IOC_SET_PALETTE:	/* shared by the planes in 1/2/4/8-bit formats */
-		ret = p->lcd ? lcd310_set_palette(p->lcd, a.pal.index, a.pal.rgb565) : -ENODEV;
+		ret = p->lcd ? lcd310_set_palette(p->lcd, ap->pal.index, ap->pal.rgb565) : -ENODEV;
 		break;
 	case LCD300_IOC_GET_INFO:
-		lcd310_get_info(p->lcd, &a.info);
+		lcd310_get_info(p->lcd, &ap->info);
 		break;
 	case LCD300_IOC_SET_DISPDEV:
-		p->dispdev = a.u;
+		p->dispdev = ap->u;
 		if (p->otype >= 0)
 			ret = pip_set_mode(p, p->indim, p->otype);
 		break;
 	case LCD300_IOC_GET_CHSCALE:
-		i = a.cs.plane_idx;
+		i = ap->cs.plane_idx;
 		if (i < 0 || i >= LCD300_PLANES) {
 			ret = -EINVAL;
 			break;
 		}
-		a.cs.src_width = p->plane[i].src_w;
-		a.cs.src_height = p->plane[i].src_h;
-		a.cs.dst_width = p->plane[i].dst_w;
-		a.cs.dst_height = p->plane[i].dst_h;
-		if (!a.cs.dst_width || !a.cs.dst_height) {
+		ap->cs.src_width = p->plane[i].src_w;
+		ap->cs.src_height = p->plane[i].src_h;
+		ap->cs.dst_width = p->plane[i].dst_w;
+		ap->cs.dst_height = p->plane[i].dst_h;
+		if (!ap->cs.dst_width || !ap->cs.dst_height) {
 			/*
 			 * no SET_CHSCALE: the size pip_plane_apply() shows it at
 			 * (the desk; the cursor plane its own), not 0x0 (the
@@ -305,70 +299,70 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 				dw = p->plane[i].src_w;
 				dh = p->plane[i].src_h;
 			}
-			a.cs.dst_width = p->plane[i].dst_w ? p->plane[i].dst_w : dw;
-			a.cs.dst_height = p->plane[i].dst_h ? p->plane[i].dst_h : dh;
+			ap->cs.dst_width = p->plane[i].dst_w ? p->plane[i].dst_w : dw;
+			ap->cs.dst_height = p->plane[i].dst_h ? p->plane[i].dst_h : dh;
 		}
-		a.cs.desk_x = p->plane[i].dst_x;
-		a.cs.desk_y = p->plane[i].dst_y;
+		ap->cs.desk_x = p->plane[i].dst_x;
+		ap->cs.desk_y = p->plane[i].dst_y;
 		break;
 	case LCD300_IOC_SET_CHSCALE:
-		i = a.cs.plane_idx;
+		i = ap->cs.plane_idx;
 		if (i < 0 || i >= LCD300_PLANES) {
 			ret = -EINVAL;
 			break;
 		}
-		p->plane[i].src_w = a.cs.src_width;
-		p->plane[i].src_h = a.cs.src_height;
-		p->plane[i].dst_w = a.cs.dst_width;
-		p->plane[i].dst_h = a.cs.dst_height;
-		p->plane[i].dst_x = a.cs.desk_x;
-		p->plane[i].dst_y = a.cs.desk_y;
+		p->plane[i].src_w = ap->cs.src_width;
+		p->plane[i].src_h = ap->cs.src_height;
+		p->plane[i].dst_w = ap->cs.dst_width;
+		p->plane[i].dst_h = ap->cs.dst_height;
+		p->plane[i].dst_x = ap->cs.desk_x;
+		p->plane[i].dst_y = ap->cs.desk_y;
 		ret = pip_plane_apply(p, i);
 		pip_fb_update(p, i);
 		break;
 	case LCD300_IOC_GET_IQ:
 		ret = lcd310_get_iq(p->lcd, 0, &q);
-		iq_to_hdal(&a.iq, &q);
+		iq_to_hdal(&ap->iq, &q);
 		break;
 	case LCD300_IOC_SET_IQ:
 		ret = lcd310_get_iq(p->lcd, 0, &q);
 		if (!ret) {
-			iq_from_hdal(&q, &a.iq);
+			iq_from_hdal(&q, &ap->iq);
 			ret = lcd310_set_iq(p->lcd, 0, &q);
 		}
 		break;
 	case LCD300_IOC_GET_HUESAT:
 		ret = lcd310_get_iq(p->lcd, 0, &q);
-		a.hs.hue_sat_enable = q.hue_sat_enable;
+		ap->hs.hue_sat_enable = q.hue_sat_enable;
 		for (i = 0; i < 6; i++)
-			a.hs.hue_sat[i] = q.sat[i];
+			ap->hs.hue_sat[i] = q.sat[i];
 		break;
 	case LCD300_IOC_SET_HUESAT:
 		ret = lcd310_get_iq(p->lcd, 0, &q);
 		if (!ret) {
-			q.hue_sat_enable = !!a.hs.hue_sat_enable;
+			q.hue_sat_enable = !!ap->hs.hue_sat_enable;
 			for (i = 0; i < 6; i++)
-				q.sat[i] = a.hs.hue_sat[i];
+				q.sat[i] = ap->hs.hue_sat[i];
 			ret = lcd310_set_iq(p->lcd, 0, &q);
 		}
 		break;
 	case LCD300_IOC_GET_YGAMMA:
 		ret = lcd310_get_iq(p->lcd, 0, &q);
-		a.yg.gamma_state = q.gamma_enable;
-		memcpy(a.yg.index, q.gamma_index, sizeof(a.yg.index));
-		memcpy(a.yg.y_gm, q.gamma, sizeof(a.yg.y_gm));
+		ap->yg.gamma_state = q.gamma_enable;
+		memcpy(ap->yg.index, q.gamma_index, sizeof(ap->yg.index));
+		memcpy(ap->yg.y_gm, q.gamma, sizeof(ap->yg.y_gm));
 		break;
 	case LCD300_IOC_SET_YGAMMA:
 		ret = lcd310_get_iq(p->lcd, 0, &q);
 		if (!ret) {
-			q.gamma_enable = !!a.yg.gamma_state;
-			memcpy(q.gamma_index, a.yg.index, sizeof(q.gamma_index));
-			memcpy(q.gamma, a.yg.y_gm, sizeof(q.gamma));
+			q.gamma_enable = !!ap->yg.gamma_state;
+			memcpy(q.gamma_index, ap->yg.index, sizeof(q.gamma_index));
+			memcpy(q.gamma, ap->yg.y_gm, sizeof(q.gamma));
 			ret = lcd310_set_iq(p->lcd, 0, &q);
 		}
 		break;
 	case LCD300_IOC_SET_VGADAC_STATE:
-		p->vgadac = !!a.i;
+		p->vgadac = !!ap->i;
 		if (p->otype >= 0)
 			ret = pip_set_mode(p, p->indim, p->otype);
 		break;
@@ -388,27 +382,261 @@ long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
 	case LCD300_IOC_SET_WBADDR_EX:
 	case LCD300_IOC_GET_WBADDR_EX:
 	case LCD300_IOC_WB_52:
-		ret = pip_wb_ioctl(p, cmd, &a);	/* flcd300_wb.c */
+		ret = pip_wb_ioctl(p, cmd, ap);	/* flcd300_wb.c */
 		break;
 	case LCD300_IOC_SET_SCALEOUT:
 		/* accepted for this LCD, not applied: the output scaler shows the whole desktop */
-		if (a.so.lcd_idx == 0)
-			p->scaleout = a.so;
+		if (ap->so.lcd_idx == 0)
+			p->scaleout = ap->so;
 		break;
 	case LCD300_IOC_WB_56:
-		ret = pip_wb_ioctl(p, cmd, &a);
-		mutex_unlock(&p->lock);
-		/* the vendor copies out through an _IOW number */
-		return !ret && copy_to_user(up, a.wb56, sizeof(a.wb56)) ? -EFAULT : ret;
+		ret = pip_wb_ioctl(p, cmd, ap);	/* copied out by the callers */
+		break;
 	default:
 		ret = -ENOTTY;
 	}
 	mutex_unlock(&p->lock);
-	if (!ret && (_IOC_DIR(cmd) & _IOC_READ) && _IOC_SIZE(cmd) <= sizeof(a) &&
-	    copy_to_user(up, &a, _IOC_SIZE(cmd)))
-		ret = -EFAULT;
 	return ret;
 }
+
+long pip_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
+{
+	void __user *up = (void __user *)arg;
+	union pip_ioc_arg a;
+	long ret;
+
+	if (_IOC_TYPE(cmd) != LCD300_IOC_MAGIC)
+		return -ENOTTY;
+	switch (cmd) {
+	case LCD300_IOC_WB_53:
+		/* a finished write-back job, out through an _IOW number (the vendor's) */
+		ret = pip_wb_job_get(p, &a.job);
+		if (!ret && copy_to_user(up, &a.job, sizeof(a.job)))
+			ret = -EFAULT;
+		return ret;
+	case LCD300_IOC_SET_IOCURSOR:
+		/* the argument: a struct fb_cursor, despite the command's int size */
+		if (copy_from_user(&a.cur, up, sizeof(a.cur)))
+			return -EFAULT;
+		return pip_ioctl_core(p, n, cmd, &a, up);
+	}
+	/* SET_ALPHA_ARGB1555 is an _IOR number that brings its argument (the vendor's) */
+	if (((_IOC_DIR(cmd) & _IOC_WRITE) || cmd == LCD300_IOC_SET_ALPHA_ARGB1555) &&
+	    _IOC_SIZE(cmd) <= sizeof(a) && copy_from_user(&a, up, _IOC_SIZE(cmd)))
+		return -EFAULT;
+	ret = pip_ioctl_core(p, n, cmd, &a, up);
+	if (ret)
+		return ret;
+	switch (cmd) {
+	case LCD300_IOC_GET_FBPADDR:
+		/* the vendor's copies an unsigned long, whatever the number says */
+		return put_user(a.ul, (unsigned long __user *)up);
+	case LCD300_IOC_WB_56:
+		/* the vendor copies out through an _IOW number */
+		return copy_to_user(up, a.wb56, sizeof(a.wb56)) ? -EFAULT : 0;
+	}
+	if ((_IOC_DIR(cmd) & _IOC_READ) && _IOC_SIZE(cmd) <= sizeof(a) &&
+	    copy_to_user(up, &a, _IOC_SIZE(cmd)))
+		return -EFAULT;
+	return 0;
+}
+
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller (AArch32 user space on the AArch64 kernel): the AArch32
+ * numbers and layouts. The write-back structures and the cursor carry
+ * addresses / pointers and are converted; GET_FBPADDR copies 4 bytes, as
+ * the AArch32 vendor module; everything else is laid out alike and goes
+ * to pip_ioctl() as it is.
+ */
+NVT_COMPAT_SIZE(struct lcd300_fhd_wb32, 32);
+NVT_COMPAT_SIZE(struct lcd300_write_back_xm32, 52);
+NVT_COMPAT_SIZE(struct lcd300_wb_job32, 44);
+NVT_COMPAT_SIZE(struct lcd300_wbaddr_ex32, 64);
+NVT_COMPAT_SIZE(struct lcd300_fb_cursor32, 72);
+NVT_COMPAT_OFFSET(struct lcd300_fb_cursor32, image.data, 44);
+NVT_COMPAT_OFFSET(struct lcd300_fb_cursor32, image.cmap.red, 56);
+
+static void wb_job_from32(struct lcd300_wb_job *j, const struct lcd300_wb_job32 *c)
+{
+	j->width = c->width;
+	j->height = c->height;
+	j->ctrl3 = c->ctrl3;
+	j->reserved = c->reserved;
+	j->fmt = c->fmt;
+	j->valid = c->valid;
+	j->paddr = c->paddr;
+	j->wb_lx = c->wb_lx;
+	j->wb_ty = c->wb_ty;
+	j->wb_rx = c->wb_rx;
+	j->wb_by = c->wb_by;
+}
+
+static void wb_job_to32(struct lcd300_wb_job32 *c, const struct lcd300_wb_job *j)
+{
+	c->width = j->width;
+	c->height = j->height;
+	c->ctrl3 = j->ctrl3;
+	c->reserved = j->reserved;
+	c->fmt = j->fmt;
+	c->valid = j->valid;
+	c->paddr = j->paddr;		/* below 4 GiB: the write-back takes no more */
+	c->wb_lx = j->wb_lx;
+	c->wb_ty = j->wb_ty;
+	c->wb_rx = j->wb_rx;
+	c->wb_by = j->wb_by;
+}
+
+static void wbx_from32(struct lcd300_wbaddr_ex *x, const struct lcd300_wbaddr_ex32 *c)
+{
+	int i;
+
+	x->enable = c->enable;
+	x->wb_lx = c->wb_lx;
+	x->wb_ty = c->wb_ty;
+	x->wb_rx = c->wb_rx;
+	x->wb_by = c->wb_by;
+	x->wb_width = c->wb_width;
+	x->wb_height = c->wb_height;
+	for (i = 0; i < 5; i++)
+		x->wb_ba[i] = c->wb_ba[i];
+	x->piece_buffer_sz = c->piece_buffer_sz;
+	x->num_of_piece = c->num_of_piece;
+	x->share_mem_ba = c->share_mem_ba;
+	x->share_mem_sz = c->share_mem_sz;
+}
+
+static void wbx_to32(struct lcd300_wbaddr_ex32 *c, const struct lcd300_wbaddr_ex *x)
+{
+	int i;
+
+	c->enable = x->enable;
+	c->wb_lx = x->wb_lx;
+	c->wb_ty = x->wb_ty;
+	c->wb_rx = x->wb_rx;
+	c->wb_by = x->wb_by;
+	c->wb_width = x->wb_width;
+	c->wb_height = x->wb_height;
+	for (i = 0; i < 5; i++)
+		c->wb_ba[i] = x->wb_ba[i];
+	c->piece_buffer_sz = x->piece_buffer_sz;
+	c->num_of_piece = x->num_of_piece;
+	c->share_mem_ba = x->share_mem_ba;
+	c->share_mem_sz = x->share_mem_sz;
+}
+
+long pip_compat_ioctl(struct pip *p, int n, unsigned int cmd, unsigned long arg)
+{
+	void __user *up = compat_ptr(arg);
+	union {
+		struct lcd300_fhd_wb32 fhd;
+		struct lcd300_write_back_xm32 xm;
+		struct lcd300_wb_job32 job;
+		struct lcd300_wbaddr_ex32 wbx;
+		struct lcd300_fb_cursor32 cur;
+	} c;
+	union pip_ioc_arg a;
+	long ret;
+
+	memset(&a, 0, sizeof(a));
+	switch (cmd) {
+	case LCD300_IOC_GET_FBPADDR:
+		ret = pip_ioctl_core(p, n, cmd, &a, up);
+		if (!ret && a.ul > U32_MAX)
+			ret = -EOVERFLOW;
+		return ret ? ret : put_user((u32)a.ul, (u32 __user *)up);
+	case LCD300_IOC_SET_IOCURSOR:
+		if (copy_from_user(&c.cur, up, sizeof(c.cur)))
+			return -EFAULT;
+		a.cur.set = c.cur.set;
+		a.cur.enable = c.cur.enable;
+		a.cur.rop = c.cur.rop;
+		a.cur.mask = (unsigned long)compat_ptr(c.cur.mask);
+		a.cur.hot_x = c.cur.hot_x;
+		a.cur.hot_y = c.cur.hot_y;
+		a.cur.image.dx = c.cur.image.dx;
+		a.cur.image.dy = c.cur.image.dy;
+		a.cur.image.width = c.cur.image.width;
+		a.cur.image.height = c.cur.image.height;
+		a.cur.image.fg_color = c.cur.image.fg_color;
+		a.cur.image.bg_color = c.cur.image.bg_color;
+		a.cur.image.depth = c.cur.image.depth;
+		a.cur.image.data = (unsigned long)compat_ptr(c.cur.image.data);
+		a.cur.image.cmap.start = c.cur.image.cmap.start;
+		a.cur.image.cmap.len = c.cur.image.cmap.len;
+		a.cur.image.cmap.red = (unsigned long)compat_ptr(c.cur.image.cmap.red);
+		a.cur.image.cmap.green = (unsigned long)compat_ptr(c.cur.image.cmap.green);
+		a.cur.image.cmap.blue = (unsigned long)compat_ptr(c.cur.image.cmap.blue);
+		a.cur.image.cmap.transp = (unsigned long)compat_ptr(c.cur.image.cmap.transp);
+		return pip_ioctl_core(p, n, cmd, &a, up);
+	case LCD300_IOC_SET_FHD_WB32:
+		if (copy_from_user(&c.fhd, up, sizeof(c.fhd)))
+			return -EFAULT;
+		a.wb.enable = c.fhd.enable;
+		a.wb.wb_lx = c.fhd.wb_lx;
+		a.wb.wb_ty = c.fhd.wb_ty;
+		a.wb.wb_rx = c.fhd.wb_rx;
+		a.wb.wb_by = c.fhd.wb_by;
+		a.wb.wb_width = c.fhd.wb_width;
+		a.wb.wb_height = c.fhd.wb_height;
+		a.wb.wb_ba = c.fhd.wb_ba;
+		return pip_ioctl_core(p, n, LCD300_IOC_SET_FHD_WB, &a, up);
+	case LCD300_IOC_GET_FHD_WB32:
+		ret = pip_ioctl_core(p, n, LCD300_IOC_GET_FHD_WB, &a, up);
+		if (ret)
+			return ret;
+		c.fhd.enable = a.wb.enable;
+		c.fhd.wb_lx = a.wb.wb_lx;
+		c.fhd.wb_ty = a.wb.wb_ty;
+		c.fhd.wb_rx = a.wb.wb_rx;
+		c.fhd.wb_by = a.wb.wb_by;
+		c.fhd.wb_width = a.wb.wb_width;
+		c.fhd.wb_height = a.wb.wb_height;
+		c.fhd.wb_ba = a.wb.wb_ba;
+		return copy_to_user(up, &c.fhd, sizeof(c.fhd)) ? -EFAULT : 0;
+	case LCD300_IOC_SET_WRITEBACK32:
+		if (copy_from_user(&c.xm, up, sizeof(c.xm)))
+			return -EFAULT;
+		a.wbxm.enable = c.xm.enable;
+		a.wbxm.reserved[0] = c.xm.reserved[0];
+		a.wbxm.reserved[1] = c.xm.reserved[1];
+		a.wbxm.ctrl3 = c.xm.ctrl3;
+		a.wbxm.ctrl4 = c.xm.ctrl4;
+		a.wbxm.wb_lx = c.xm.wb_lx;
+		a.wbxm.wb_ty = c.xm.wb_ty;
+		a.wbxm.wb_rx = c.xm.wb_rx;
+		a.wbxm.wb_by = c.xm.wb_by;
+		a.wbxm.wb_width = c.xm.wb_width;
+		a.wbxm.wb_height = c.xm.wb_height;
+		a.wbxm.fmt = c.xm.fmt;
+		a.wbxm.wb_paddr = c.xm.wb_paddr;
+		return pip_ioctl_core(p, n, LCD300_IOC_SET_WRITEBACK, &a, up);
+	case LCD300_IOC_SET_WBADDR_EX32:
+		if (copy_from_user(&c.wbx, up, sizeof(c.wbx)))
+			return -EFAULT;
+		wbx_from32(&a.wbx, &c.wbx);
+		return pip_ioctl_core(p, n, LCD300_IOC_SET_WBADDR_EX, &a, up);
+	case LCD300_IOC_GET_WBADDR_EX32:
+		ret = pip_ioctl_core(p, n, LCD300_IOC_GET_WBADDR_EX, &a, up);
+		if (ret)
+			return ret;
+		wbx_to32(&c.wbx, &a.wbx);
+		return copy_to_user(up, &c.wbx, sizeof(c.wbx)) ? -EFAULT : 0;
+	case LCD300_IOC_WB_52_32:
+		if (copy_from_user(&c.job, up, sizeof(c.job)))
+			return -EFAULT;
+		wb_job_from32(&a.job, &c.job);
+		return pip_ioctl_core(p, n, LCD300_IOC_WB_52, &a, up);
+	case LCD300_IOC_WB_53_32:
+		ret = pip_wb_job_get(p, &a.job);
+		if (ret)
+			return ret;
+		wb_job_to32(&c.job, &a.job);
+		return copy_to_user(up, &c.job, sizeof(c.job)) ? -EFAULT : 0;
+	}
+	return pip_ioctl(p, n, cmd, (unsigned long)up);
+}
+#endif
 
 #if IS_ENABLED(CONFIG_FB)
 
@@ -585,6 +813,20 @@ static int pip_fb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long ar
 	return pip_ioctl(f->p, f->n, cmd, arg);
 }
 
+#if NVT_HAVE_COMPAT
+/* the core's fb_compat_ioctl hands the LCD300 commands here, without the fb lock */
+static int pip_fb_compat_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
+{
+	struct pip_fb *f = info->par;
+	int ret;
+
+	lock_fb_info(info);
+	ret = pip_compat_ioctl(f->p, f->n, cmd, arg);
+	unlock_fb_info(info);
+	return ret;
+}
+#endif
+
 static int pip_fb_mmap(struct fb_info *info, struct vm_area_struct *vma)
 {
 	if (!info->fix.smem_len)
@@ -612,6 +854,9 @@ static struct fb_ops pip_fb_ops = {
 	.fb_blank	= pip_fb_blank,
 	.fb_pan_display	= pip_fb_pan,
 	.fb_ioctl	= pip_fb_ioctl,
+#if NVT_HAVE_COMPAT
+	.fb_compat_ioctl = pip_fb_compat_ioctl,
+#endif
 	.fb_mmap	= pip_fb_mmap,
 	.fb_destroy	= pip_fb_destroy,
 };
