@@ -196,37 +196,41 @@ static void check_bound_io(void)
 	HD_VIDEOENC_RECV_LIST rl;
 	HD_VIDEOENC_BS bs;
 	HD_H26XENC_REQUEST_IFRAME rq = { TRUE };
-	static unsigned char m[456];
+	static vpd_multi_dout_t m;
 	char ubuf[4096];
-	uint32_t *k;
+	vpd_dout_bs_t *k;
+	vpd_pull_t *pu = &fk.pull;
 
-	if (KAPI_LP64)
-		return;
 	/* poll: nothing (errno 4), then ready */
 	memset(&pl, 0, sizeof(pl));
 	pl.path_id = enc;
 	CHECK_EQ(hd_videoenc_poll_list(&pl, 1, 100), HD_ERR_TIMEDOUT);
-	CHECK_EQ(W32(fk.poll_objs, 4), 1);	/* graph id */
-	CHECK_EQ(W32(fk.poll_objs, 24), 1);	/* VPD_POLL_READ */
+	CHECK_EQ(fk.poll_objs[0].channel_fd.id, 1);	/* graph id */
+	CHECK_EQ(fk.poll_objs[0].event, 1);		/* VPD_POLL_READ */
 	fk.poll_ready = 1;
 	CHECK_EQ(hd_videoenc_poll_list(&pl, 1, 100), HD_OK);
 	CHECK_EQ(pl.revent.event, TRUE);
 	CHECK_EQ(pl.revent.bs_size, 1234);
 	CHECK_EQ(pl.revent.frame_type, HD_FRAME_TYPE_I);
 
-	/* recv_list: an IDR picture with SPS / PPS (v2.132 entry: the kernel part at +224) */
-	memset(m, 0, sizeof(m));
-	k = (uint32_t *)(m + 224 + 20);
-	k[3] = 100;			/* length */
-	k[5] = 1;			/* H.264 */
-	k[6] = 2;			/* I */
-	k[16] = 0;
-	k[17] = 12;
-	k[18] = 0xffffffff;
-	k[19] = 20;
-	k[37] = 26;
-	W32(m, 224 + 208) = 0;		/* retval */
-	fk.dout = m;
+	/* recv_list: an IDR picture with SPS / PPS (the kernel part of the entry at +224 / +240) */
+	memset(&m, 0, sizeof(m));
+	k = &m.dout.bs;
+	k->bs_len = 100;
+	k->codec = 1;			/* H.264 */
+	k->bitstream_type = 2;		/* I */
+	k->sps_offset = 0;
+	k->pps_offset = 12;
+	k->vps_offset = 0xffffffff;
+	k->bs_offset = 20;
+	k->qp = 26;
+	m.dout.retval = 0;
+	fk.dout = &m;
+	if (!KAPI_LP64) {		/* the v2.132 words */
+		CHECK_EQ(W32(&m, 224 + 20 + 3 * 4), 100);
+		CHECK_EQ(W32(&m, 224 + 20 + 19 * 4), 20);
+		CHECK_EQ(W32(&m, 224 + 20 + 37 * 4), 26);
+	}
 	memset(&rl, 0, sizeof(rl));
 	rl.path_id = enc;
 	rl.user_bs.p_user_buf = ubuf;
@@ -246,20 +250,20 @@ static void check_bound_io(void)
 	CHECK_EQ(hd_videoenc_start(enc), HD_OK);	/* again: a re-apply, mode reset */
 
 	/* pull / release: by address, the kernel's description kept for the release */
-	memset(fk.pull, 0, sizeof(fk.pull));
-	k = (uint32_t *)(fk.pull + 48);
-	k[6] = 0;			/* P */
-	k[16] = k[17] = k[18] = 0xffffffff;
-	k[19] = 0;
-	k[37] = 30;
-	W32(fk.pull, 208) = 0;
-	W32(fk.pull, 212) = 0x30000000;
-	W32(fk.pull, 216) = 500;
-	W32(fk.pull, 224 + 4) = 0x77;	/* something of the kernel's, back at release */
+	memset(pu, 0, sizeof(*pu));
+	k = (vpd_dout_bs_t *)pu->bs;
+	k->bitstream_type = 0;		/* P */
+	k->sps_offset = k->pps_offset = k->vps_offset = 0xffffffff;
+	k->bs_offset = 0;
+	k->qp = 30;
+	pu->ddr_id = 0;
+	pu->bs_pa = 0x30000000;
+	pu->bs_len = 500;
+	pu->dout.channel_fd.id = 0x77;	/* something of the kernel's, back at release */
 	memset(&bs, 0, sizeof(bs));
 	CHECK_EQ(hd_videoenc_pull_out_buf(enc, &bs, 0), HD_OK);
-	CHECK_EQ(W32(fk.pull_in, 220), 500);	/* wait 0: 500 ms, as the vendor */
-	CHECK_EQ(W32(fk.pull_in, 4), 1);	/* the line's graph */
+	CHECK_EQ(fk.pull_in.timeout_ms, 500);	/* wait 0: 500 ms, as the vendor */
+	CHECK_EQ(fk.pull_in.channel_fd.id, 1);	/* the line's graph */
 	CHECK_EQ(bs.pack_num, 1);
 	CHECK_EQ(bs.video_pack[0].phy_addr, 0x30000000);
 	CHECK_EQ(bs.video_pack[0].size, 500);
@@ -269,13 +273,13 @@ static void check_bound_io(void)
 	CHECK(bs.p_next != NULL);
 	CHECK_EQ(hd_videoenc_release_out_buf(enc, &bs), HD_OK);
 	CHECK_EQ(fk.nr_release, 1);
-	CHECK_EQ(W32(fk.release, 4), 0x77);
+	CHECK_EQ(fk.release.channel_fd.id, 0x77);
 	CHECK_EQ(bs.video_pack[0].phy_addr, 0);
 
 	/* a key frame request reaches the running line at once */
 	CHECK_EQ(hd_videoenc_set(enc, HD_VIDEOENC_PARAM_OUT_REQUEST_IFRAME, &rq), HD_OK);
 	CHECK_EQ(fk.nr_keyframe, 1);
-	CHECK_EQ(W32(fk.keyframe, 4), 1);	/* graph id */
+	CHECK_EQ(fk.keyframe.id, 1);	/* graph id */
 }
 
 static void check_user(void)
@@ -283,9 +287,9 @@ static void check_user(void)
 	HD_PATH_ID p;
 	HD_VIDEO_FRAME f;
 	HD_VIDEOENC_BS bs;
+	const usr_trigger_enc_t *t = &fk.trig_enc;
+	usr_recv_enc_t *r = &fk.recv_enc;
 
-	if (KAPI_LP64)
-		return;
 	CHECK_EQ(hd_videoenc_open(HD_VIDEOENC_IN(0, 1), HD_VIDEOENC_OUT(0, 1), &p), HD_OK);
 	set_enc(p, HD_CODEC_TYPE_H265, 320, 176);
 	memset(&f, 0, sizeof(f));
@@ -302,40 +306,46 @@ static void check_user(void)
 	bs.blk = 0x22000000;
 	CHECK_EQ(hd_videoenc_push_in_buf(p, &f, &bs, 1000), HD_OK);
 	CHECK_EQ(fk.nr_trig_enc, 1);
-	CHECK_EQ(W32(fk.trig_enc, 0), 0x31000001);	/* the H.26x fd of port 1 */
-	CHECK_EQ(W32(fk.trig_enc, 8), 0x21000000);
-	CHECK_EQ(W32(fk.trig_enc, 16), 320 * 176 * 3 / 2);
-	CHECK_EQ(W32(fk.trig_enc, 68), 0x22000000);
-	CHECK_EQ(W32(fk.trig_enc, 76), 0x10000);
-	CHECK_EQ(W32(fk.trig_enc, 124), 0x10);
-	CHECK_EQ(W32(fk.trig_enc, 128), 320);
-	CHECK_EQ(W32(fk.trig_enc, 132), 176);
-	CHECK_EQ(W32(fk.trig_enc, 156), 0x22334455);
-	CHECK_EQ(W32(fk.trig_enc, 168), p);
-	CHECK_EQ(W32(fk.trig_enc, 248), 2);		/* H.265 */
-	CHECK_EQ(W32(fk.trig_enc, 252), 30);
-	CHECK_EQ(W32(fk.trig_enc, 256), 0x10001);
-	CHECK_EQ(W32(fk.trig_enc, 260), 0x20200120);
-	CHECK_EQ(W32(fk.trig_enc, 264), 0x13);		/* buffers, feature, rate control */
-	CHECK_EQ(W32(fk.trig_enc, 268), 2);
-	CHECK_EQ(W32(fk.trig_enc, 284), 15);		/* gop */
-	CHECK_EQ(W32(fk.trig_enc, 352), HD_RC_MODE_CBR);
-	CHECK_EQ(W32(fk.trig_enc, 356), 1000000);
-	CHECK_EQ(W32(fk.trig_enc, 260 + 464), 1);	/* param_ver */
-	CHECK(W32(fk.trig_enc, 736) != 0);		/* the path's queue */
-	CHECK_EQ(W32(fk.trig_enc, 740), 0x22000000);
+	CHECK_EQ(t->fd, 0x31000001);			/* the H.26x fd of port 1 */
+	CHECK_EQ(t->in.addr_pa, 0x21000000);
+	CHECK_EQ(t->in.size, 320 * 176 * 3 / 2);
+	CHECK_EQ(t->out.addr_pa, 0x22000000);
+	CHECK_EQ(t->out.size, 0x10000);
+	CHECK_EQ(t->info.type, 0x10);
+	CHECK_EQ(t->info.w, 320);
+	CHECK_EQ(t->info.h, 176);
+	CHECK_EQ(t->info.timestamp, 0x1122334455ull);
+	CHECK_EQ(t->info.pathid, p);
+	CHECK_EQ(t->enc_type, 2);			/* H.265 */
+	CHECK_EQ(t->src_frame_rate, 30);
+	CHECK_EQ(t->fps_ratio, 0x10001);
+	CHECK_EQ(W32(t->param, 0), 0x20200120);
+	CHECK_EQ(W32(t->param, 4), 0x13);		/* buffers, feature, rate control */
+	CHECK_EQ(W32(t->param, 8), 2);
+	CHECK_EQ(W32(t->param, 24), 15);		/* gop */
+	CHECK_EQ(W32(t->param, 92), HD_RC_MODE_CBR);
+	CHECK_EQ(W32(t->param, 96), 1000000);
+	CHECK_EQ(W32(t->param, H26X_SET_PARAM_VER), 1);	/* param_ver */
+	CHECK(t->queue_handle != 0);			/* the path's queue */
+	CHECK_EQ(t->p_user_data, 0x22000000);
+	if (!KAPI_LP64) {				/* the v2.132 words */
+		CHECK_EQ(W32(t, 156), 0x22334455);
+		CHECK_EQ(W32(t, 252), 30);
+		CHECK_EQ(W32(t, 260 + 464), 1);
+		CHECK_EQ(W32(t, 740), 0x22000000);
+	}
 
 	/* its result */
-	memset(fk.recv_enc, 0, sizeof(fk.recv_enc));
-	W32(fk.recv_enc, 12) = 1;
-	W32(fk.recv_enc, 16) = 0x22000000;
-	W32(fk.recv_enc, 28) = 300;
-	W32(fk.recv_enc, 32) = 0x22000000;
-	W32(fk.recv_enc, 48) = 2;			/* I */
-	W32(fk.recv_enc, 52) = 30;			/* sps after the vps */
-	W32(fk.recv_enc, 56) = 50;
-	W32(fk.recv_enc, 60) = 0;
-	W32(fk.recv_enc, 64) = 60;
+	memset(r, 0, sizeof(*r));
+	r->status = 1;
+	r->addr_pa = 0x22000000;
+	r->bs_len = 300;
+	r->p_user_data = 0x22000000;
+	r->slice_type = 2;				/* I */
+	r->sps_offset = 30;				/* sps after the vps */
+	r->pps_offset = 50;
+	r->vps_offset = 0;
+	r->bs_offset = 60;
 	memset(&bs, 0, sizeof(bs));
 	CHECK_EQ(hd_videoenc_pull_out_buf(p, &bs, 1000), HD_OK);
 	CHECK_EQ(bs.pack_num, 4);
@@ -386,9 +396,9 @@ int main(void)
 	mc.pool_info[1].start_addr = 0x11900000;
 	CHECK_EQ(hd_common_mem_init(&mc), HD_OK);
 	CHECK_EQ(fk.nr_ref, 2);
-	CHECK_EQ(fk.ref_bufs[1][2], 0x11b00000);
-	CHECK_EQ(fk.ref_bufs[1][3], 0x200000);
-	CHECK_EQ(fk.ref_bufs[1][0], fk.ref_bufs[0][0] + 1);
+	CHECK_EQ(fk.ref_bufs[1].addr_pa, 0x11b00000);
+	CHECK_EQ(fk.ref_bufs[1].size, 0x200000);
+	CHECK_EQ(fk.ref_bufs[1].buf_id, fk.ref_bufs[0].buf_id + 1);
 	CHECK_EQ(fk.mem.pool_info[1].size, 0);	/* not in the vpd table */
 	printf("enc_test: %s (%d failures)\n", test_failures ? "FAILED" : "ok", test_failures);
 	return test_failures != 0;

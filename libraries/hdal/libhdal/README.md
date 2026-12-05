@@ -140,13 +140,24 @@ Liveview (videocap) is not done.
 vendor's and the library builds for AArch64. The kernel structures in
 `src/na51103/kapi.h` use `unsigned long` where the kernel does, giving the
 AArch64 layouts of the 64-bit modules; a 32-bit build on an AArch64 kernel
-uses the kernel's compat path. Exception: the user-trigger and VG-buffer
-structures (src/na51103/trigger.c, the encoder's in venc.c) are the AArch32 ones only; the 64-bit
-vendor vpd's sizes differ (TRIGGER_VPE 424, TRIGGER_DECODE 616,
-TRIGGER_LCD 224, VG buffer 280) and their fields were not mapped, so an
-AArch64 build returns HD_ERR_NOT_SUPPORT from push_in_buf / pull_out_buf
-on unbound paths and from pull_out_buf / release_out_buf on running lines
-(and the encoder's poll_list / recv_list / pull_out_buf / push_in_buf).
+uses the kernel's compat path. The user-trigger, VG-buffer and encoder
+bitstream structures differ beyond width and are mapped per width in
+kapi.h (KAPI_SIZE / KAPI_OFFS pin both): AArch32 the vpd v2.132 layouts
+of the boards' vendor library (a buffer description 60 bytes), AArch64
+the vpd v2.136 ones of the NBD80N36RA-KL-V3 aarch64 vpd and the AArch64
+open_vpd (88 bytes, one word more after the size; TRIGGER_VPE 424,
+TRIGGER_DECODE 616, TRIGGER_LCD 224, VG buffer 280, TRIGGER_ADV_ENCODE 856
+with a force_keyframe word, RECV_DATA_ADV_ENC 160, VPD_POLL objects 64,
+GET_COPY_MULTI_DOUT entries 520 with the 200-byte bitstream description,
+PULL_OUT_BUFFER 544, the h26x_param_set 480 with a long QP map address,
+the encoder reference buffer 24, GET_HDAL_DDR_INFO 32). The host tests
+check the fields on an LP64 host (the AArch64 layouts) and the vendor's
+words on AArch32.
+
+A 32-bit build on the AArch64 open modules needs their compat path to
+serve the v2.132 numbers (open_vpd's AArch32 v2.132 support, openhdal's
+5b51c04 / 7bb815d, is not in the compat layer yet: see the opennovatek
+na51103-arm64 notes).
 
 ## NA51068 (NT98321, NT98323)
 

@@ -26,6 +26,11 @@
 /* compile-time size check: AArch32 value, AArch64 value */
 #define KAPI_SIZE(t, s32, s64) \
 	_Static_assert(sizeof(t) == (KAPI_LP64 ? (s64) : (s32)), "size of " #t)
+/* compile-time offset check: AArch32 value, AArch64 value */
+#define KAPI_OFFS(t, f, o32, o64) \
+	_Static_assert(__builtin_offsetof(t, f) == (KAPI_LP64 ? (o64) : (o32)), "offset of " #t "." #f)
+/* a value of each width */
+#define KAPI_W(v32, v64)	(KAPI_LP64 ? (v64) : (v32))
 
 typedef unsigned long kulong;	/* kernel unsigned long / pointer / address */
 
@@ -330,7 +335,6 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 #define VPD_OSG_ENTITY		12
 
 /* entity data sizes of the encoder's entities (data words written one by one) */
-#define VPD_H26X_DATA_SIZE	732	/* the h26x_param_set at +0x108 */
 #define VPD_MJPEG_DATA_SIZE	68
 #define VPD_DOUT_DATA_SIZE	24
 
@@ -541,7 +545,409 @@ KAPI_SIZE(vpd_clr_win_t, 80, 88);
 #define VPD_GET_HDAL_MODULE_INFO _IOWR('V', 84, vpd_hdal_module_info_t)
 #define VPD_CLEAR_ALL_BLK	_IOWR('V', 85, int)
 #define VPD_CLEAR_BLK_BY_POOL	_IOC(_IOC_READ | _IOC_WRITE, 'V', 86, 36)
-/* the size field says 16; the kernel writes 8 x 16 bytes (32-bit words) */
-#define VPD_GET_HDAL_DDR_INFO	_IOC(_IOC_READ | _IOC_WRITE, 'V', 87, 16)
+/*
+ * the size field says 16 / 32; the kernel writes 8 entries {id, start, end,
+ * size} of its word size (128 / 256 bytes)
+ */
+#define VPD_GET_HDAL_DDR_INFO	_IOC(_IOC_READ | _IOC_WRITE, 'V', 87, KAPI_W(16, 32))
+
+/* ------------------------------------------------------------------ */
+/* /dev/vpd: user triggers and buffers of running lines                */
+/*
+ * AArch32: the vpd v2.132 layouts (the NBD80N32RA-KL-V3 vendor library and
+ * vpd, and open_vpd with vendor_build=v2.132): a buffer description is 60
+ * bytes. AArch64: the vpd v2.136 layouts (NBD80N36RA-KL-V3 aarch64 vpd,
+ * the open AArch64 open_vpd): longs for addresses, queue handles and user
+ * data, a buffer description of 88 bytes with one word more after size (as
+ * v2.133 has it), a word more in the VG buffer and the encoder trigger.
+ * The structures the kernel declares packed are packed here too.
+ */
+
+/* a buffer (usr_buffer_info_t): 60 / 88 bytes */
+typedef struct {
+	int ddr_id;
+	kulong addr_pa;
+	kulong addr_va;
+	int size;
+#if KAPI_LP64
+	unsigned int reserved;		/* v2.136 (and v2.133) */
+#endif
+	kulong addr_pa2;
+	kulong addr_va2;
+	int size2;
+	char pool_name[32];
+} usr_buf_t;
+KAPI_SIZE(usr_buf_t, 60, 88);
+KAPI_OFFS(usr_buf_t, size, 12, 24);
+KAPI_OFFS(usr_buf_t, addr_pa2, 16, 32);
+
+/* a picture's description (usr_video_frame_info_t, 64 bytes both) */
+typedef struct {
+	uint32_t type;			/* vpd buffer type */
+	uint32_t w, h;
+	uint32_t bg_w, bg_h;		/* VG buffers: the buffer's size */
+	uint32_t poc_info;
+	uint32_t src_fmt;		/* decode: the codec */
+	uint32_t pad;
+	uint64_t timestamp;
+	uint32_t sub_yuv_ratio;
+	uint32_t pathid;
+	uint32_t dec_out_mode;
+	uint32_t max_ref_num;
+	uint32_t extra[2];
+} __attribute__((packed)) usr_frame_info_t;
+KAPI_SIZE(usr_frame_info_t, 64, 64);
+
+typedef struct {
+	unsigned int type;
+	int chip, engine, minor;
+	int fd;
+} KAPI_PACKED usr_proc_fd_t;
+KAPI_SIZE(usr_proc_fd_t, 24, 24);
+
+typedef struct {
+	kulong queue_handle;
+} KAPI_PACKED usr_proc_queue_info_t;
+KAPI_SIZE(usr_proc_queue_info_t, 8, 8);
+
+typedef struct {
+	usr_proc_fd_t usr_proc_fd;
+	int mode;
+} KAPI_PACKED usr_proc_stop_trigger_t;
+KAPI_SIZE(usr_proc_stop_trigger_t, 32, 32);
+
+typedef struct {
+	usr_proc_fd_t usr_proc_fd;
+	kulong queue_handle;
+	unsigned int left_frames;
+	unsigned int done_frames;
+	unsigned int dti_buf_cnt;
+} KAPI_PACKED usr_proc_queue_status_t;
+KAPI_SIZE(usr_proc_queue_status_t, 40, 48);
+
+typedef struct {
+	uint32_t fd;
+	usr_buf_t in_bs, out, vps, sps, pps, ref;
+	usr_frame_info_t info;
+	kulong queue_handle;
+	kulong p_user_data;
+} KAPI_PACKED usr_trigger_decode_t;
+KAPI_SIZE(usr_trigger_decode_t, 440, 616);
+KAPI_OFFS(usr_trigger_decode_t, info, 364, 532);
+KAPI_OFFS(usr_trigger_decode_t, queue_handle, 428, 596);
+
+typedef struct {
+	uint32_t x, y, w, h;
+} usr_rect_t;
+
+typedef struct {
+	uint32_t fd;
+	usr_buf_t in, out;
+	usr_frame_info_t in_info, out_info;
+	usr_rect_t src_rect, dst_rect;
+	uint32_t transform_enable, flip_mode, rotate_mode;
+	uint32_t quality_enable, di_mode, dn_mode, shrp_mode, false_color;
+	kulong queue_handle;
+	kulong p_user_data;
+	kulong p_next;
+	uint32_t vpe_num;
+	uint32_t uv_swap;
+	uint32_t sub_ratio_thld;
+	uint32_t side_info_ofs;
+	uint32_t side_info_size;
+	uint32_t tail;			/* v2.132: (unknown), v2.136: vpe_slice; "not set" both */
+} KAPI_PACKED usr_trigger_vpe_t;
+KAPI_SIZE(usr_trigger_vpe_t, 352, 424);
+KAPI_OFFS(usr_trigger_vpe_t, src_rect, 252, 308);
+KAPI_OFFS(usr_trigger_vpe_t, queue_handle, 316, 372);
+KAPI_OFFS(usr_trigger_vpe_t, p_next, 324, 388);
+KAPI_OFFS(usr_trigger_vpe_t, side_info_size, 344, 412);
+
+typedef struct {
+	uint32_t fd;
+	usr_buf_t in;
+	usr_frame_info_t info;
+	uint32_t lcd_ch, src_fps, src_fmt, src_xy;
+	uint32_t src_w, src_h, bg_w, bg_h, disp1_w, disp1_h, disp1_xy, feature;
+	uint32_t is_cb_put_queue;
+	kulong queue_handle;
+	kulong p_user_data;
+} KAPI_PACKED usr_trigger_lcd_t;
+KAPI_SIZE(usr_trigger_lcd_t, 192, 224);
+KAPI_OFFS(usr_trigger_lcd_t, queue_handle, 180, 208);
+
+/* results (USR_PROC_RECV_DATA_*): queue_handle and wait_ms in */
+typedef struct {
+	kulong queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	int32_t status;
+	uint32_t w, h, w2, h2, bg_w, bg_h, bg_w2, bg_h2;
+	uint32_t buf_type, buf_type2;
+	kulong addr_pa, addr_pa2;
+	uint32_t poc_info;
+	uint32_t ddr_id;
+	kulong p_user_data;
+	uint64_t timestamp;
+} KAPI_PACKED usr_recv_dec_t;
+KAPI_SIZE(usr_recv_dec_t, 88, 104);
+KAPI_OFFS(usr_recv_dec_t, p_user_data, 72, 84);
+KAPI_OFFS(usr_recv_dec_t, timestamp, 76, 92);
+
+typedef struct {
+	kulong queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	uint32_t ddr_id;
+	kulong addr_pa;
+	int32_t status;
+	kulong p_user_data;
+} KAPI_PACKED usr_recv_vpe_t;
+KAPI_SIZE(usr_recv_vpe_t, 32, 40);
+
+/* VPD_GET/RELEASE_VG_BUFFER: 248 / 280 bytes */
+typedef struct {
+	uint32_t bind_fd;
+	uint32_t entity_type;
+	uint32_t entity_fd;
+	usr_buf_t buf;
+	usr_frame_info_t info;
+	uint32_t enc_info[26];
+	uint32_t post_handling;
+	int32_t timeout_ms;
+#if KAPI_LP64
+	uint32_t reserved;
+#endif
+} KAPI_PACKED vpd_vg_buffer_t;
+KAPI_SIZE(vpd_vg_buffer_t, 248, 280);
+KAPI_OFFS(vpd_vg_buffer_t, info, 72, 100);
+KAPI_OFFS(vpd_vg_buffer_t, post_handling, 240, 268);
+
+#define VPD_ALLOC_USR_PROC_FD		_IOWR('V', 73, usr_proc_fd_t)
+#define VPD_GET_VG_BUFFER		_IOWR('V', 22, vpd_vg_buffer_t)
+#define VPD_RELEASE_VG_BUFFER		_IOWR('V', 23, vpd_vg_buffer_t)
+#define USR_PROC_CREATE_CB_QUEUE	_IOWR('U', 4, usr_proc_queue_info_t)
+#define USR_PROC_DESTROY_CB_QUEUE	_IOWR('U', 5, usr_proc_queue_info_t)
+#define USR_PROC_STOP_TRIGGER		_IOWR('U', 6, usr_proc_stop_trigger_t)
+#define USR_PROC_QUERY_STATUS		_IOWR('U', 7, usr_proc_queue_status_t)
+#define USR_PROC_TRIGGER_VPE		_IOWR('U', 10, usr_trigger_vpe_t)
+#define USR_PROC_TRIGGER_DECODE		_IOWR('U', 11, usr_trigger_decode_t)
+#define USR_PROC_PUSH_LIST_VPE		_IOWR('U', 12, usr_trigger_vpe_t)
+#define USR_PROC_TRIGGER_LCD		_IOWR('U', 16, usr_trigger_lcd_t)
+#define USR_PROC_RECV_DATA_VPE		_IOWR('U', 31, usr_recv_vpe_t)
+#define USR_PROC_RECV_DATA_DEC		_IOWR('U', 32, usr_recv_dec_t)
+
+/* ------------------------------------------------------------------ */
+/* the encoder: /dev/videoenc, and its user trigger and bitstreams      */
+
+/* H26X_ENC_IOC_SET_BUFFER_INFO: a reference buffer, 20 / 24 bytes */
+typedef struct {
+	unsigned int buf_id;
+	unsigned int chip_id;
+	kulong addr_pa;
+	unsigned int size;
+	unsigned int ddr_no;
+} h26x_ref_buffer_t;
+KAPI_SIZE(h26x_ref_buffer_t, 20, 24);
+
+#define KFLOW_VIDEOENC_IOC_FD_OPEN	_IOWR('e', 100, uint32_t[2])
+#define KFLOW_VIDEOENC_IOC_FD_CLOSE	_IOWR('e', 101, uint32_t[2])
+#define KFLOW_VIDEOENC_IOC_GET_HW_SPEC	_IOC(_IOC_READ | _IOC_WRITE, 'e', 102, 288)
+#define KFLOW_VIDEOENC_IOC_GET_H26X_PARAM _IOC(_IOC_READ | _IOC_WRITE, 'e', 104, 168)
+#define H26X_ENC_IOC_SET_BUFFER_INFO	_IOW('e', 140, h26x_ref_buffer_t)
+
+/*
+ * The H.26x parameter set (h26x_param_set): 468 / 480 bytes. The user QP
+ * map's address is a long, so in AArch64 usr_qp is at 176 (its address at
+ * 184) and everything after it 12 bytes further on.
+ */
+#define H26X_SET_SIZE		KAPI_W(468, 480)
+#define H26X_SET_USR_QP		KAPI_W(172, 176)
+#define H26X_SET_QP_MAP		KAPI_W(176, 184)
+#define H26X_SET_TAIL		KAPI_W(0, 12)	/* the shift of slice_split .. param_ver */
+#define H26X_SET_PARAM_VER	(464 + H26X_SET_TAIL)
+
+/* the encoder entity's data: the set at 0x108 (h26x 732 / 744 bytes) */
+#define VPD_H26X_DATA_SIZE	(0x108 + H26X_SET_SIZE)
+
+/*
+ * USR_PROC_TRIGGER_ADV_ENCODE: 744 / 856 bytes. v2.132 has no
+ * force_keyframe word after enc_type (v2.136 does); the word before the
+ * frame rate ratio is the source frame rate.
+ */
+typedef struct {
+	uint32_t fd;
+	usr_buf_t in, out;
+	usr_frame_info_t info;
+	usr_buf_t ref;
+	uint32_t enc_type;		/* 0 JPEG, 1 H.264, 2 H.265 */
+#if KAPI_LP64
+	uint32_t force_keyframe;
+#endif
+	uint32_t src_frame_rate;
+	uint32_t fps_ratio;		/* num[15:0] den[31:16] */
+	unsigned char param[H26X_SET_SIZE];	/* h26x_param_set or the JPEG block */
+	int32_t out_bs_length;		/* out (synchronous) */
+	int32_t out_slice_type;
+	kulong queue_handle;
+	kulong p_user_data;
+} KAPI_PACKED usr_trigger_enc_t;
+KAPI_SIZE(usr_trigger_enc_t, 744, 856);
+KAPI_OFFS(usr_trigger_enc_t, info, 124, 180);
+KAPI_OFFS(usr_trigger_enc_t, enc_type, 248, 332);
+KAPI_OFFS(usr_trigger_enc_t, param, 260, 348);
+KAPI_OFFS(usr_trigger_enc_t, queue_handle, 736, 836);
+
+/* USR_PROC_RECV_DATA_ADV_ENC: 152 / 160 bytes */
+typedef struct {
+	kulong queue_handle;
+	int32_t wait_ms;
+	uint32_t fd;
+	int32_t status;
+	kulong addr_pa;
+	uint32_t bs_info;		/* JPEG: the picture's offset in the buffer */
+	uint32_t ddr_id;
+	uint32_t bs_len;
+	kulong p_user_data;
+	uint32_t qp, evbr_state, frame_type, slice_type;
+	uint32_t sps_offset, pps_offset, vps_offset, bs_offset, svc_layer_type;
+	uint32_t mb[5];			/* H.264: intra 16/8/4, inter, skip */
+	uint32_t cu[8];			/* H.265 */
+	uint32_t psnr[3];
+	uint32_t motion_ratio;
+	uint64_t timestamp;
+} KAPI_PACKED usr_recv_enc_t;
+KAPI_SIZE(usr_recv_enc_t, 152, 160);
+KAPI_OFFS(usr_recv_enc_t, qp, 36, 48);
+KAPI_OFFS(usr_recv_enc_t, sps_offset, 52, 64);
+KAPI_OFFS(usr_recv_enc_t, timestamp, 140, 152);
+
+#define USR_PROC_TRIGGER_ADV_ENCODE	_IOWR('U', 17, usr_trigger_enc_t)
+#define USR_PROC_RECV_DATA_ADV_ENC	_IOWR('U', 33, usr_recv_enc_t)
+
+/* VPD_POLL: 56 / 64-byte objects behind a 12 / 16-byte header */
+typedef struct {
+	vpd_channel_fd_t channel_fd;	/* line_idx, id of the dataout's line */
+	kulong fd;
+	uint32_t event;			/* 1 read */
+	uint32_t r_event, r_bs_len, r_extra_len, r_keyframe;
+	uint32_t r_ts[2];
+	uint32_t reserved;
+} vpd_poll_obj_t;
+KAPI_SIZE(vpd_poll_obj_t, 56, 64);
+
+typedef struct {
+	int32_t timeout_ms;
+	uint32_t nr_poll;
+	kulong poll_objs;		/* user pointer to vpd_poll_obj_t[nr_poll] */
+} vpd_poll_t;
+KAPI_SIZE(vpd_poll_t, 12, 16);
+
+/*
+ * A dataout bitstream's description: v2.132 168 bytes (a 10-word head:
+ * extra va / length, va, length, new_bs, codec, slice type, ref frame,
+ * reserved, checksum), v2.136 200 bytes (another head, the physical
+ * address with the DDR id in [3:0] at 48). From the time stamp on alike.
+ */
+typedef struct {
+#if KAPI_LP64
+	kulong extra_va;
+	uint32_t extra_len;
+	uint32_t ddr_id;
+	kulong bs_va;
+	uint32_t bs_len;
+	uint32_t new_bs;
+	uint32_t codec;
+	uint32_t bitstream_type;	/* slice type */
+	uint32_t ref_frame;
+	uint32_t reserved11;
+	kulong bs_pa;
+	uint32_t checksum;
+	uint32_t reserved15;
+#else
+	uint32_t extra_va;
+	uint32_t extra_len;
+	uint32_t bs_va;
+	uint32_t bs_len;
+	uint32_t new_bs;
+	uint32_t codec;
+	uint32_t bitstream_type;
+	uint32_t ref_frame;
+	uint32_t reserved8;
+	uint32_t checksum;
+#endif
+	uint32_t timestamp[2];
+	uint32_t slice_offset[4];
+	uint32_t sps_offset, pps_offset, vps_offset, bs_offset, svc_layer_type;
+	uint32_t mb[5];
+	uint32_t cu[8];
+	uint32_t psnr[3];
+	uint32_t qp, evbr_state, motion_ratio;
+	kulong priv;
+	kulong reserved;
+} vpd_dout_bs_t;
+KAPI_SIZE(vpd_dout_bs_t, 168, 200);
+KAPI_OFFS(vpd_dout_bs_t, timestamp, 40, 64);
+KAPI_OFFS(vpd_dout_bs_t, sps_offset, 64, 88);
+KAPI_OFFS(vpd_dout_bs_t, motion_ratio, 156, 180);
+
+/* VPD_GET_COPY_MULTI_DOUT: one dataout's next bitstream, copied (232 / 280 bytes) */
+typedef struct {
+	vpd_channel_fd_t channel_fd;	/* line_idx, id in */
+	vpd_dout_bs_t bs;		/* out */
+	uint32_t bs_buf_len;		/* in: the room; -2: out, the size needed in bs.bs_len */
+	kulong bs_buf;			/* user pointer */
+	uint32_t extra_buf_len;
+	kulong extra_buf;
+	uint32_t reserved1;
+	int32_t retval;			/* 0, -1 no dataout, -2 bs_buf too small, -4 none */
+	int32_t priv;
+	uint32_t reserved[4];
+} KAPI_PACKED vpd_dout_t;
+KAPI_SIZE(vpd_dout_t, 232, 280);
+KAPI_OFFS(vpd_dout_t, bs_buf_len, 188, 224);
+KAPI_OFFS(vpd_dout_t, retval, 208, 252);
+
+typedef struct {
+	int32_t user_private[KAPI_W(56, 60)];	/* gmlib's */
+	vpd_dout_t dout;
+} vpd_multi_dout_t;
+KAPI_SIZE(vpd_multi_dout_t, 456, 520);
+
+typedef struct {
+	uint32_t nr_bs;
+	kulong multi_bs;		/* user pointer to vpd_multi_dout_t[nr_bs] */
+} vpd_get_copy_multi_bs_t;
+KAPI_SIZE(vpd_get_copy_multi_bs_t, 8, 16);
+
+/*
+ * VPD_PULL_OUT_BUFFER: the next bitstream of a dataout, by address, until
+ * VPD_RELEASE_OUT_BUFFER (with the dout part). The numbers carry the VG
+ * buffer's size (248 / 280); the kernel reads and writes 456 / 544 bytes.
+ */
+typedef struct {
+	vpd_channel_fd_t channel_fd;
+	uint32_t reserved1[KAPI_W(7, 8)];
+	unsigned char bs[KAPI_W(160, 184)];	/* out: vpd_dout_bs_t to motion_ratio, addresses 0 */
+	uint32_t ddr_id;
+#if KAPI_LP64
+	uint32_t reserved3;
+#endif
+	kulong bs_pa;
+	uint32_t bs_len;
+	int32_t timeout_ms;
+	vpd_dout_t dout;
+} KAPI_PACKED vpd_pull_t;
+KAPI_SIZE(vpd_pull_t, 456, 544);
+KAPI_OFFS(vpd_pull_t, bs, 48, 56);
+KAPI_OFFS(vpd_pull_t, ddr_id, 208, 240);
+KAPI_OFFS(vpd_pull_t, timeout_ms, 220, 260);
+KAPI_OFFS(vpd_pull_t, dout, 224, 264);
+
+#define VPD_POLL		_IOWR('V', 3, vpd_poll_t)
+#define VPD_GET_COPY_MULTI_DOUT	_IOWR('V', 4, vpd_get_copy_multi_bs_t)
+#define VPD_REQUEST_KEYFRAME	_IOW('V', 20, vpd_channel_fd_t)
+#define VPD_PULL_OUT_BUFFER	_IOWR('V', 24, vpd_vg_buffer_t)
+#define VPD_RELEASE_OUT_BUFFER	_IOWR('V', 25, vpd_vg_buffer_t)
 
 #endif

@@ -28,7 +28,6 @@ void nvt_vout_close(void);
 
 /* the encoder (venc.c) */
 HD_RESULT nvt_venc_ref_pool(const HD_COMMON_MEM_POOL_INFO *p, unsigned int chip);
-#define NVT_H26X_PARAM_SIZE	468
 void nvt_venc_h26x_params(unsigned char *b, const struct hd_enc_cfg *c, UINT32 w, UINT32 h, HD_VIDEO_PXLFMT fmt);
 
 /* platform information of display lcd */

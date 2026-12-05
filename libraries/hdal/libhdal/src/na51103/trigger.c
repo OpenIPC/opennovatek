@@ -11,171 +11,17 @@
  * next buffer an entity of the line reads or writes (VPD_GET_VG_BUFFER)
  * until release_out_buf.
  *
- * Structure layouts: the vpd v2.132 ones, which the boards' vendor library
- * and their vpd (and open_vpd with vendor_build=v2.132) use: a buffer
- * description (usr_buffer_info_t) is 60 bytes. They are the AArch32
- * layouts; a 64-bit kernel's are not known yet, so on AArch64 these calls
- * return HD_ERR_NOT_SUPPORT.
+ * Structure layouts (kapi.h): AArch32 the vpd v2.132 ones, which the
+ * boards' vendor library and their vpd (and open_vpd with
+ * vendor_build=v2.132) use, a buffer description (usr_buffer_info_t) of 60
+ * bytes; AArch64 the vpd v2.136 ones of the aarch64 vendor vpd and the
+ * AArch64 open_vpd (88 bytes, longs for addresses, queues and user data).
  */
 #include <errno.h>
 #include <string.h>
 
 #include "hdal_int.h"
 #include "na51103.h"
-
-typedef struct {
-	unsigned int type;
-	int chip, engine, minor;
-	int fd;
-} KAPI_PACKED usr_proc_fd_t;
-KAPI_SIZE(usr_proc_fd_t, 24, 24);
-
-typedef struct {
-	kulong queue_handle;
-} KAPI_PACKED usr_proc_queue_info_t;
-
-typedef struct {
-	usr_proc_fd_t usr_proc_fd;
-	int mode;
-} KAPI_PACKED usr_proc_stop_trigger_t;
-KAPI_SIZE(usr_proc_stop_trigger_t, 32, 32);
-
-typedef struct {
-	usr_proc_fd_t usr_proc_fd;
-	kulong queue_handle;
-	unsigned int left_frames;
-	unsigned int done_frames;
-	unsigned int dti_buf_cnt;
-} KAPI_PACKED usr_proc_queue_status_t;
-KAPI_SIZE(usr_proc_queue_status_t, 40, 48);
-
-/* a buffer: v2.132 (60 bytes; v2.133 has one more word after size) */
-typedef struct {
-	int ddr_id;
-	uint32_t addr_pa;
-	uint32_t addr_va;
-	int size;
-	uint32_t addr_pa2;
-	uint32_t addr_va2;
-	int size2;
-	char pool_name[32];
-} __attribute__((packed)) usr_buf_t;
-_Static_assert(sizeof(usr_buf_t) == 60, "usr_buf_t");
-
-/* a picture's description (64 bytes) */
-typedef struct {
-	uint32_t type;			/* vpd buffer type */
-	uint32_t w, h;
-	uint32_t bg_w, bg_h;		/* VG buffers: the buffer's size */
-	uint32_t poc_info;
-	uint32_t src_fmt;		/* decode: the codec */
-	uint32_t pad;
-	uint64_t timestamp;
-	uint32_t sub_yuv_ratio;
-	uint32_t pathid;
-	uint32_t dec_out_mode;
-	uint32_t max_ref_num;
-	uint32_t extra[2];
-} __attribute__((packed)) usr_frame_info_t;
-_Static_assert(sizeof(usr_frame_info_t) == 64, "usr_frame_info_t");
-
-typedef struct {
-	uint32_t fd;
-	usr_buf_t in_bs, out, vps, sps, pps, ref;
-	usr_frame_info_t info;
-	uint32_t queue_handle;
-	uint32_t p_user_data;
-} __attribute__((packed, aligned(8))) usr_trigger_decode_t;
-_Static_assert(sizeof(usr_trigger_decode_t) == 440, "usr_trigger_decode_t");
-
-typedef struct {
-	uint32_t x, y, w, h;
-} usr_rect_t;
-
-typedef struct {
-	uint32_t fd;
-	usr_buf_t in, out;
-	usr_frame_info_t in_info, out_info;
-	usr_rect_t src_rect, dst_rect;
-	uint32_t transform_enable, flip_mode, rotate_mode;
-	uint32_t quality_enable, di_mode, dn_mode, shrp_mode, false_color;
-	uint32_t queue_handle;
-	uint32_t p_user_data;
-	uint32_t p_next;
-	uint32_t vpe_num;
-	uint32_t uv_swap;
-	uint32_t sub_ratio_thld;
-	uint32_t side_info_ofs;
-	uint32_t side_info_size;
-	uint32_t tail;			/* v2.132 only; the vendor library sends "not set" */
-} __attribute__((packed, aligned(8))) usr_trigger_vpe_t;
-_Static_assert(sizeof(usr_trigger_vpe_t) == 352, "usr_trigger_vpe_t");
-
-typedef struct {
-	uint32_t fd;
-	usr_buf_t in;
-	usr_frame_info_t info;
-	uint32_t lcd_ch, src_fps, src_fmt, src_xy;
-	uint32_t src_w, src_h, bg_w, bg_h, disp1_w, disp1_h, disp1_xy, feature;
-	uint32_t is_cb_put_queue;
-	uint32_t queue_handle;
-	uint32_t p_user_data;
-} __attribute__((packed, aligned(8))) usr_trigger_lcd_t;
-_Static_assert(sizeof(usr_trigger_lcd_t) == 192, "usr_trigger_lcd_t");
-
-/* results */
-typedef struct {
-	uint32_t queue_handle;
-	int32_t wait_ms;
-	uint32_t fd;
-	int32_t status;
-	uint32_t w, h, w2, h2, bg_w, bg_h, bg_w2, bg_h2;
-	uint32_t buf_type, buf_type2;
-	uint32_t addr_pa, addr_pa2;
-	uint32_t poc_info;
-	uint32_t ddr_id;
-	uint32_t p_user_data;
-	uint64_t timestamp;
-} __attribute__((packed, aligned(8))) usr_recv_dec_t;
-_Static_assert(sizeof(usr_recv_dec_t) == 88, "usr_recv_dec_t");
-
-typedef struct {
-	uint32_t queue_handle;
-	int32_t wait_ms;
-	uint32_t fd;
-	uint32_t ddr_id;
-	uint32_t addr_pa;
-	int32_t status;
-	uint32_t p_user_data;
-} __attribute__((packed, aligned(8))) usr_recv_vpe_t;
-_Static_assert(sizeof(usr_recv_vpe_t) == 32, "usr_recv_vpe_t");
-
-/* VPD_GET/RELEASE_VG_BUFFER (v2.132: 248 bytes) */
-typedef struct {
-	uint32_t bind_fd;
-	uint32_t entity_type;
-	uint32_t entity_fd;
-	usr_buf_t buf;
-	usr_frame_info_t info;
-	uint32_t enc_info[26];
-	uint32_t post_handling;
-	int32_t timeout_ms;
-} __attribute__((packed, aligned(8))) vpd_vg_buffer_t;
-_Static_assert(sizeof(vpd_vg_buffer_t) == 248, "vpd_vg_buffer_t");
-
-#define VPD_ALLOC_USR_PROC_FD		_IOWR('V', 73, usr_proc_fd_t)
-#define VPD_GET_VG_BUFFER		_IOWR('V', 22, vpd_vg_buffer_t)
-#define VPD_RELEASE_VG_BUFFER		_IOWR('V', 23, vpd_vg_buffer_t)
-#define USR_PROC_CREATE_CB_QUEUE	_IOWR('U', 4, usr_proc_queue_info_t)
-#define USR_PROC_DESTROY_CB_QUEUE	_IOWR('U', 5, usr_proc_queue_info_t)
-#define USR_PROC_STOP_TRIGGER		_IOWR('U', 6, usr_proc_stop_trigger_t)
-#define USR_PROC_QUERY_STATUS		_IOWR('U', 7, usr_proc_queue_status_t)
-#define USR_PROC_TRIGGER_VPE		_IOWR('U', 10, usr_trigger_vpe_t)
-#define USR_PROC_TRIGGER_DECODE		_IOWR('U', 11, usr_trigger_decode_t)
-#define USR_PROC_PUSH_LIST_VPE		_IOWR('U', 12, usr_trigger_vpe_t)
-#define USR_PROC_TRIGGER_LCD		_IOWR('U', 16, usr_trigger_lcd_t)
-#define USR_PROC_RECV_DATA_VPE		_IOWR('U', 31, usr_recv_vpe_t)
-#define USR_PROC_RECV_DATA_DEC		_IOWR('U', 32, usr_recv_dec_t)
 
 #define USR_PROC_STOP_FD		0
 #define USR_PROC_STOP_FD_BUF_CLEAR	2
@@ -292,15 +138,6 @@ HD_RESULT hd_chip_usr_free(UINTPTR pa, unsigned int ddr)
 	return hd_sys_ioctl(fd, USR_MS_FREE_BUFFER, &a, 0) < 0 ? HD_ERR_NG : HD_OK;
 }
 
-static int lp64_refuse(void)
-{
-	if (KAPI_LP64) {
-		HDAL_ERR("user triggers: the 64-bit kernel structures are not supported yet");
-		return 1;
-	}
-	return 0;
-}
-
 /* ---- decoder ---- */
 
 static UINT32 dec_sign(HD_VIDEO_CODEC codec)
@@ -325,8 +162,6 @@ HD_RESULT hd_chip_dec_push(const struct hd_trig_dec *t, const HD_VIDEODEC_BS *bs
 	HD_VIDEO_FRAME *sub = NULL;
 	UINT32 sign = dec_sign(t->codec), size0, size1 = 0;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	if (!t->max_w || !t->max_h || !sign)
 		return HD_ERR_NG;
 	if (f->sign != sign)
@@ -391,8 +226,6 @@ HD_RESULT hd_chip_dec_pull(const struct hd_trig_dec *t, HD_VIDEO_FRAME *f, INT32
 	HD_VIDEO_FRAME *sub;
 	int ret;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	if (!t->queue)
 		return HD_ERR_NG;
 	memset(&r, 0, sizeof(r));
@@ -451,8 +284,6 @@ HD_RESULT hd_chip_vpe_push(const struct hd_trig_vpe *t, const HD_VIDEO_FRAME *in
 	unsigned int out_ddr;
 	UINTPTR user;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	if (in->ddr_id > 8)
 		return HD_ERR_NG;
 	out_size = hd_frame_size(t->bg.w, t->bg.h, t->out_fmt);
@@ -540,8 +371,6 @@ HD_RESULT hd_chip_vpe_pull(const struct hd_trig_vpe *t, HD_VIDEO_FRAME *f, INT32
 	usr_recv_vpe_t r;
 	int ret;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	if (!t->queue)
 		return HD_ERR_NG;
 	memset(&r, 0, sizeof(r));
@@ -568,8 +397,6 @@ HD_RESULT hd_chip_lcd_push(unsigned int lcd, int fd, unsigned long queue, const 
 	const vpd_lcd_sys_info_t *li = nvt_lcd(lcd);
 	usr_trigger_lcd_t l;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	if ((UINT32)f->pxlfmt != (UINT32)nvt_pxlfmt(li->lcd_fmt))
 		return HD_ERR_NOT_ALLOW;
 	if (!pa_ok(f->phy_addr[0], f->ddr_id))
@@ -635,8 +462,6 @@ HD_RESULT hd_chip_line_pull(const struct hd_line_buf *lb, HD_VIDEO_FRAME *f, INT
 	UINT32 w, h;
 	int r;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	memset(&v, 0, sizeof(v));
 	v.bind_fd = lb->linefd;
 	v.entity_type = lb->entity_type;
@@ -662,8 +487,6 @@ HD_RESULT hd_chip_line_release(const struct hd_line_buf *lb, const HD_VIDEO_FRAM
 {
 	vpd_vg_buffer_t v;
 
-	if (lp64_refuse())
-		return HD_ERR_NOT_SUPPORT;
 	/* as the vendor library: the line, the entity type and the buffer */
 	memset(&v, 0, sizeof(v));
 	v.bind_fd = lb->linefd;
