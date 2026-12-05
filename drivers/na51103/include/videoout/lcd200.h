@@ -10,6 +10,11 @@
  * NA51103 module: sizes are in the command words). Also the API that
  * open_flcd200-common exports (lcd200_drv_*), which forwards to the ops
  * open_flcd200-pip registers.
+ *
+ * Both widths: the vendor's AArch64 flcd200-pip (2.0.39, NBD80N36RA-KL-V3)
+ * is the same source compiled LP64; its physical addresses are unsigned
+ * long, so the structures carrying them grow. Sizes in the comments are
+ * AArch32 / AArch64, as its handlers copy them (pinned in lcd200_pip.c).
  */
 #ifndef _VIDEOOUT_LCD200_H_
 #define _VIDEOOUT_LCD200_H_
@@ -107,7 +112,7 @@ typedef struct lcd200_edid {		/* 84 bytes */
 	int valid_num;
 } lcd200_drv_edid_t;
 
-typedef struct lcd200_mp {		/* 168 bytes: SET_MP_INIT */
+typedef struct lcd200_mp {		/* 168 / 184 bytes: SET_MP_INIT */
 	int indim;			/* lcd200_drv_indim_t */
 	int otype;			/* lcd200_drv_otype_t */
 	int fb0_fb1_buf_share;
@@ -117,7 +122,7 @@ typedef struct lcd200_mp {		/* 168 bytes: SET_MP_INIT */
 		int max_h;
 		int max_bpp;
 		int gui_pan_display;
-		unsigned int buf_paddr;	/* 0: the driver allocates */
+		unsigned long buf_paddr;	/* 0: the driver allocates */
 		unsigned int buf_len;
 		int reserved[5];
 	} plane[3];
@@ -139,15 +144,20 @@ typedef struct lcd200_iq {		/* 32 bytes */
 	} hue;
 } lcd200_drv_iq_t;
 
-struct lcd200_fb_cursor32 {
+/* SET_IOCURSOR's argument: a struct fb_cursor as the kernel lays it out */
+struct lcd200_fb_cursor {			/* 72 / 104 bytes */
 	unsigned short set, enable, rop, pad;
-	unsigned int mask;			/* user pointer, unused */
+	unsigned long mask;			/* user pointer, unused */
 	unsigned short hot_x, hot_y;		/* ignored, as the vendor's */
-	unsigned int dx, dy, width, height, fg_color, bg_color;
-	unsigned char depth, pad2[3];
-	unsigned int data;			/* user pointer */
-	unsigned int cmap_start, cmap_len;
-	unsigned int red, green, blue, transp;	/* user pointers to u16 */
+	struct {				/* struct fb_image */
+		unsigned int dx, dy, width, height, fg_color, bg_color;
+		unsigned char depth;
+		unsigned long data;		/* user pointer */
+		struct {			/* struct fb_cmap */
+			unsigned int start, len;
+			unsigned long red, green, blue, transp;	/* user pointers to u16 */
+		} cmap;
+	} image;
 };
 
 struct lcd200_indim_otype {
@@ -164,21 +174,32 @@ struct lcd200_blending {
 	int blend_l;
 };
 
-struct lcd200_wbaddr_ex {		/* 64 bytes */
+struct lcd200_wbaddr_ex {		/* 64 / 96 bytes */
 	int enable;
 	int wb_lx, wb_ty, wb_rx, wb_by;
 	int wb_width, wb_height;
-	unsigned int wb_ba[5];
+	unsigned long wb_ba[5];
 	unsigned int piece_buffer_sz;
 	unsigned int num_of_piece;
-	unsigned int share_mem_ba;
+	unsigned long share_mem_ba;
 	unsigned int share_mem_sz;
+};
+
+/*
+ * The write-back's x/y offset (the AArch64 vendor's 2.0.39, which the
+ * 64-bit App calls): SET_WB_XY_OFT takes 7 ints, of which the vendor keeps
+ * words 3..6 for shifting the shown write-back picture while its
+ * xy_oft_en (GET_WB_XY_OFT_EN) is set; nothing in the ioctls sets that.
+ */
+struct lcd200_wb_xy_oft {			/* 28 bytes */
+	int v[7];
 };
 
 #define LCD200_IOC_MAGIC		'h'
 /* on the framebuffers */
 #define LCD200_IOC_GET_EDID		_IOR(LCD200_IOC_MAGIC, 1, struct lcd200_edid)
 #define LCD200_IOC_SET_EDID		_IOW(LCD200_IOC_MAGIC, 2, unsigned int)
+/* the number says unsigned int; the vendor copies an unsigned long (8 bytes in AArch64) */
 #define LCD200_IOC_GET_FBPADDR		_IOR(LCD200_IOC_MAGIC, 3, unsigned int)
 #define LCD200_IOC_GET_INDIM_OTYPE	_IOR(LCD200_IOC_MAGIC, 4, struct lcd200_indim_otype)
 #define LCD200_IOC_SET_INDIM_OTYPE	_IOW(LCD200_IOC_MAGIC, 5, struct lcd200_indim_otype)
@@ -205,6 +226,8 @@ struct lcd200_wbaddr_ex {		/* 64 bytes */
 #define LCD200_IOC_GET_IQ		_IOR(LCD200_IOC_MAGIC, 40, struct lcd200_iq)
 #define LCD200_IOC_SET_IQ		_IOW(LCD200_IOC_MAGIC, 41, struct lcd200_iq)
 #define LCD200_IOC_SET_WBADDR_EX	_IOW(LCD200_IOC_MAGIC, 51, struct lcd200_wbaddr_ex)
+#define LCD200_IOC_SET_WB_XY_OFT	_IOW(LCD200_IOC_MAGIC, 52, struct lcd200_wb_xy_oft)
+#define LCD200_IOC_GET_WB_XY_OFT_EN	_IOR(LCD200_IOC_MAGIC, 53, int)
 /* on /dev/hdal_lcd200_0 */
 #define LCD200_IOC_SET_MP_INIT		_IOW(LCD200_IOC_MAGIC, 35, struct lcd200_mp)
 #define LCD200_IOC_SET_MP_UNINIT	_IOW(LCD200_IOC_MAGIC, 36, int)
