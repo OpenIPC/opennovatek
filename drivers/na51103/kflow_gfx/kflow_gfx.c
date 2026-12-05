@@ -22,7 +22,28 @@
 #include <linux/wait.h>
 #include <comm/log.h>
 #include <kflow_common/ms.h>
+#include <nvt_abi.h>
 #include "gfx_logic.h"
+
+/*
+ * The user ABI in both widths: the vendor's AArch32 (v1.10) and AArch64
+ * (v1.13) gfx_flow_ioctl copy sizes and the element sizes of its
+ * gfx_transfer_* functions.
+ */
+NVT_ABI_SIZE(struct gfx_ssca_ioc, 12, 24);
+NVT_ABI_SIZE(struct gfx_age_ioc, 20, 40);
+NVT_ABI_SIZE(struct gfx_syscaps, 28, 28);
+NVT_ABI_SIZE(struct gfx_ssca_img, 0x1c, 0x28);
+NVT_ABI_SIZE(struct gfx_age_src1, 0x34, 0x48);
+NVT_ABI_SIZE(struct gfx_age_src2, 0x6c, 0x80);
+NVT_ABI_OFFSET(struct gfx_age_src2, data, 0x28, 0x38);
+NVT_ABI_SIZE(struct gfx_age_blend, 0x2c, 0x2c);
+NVT_ABI_SIZE(struct gfx_age_dst, 0x28, 0x38);
+NVT_ABI_OFFSET(struct gfx_age_dst, type, 0x1c, 0x28);
+NVT_ABI_VALUE(IOCTL_GFX_SCA, 0xC00C4701, 0xC0184701);
+NVT_ABI_VALUE(IOCTL_GFX_AGE_COPY, 0xC0144702, 0xC0284702);
+NVT_ABI_VALUE(IOCTL_GFX_AGE_ROTATE, 0xC0144705, 0xC0284705);
+NVT_ABI_VALUE(IOCTL_GFX_GET_SYSCAPS, 0xC01C4706, 0xC01C4706);
 
 #define GFX_VERSION		"v1.10"
 #define GFX_WAIT		(3 * HZ)	/* the vendor's 3000 ms */
@@ -214,7 +235,7 @@ static int gfx_run_job(struct gfx_info *info, struct gfx2d_job_head *head)
 }
 
 /* copy job_num elements of size from user space; NULL on failure (*err set) */
-static void *gfx_copy_array(u32 uptr, u32 n, size_t size, int *err)
+static void *gfx_copy_array(uintptr_t uptr, u32 n, size_t size, int *err)
 {
 	void *k;
 
@@ -227,7 +248,7 @@ static void *gfx_copy_array(u32 uptr, u32 n, size_t size, int *err)
 		*err = -5;
 		return NULL;
 	}
-	if (copy_from_user(k, (const void __user *)(uintptr_t)uptr, n * size)) {
+	if (copy_from_user(k, (const void __user *)uptr, n * size)) {
 		gfx_err("copy_from_user fail\n");
 		kfree(k);
 		*err = -2;
@@ -252,7 +273,7 @@ static int gfx_may_dma(void)
 static int ioctl_ssca_do_scaling(unsigned long arg)
 {
 	struct gfx_ssca_ioc ioc;
-	struct ssca_img *in = NULL, *out = NULL;
+	struct gfx_ssca_img *in = NULL, *out = NULL;
 	struct gfx2d_job_head *head = NULL;
 	struct ssca_job_cfg *c;
 	int ret = 0, r;
@@ -411,7 +432,6 @@ static long gfx_flow_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations gfx_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = gfx_flow_ioctl,
-	.compat_ioctl = gfx_flow_ioctl,
 };
 
 static struct miscdevice gfx_misc_dev = {
@@ -515,18 +535,6 @@ static void gfx_caches_destroy(void)
 static int __init kflow_gfx_init(void)
 {
 	int ret;
-
-	BUILD_BUG_ON(sizeof(struct gfx_ssca_ioc) != 12);
-	BUILD_BUG_ON(sizeof(struct gfx_age_ioc) != 20);
-	BUILD_BUG_ON(sizeof(struct gfx_syscaps) != 28);
-	BUILD_BUG_ON(sizeof(struct gfx_age_src1) != 0x34);
-	BUILD_BUG_ON(sizeof(struct gfx_age_src2) != 0x6c);
-	BUILD_BUG_ON(sizeof(struct gfx_age_blend) != 0x2c);
-	BUILD_BUG_ON(sizeof(struct gfx_age_dst) != 0x28);
-	BUILD_BUG_ON(IOCTL_GFX_SCA != 0xC00C4701);
-	BUILD_BUG_ON(IOCTL_GFX_AGE_COPY != 0xC0144702);
-	BUILD_BUG_ON(IOCTL_GFX_AGE_ROTATE != 0xC0144705);
-	BUILD_BUG_ON(IOCTL_GFX_GET_SYSCAPS != 0xC01C4706);
 
 	pr_info("gfx flow %s (open)\n", GFX_VERSION);
 	gfx_info_init(&gfx_ssca);

@@ -6,8 +6,14 @@
  * No SDK has this header; numbers and layouts are the vendor module's
  * (gfx_flow_ioctl's command values, copy sizes and field copies) and the
  * ABI the stock App's statically linked HDAL (IOCTL_GFX_SCA,
- * IOCTL_GFX_AGE_COPY, ...) keeps. Pointers are 32-bit user addresses.
- * Builds in user space too (tools/gfx_test.c). See docs/gfx2d.md.
+ * IOCTL_GFX_AGE_COPY, ...) keeps. Builds in user space too
+ * (tools/gfx_test.c). See docs/gfx2d.md.
+ *
+ * Both widths: the vendor's AArch64 kflow_gfx (v1.13, NBD80N36RA-KL-V3)
+ * is the same source compiled LP64, its user pointers and the pictures'
+ * physical addresses pointer-wide (uintptr_t here). Sizes in the comments
+ * are AArch32 / AArch64, as its gfx_flow_ioctl and gfx_transfer_* copy
+ * them (pinned in kflow_gfx.c).
  */
 #ifndef _KFLOW_GFX_GFX_IOCTL_H_
 #define _KFLOW_GFX_GFX_IOCTL_H_
@@ -24,20 +30,37 @@
 #define GFX_IOC_MAGIC		'G'
 #define GFX_MAX_JOB_NUM		256	/* entries per ioctl */
 
-/* SSCA: job_num scaling jobs, in[i] -> out[i]; struct ssca_img (kdrv_ssca.h) */
-struct gfx_ssca_ioc {
+/* SSCA: job_num scaling jobs, in[i] -> out[i] */
+struct gfx_ssca_ioc {		/* 12 / 24 bytes */
 	uint32_t job_num;
-	uint32_t p_in;		/* struct ssca_img[job_num] */
-	uint32_t p_out;		/* struct ssca_img[job_num] */
+	uintptr_t p_in;		/* struct gfx_ssca_img[job_num] */
+	uintptr_t p_out;	/* struct gfx_ssca_img[job_num] */
+};
+
+/*
+ * an SSCA picture as user space passes it, 0x1c / 0x28 bytes: struct
+ * ssca_img's fields (kdrv_ssca.h), the addresses pointer-wide
+ */
+struct gfx_ssca_img {
+	uintptr_t addr[2];	/* physical: Y (or packed), UV for 420SP */
+	uint8_t ddr_id;
+	uint8_t rsv0;
+	uint16_t width;
+	uint16_t height;
+	uint16_t lofs;
+	uint32_t fmt;		/* enum ssca_fmt */
+	uint32_t data_type;	/* enum ssca_data_type */
+	uint8_t alpha;
+	uint8_t rsv1[3];
 };
 
 /* AGE: job_num jobs; an array may be 0 when the operation does not use it */
-struct gfx_age_ioc {
+struct gfx_age_ioc {		/* 20 / 40 bytes */
 	uint32_t job_num;
-	uint32_t p_src1;	/* struct gfx_age_src1[]: copy, rotate */
-	uint32_t p_src2;	/* struct gfx_age_src2[]: copy, rect, line */
-	uint32_t p_blend;	/* struct gfx_age_blend[]: copy */
-	uint32_t p_dst;		/* struct gfx_age_dst[]: all */
+	uintptr_t p_src1;	/* struct gfx_age_src1[]: copy, rotate */
+	uintptr_t p_src2;	/* struct gfx_age_src2[]: copy, rect, line */
+	uintptr_t p_blend;	/* struct gfx_age_blend[]: copy */
+	uintptr_t p_dst;	/* struct gfx_age_dst[]: all */
 };
 
 /* what IOCTL_GFX_GET_SYSCAPS returns (the vendor's constant table; names are ours) */
@@ -51,11 +74,12 @@ struct gfx_syscaps {
 	uint32_t height_align;		/* 2 */
 };
 
-#define IOCTL_GFX_SCA			_IOWR(GFX_IOC_MAGIC, 1, struct gfx_ssca_ioc)	/* 0xC00C4701 */
-#define IOCTL_GFX_AGE_COPY		_IOWR(GFX_IOC_MAGIC, 2, struct gfx_age_ioc)	/* 0xC0144702 */
-#define IOCTL_GFX_AGE_DRAW_RECT		_IOWR(GFX_IOC_MAGIC, 3, struct gfx_age_ioc)	/* 0xC0144703 */
-#define IOCTL_GFX_AGE_DRAW_LINE		_IOWR(GFX_IOC_MAGIC, 4, struct gfx_age_ioc)	/* 0xC0144704 */
-#define IOCTL_GFX_AGE_ROTATE		_IOWR(GFX_IOC_MAGIC, 5, struct gfx_age_ioc)	/* 0xC0144705 */
+/* AArch32 / AArch64 numbers */
+#define IOCTL_GFX_SCA			_IOWR(GFX_IOC_MAGIC, 1, struct gfx_ssca_ioc)	/* 0xC00C4701 / 0xC0184701 */
+#define IOCTL_GFX_AGE_COPY		_IOWR(GFX_IOC_MAGIC, 2, struct gfx_age_ioc)	/* 0xC0144702 / 0xC0284702 */
+#define IOCTL_GFX_AGE_DRAW_RECT		_IOWR(GFX_IOC_MAGIC, 3, struct gfx_age_ioc)	/* 0xC0144703 / 0xC0284703 */
+#define IOCTL_GFX_AGE_DRAW_LINE		_IOWR(GFX_IOC_MAGIC, 4, struct gfx_age_ioc)	/* 0xC0144704 / 0xC0284704 */
+#define IOCTL_GFX_AGE_ROTATE		_IOWR(GFX_IOC_MAGIC, 5, struct gfx_age_ioc)	/* 0xC0144705 / 0xC0284705 */
 #define IOCTL_GFX_GET_SYSCAPS		_IOWR(GFX_IOC_MAGIC, 6, struct gfx_syscaps)	/* 0xC01C4706 */
 
 /*
@@ -75,11 +99,11 @@ struct gfx_syscaps {
 #define GFX_AGE_UFMT_Y8		0x21000019u
 #define GFX_AGE_UFMT_UYVY	0x2400001cu
 
-/* source 1 as user space passes it, 0x34 bytes */
+/* source 1 as user space passes it, 0x34 / 0x48 bytes (offsets: AArch32) */
 struct gfx_age_src1 {
 	uint8_t en;		/* 0x00 */
 	uint8_t rsv0[3];
-	uint32_t addr[3];	/* 0x04 (addr[2] not passed on) */
+	uintptr_t addr[3];	/* 0x04 (addr[2] not passed on) */
 	uint8_t ddr_id;		/* 0x10 */
 	uint8_t rsv1;
 	uint16_t width;		/* 0x12 */
@@ -94,12 +118,12 @@ struct gfx_age_src1 {
 	uint8_t rsv3[2];
 };
 
-/* source 2, 0x6c bytes: struct age_src2's layout, fmt GFX_AGE_UFMT_* */
+/* source 2, 0x6c / 0x80 bytes: struct age_src2's fields, fmt GFX_AGE_UFMT_* */
 struct gfx_age_src2 {
 	uint8_t en;
 	uint8_t pat_en;
 	uint8_t rsv0[2];
-	uint32_t addr[3];
+	uintptr_t addr[3];
 	uint8_t ddr_id;
 	uint8_t rsv1;
 	uint16_t width;
@@ -132,9 +156,9 @@ struct gfx_age_blend {
 	uint8_t rsv4;
 };
 
-/* destination, 0x28 bytes: struct age_dst's layout, fmt GFX_AGE_UFMT_* */
+/* destination, 0x28 / 0x38 bytes: struct age_dst's fields, fmt GFX_AGE_UFMT_* */
 struct gfx_age_dst {
-	uint32_t addr[3];
+	uintptr_t addr[3];
 	uint8_t ddr_id;
 	uint8_t rsv0[3];
 	uint32_t fmt;
