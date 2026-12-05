@@ -1022,6 +1022,20 @@ static int release_out68(int fd, const vpd_dout_t *s)
 	return hd_sys_ioctl(fd, K68_VPD_RELEASE_OUT_BUFFER, &d, sizeof(d));
 }
 
+/* ---- the capture ---- */
+
+/* VCAP_IOC_HOST_INIT: the version, host, VI count, 16 VIs, the MD word and the reserved words */
+static int vcap_host68(int fd, const vcap_ioc_host_t *s)
+{
+	unsigned char d[0xb0];
+
+	memset(d, 0, sizeof(d));
+	memcpy(d, s, offsetof(vcap_ioc_host_t, vi) + K68_VCAP_HOST_VI * sizeof(s->vi[0]));
+	memcpy(d + offsetof(vcap_ioc_host_t, vi) + K68_VCAP_HOST_VI * sizeof(s->vi[0]), &s->md,
+	       sizeof(s->md) + sizeof(s->reserved));
+	return hd_sys_ioctl(fd, K68_VCAP_IOC_HOST_INIT, d, 0);
+}
+
 /* ---- the funnel ---- */
 
 /* an ioctl number with another size */
@@ -1100,6 +1114,8 @@ int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return hdal_base68(fd, arg);
 	case _IOC(_IOC_READ | _IOC_WRITE, 'd', 102, 160):
 		return vdec_spec68(fd, arg);
+	case VCAP_IOC_HOST_INIT:
+		return vcap_host68(fd, arg);
 	case USR_PROC_TRIGGER_ADV_ENCODE:
 		return trig_enc68(fd, arg);
 	case USR_PROC_RECV_DATA_ADV_ENC:

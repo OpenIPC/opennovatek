@@ -224,7 +224,7 @@ HD_RESULT hd_videocap_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *p_path_
 		struct hd_cap_path *c = hd_cap_path(dev, out);
 
 		memset(c, 0, sizeof(*c));
-		c->usr_fd = hd_chip_usr_fd(0x10, ci.chip, (ci.fd & 0xfffff) >> 12, (ci.fd & 0xfff) + out);
+		c->usr_fd = hd_chip_usr_fd(0x10, ci.chip, ci.engine, ci.minor + out);
 		hd_chip_usr_queue(&c->usr_queue);
 		if (!c->usr_fd || !c->usr_queue)
 			HDAL_ERR("videocap %u out %u: no user-trigger fd or queue", dev, out);

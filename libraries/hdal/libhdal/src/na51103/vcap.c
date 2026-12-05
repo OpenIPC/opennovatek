@@ -134,7 +134,7 @@ HD_RESULT hd_chip_cap_drv(HD_VIDEOCAP_DRV_PARAM_ID id, void *p, int set)
 		k.version = VCAP_IOC_VERSION;
 		k.host = h->host;
 		k.nr_of_vi = h->nr_of_vi;
-		for (i = 0; i < h->nr_of_vi && i < 32; i++) {
+		for (i = 0; i < h->nr_of_vi && i < HD_VIDEOCAP_VI_MAX; i++) {
 			k.vi[i].chip = h->vi[i].chip;
 			k.vi[i].vcap = h->vi[i].vcap;
 			k.vi[i].vi = h->vi[i].vi;
@@ -271,6 +271,8 @@ int hd_chip_cap_info(unsigned int dev, struct hd_cap_info *ci, int refresh)
 	ci->w = e.word[2] & 0xffff;
 	ci->h = e.word[2] >> 16;
 	ci->fd = e.engine_minor;
+	ci->engine = EM_FD_ENGINE(ci->fd);
+	ci->minor = EM_FD_MINOR(ci->fd);
 	ci->max_w = e.ability[1] & 0xffff;
 	return 0;
 }

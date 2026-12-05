@@ -368,6 +368,9 @@ K68_SIZE(k68_pull_t, 456);
 #define K68_USR_MS_ALLOC_BUFFER		_IOWR('M', 1, unsigned char[64])
 #define K68_USR_MS_FREE_BUFFER		_IOWR('M', 2, unsigned char[64])
 #define K68_NVTMEM_GET_DTS_HDAL_BASE	_IOR('M', 8, k68_hdal_base_t)
+/* VCAP_IOC_HOST_INIT: 16 VIs (NA51103 32), 0xB0 bytes */
+#define K68_VCAP_HOST_VI	16
+#define K68_VCAP_IOC_HOST_INIT	_IOW('V', 2, unsigned char[0xb0])
 #define K68_VDODEC_GET_HW_SPEC_INFO	_IOWR('d', 102, unsigned char[0x90])
 
 #endif
