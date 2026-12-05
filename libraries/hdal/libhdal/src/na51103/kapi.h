@@ -1324,4 +1324,139 @@ KAPI_SIZE(usr_recv_au_render_t, 24, 32);
 #define USR_PROC_TRIGGER_AU_RENDER	_IOWR('U', 19, usr_trigger_au_render_t)
 #define USR_PROC_RECV_DATA_AU_GRAB	_IOWR('U', 36, usr_recv_au_grab_t)
 
+/* ------------------------------------------------------------------ */
+/* /dev/kflow_gfx: the SSCA scaler and the AGE 2D engine (hd_gfx)      */
+
+/*
+ * Each ioctl carries job_num (1..256) jobs as arrays the kernel reads;
+ * addresses in them are physical (the engines'), the arrays' pointers
+ * user ones. An array the operation does not use may be 0.
+ */
+typedef struct {
+	unsigned int job_num;
+	kulong p_in;			/* gfx_ssca_img_t[job_num] */
+	kulong p_out;
+} gfx_ssca_ioc_t;
+KAPI_SIZE(gfx_ssca_ioc_t, 12, 24);
+
+typedef struct {
+	kulong addr[2];			/* Y (or the packed plane), UV of 4:2:0 */
+	uint8_t ddr_id;
+	uint8_t rsv0;
+	uint16_t width;
+	uint16_t height;
+	uint16_t lofs;			/* line offset, both planes */
+	unsigned int fmt;		/* GFX_SSCA_FMT_* */
+	unsigned int data_type;		/* 0 full range */
+	uint8_t alpha;			/* in: alpha for YUV in, ARGB out; out: alpha threshold */
+	uint8_t rsv1[3];
+} gfx_ssca_img_t;
+KAPI_SIZE(gfx_ssca_img_t, 28, 40);
+
+#define GFX_SSCA_FMT_Y8		0
+#define GFX_SSCA_FMT_VYUY	1
+#define GFX_SSCA_FMT_UYVY	2
+#define GFX_SSCA_FMT_YUYV	3
+#define GFX_SSCA_FMT_420_VU	6	/* NV21 */
+#define GFX_SSCA_FMT_ARGB8888	7
+#define GFX_SSCA_FMT_ARGB1555	8
+
+typedef struct {
+	unsigned int job_num;
+	kulong p_src1;			/* gfx_age_src1_t[]: copy, rotate */
+	kulong p_src2;			/* gfx_age_src2_t[]: copy (blend), rect, line */
+	kulong p_blend;			/* gfx_age_blend_t[]: copy */
+	kulong p_dst;			/* gfx_age_dst_t[]: all */
+} gfx_age_ioc_t;
+KAPI_SIZE(gfx_age_ioc_t, 20, 40);
+
+typedef struct {
+	uint8_t en;
+	uint8_t rsv0[3];
+	kulong addr[3];
+	uint8_t ddr_id;
+	uint8_t rsv1;
+	uint16_t width;
+	uint16_t height;
+	uint16_t lofs[3];
+	unsigned int fmt;		/* GFX_AGE_FMT_* */
+	unsigned int type;		/* 0 full range */
+	unsigned int op;		/* 0 as it is, 1 turned / mirrored */
+	unsigned int mode;		/* op 1: 1..7 */
+	unsigned int rsv2;
+	uint8_t alpha[2];		/* a 1-bit alpha's two values */
+	uint8_t rsv3[2];
+} gfx_age_src1_t;
+KAPI_SIZE(gfx_age_src1_t, 52, 72);
+
+typedef struct {
+	uint8_t en;
+	uint8_t pat_en;			/* a colour, not a picture */
+	uint8_t rsv0[2];
+	kulong addr[3];
+	uint8_t ddr_id;
+	uint8_t rsv1;
+	uint16_t width;
+	uint16_t height;
+	uint16_t lofs[3];
+	unsigned int fmt;
+	unsigned int type;
+	unsigned int mode;		/* 0 one colour (data[0..3]: B G R A) */
+	uint8_t data[64];
+	uint8_t ext[2];
+	uint8_t rsv2[2];
+} gfx_age_src2_t;
+KAPI_SIZE(gfx_age_src2_t, 108, 128);
+
+typedef struct {
+	uint8_t en;
+	uint8_t src1_alpha;
+	uint8_t rsv0[14];
+	unsigned int mode;		/* 2: source 1 over source 2 */
+	uint8_t rsv1[12];
+	unsigned int type;		/* 0 plain alpha blending */
+	uint8_t rsv2[8];
+} gfx_age_blend_t;
+KAPI_SIZE(gfx_age_blend_t, 44, 44);
+
+typedef struct {
+	kulong addr[3];
+	uint8_t ddr_id;
+	uint8_t rsv0[3];
+	unsigned int fmt;
+	uint16_t lofs[3];
+	uint16_t rsv1;
+	unsigned int type;
+	uint8_t dith_en;
+	uint8_t key[6];
+	uint8_t rsv2;
+} gfx_age_dst_t;
+KAPI_SIZE(gfx_age_dst_t, 40, 56);
+
+/* the engine's pixel formats as user space names them */
+#define GFX_AGE_FMT_ARGB8888	0x03040003u
+#define GFX_AGE_FMT_ARGB1555	0x05040005u
+#define GFX_AGE_FMT_RGBA5551	0x07040007u
+#define GFX_AGE_FMT_BGR888	0x09040009u
+#define GFX_AGE_FMT_RGB888	0x09440009u
+#define GFX_AGE_FMT_R_G_B	0x0c44000cu
+#define GFX_AGE_FMT_YUV444	0x10000010u
+#define GFX_AGE_FMT_YUV_A	0x10040010u
+#define GFX_AGE_FMT_Y_VU_420	0x19100011u
+#define GFX_AGE_FMT_Y8		0x21000019u
+#define GFX_AGE_FMT_UYVY	0x2400001cu
+
+typedef struct {
+	unsigned int max_scale_ratio;
+	unsigned int min_w, min_h, max_w, max_h, w_align, h_align;
+} gfx_syscaps_t;
+KAPI_SIZE(gfx_syscaps_t, 28, 28);
+
+#define IOCTL_GFX_SCA			_IOWR('G', 1, gfx_ssca_ioc_t)
+#define IOCTL_GFX_AGE_COPY		_IOWR('G', 2, gfx_age_ioc_t)
+#define IOCTL_GFX_AGE_DRAW_RECT		_IOWR('G', 3, gfx_age_ioc_t)
+#define IOCTL_GFX_AGE_DRAW_LINE		_IOWR('G', 4, gfx_age_ioc_t)
+#define IOCTL_GFX_AGE_ROTATE		_IOWR('G', 5, gfx_age_ioc_t)
+#define IOCTL_GFX_GET_SYSCAPS		_IOWR('G', 6, gfx_syscaps_t)
+
 #endif

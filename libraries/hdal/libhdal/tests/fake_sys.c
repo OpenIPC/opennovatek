@@ -51,6 +51,7 @@ static int fd_of(const char *path)
 	if (!strcmp(path, "/dev/hdmi20")) return fk.no_hdmi ? -1 : 17;
 	if (!strcmp(path, "/dev/tve100")) return 18;
 	if (!strcmp(path, "/dev/kflow_audioio")) return fk.no_audio ? -1 : 26;
+	if (!strcmp(path, "/dev/kflow_gfx")) return fk.no_gfx ? -1 : 27;
 	if (!strncmp(path, "/dev/i2c-", 9)) return atoi(path + 9) == fk.vga_bus ? 19 : -1;
 	if (!strncmp(path, "/dev/fb", 7)) {
 		int n = path[7] - '0';
@@ -657,6 +658,46 @@ static int audio_ioctl(unsigned long cmd, void *arg)
 	}
 }
 
+/* /dev/kflow_gfx: keeps the arrays, does nothing to the pictures */
+static int gfx_ioctl(unsigned long cmd, void *arg)
+{
+	unsigned int n;
+
+	if (fk.nr_gfx < 32)
+		fk.gfx_cmds[fk.nr_gfx] = cmd;
+	fk.nr_gfx++;
+	if (cmd == IOCTL_GFX_GET_SYSCAPS) {
+		static const gfx_syscaps_t c = { 16, 4, 4, 4096, 4096, 2, 2 };
+
+		memcpy(arg, &c, sizeof(c));
+		return 0;
+	}
+	if (cmd == IOCTL_GFX_SCA) {
+		gfx_ssca_ioc_t *a = arg;
+
+		n = a->job_num < 16 ? a->job_num : 16;
+		fk.gfx_jobs = a->job_num;
+		memcpy(fk.gfx_in, (void *)(uintptr_t)a->p_in, n * sizeof(gfx_ssca_img_t));
+		memcpy(fk.gfx_out, (void *)(uintptr_t)a->p_out, n * sizeof(gfx_ssca_img_t));
+		return 0;
+	}
+	if (cmd == IOCTL_GFX_AGE_COPY || cmd == IOCTL_GFX_AGE_DRAW_RECT || cmd == IOCTL_GFX_AGE_DRAW_LINE ||
+	    cmd == IOCTL_GFX_AGE_ROTATE) {
+		gfx_age_ioc_t *a = arg;
+
+		n = a->job_num < 16 ? a->job_num : 16;
+		fk.gfx_jobs = a->job_num;
+		if (!a->job_num || a->job_num > 256)
+			return errno = EINVAL, -1;
+		memcpy(fk.gfx_s1, (void *)(uintptr_t)a->p_src1, n * sizeof(gfx_age_src1_t));
+		memcpy(fk.gfx_s2, (void *)(uintptr_t)a->p_src2, n * sizeof(gfx_age_src2_t));
+		memcpy(fk.gfx_bl, (void *)(uintptr_t)a->p_blend, n * sizeof(gfx_age_blend_t));
+		memcpy(fk.gfx_d, (void *)(uintptr_t)a->p_dst, n * sizeof(gfx_age_dst_t));
+		return 0;
+	}
+	return errno = ENOTTY, -1;
+}
+
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 {
 	fk.nr_ioctls++;
@@ -678,6 +719,8 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return edid_ioctl(fd, cmd, arg);
 	if (fd == 26)
 		return audio_ioctl(cmd, arg);
+	if (fd == 27)
+		return gfx_ioctl(cmd, arg);
 	switch (cmd) {
 	case VPD_GET_CLEAR_STATE: {
 		vpd_get_clr_win_t *g = arg;
@@ -975,13 +1018,19 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	}
 }
 
+unsigned char fake_mem[FAKE_MEM_SIZE];
+
 void *hd_sys_mmap(size_t len, int fd, uint64_t off)
 {
+	if (fd == 12 && off >= FAKE_MEM_BASE && off + len <= FAKE_MEM_BASE + FAKE_MEM_SIZE)
+		return fake_mem + (off - FAKE_MEM_BASE);
 	return calloc(1, len);
 }
 
 int hd_sys_munmap(void *p, size_t len)
 {
+	if ((unsigned char *)p >= fake_mem && (unsigned char *)p < fake_mem + FAKE_MEM_SIZE)
+		return 0;
 	free(p);
 	return 0;
 }
