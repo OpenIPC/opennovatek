@@ -166,6 +166,13 @@ void h264d_build_rpic_dpb(u32 tbl[H264D_RPIC_ENTRIES * 5], const struct h264d_re
 /* lists 0 and 1 (n1 0 for P) as table indices; the list block, returns the 0x180c word */
 u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const int *l0, int n0,
 			  const int *l1, int n1);
+/*
+ * A compressed (SCE) reduced copy as the vendor lays it out from the plain
+ * copy's 16-aligned line: its width 32-aligned (sub_bg_dim.w, what
+ * kflow_vpe takes for the source width) and lines of 3/4 of that,
+ * 16-aligned (the line offset; UV after lines * that)
+ */
+void h26xd_sub_sce(u32 plain_stride, u32 *bg_w, u32 *stride);
 /* sub-copy parameters for a ratio (2, 4, 32, 64); 0 when unsupported */
 int h264d_sub_layout(u32 ratio, int compress, u32 mbs_w, u32 mbs_h,
 		     u32 *code, u32 *stride, u32 *height);

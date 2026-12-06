@@ -128,12 +128,23 @@ order counts, the reference frames and the reference list.
 | `0x1848` / `0x184c` | job interrupt acknowledge / status |
 | `0x1894` | reduced copy: bit 0 on, bit 4 compressed (when a mode word is 0), [11:8] scale (0 = 1/4, 1 = 1/2, 2 = 5/8, 3 = 3/4 per side), bit 12 compressed |
 | `0x1898` / `0x189c` | reduced copy Y / UV |
-| `0x18a0` | reduced copy line offset |
+| `0x18a0` | reduced copy line offsets: [15:0] Y, [31:16] UV (the vendor writes both: `0x01e001e0` for 480) |
 
 Reduced-copy width per scale: `mbs * 4`, `* 8`, `* 10`, `* 12` pixels;
 line offset that width rounded up to 16 (or, compressed, rounded to 32,
 times 3/4, rounded to 16). It is written only when the picture is wider
 than kflow's `yuv_width_thrd`.
+
+Compressed (SCE, bit 12; H.265's `0x1d0` the same) when kflow asks for the
+copy packed, `sub_out_pack` (property 0x516; on unless its byte 1 is above
+1), as the vendor's `H264Dec_SetExWrite` / `H265Dec_SetRecBufferAddr`
+decide; the UV follows the Y at line offset x lines, and the result says
+`sub_bg_dim` = the 32-aligned width x lines and the sub buffer type
+YUV420 SCE ([15:8] of `dst_fmt`, the vendor's `0x507` / `0x504`), so
+kflow_vpe reads it as its source format 3. The NBD80N36RA-KL-V3's stock
+App on 1280x720 cameras: `0x1894` = `0x1101`, line offsets `0x01e001e0`,
+UV at Y + 480 x 360, VPE `0x008` = `0xc00`. Plain otherwise (NA51068 has
+no compressed copy).
 
 ### In-memory tables
 

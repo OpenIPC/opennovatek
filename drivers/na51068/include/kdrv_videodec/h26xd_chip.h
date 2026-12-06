@@ -47,5 +47,7 @@
 #define H26XD_CHIP_H265_TILE_ROWS	11
 /* 0x1894: bit 0 on, bit 1 a quarter of the height, bit 2 of the width */
 #define H264D_SUB_CTRL_WORD(code)	(1 | (code))
+/* no compressed reduced copy (kflow_videodec leaves sub_out_pack 0) */
+#define H26XD_CHIP_SUB_SCE	0
 
 #endif

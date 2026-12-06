@@ -600,6 +600,29 @@ static void test_hw(void)
 	CHECK(h264d_sub_layout(2, 0, 120, 68, &code, &stride, &height));
 	CHECK(code == 1 && stride == 960 && height == 544);
 	CHECK(!h264d_sub_layout(8, 0, 120, 68, &code, &stride, &height));
+	{
+		u32 sub_w, sce;
+
+		/*
+		 * the NBD80N36RA-KL-V3's 1280x720 cameras: a half copy, 640x360;
+		 * compressed (the stock App's) as the vendor programs it: width
+		 * 640, line offset 480, UV at Y + 480 * 360, 0x1894 = 0x1101
+		 */
+		CHECK(h264d_sub_layout(2, 0, 80, 45, &code, &stride, &height));
+		CHECK(stride == 640 && height == 360);
+		h26xd_sub_sce(stride, &sub_w, &sce);
+		CHECK_EQ(sub_w, 640);
+		CHECK_EQ(sce, 480);
+		CHECK_EQ(H264D_SUB_CTRL_WORD(code) | H26XD_CHIP_SUB_SCE, 0x1101);
+		CHECK_EQ(H264D_SUB_CTRL_WORD(code), 0x101);
+		/* HDAL's SCE line offsets: 240 for 320, 272 for 352 (not 32-aligned) */
+		h26xd_sub_sce(320, &sub_w, &sce);
+		CHECK(sub_w == 320 && sce == 240);
+		h26xd_sub_sce(352, &sub_w, &sce);
+		CHECK(sub_w == 352 && sce == 272);
+		h26xd_sub_sce(336, &sub_w, &sce);
+		CHECK(sub_w == 352 && sce == 272);
+	}
 
 	h26xd_ll_init(&ll, buf, 0x01000000, 256, 0);
 	cfg.y = 0x12345678;
