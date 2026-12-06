@@ -549,7 +549,10 @@ static irqreturn_t lcd310_irq_thread(int irq, void *data)
  *   sharpness   <plane 0~1> <state 0/1> <hpf0_5x5_gain> <hpf1_5x5_gain>
  *   ce          <plane 0~1> <ce_state 0/1> <strength 0~1023>
  *   ygamma      <plane 0~1> <state 0/1> <0: index[16] | 1: points 0..15 | 2: points 16..31>
- * written at once (the vendor queued them for its tasklet).
+ * written at once (the vendor queued them for its tasklet). Numbers are
+ * separated by blanks or commas: the NBD80N32RA-KL-V3 / NBD80N36RA-KL-V3
+ * Apps write their Y gamma curve as "0 1 1 55,99,...,2059" and
+ * "0 1 2 2355,...,4095", which the vendor driver takes.
  */
 enum { IQ_BRIGHT, IQ_CONTRAST, IQ_HUE, IQ_HUESAT, IQ_SHARP, IQ_CE, IQ_YGAMMA };
 static const char *const iq_name[7] = {
@@ -657,7 +660,7 @@ static ssize_t iq_write(struct file *file, const char __user *buf, size_t len, l
 	if (len >= sizeof(tmp) || copy_from_user(tmp, buf, len))
 		return -EINVAL;
 	tmp[len] = 0;
-	while ((tok = strsep(&s, " \t\n")) && n < ARRAY_SIZE(v)) {
+	while ((tok = strsep(&s, " \t\n,")) && n < ARRAY_SIZE(v)) {
 		if (!*tok)
 			continue;
 		if (kstrtoint(tok, 0, &v[n++]))
