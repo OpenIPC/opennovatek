@@ -1248,7 +1248,7 @@ int msp_usage_in_order(struct msp_pool *p, int *count, fragment_t *frag)
 
 				frag[n].is_used = b->in_use;
 				frag[n].ddr_id = p->ddr;
-				frag[n].start_va = (unsigned int)b->va;
+				frag[n].start_va = b->va;
 				frag[n].start_pa = b->pa;
 				n++;
 			}

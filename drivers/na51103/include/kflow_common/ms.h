@@ -96,10 +96,11 @@ typedef struct {
 	unsigned int size;
 } ms_pool_attribute_t;
 
+/* a fixed pool's buffer (gs_get_pool_fragment_entry): 16 bytes, 24 in AArch64 */
 typedef struct fragment_tag {
 	int is_used;
 	unsigned int ddr_id;
-	unsigned int start_va;
+	unsigned long start_va;		/* kernel address: pointer-sized */
 	unsigned int start_pa;
 } fragment_t;
 
