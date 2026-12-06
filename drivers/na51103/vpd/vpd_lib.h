@@ -321,6 +321,9 @@ unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h);
 int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
 		     const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
 		     int x, int y, int w, int h);
+/* the painted rectangle of one frame into another of the same format and size */
+int vpd_clrwin_copy(unsigned char *dst, const unsigned char *src, unsigned int fmt, unsigned int fw,
+		    unsigned int fh, int x, int y, int w, int h);
 
 unsigned int vpd_din_entry_size(void);
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);

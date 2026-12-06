@@ -961,6 +961,73 @@ static unsigned int le32(const unsigned char *p)
 	return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
 }
 
+/*
+ * clear window at an App's sizes: a 30x18 4:2:2 picture (Y = x + 40 * y)
+ * upscaled into 80x64 at (4, 2) of a 96x70 4:2:0 frame: every pixel the
+ * nearest sample (x * 30 / 80, y * 18 / 64); then the painted rectangle
+ * copied into a second frame, which equals the first while the rest stays
+ */
+static void test_clrwin_scaled(void)
+{
+	enum { PW = 30, PH = 18, FW = 96, FH = 70 };
+	static unsigned char pic[PW * PH * 2], a[FW * FH * 3 / 2], b[FW * FH * 3 / 2];
+	unsigned int x, y, bad = 0, i;
+
+	for (y = 0; y < PH; y++)
+		for (x = 0; x < PW; x++) {
+			pic[(y * PW + x) * 2 + 1] = (unsigned char)(x + 40 * y);	/* U Y V Y */
+			if (!(x & 1)) {
+				pic[(y * PW + x) * 2] = (unsigned char)(100 + y);
+				pic[(y * PW + x) * 2 + 2] = (unsigned char)(200 - y);
+			}
+		}
+	memset(a, 0x11, sizeof(a));
+	CHECK_EQ(vpd_clrwin_paint(a, VPD_CLRWIN_YUV420, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 4, 2, 80, 64), 0);
+	for (y = 0; y < FH; y++)
+		for (x = 0; x < FW; x++) {
+			int in = x >= 4 && x < 84 && y >= 2 && y < 66;
+			unsigned int sx = (x - 4) * PW / 80, sy = (y - 2) * PH / 64;
+
+			if (a[y * FW + x] != (in ? (unsigned char)(sx + 40 * sy) : 0x11))
+				bad++;
+		}
+	CHECK_EQ(bad, 0u);
+	/* chroma row 1 (frame rows 2, 3): the last row painted, 3, picture row 3 * 18 / 64 = 0 */
+	CHECK_EQ(a[FW * FH + FW + 4], 200);	/* Cr first */
+	CHECK_EQ(a[FW * FH + FW + 5], 100);
+	CHECK_EQ(a[FW * FH + FW + 2], 0x11);
+	memset(b, 0x22, sizeof(b));
+	CHECK_EQ(vpd_clrwin_copy(b, a, VPD_CLRWIN_YUV420, FW, FH, 4, 2, 80, 64), 0);
+	for (i = 0, bad = 0; i < sizeof(a); i++) {
+		unsigned int px = i < FW * FH ? i % FW : (i - FW * FH) % FW;
+		unsigned int py = i < FW * FH ? i / FW : (i - FW * FH) / FW * 2;
+		int in = px >= 4 && px < 84 && py >= 2 && py < 66;
+
+		if (b[i] != (in ? a[i] : 0x22))
+			bad++;
+	}
+	CHECK_EQ(bad, 0u);
+	/* 4:2:2 frames, the rectangle clipped at the right and the bottom */
+	{
+		static unsigned char c[FW * FH * 2], d[FW * FH * 2];
+
+		memset(c, 0x11, sizeof(c));
+		memset(d, 0x22, sizeof(d));
+		CHECK_EQ(vpd_clrwin_paint(c, VPD_CLRWIN_YUV422, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 60, 40, 80, 64), 0);
+		CHECK_EQ(vpd_clrwin_copy(d, c, VPD_CLRWIN_YUV422, FW, FH, 60, 40, 80, 64), 0);
+		for (i = 0, bad = 0; i < sizeof(c); i++) {
+			unsigned int px = i / 2 % FW, py = i / 2 / FW;
+			int in = px >= 60 && py >= 40;
+
+			if (d[i] != (in ? c[i] : 0x22) || (in && c[i] == 0x11))
+				bad++;
+		}
+		CHECK_EQ(bad, 0u);
+		CHECK_EQ(vpd_clrwin_copy(d, c, 0x33, FW, FH, 0, 0, 8, 8), -1);
+		CHECK_EQ(vpd_clrwin_copy(d, c, VPD_CLRWIN_YUV422, FW, FH, FW, 0, 8, 8), 0);
+	}
+}
+
 /* kflow_audioio's vg_info into the audio entries, as the vendor's vpd */
 static void test_au_info(void)
 {
@@ -1367,6 +1434,7 @@ static void test_clrwin(void)
 	CHECK_EQ(f420[128 + 4], 200);		/* Cr first again */
 	CHECK_EQ(f420[128 + 5], 100);
 	CHECK_EQ(vpd_clrwin_paint(f420, 0x33, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 0, 0, 8, 4), -1);
+	test_clrwin_scaled();
 }
 
 int main(void)

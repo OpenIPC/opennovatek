@@ -57,7 +57,7 @@ returns for most failures.
 | V20 | `VPD_REQUEST_KEYFRAME` | channel fd (20) | `em_signal(h26x fd, 'FKEY')` |
 | V22..25 | `VPD_GET/RELEASE_VG_BUFFER`, `PULL_OUT/RELEASE_OUT_BUFFER` | 256 | implemented (App; PULL_OUT copies 520 bytes) |
 | V30 | `VPD_FREE_DATAOUT_JOB_BY_TIME` | 16 | implemented |
-| V40, 42 | `VPD_CLEAR_WINDOW`, `VPD_GET_CLEAR_STATE` | 80, 24 | the picture scaled (CPU, nearest) into the rectangle of every frame of `disp<lcd>_in`: mode 1 at once, mode 0 at the next apply; state 2 while one waits (dropped 1 s after the first look), else 1 (App) |
+| V40, 42 | `VPD_CLEAR_WINDOW`, `VPD_GET_CLEAR_STATE` | 80, 24 | the picture scaled (CPU, nearest) into the rectangle of every frame of `disp<lcd>_in`, by a work item outside the ioctl (as the vendor's kthread): mode 1 at once, mode 0 after the next apply; state 2 while one waits (dropped 1 s after the first look), 0 while one is painted, else 1 (App) |
 | V43, 44 | `VPD_DRAW_LINE`, get | 32 | lines kept per display and returned; not drawn (App) |
 | V50 | `VPD_GET_GMLIB_DBG_MODE` | 12 | gmlib_dbglevel, gmlib_dbgmode, quiet (App) |
 | V51 | `VPD_SEND_LOGMSG` | 8 | printm("AP", text), at most 318 bytes (App) |
@@ -280,10 +280,14 @@ frame request upstream).
 
 ## Not implemented (and why)
 
-- Clear window and draw lines: the vendor paints the picture or the lines
-  into the display's frames from em preprocess hooks with its own scaler
-  jobs. open_vpd accepts the requests (logged once), keeps the lines for
-  `VPD_GET_DRAW_LINE` and reports the clear window state as ready.
+- Draw lines: the vendor paints the lines into the display's frames from
+  em preprocess hooks with its own scaler jobs. open_vpd accepts them
+  (logged once) and keeps them for `VPD_GET_DRAW_LINE`.
+- Clear window frame by frame: the vendor paints a mode-0 picture with
+  scaler jobs into each frame as the display takes it (an em preprocess
+  hook), a mode-1 one into all frames from its kthread. open_vpd paints all
+  frames at once with the CPU, from a work item after the apply or the
+  ioctl, never in the caller's ioctl (see `vpd_disp.c`).
 - Time alignment of datain timestamps to the frame rate.
 - `VPD_ENV_UPDATE` rebuilds only part of the platform info: the chip
   part (one chip, the byte at 0x2066 libhdal's videoproc needs, chip 0's

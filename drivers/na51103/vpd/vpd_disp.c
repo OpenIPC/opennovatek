@@ -6,11 +6,21 @@
  * picture (user memory, YUV420 or YUV422) scaled into a rectangle of every
  * frame of the display's input pool (disp<lcd>_in), so that a window no
  * line feeds shows it. Mode 1 paints at once; mode 0 is queued and painted
- * at the next graph apply. VPD_GET_CLEAR_STATE says 2 while a request is
- * queued, 1 when none is; a request still queued 1 s after the first look
- * at the state is dropped (the vendor's watchdog). Unlike the vendor (scaler jobs
- * from a kthread, mode 0 frame by frame as the display takes them) open_vpd
- * paints with the CPU, nearest sample, in the ioctl or the apply; a hybrid
+ * after the next graph apply. VPD_GET_CLEAR_STATE says 2 while a request
+ * is queued, 0 while one is being painted, 1 when none is; a request still
+ * queued 1 s after the first look at the state is dropped (the vendor's
+ * watchdog).
+ *
+ * As the vendor's (scaler jobs from its clear-window kthread; mode 0 frame
+ * by frame as the display takes them), the painting is not done in the
+ * caller's ioctl: neither VPD_CLEAR_WINDOW nor the apply waits for it.
+ * open_vpd paints with the CPU from a work item, nearest sample, into the
+ * pool's first frame, and copies that rectangle into the others; vpd_lock
+ * is held only to take the request and the pool's frames. (Painting all
+ * 18 1280x1024 frames of an NVR's display pixel by pixel inside the apply
+ * held the App's apply ioctl, and every vpd ioctl behind vpd_lock, for
+ * about 0.56 s in qemu-bench, three times at start-up; the stock
+ * NBD80N36RA-KL-V3 App then came up without its login dialog.) A hybrid
  * pool, a pool not laid out or a display format it does not know is left
  * as is (the request still completes, as the vendor's).
  *
@@ -23,6 +33,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <linux/workqueue.h>
 #include <kwrap/cpu.h>
 #include "vpd_int.h"
 
@@ -45,10 +56,16 @@ struct clrwin_req {
 	int seen;
 };
 
-static struct {
+struct clrwin_list {
 	struct clrwin_req q[CLRWIN_QUEUE];
 	unsigned int n;
-} clrwin[VPD_LCD_LINES];
+};
+
+/* per display: mode-0 requests waiting for an apply, requests handed to the painter (vpd_lock) */
+static struct clrwin_list clrwin[VPD_LCD_LINES], clrwin_todo[VPD_LCD_LINES];
+
+static void clrwin_work_fn(struct work_struct *work);
+static DECLARE_WORK(clrwin_work, clrwin_work_fn);
 
 static void warn_once(const char *what)
 {
@@ -58,12 +75,18 @@ static void warn_once(const char *what)
 	}
 }
 
+static void clrwin_remove(struct clrwin_list *l, unsigned int i, int free_pic)
+{
+	if (free_pic)
+		vfree(l->q[i].pic);
+	l->n--;
+	if (i < l->n)
+		memmove(&l->q[i], &l->q[i + 1], (l->n - i) * sizeof(l->q[0]));
+}
+
 static void clrwin_drop(unsigned int lcd, unsigned int i)
 {
-	vfree(clrwin[lcd].q[i].pic);
-	clrwin[lcd].n--;
-	if (i < clrwin[lcd].n)
-		memmove(&clrwin[lcd].q[i], &clrwin[lcd].q[i + 1], (clrwin[lcd].n - i) * sizeof(clrwin[lcd].q[0]));
+	clrwin_remove(&clrwin[lcd], i, 1);
 }
 
 /*
@@ -89,58 +112,123 @@ static void clrwin_expire(unsigned int lcd)
 	}
 }
 
-/* paints one request into every frame of the display's input pool (vpd_lock held) */
-static void clrwin_paint(const struct clrwin_req *r)
+struct clrwin_frames {
+	unsigned int fmt, fw, fh, size;
+	int n;
+	unsigned char *va[CLRWIN_FRAGS];
+};
+
+/* the display's frames to paint: its format and size, every frame of its input pool (vpd_lock held) */
+static int clrwin_frames(unsigned int lcd, struct clrwin_frames *f)
 {
-	unsigned int lcd = r->c.lcd_vch, ddr, fmt, fw, fh, size;
 	const vpd_lcd_sys_info_t *li = vpd_lcd_info(lcd);
 	fragment_t frag[CLRWIN_FRAGS];
 	void *pool = NULL;
+	unsigned int ddr;
 	int n = CLRWIN_FRAGS, i;
 
+	f->n = 0;
 	if (!li)
-		return;
-	fw = li->fb0_win.width;
-	fh = li->fb0_win.height;
-	fmt = li->lcd_fmt ? li->lcd_fmt : VPD_CLRWIN_YUV422;
-	size = vpd_clrwin_size(fmt, fw, fh);
-	if (!size) {
-		vpd_dbg("clear window lcd %u: display format %#x not painted\n", lcd, fmt);
-		return;
+		return -1;
+	f->fw = li->fb0_win.width;
+	f->fh = li->fb0_win.height;
+	f->fmt = li->lcd_fmt ? li->lcd_fmt : VPD_CLRWIN_YUV422;
+	f->size = vpd_clrwin_size(f->fmt, f->fw, f->fh);
+	if (!f->size) {
+		vpd_dbg("clear window lcd %u: display format %#x not painted\n", lcd, f->fmt);
+		return -1;
 	}
 	if (vpd_pool_hybrid_id(VPD_DISP0_IN_POOL + lcd))
-		return;
+		return -1;
 	for (ddr = 0; ddr < VPD_MAX_DDR_NUM && !pool; ddr++)
 		pool = vpd_pool_handle(VPD_DISP0_IN_POOL + lcd, ddr);
 	if (!pool || gs_get_pool_fragment_entry(pool, frag, &n) < 0 || n <= 0)
-		return;
+		return -1;
 	/* frames must not overlap: the pool's blocks hold the display's frame size */
 	for (i = 1; i < n; i++)
-		if (frag[i].start_pa - frag[i - 1].start_pa < size) {
+		if (frag[i].start_pa - frag[i - 1].start_pa < f->size) {
 			vpd_err("clear window lcd %u: pool blocks of %u bytes for %ux%u frames\n", lcd,
-				frag[i].start_pa - frag[i - 1].start_pa, fw, fh);
-			return;
+				frag[i].start_pa - frag[i - 1].start_pa, f->fw, f->fh);
+			return -1;
 		}
-	for (i = 0; i < n; i++) {
-		unsigned char *f = (unsigned char *)(unsigned long)frag[i].start_va;
+	for (i = 0; i < n; i++)
+		if (frag[i].start_va)
+			f->va[f->n++] = (unsigned char *)(unsigned long)frag[i].start_va;
+	return 0;
+}
 
-		if (!f)
-			continue;
-		vpd_clrwin_paint(f, fmt, fw, fh, r->pic, r->c.in_fmt, r->c.in_width, r->c.in_height,
-				 r->c.out_x, r->c.out_y, r->c.out_width, r->c.out_height);
-		vos_cpu_dcache_sync((VOS_ADDR)f, size, VOS_DMA_TO_DEVICE);
+/* one request into every frame: painted into the first, its rectangle copied into the others */
+static void clrwin_paint(const struct clrwin_req *r, const struct clrwin_frames *f)
+{
+	const vpd_clr_win_t *c = &r->c;
+	int i;
+
+	for (i = 0; i < f->n; i++) {
+		if (!i)
+			vpd_clrwin_paint(f->va[0], f->fmt, f->fw, f->fh, r->pic, c->in_fmt, c->in_width,
+					 c->in_height, c->out_x, c->out_y, c->out_width, c->out_height);
+		else
+			vpd_clrwin_copy(f->va[i], f->va[0], f->fmt, f->fw, f->fh, c->out_x, c->out_y,
+					c->out_width, c->out_height);
+		vos_cpu_dcache_sync((VOS_ADDR)f->va[i], f->size, VOS_DMA_TO_DEVICE);
+		cond_resched();
 	}
 }
 
-/* after a graph apply: the queued requests are painted, of displays whose pool is laid out */
+/*
+ * The painter: the requests handed to it, display by display in order. A
+ * request stays listed while it is painted (the state says 0, busy) and
+ * keeps its picture; the frames are taken under vpd_lock, painted without.
+ */
+static void clrwin_work_fn(struct work_struct *work)
+{
+	struct clrwin_frames f;
+	struct clrwin_req r;
+	unsigned int lcd;
+	int ok;
+
+	for (;;) {
+		mutex_lock(&vpd_lock);
+		for (lcd = 0; lcd < VPD_LCD_LINES && !clrwin_todo[lcd].n; lcd++)
+			;
+		if (lcd == VPD_LCD_LINES) {
+			mutex_unlock(&vpd_lock);
+			return;
+		}
+		r = clrwin_todo[lcd].q[0];
+		ok = !clrwin_frames(lcd, &f);
+		mutex_unlock(&vpd_lock);
+		if (ok)
+			clrwin_paint(&r, &f);
+		mutex_lock(&vpd_lock);
+		clrwin_remove(&clrwin_todo[lcd], 0, 1);
+		mutex_unlock(&vpd_lock);
+	}
+}
+
+/* hands a request to the painter (vpd_lock held); 0, or -EPERM when the painter's list is full */
+static int clrwin_hand(unsigned int lcd, const struct clrwin_req *r)
+{
+	if (clrwin_todo[lcd].n == CLRWIN_QUEUE)
+		return -EPERM;
+	clrwin_todo[lcd].q[clrwin_todo[lcd].n++] = *r;
+	queue_work(system_unbound_wq, &clrwin_work);
+	return 0;
+}
+
+/* after a graph apply: the queued requests go to the painter (vpd_lock held) */
 void vpd_disp_applied(void)
 {
 	unsigned int lcd;
 
 	for (lcd = 0; lcd < VPD_LCD_LINES; lcd++)
 		while (clrwin[lcd].n) {
-			clrwin_paint(&clrwin[lcd].q[0]);
-			clrwin_drop(lcd, 0);
+			if (clrwin_hand(lcd, &clrwin[lcd].q[0]) < 0) {
+				vpd_err("clear window lcd %u: painter busy, request dropped\n", lcd);
+				clrwin_drop(lcd, 0);
+				continue;
+			}
+			clrwin_remove(&clrwin[lcd], 0, 0);	/* the picture went with it */
 		}
 }
 
@@ -203,9 +291,12 @@ static long clear_window(void __user *arg)
 			vpd_err("clear window lcd %u: waiting for clear_win\n", lcd);
 			return -EPERM;
 		}
-		clrwin_paint(&r);
+		if (clrwin_hand(lcd, &r) < 0) {
+			mutex_unlock(&vpd_lock);
+			vfree(r.pic);
+			return -EPERM;
+		}
 		mutex_unlock(&vpd_lock);
-		vfree(r.pic);
 		return 0;
 	}
 	if (clrwin[lcd].n == CLRWIN_QUEUE) {
@@ -228,7 +319,8 @@ static long get_clear_state(void __user *arg)
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
 	clrwin_expire(g.lcd_vch);
-	g.clrwin_stat = clrwin[g.lcd_vch].n ? 2 : 1;	/* 2: waiting for an apply, 1: ready */
+	/* 2: waiting for an apply, 0: being painted (as the vendor's while its jobs run), 1: ready */
+	g.clrwin_stat = clrwin[g.lcd_vch].n ? 2 : clrwin_todo[g.lcd_vch].n ? 0 : 1;
 	mutex_unlock(&vpd_lock);
 	return copy_to_user(arg, &g, sizeof(g)) ? -5 : 0;
 }
@@ -299,10 +391,13 @@ void vpd_disp_exit(void)
 {
 	int i;
 
+	cancel_work_sync(&clrwin_work);
 	for (i = 0; i < VPD_LCD_LINES; i++) {
 		kfree(lcd_lines[i].lines);
 		lcd_lines[i].lines = NULL;
 		while (clrwin[i].n)
 			clrwin_drop(i, 0);
+		while (clrwin_todo[i].n)
+			clrwin_remove(&clrwin_todo[i], 0, 1);
 	}
 }
