@@ -321,6 +321,22 @@ unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h);
 int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
 		     const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
 		     int x, int y, int w, int h);
+/* rows j0..j1-1 of the rectangle only (as vpd_clrwin_paint() paints them): a long paint in pieces */
+int vpd_clrwin_paint_rows(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+			  const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+			  int x, int y, int w, int h, int j0, int j1);
+/* a one-colour picture: 1 and its Y, Cb, Cr; else 0 */
+int vpd_clrwin_uniform(const unsigned char *pic, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned char *yuv);
+/* the rectangle as DMA blocks (byte offset in the frame, line offset, bytes a line, lines, fill pattern) */
+struct vpd_clrwin_block {
+	unsigned int off, lineoffset, width, height, pattern;
+};
+int vpd_clrwin_blocks(unsigned int fmt, unsigned int fw, unsigned int fh, int x, int y, int w, int h,
+		      const unsigned char *yuv, struct vpd_clrwin_block *b);
+/* the painted rectangle of one frame into another of the same format and size */
+int vpd_clrwin_copy(unsigned char *dst, const unsigned char *src, unsigned int fmt, unsigned int fw,
+		    unsigned int fh, int x, int y, int w, int h);
 
 unsigned int vpd_din_entry_size(void);
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);

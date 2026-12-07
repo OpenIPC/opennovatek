@@ -1851,9 +1851,141 @@ static void clrwin_put(unsigned char *p, unsigned int fmt, unsigned int w, unsig
 	}
 }
 
+/*
+ * A rectangle painted into one frame, copied row by row into another frame
+ * of the same format and size: the rectangle as vpd_clrwin_paint() takes it
+ * (made even, the part out of the frame left), widened to whole pixel pairs
+ * as the painter writes them.
+ */
+int vpd_clrwin_copy(unsigned char *dst, const unsigned char *src, unsigned int fmt, unsigned int fw,
+		    unsigned int fh, int x, int y, int w, int h)
+{
+	unsigned int x0, x1, y0, y1, n, j;
+
+	if (!vpd_clrwin_size(fmt, 2, 2))
+		return -1;
+	x &= ~1;
+	y &= ~1;
+	w &= ~1;
+	h &= ~1;
+	if (w <= 0 || h <= 0 || x >= (int)fw || y >= (int)fh || x + w <= 0 || y + h <= 0)
+		return 0;
+	x0 = x < 0 ? 0 : x;
+	y0 = y < 0 ? 0 : y;
+	x1 = x + w > (int)fw ? fw : (unsigned int)(x + w);
+	y1 = y + h > (int)fh ? fh : (unsigned int)(y + h);
+	n = (x1 - x0 + 1) & ~1u;
+	if (x0 + n > fw)
+		n = fw - x0;
+	if (fmt == VPD_CLRWIN_YUV422) {
+		for (j = y0; j < y1; j++)
+			memcpy(dst + (j * fw + x0) * 2, src + (j * fw + x0) * 2, n * 2);
+		return 0;
+	}
+	for (j = y0; j < y1; j++)
+		memcpy(dst + j * fw + x0, src + j * fw + x0, n);
+	for (j = y0 / 2; j <= (y1 - 1) / 2; j++)
+		memcpy(dst + fw * fh + j * fw + x0, src + fw * fh + j * fw + x0, n);
+	return 0;
+}
+
+/*
+ * A one-colour picture (the usual "no video" picture): its Y, Cb, Cr in
+ * yuv and 1; 0 for any other picture or format.
+ */
+int vpd_clrwin_uniform(const unsigned char *pic, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned char *yuv)
+{
+	unsigned int i, n;
+
+	if (!w || !h || !vpd_clrwin_size(fmt, w, h))
+		return 0;
+	if (fmt == VPD_CLRWIN_YUV420) {
+		const unsigned char *c = pic + w * h;
+
+		n = w * h;
+		for (i = 1; i < n; i++)
+			if (pic[i] != pic[0])
+				return 0;
+		for (i = 2; i + 1 < n / 2; i += 2)
+			if (c[i] != c[0] || c[i + 1] != c[1])
+				return 0;
+		yuv[0] = pic[0];
+		yuv[1] = c[1];		/* NV21: Cr Cb */
+		yuv[2] = c[0];
+		return 1;
+	}
+	n = w * h * 2;
+	for (i = 4; i + 3 < n; i += 4)
+		if (pic[i] != pic[0] || pic[i + 1] != pic[1] || pic[i + 2] != pic[2] || pic[i + 3] != pic[1])
+			return 0;
+	if (pic[3] != pic[1])
+		return 0;
+	yuv[0] = pic[1];
+	yuv[1] = pic[0];
+	yuv[2] = pic[2];
+	return 1;
+}
+
+/*
+ * The rectangle of a frame (as vpd_clrwin_copy() takes it) as blocks a DMA
+ * engine can fill or copy: Y and the 4:2:0 chroma, or the one 4:2:2 plane;
+ * for a one-colour picture yuv (else NULL) each block's 32-bit fill
+ * pattern, the bytes as vpd_clrwin_paint() writes them. The number of
+ * blocks (0 when nothing is left in the frame), -1 for a format it does
+ * not know.
+ */
+int vpd_clrwin_blocks(unsigned int fmt, unsigned int fw, unsigned int fh, int x, int y, int w, int h,
+		      const unsigned char *yuv, struct vpd_clrwin_block *b)
+{
+	unsigned int x0, x1, y0, y1, n;
+
+	if (!vpd_clrwin_size(fmt, 2, 2))
+		return -1;
+	x &= ~1;
+	y &= ~1;
+	w &= ~1;
+	h &= ~1;
+	if (w <= 0 || h <= 0 || x >= (int)fw || y >= (int)fh || x + w <= 0 || y + h <= 0)
+		return 0;
+	x0 = x < 0 ? 0 : x;
+	y0 = y < 0 ? 0 : y;
+	x1 = x + w > (int)fw ? fw : (unsigned int)(x + w);
+	y1 = y + h > (int)fh ? fh : (unsigned int)(y + h);
+	n = (x1 - x0 + 1) & ~1u;
+	if (x0 + n > fw)
+		n = fw - x0;
+	if (fmt == VPD_CLRWIN_YUV422) {
+		b[0].off = (y0 * fw + x0) * 2;
+		b[0].lineoffset = fw * 2;
+		b[0].width = n * 2;
+		b[0].height = y1 - y0;
+		b[0].pattern = yuv ? yuv[1] | yuv[0] << 8 | yuv[2] << 16 | (unsigned int)yuv[0] << 24 : 0;
+		return 1;
+	}
+	b[0].off = y0 * fw + x0;
+	b[0].lineoffset = fw;
+	b[0].width = n;
+	b[0].height = y1 - y0;
+	b[0].pattern = yuv ? yuv[0] * 0x01010101u : 0;
+	b[1].off = fw * fh + (y0 / 2) * fw + x0;
+	b[1].lineoffset = fw;
+	b[1].width = n;
+	b[1].height = (y1 - 1) / 2 - y0 / 2 + 1;
+	b[1].pattern = yuv ? yuv[2] | yuv[1] << 8 | yuv[2] << 16 | (unsigned int)yuv[1] << 24 : 0;
+	return 2;
+}
+
 int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
 		     const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
 		     int x, int y, int w, int h)
+{
+	return vpd_clrwin_paint_rows(frame, fmt, fw, fh, pic, pfmt, pw, ph, x, y, w, h, 0, h);
+}
+
+int vpd_clrwin_paint_rows(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+			  const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+			  int x, int y, int w, int h, int j0, int j1)
 {
 	int i, j;
 
@@ -1867,16 +1999,25 @@ int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, un
 	h &= ~1;
 	if (!pw || !ph || w <= 0 || h <= 0)
 		return 0;
-	for (j = 0; j < h; j++) {
+	if (j0 < 0)
+		j0 = 0;
+	if (j1 > h)
+		j1 = h;
+	for (j = j0; j < j1; j++) {
+		unsigned int sy = (unsigned int)j * ph / h, sx = 0, acc = 0;
+
 		if (y + j < 0 || y + j >= (int)fh)
 			continue;
+		/* sx = i * pw / w, stepped (i * pw = sx * w + acc) */
 		for (i = 0; i < w; i++) {
 			unsigned char yuv[3];
 
-			if (x + i < 0 || x + i >= (int)fw)
-				continue;
-			clrwin_get(pic, pfmt, pw, ph, (unsigned int)i * pw / w, (unsigned int)j * ph / h, yuv);
-			clrwin_put(frame, fmt, fw, fh, x + i, y + j, yuv);
+			if (x + i >= 0 && x + i < (int)fw) {
+				clrwin_get(pic, pfmt, pw, ph, sx, sy, yuv);
+				clrwin_put(frame, fmt, fw, fh, x + i, y + j, yuv);
+			}
+			for (acc += pw; acc >= (unsigned int)w; acc -= w)
+				sx++;
 		}
 	}
 	return 0;

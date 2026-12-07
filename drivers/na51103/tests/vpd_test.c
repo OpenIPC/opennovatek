@@ -961,6 +961,163 @@ static unsigned int le32(const unsigned char *p)
 	return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
 }
 
+/* a DMA engine's block fill / copy, as open_vpd hands the blocks to HWCOPY */
+static void blk_fill(unsigned char *f, const struct vpd_clrwin_block *b)
+{
+	unsigned int j, i;
+
+	for (j = 0; j < b->height; j++)
+		for (i = 0; i < b->width; i++)
+			f[b->off + j * b->lineoffset + i] = (unsigned char)(b->pattern >> (8 * (i & 3)));
+}
+
+static void blk_copy(unsigned char *d, const unsigned char *s, const struct vpd_clrwin_block *b)
+{
+	unsigned int j;
+
+	for (j = 0; j < b->height; j++)
+		memcpy(d + b->off + j * b->lineoffset, s + b->off + j * b->lineoffset, b->width);
+}
+
+/*
+ * clear window by DMA blocks: a one-colour picture filled block by block
+ * equals the painter's result, in 4:2:0 and 4:2:2 frames, clipped; the
+ * blocks copied equal vpd_clrwin_copy()
+ */
+static void test_clrwin_blocks(void)
+{
+	enum { FW = 96, FH = 70 };
+	static unsigned char pic[32 * 18 * 2], a[FW * FH * 2], b[FW * FH * 2], c[FW * FH * 2];
+	struct vpd_clrwin_block blk[2];
+	unsigned char yuv[3];
+	unsigned int i, k, fmt;
+
+	/* 4:2:0 picture (NV21), one colour: Y 81, Cr 240, Cb 90 */
+	memset(pic, 81, 32 * 18);
+	for (i = 0; i < 32 * 18 / 2; i += 2) {
+		pic[32 * 18 + i] = 240;
+		pic[32 * 18 + i + 1] = 90;
+	}
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV420, 32, 18, yuv), 1);
+	CHECK_EQ(yuv[0], 81);
+	CHECK_EQ(yuv[1], 90);
+	CHECK_EQ(yuv[2], 240);
+	for (fmt = VPD_CLRWIN_YUV420; fmt <= VPD_CLRWIN_YUV422; fmt += 0x10) {
+		for (k = 0; k < 2; k++) {
+			/* (4, 2) 80x64, then (60, 40) 80x64 clipped at the right and the bottom */
+			int x = k ? 60 : 4, y = k ? 40 : 2, n;
+
+			memset(a, 0x11, sizeof(a));
+			memset(b, 0x11, sizeof(b));
+			CHECK_EQ(vpd_clrwin_paint(a, fmt, FW, FH, pic, VPD_CLRWIN_YUV420, 32, 18, x, y, 80, 64), 0);
+			n = vpd_clrwin_blocks(fmt, FW, FH, x, y, 80, 64, yuv, blk);
+			CHECK_EQ(n, fmt == VPD_CLRWIN_YUV420 ? 2 : 1);
+			for (i = 0; i < (unsigned int)n; i++)
+				blk_fill(b, &blk[i]);
+			CHECK(!memcmp(a, b, sizeof(a)));
+			memset(c, 0x22, sizeof(c));
+			for (i = 0; i < (unsigned int)n; i++)
+				blk_copy(c, a, &blk[i]);
+			memset(b, 0x22, sizeof(b));
+			CHECK_EQ(vpd_clrwin_copy(b, a, fmt, FW, FH, x, y, 80, 64), 0);
+			CHECK(!memcmp(b, c, sizeof(b)));
+		}
+	}
+	/* 4:2:2 picture (U Y V Y), one colour; then one pixel off */
+	for (i = 0; i < 32 * 18 * 2; i += 4) {
+		pic[i] = 90;
+		pic[i + 1] = 81;
+		pic[i + 2] = 240;
+		pic[i + 3] = 81;
+	}
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV422, 32, 18, yuv), 1);
+	CHECK_EQ(yuv[0] * 0x10000 + yuv[1] * 0x100 + yuv[2], 81 * 0x10000 + 90 * 0x100 + 240);
+	pic[7] = 82;
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV422, 32, 18, yuv), 0);
+	pic[32 * 18 + 5] = 91;
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV420, 32, 18, yuv), 0);
+	CHECK_EQ(vpd_clrwin_uniform(pic, 0x33, 32, 18, yuv), 0);
+	CHECK_EQ(vpd_clrwin_blocks(0x33, FW, FH, 0, 0, 8, 8, NULL, blk), -1);
+	CHECK_EQ(vpd_clrwin_blocks(VPD_CLRWIN_YUV420, FW, FH, FW, 0, 8, 8, NULL, blk), 0);
+}
+
+/*
+ * clear window at an App's sizes: a 30x18 4:2:2 picture (Y = x + 40 * y)
+ * upscaled into 80x64 at (4, 2) of a 96x70 4:2:0 frame: every pixel the
+ * nearest sample (x * 30 / 80, y * 18 / 64); then the painted rectangle
+ * copied into a second frame, which equals the first while the rest stays
+ */
+static void test_clrwin_scaled(void)
+{
+	enum { PW = 30, PH = 18, FW = 96, FH = 70 };
+	static unsigned char pic[PW * PH * 2], a[FW * FH * 3 / 2], b[FW * FH * 3 / 2];
+	unsigned int x, y, bad = 0, i;
+
+	for (y = 0; y < PH; y++)
+		for (x = 0; x < PW; x++) {
+			pic[(y * PW + x) * 2 + 1] = (unsigned char)(x + 40 * y);	/* U Y V Y */
+			if (!(x & 1)) {
+				pic[(y * PW + x) * 2] = (unsigned char)(100 + y);
+				pic[(y * PW + x) * 2 + 2] = (unsigned char)(200 - y);
+			}
+		}
+	memset(a, 0x11, sizeof(a));
+	CHECK_EQ(vpd_clrwin_paint(a, VPD_CLRWIN_YUV420, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 4, 2, 80, 64), 0);
+	for (y = 0; y < FH; y++)
+		for (x = 0; x < FW; x++) {
+			int in = x >= 4 && x < 84 && y >= 2 && y < 66;
+			unsigned int sx = (x - 4) * PW / 80, sy = (y - 2) * PH / 64;
+
+			if (a[y * FW + x] != (in ? (unsigned char)(sx + 40 * sy) : 0x11))
+				bad++;
+		}
+	CHECK_EQ(bad, 0u);
+	/* chroma row 1 (frame rows 2, 3): the last row painted, 3, picture row 3 * 18 / 64 = 0 */
+	CHECK_EQ(a[FW * FH + FW + 4], 200);	/* Cr first */
+	CHECK_EQ(a[FW * FH + FW + 5], 100);
+	CHECK_EQ(a[FW * FH + FW + 2], 0x11);
+	/* the same painted in bands of 16, 16, 16 and 16 rows (and one out of range) */
+	memset(b, 0x11, sizeof(b));
+	for (y = 0; y < 64; y += 16)
+		CHECK_EQ(vpd_clrwin_paint_rows(b, VPD_CLRWIN_YUV420, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 4, 2,
+					       80, 64, y, y + 16), 0);
+	CHECK_EQ(vpd_clrwin_paint_rows(b, VPD_CLRWIN_YUV420, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 4, 2, 80, 64,
+				       64, 80), 0);
+	CHECK(!memcmp(a, b, sizeof(a)));
+	memset(b, 0x22, sizeof(b));
+	CHECK_EQ(vpd_clrwin_copy(b, a, VPD_CLRWIN_YUV420, FW, FH, 4, 2, 80, 64), 0);
+	for (i = 0, bad = 0; i < sizeof(a); i++) {
+		unsigned int px = i < FW * FH ? i % FW : (i - FW * FH) % FW;
+		unsigned int py = i < FW * FH ? i / FW : (i - FW * FH) / FW * 2;
+		int in = px >= 4 && px < 84 && py >= 2 && py < 66;
+
+		if (b[i] != (in ? a[i] : 0x22))
+			bad++;
+	}
+	CHECK_EQ(bad, 0u);
+	/* 4:2:2 frames, the rectangle clipped at the right and the bottom */
+	{
+		static unsigned char c[FW * FH * 2], d[FW * FH * 2];
+
+		memset(c, 0x11, sizeof(c));
+		memset(d, 0x22, sizeof(d));
+		CHECK_EQ(vpd_clrwin_paint(c, VPD_CLRWIN_YUV422, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 60, 40, 80, 64), 0);
+		/* copied in bands of 16 rows, as open_vpd's painter does */
+		for (y = 0; y < 64; y += 16)
+			CHECK_EQ(vpd_clrwin_copy(d, c, VPD_CLRWIN_YUV422, FW, FH, 60, 40 + y, 80, 16), 0);
+		for (i = 0, bad = 0; i < sizeof(c); i++) {
+			unsigned int px = i / 2 % FW, py = i / 2 / FW;
+			int in = px >= 60 && py >= 40;
+
+			if (d[i] != (in ? c[i] : 0x22) || (in && c[i] == 0x11))
+				bad++;
+		}
+		CHECK_EQ(bad, 0u);
+		CHECK_EQ(vpd_clrwin_copy(d, c, 0x33, FW, FH, 0, 0, 8, 8), -1);
+		CHECK_EQ(vpd_clrwin_copy(d, c, VPD_CLRWIN_YUV422, FW, FH, FW, 0, 8, 8), 0);
+	}
+}
+
 /* kflow_audioio's vg_info into the audio entries, as the vendor's vpd */
 static void test_au_info(void)
 {
@@ -1367,6 +1524,8 @@ static void test_clrwin(void)
 	CHECK_EQ(f420[128 + 4], 200);		/* Cr first again */
 	CHECK_EQ(f420[128 + 5], 100);
 	CHECK_EQ(vpd_clrwin_paint(f420, 0x33, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 0, 0, 8, 4), -1);
+	test_clrwin_scaled();
+	test_clrwin_blocks();
 }
 
 int main(void)
