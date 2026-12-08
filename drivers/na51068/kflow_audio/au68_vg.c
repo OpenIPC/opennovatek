@@ -165,8 +165,10 @@ static bool rx_encode(struct vg_job *j, int first)
 {
 	struct video_entity_job_t *job = j->job;
 	unsigned int max = prop_max(job->in_prop.p, job->in_prop.max_p_num), ch, t, len, rate = 8000, bits = 16;
-	const struct au68_codec_funs *f;
+	struct au68_codec_funs fc, *f = &fc;
 	struct au68_codec_setting s;
+	struct module *owner;
+	int r;
 
 	prop_get(job->in_prop.p, max, ID_AU_SAMPLE_RATE, -1, &rate);
 	prop_get(job->in_prop.p, max, ID_AU_SAMPLE_BITS, -1, &bits);
@@ -176,8 +178,11 @@ static bool rx_encode(struct vg_job *j, int first)
 		t = rx_ch_type(job->in_prop.p, max, ch);
 		if (t <= AU_TYPE_PCM)
 			continue;
-		f = au68_codec_get(t);
-		if (t >= AU_TYPE_MAX || !f || !f->encode || first + ch >= AU68_CHAN_MAX) {
+		if (t >= AU_TYPE_MAX || !au68_codec_get(t, f, &owner))
+			f = NULL;
+		if (!f || !f->encode || first + ch >= AU68_CHAN_MAX) {
+			if (f)
+				au68_codec_put(owner);
 			pr_err("au68_vg: no encoder for codec type %u (channel %u)\n", t, first + ch);
 			return false;
 		}
@@ -194,8 +199,10 @@ static bool rx_encode(struct vg_job *j, int first)
 			s.g711_on = 1;
 		}
 		len = 0;
-		if (f->encode(&s, j->fill.len, (unsigned int *)(j->va + j->fill.off[ch]),
-			      (unsigned int *)(j->va + j->fill.off[ch]), &len) || len > j->fill.len) {
+		r = f->encode(&s, j->fill.len, (unsigned int *)(j->va + j->fill.off[ch]),
+			      (unsigned int *)(j->va + j->fill.off[ch]), &len);
+		au68_codec_put(owner);
+		if (r || len > j->fill.len) {
 			pr_err("au68_vg: codec type %u: encode failed (channel %u)\n", t, first + ch);
 			return false;
 		}
@@ -227,15 +234,20 @@ static bool tx_decode(struct vg_job *j, int dev, unsigned int len)
 {
 	struct video_entity_job_t *job = j->job;
 	unsigned int max = prop_max(job->in_prop.p, job->in_prop.max_p_num), t = 0, n, k, frames = 0;
-	const struct au68_codec_funs *f;
+	struct au68_codec_funs fc, *f = &fc;
 	struct au68_codec_setting s;
 	const unsigned char *in = j->va;
+	struct module *owner;
+	int r;
 
 	if (!prop_get(job->in_prop.p, max, ID_AU_DEC_TYPE, -1, &t) || (t & 0xf) <= AU_TYPE_PCM)
 		return true;
 	t &= 0xf;
-	f = au68_codec_get(t);
-	if (t >= AU_TYPE_MAX || !f || !f->decode) {
+	if (t >= AU_TYPE_MAX || !au68_codec_get(t, f, &owner))
+		f = NULL;
+	if (!f || !f->decode) {
+		if (f)
+			au68_codec_put(owner);
 		pr_err("au68_vg: no decoder for codec type %u (device %d)\n", t, dev);
 		return false;
 	}
@@ -254,8 +266,10 @@ static bool tx_decode(struct vg_job *j, int dev, unsigned int len)
 		n = 2 * len;
 	}
 	j->pcm = kmalloc(n ? n : 4, GFP_KERNEL);
-	if (!j->pcm)
+	if (!j->pcm) {
+		au68_codec_put(owner);
 		return false;
+	}
 	memset(&s, 0, sizeof(s));
 	s.ch = dev;
 	s.out_max = n;
@@ -266,7 +280,9 @@ static bool tx_decode(struct vg_job *j, int dev, unsigned int len)
 		s.g711_on = 1;
 	}
 	n = 0;
-	if (f->decode(&s, len, (unsigned int *)j->va, j->pcm, &n) || n > s.out_max) {
+	r = f->decode(&s, len, (unsigned int *)j->va, j->pcm, &n);
+	au68_codec_put(owner);
+	if (r || n > s.out_max) {
 		pr_err("au68_vg: codec type %u: decode failed (device %d)\n", t, dev);
 		return false;
 	}
@@ -373,15 +389,18 @@ static bool tx_step(struct vg_job *j, int dev)
  */
 static void codec_stop(unsigned int d, bool tx)
 {
-	const struct au68_codec_funs *f;
+	struct au68_codec_funs f;
+	struct module *owner;
 	unsigned int ch;
 	int first = 0, n;
 
 	if (tx) {
 		if (d < VG_DEVS && vg.dec_type[d]) {
-			f = au68_codec_get(vg.dec_type[d]);
-			if (f && f->dec_destory)
-				f->dec_destory(d);
+			if (au68_codec_get(vg.dec_type[d], &f, &owner)) {
+				if (f.dec_destory)
+					f.dec_destory(d);
+				au68_codec_put(owner);
+			}
 			vg.dec_type[d] = 0;
 		}
 		return;
@@ -390,9 +409,11 @@ static void codec_stop(unsigned int d, bool tx)
 	for (ch = 0; n > 0 && ch < (unsigned int)n && first + ch < AU68_CHAN_MAX; ch++) {
 		if (!vg.enc_type[first + ch])
 			continue;
-		f = au68_codec_get(vg.enc_type[first + ch]);
-		if (f && f->enc_destory)
-			f->enc_destory(first + ch);
+		if (au68_codec_get(vg.enc_type[first + ch], &f, &owner)) {
+			if (f.enc_destory)
+				f.enc_destory(first + ch);
+			au68_codec_put(owner);
+		}
 		vg.enc_type[first + ch] = 0;
 	}
 }

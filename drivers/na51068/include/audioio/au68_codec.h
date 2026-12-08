@@ -73,8 +73,15 @@ struct au68_codec_setting {
 
 void gm_codec_register(int codec_type, struct au68_codec_funs *funs);
 void gm_codec_deregister(int codec_type);
-/* open_kflow_audio: the registered functions of a codec type (NULL: none) */
-const struct au68_codec_funs *au68_codec_get(int codec_type);
+/*
+ * open_kflow_audio: a copy of the registered functions of a codec type and
+ * the module they are in, held until au68_codec_put(owner) (so that the
+ * codec module cannot go while they run); false: none registered, or its
+ * module is going
+ */
+struct module;
+bool au68_codec_get(int codec_type, struct au68_codec_funs *f, struct module **owner);
+void au68_codec_put(struct module *owner);
 int au_audio_vg_init(void);
 void au_audio_vg_exit(void);
 
