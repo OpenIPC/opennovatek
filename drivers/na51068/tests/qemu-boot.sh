@@ -68,8 +68,11 @@ expect=
 [ -f "$W/root/mods/flcd200_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] && expect="--expect cvbs"
 [ -f "$W/root/mods/wb_selftest.ko" ] && [ -f "$W/root/mods/open_flcd200-pip.ko" ] &&
 	[ -f "$W/root/mods/open_flcd300-pip.ko" ] && expect="$expect --expect cvbswb"
-[ -f "$W/root/mods/jpgview_selftest.ko" ] && [ -f "$W/root/mods/open_kdrv_jpg.ko" ] &&
-	[ -f "$W/root/mods/open_flcd300-pip.ko" ] && expect="$expect --expect jpegview"
+# jpgview_selftest runs when every module it needs is there (qemu-smoke.sh's JV_MODS)
+jv=1; for m in kdrv_jpg kflow_videodec usr_proc em kflow_vpe flcd300-common; do
+	[ -f "$W/root/mods/open_$m.ko" ] || jv=
+done
+[ -f "$W/root/mods/jpgview_selftest.ko" ] && [ -n "$jv" ] && expect="$expect --expect jpegview"
 timeout "${TIMEOUT:-1500}" "$QEMU" -M "$MACHINE" -m "${RAM:-512M}" -nographic -no-reboot -nic none -serial stdio \
 	-monitor unix:"$MON",server=on,wait=off \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$W/initrd.gz" \
