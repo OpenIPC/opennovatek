@@ -75,13 +75,17 @@ disabled. Because INTSTATUS3 mixes the two paths, a done is taken only
 when the path's current-address register (plane 0 for record) has left
 the buffer the driver thinks is current.
 
-qemu-bench's `nvt-dai` model numbers INTSTATUS3/4 differently (record
-channel k on bit k, playback loads on bits 1-2); the check above keeps the
-open driver correct on both.
+Multi-channel DMA k signals on bit k. The vendor (`aud_record_rx`,
+`aud_playback_tx1`, `dai_isr`: the per-DAI ops' `set_rx_muti_ch_dma_para`
+called with channel 0 for TX1 and slot + 1 for record slots) plays TX1 of
+DAI0 and DAI1 on multi-channel DMA 0 (0x200, done bit 0), never on 0x100,
+and records slot k on multi-channel DMA k + 1 (0x220 + 0x20 k, bit
+k + 1); DAI2..4 play TX1 on 0x100. open_nvt_audio does the same.
 
 Recording always uses the multi-channel DMAs, one per TDM slot (two for
 plain I2S, `(code + 1) * 2` as the vendor sets it up): a record buffer of
-`size` bytes is split in `slots` planes, slot k at `k * size / slots`. The
+`size` bytes is split in `slots` planes, slot k at `k * size / slots`,
+taken by multi-channel DMA k + 1. The
 Xiongmai DVR board (AHB80N04R-MH-V3) records 16-slot TDM at 8 kHz on port
 1 as a slave (from the AD chip); its HDMI port plays 48 kHz.
 
