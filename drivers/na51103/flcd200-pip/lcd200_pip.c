@@ -290,7 +290,6 @@ static void pip_vsync(void *data)
 	struct video_entity_job_t *next = NULL;
 	unsigned int n = 0, i;
 	unsigned long flags;
-	void *clk;
 
 	spin_lock_irqsave(&pip.jlock, flags);
 	pip.frames++;
@@ -320,13 +319,17 @@ static void pip_vsync(void *data)
 	}
 	pip_wb_vsync();
 	pip.jobs_done += n;
-	clk = pip.clk;
+	/*
+	 * one report for frame ends it has not seen; scheduled under jlock,
+	 * so that once pip_register_clock(NULL) has taken it no frame end
+	 * schedules again (pip_exit kills the tasklet after that)
+	 */
+	if (pip.clk)
+		tasklet_schedule(&pip.tick_tl);
 	spin_unlock_irqrestore(&pip.jlock, flags);
 
 	for (i = 0; i < n; i++)
 		job_finish(done[i], JOB_STATUS_FINISH);
-	if (clk)
-		tasklet_schedule(&pip.tick_tl);	/* one report for frame ends it has not seen */
 }
 
 /* the frame-end report to gs's clock, out of the hard interrupt */
