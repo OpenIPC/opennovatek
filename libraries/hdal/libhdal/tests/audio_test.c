@@ -208,6 +208,33 @@ static void test_cap(void)
 	CHECK_EQ(f.phy_addr[0], 0x20000000);
 	CHECK_EQ(f.timestamp, 1234000);
 	CHECK_EQ(hd_audiocap_release_out_buf(p, &f), HD_OK);
+	/* 64 buffers taken here and not released: the next pull is refused, not untracked */
+	{
+		int i, n = fk.nr_trig_aug;
+
+		for (i = 0; i < 64; i++) {
+			memset(&f, 0, sizeof(f));
+			CHECK_EQ(hd_audiocap_pull_out_buf(p, &f, 500), HD_OK);
+		}
+		memset(&f, 0, sizeof(f));
+		CHECK_EQ(hd_audiocap_pull_out_buf(p, &f, 500), HD_ERR_NOBUF);
+		CHECK_EQ(fk.nr_trig_aug, n + 64);
+		f.sign = MAKEFOURCC('A', 'F', 'R', 'M');
+		f.phy_addr[0] = 0x20000000;
+		for (i = 0; i < 64; i++)
+			CHECK_EQ(hd_audiocap_release_out_buf(p, &f), HD_OK);
+		memset(&f, 0, sizeof(f));
+		CHECK_EQ(hd_audiocap_pull_out_buf(p, &f, 500), HD_OK);
+		CHECK_EQ(hd_audiocap_release_out_buf(p, &f), HD_OK);
+	}
+	/* a frame whose byte size does not fit 31 bits is refused before any buffer */
+	in.mode = HD_AUDIO_SOUND_MODE_MONO;
+	in.frame_sample = 0x40000000;
+	CHECK_EQ(hd_audiocap_set(p, HD_AUDIOCAP_PARAM_IN, &in), HD_OK);
+	memset(&f, 0, sizeof(f));
+	CHECK_EQ(hd_audiocap_pull_out_buf(p, &f, 500), HD_ERR_PARAM);
+	in.frame_sample = 320;
+	CHECK_EQ(hd_audiocap_set(p, HD_AUDIOCAP_PARAM_IN, &in), HD_OK);
 	fk.recv_aug.status = -1;
 	CHECK_EQ(hd_audiocap_pull_out_buf(p, &f, 500), HD_ERR_FAIL);
 	CHECK_EQ(hd_audiocap_close(p), HD_OK);

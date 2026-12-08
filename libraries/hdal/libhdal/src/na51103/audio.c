@@ -279,13 +279,16 @@ HD_RESULT hd_chip_au_grab(int fd, unsigned long queue, const struct hd_au_hw *hw
 	usr_recv_au_grab_t r;
 	unsigned int ddr = f->ddr_id, bytes = (in->sample_bit ? in->sample_bit : 16) / 8;
 	unsigned int tracks = in->mode == HD_AUDIO_SOUND_MODE_STEREO ? 2 : 1;
-	UINT32 need = in->frame_sample * bytes * tracks;
+	unsigned long long need64 = (unsigned long long)in->frame_sample * bytes * tracks;
+	UINT32 need = (UINT32)need64;
 	UINTPTR pa = f->phy_addr[0];
 	int taken = 0, ret;
 	char name[48];
 
 	(void)hw;
-	if (!need)
+	/* 8, 16, 24 or 32-bit samples; a frame the kernel's 32-bit size and int sample count hold */
+	if (!need || (in->sample_bit && (in->sample_bit % 8 || in->sample_bit > 32)) ||
+	    in->frame_sample > 0x7fffffff || need64 > 0x7fffffff)
 		return HD_ERR_PARAM;
 	if (pa && f->size < need)
 		return HD_ERR_NOBUF;

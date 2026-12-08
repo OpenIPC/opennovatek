@@ -30,6 +30,7 @@ static unsigned char dev_set[HD_AUDIOCAP_DEVS];	/* DEV_CONFIG given before the d
 static struct {
 	UINTPTR pa;
 	unsigned int ddr;
+	int resv;		/* kept for a pull in progress */
 } taken[TAKEN_MAX];
 static pthread_mutex_t taken_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -433,6 +434,7 @@ HD_RESULT hd_audiocap_pull_out_buf(HD_PATH_ID path_id, HD_AUDIO_FRAME *f, INT32 
 {
 	unsigned int dev, out;
 	struct hd_acap_cfg *c;
+	unsigned int slot = 0;
 	HD_RESULT r;
 	int own;
 
@@ -449,19 +451,29 @@ HD_RESULT hd_audiocap_pull_out_buf(HD_PATH_ID path_id, HD_AUDIO_FRAME *f, INT32 
 		return HD_ERR_NOT_SUPPORT;
 	if (c->pull_busy)
 		return HD_ERR_STATE;
-	c->pull_busy = 1;
 	own = f->phy_addr[0] != 0;
+	if (!own) {
+		/* a buffer taken here must be found by release_out_buf: its entry first */
+		pthread_mutex_lock(&taken_lock);
+		for (slot = 0; slot < TAKEN_MAX && (taken[slot].pa || taken[slot].resv); slot++)
+			;
+		if (slot < TAKEN_MAX)
+			taken[slot].resv = 1;
+		pthread_mutex_unlock(&taken_lock);
+		if (slot == TAKEN_MAX) {
+			HDAL_ERR("%u buffers pulled and not released", TAKEN_MAX);
+			return HD_ERR_NOBUF;
+		}
+	}
+	c->pull_busy = 1;
 	r = hd_chip_au_grab(c->fd, c->queue, &c->hw, out, &c->in, f, wait_ms);
 	c->pull_busy = 0;
-	if (r == HD_OK && !own) {
-		unsigned int i;
-
+	if (!own) {
 		pthread_mutex_lock(&taken_lock);
-		for (i = 0; i < TAKEN_MAX && taken[i].pa; i++)
-			;
-		if (i < TAKEN_MAX) {
-			taken[i].pa = f->phy_addr[0];
-			taken[i].ddr = f->ddr_id;
+		taken[slot].resv = 0;
+		if (r == HD_OK) {
+			taken[slot].pa = f->phy_addr[0];
+			taken[slot].ddr = f->ddr_id;
 		}
 		pthread_mutex_unlock(&taken_lock);
 	}
