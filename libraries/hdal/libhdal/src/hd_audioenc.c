@@ -252,10 +252,38 @@ HD_RESULT hd_audioenc_push_in_buf(HD_PATH_ID path_id, HD_AUDIO_FRAME *p_in_audio
 	return HD_ERR_NOT_SUPPORT;
 }
 
+/*
+ * AAC without ADTS (HD_AUDIOENC_OUT aac_adts FALSE): the kernel's encoder
+ * (open_kflow_audio) writes ADTS frames; their 7-byte headers are taken
+ * out, the raw access units moved together. Returns the new length.
+ */
+static UINT32 adts_strip(unsigned char *p, UINT32 n)
+{
+	UINT32 r = 0, w = 0;
+
+	while (r + 7 <= n && p[r] == 0xff && (p[r + 1] & 0xf6) == 0xf0) {
+		UINT32 fl = ((p[r + 3] & 3u) << 11) | ((UINT32)p[r + 4] << 3) | (p[r + 5] >> 5);
+		UINT32 hl = (p[r + 1] & 1) ? 7 : 9;	/* protection_absent, else a CRC follows */
+
+		if (fl < hl || r + fl > n)
+			break;
+		memmove(p + w, p + r + hl, fl - hl);
+		w += fl - hl;
+		r += fl;
+	}
+	return r ? w : n;	/* not ADTS: as it is */
+}
+
+static int aenc_raw_aac(unsigned int port)
+{
+	return aenc[port].out.codec_type == HD_AUDIO_CODEC_AAC && !aenc[port].out.aac_adts;
+}
+
 HD_RESULT hd_audioenc_pull_out_buf(HD_PATH_ID path_id, HD_AUDIO_BS *bs, INT32 wait_ms)
 {
 	struct hd_aenc_line al;
 	unsigned int port;
+	HD_RESULT r;
 
 	if (!aenc)
 		return HD_ERR_UNINIT;
@@ -272,7 +300,16 @@ HD_RESULT hd_audioenc_pull_out_buf(HD_PATH_ID path_id, HD_AUDIO_BS *bs, INT32 wa
 	if (aenc[port].out_mode == 1)
 		return HD_ERR_STATE;
 	aenc[port].out_mode = 2;
-	return hd_chip_aenc_pull(&al, bs, wait_ms);
+	r = hd_chip_aenc_pull(&al, bs, wait_ms);
+	if (r == HD_OK && aenc_raw_aac(port) && bs->size) {
+		unsigned char *va = hd_mem_map(0, bs->phy_addr, bs->size);
+
+		if (va) {
+			bs->size = adts_strip(va, bs->size);
+			hd_mem_unmap(va);
+		}
+	}
+	return r;
 }
 
 HD_RESULT hd_audioenc_release_out_buf(HD_PATH_ID path_id, HD_AUDIO_BS *bs)
@@ -340,5 +377,10 @@ HD_RESULT hd_audioenc_recv_list(HD_AUDIOENC_RECV_LIST *rl, UINT32 num)
 	hd_bind_unlock();
 	r = running ? hd_chip_aenc_recv(al, rl, num) : HD_ERR_NOT_START;
 	free(al);
+	for (i = 0; r == HD_OK && i < num; i++)
+		if (aenc_path(rl[i].path_id, &port) == 0 && port != ~0u && aenc_raw_aac(port) &&
+		    rl[i].retval == 0 && rl[i].user_bs.p_user_buf && rl[i].user_bs.size)
+			rl[i].user_bs.size = adts_strip((unsigned char *)rl[i].user_bs.p_user_buf,
+							rl[i].user_bs.size);
 	return r;
 }

@@ -44,7 +44,13 @@
  *   -P SLOTS   cap / rec / live: the record pool's frames sized for SLOTS
  *              channels (a TDM device's record buffer holds every slot)
  *   -B NAME    print what was captured / recorded between "=== BS begin
- *              NAME[.k]" and "=== BS end" (base64)
+ *              NAME[.k]" and "=== BS end" (base64); rec with a codec: the
+ *              bitstream as it came, NAME.k.bs (AAC: ADTS frames, or raw
+ *              access units without -e aac's ADTS when -T)
+ *   -F FILE    play: the bitstream of FILE (AAC: ADTS frames, one a push;
+ *              G.711 / PCM: -s samples a push), round and round, instead of
+ *              the tone made here
+ *   -T         rec -e aac: HD_AUDIOENC_OUT aac_adts FALSE (raw access units)
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -72,7 +78,8 @@ static struct {
 	int volume;
 	unsigned int ahead, slots, no_pool_map;
 	HD_AUDIO_CODEC codec;
-	const char *bs_name;
+	const char *bs_name, *file;
+	int raw_aac;
 } opt = {
 	.mode = M_OUT, .nch = 1, .rate = 8000, .ch = 1, .cap_rate = 8000, .cap_ch = 1, .tone = 1000,
 	.secs = 5, .volume = -1, .ahead = 300, .slots = 1, .codec = HD_AUDIO_CODEC_PCM,
@@ -265,6 +272,19 @@ static void analyse(const char *what, const short *x, unsigned int n, unsigned i
 
 static short *cap_buf[MAX_CH];
 static size_t cap_len[MAX_CH];	/* samples */
+
+/* rec: the bitstream bytes as they came */
+static unsigned char *raw_buf[MAX_CH];
+static size_t raw_len[MAX_CH];
+
+static void raw_add(unsigned int k, const unsigned char *p, size_t n)
+{
+	if (k >= MAX_CH || raw_len[k] + n > 4u * 1024 * 1024)
+		return;
+	raw_buf[k] = realloc(raw_buf[k], raw_len[k] + n);
+	memcpy(raw_buf[k] + raw_len[k], p, n);
+	raw_len[k] += n;
+}
 
 static void cap_add(unsigned int k, const short *p, size_t n)
 {
@@ -630,6 +650,8 @@ static unsigned int decode_bs(unsigned int k, const unsigned char *p, unsigned i
 	unsigned int i;
 	short *t;
 
+	if (opt.codec != HD_AUDIO_CODEC_PCM)
+		raw_add(k, p, n);
 	switch (opt.codec) {
 	case HD_AUDIO_CODEC_PCM:
 		cap_add(k, (const short *)p, n / 2);
@@ -642,8 +664,7 @@ static unsigned int decode_bs(unsigned int k, const unsigned char *p, unsigned i
 		cap_add(k, t, n);
 		free(t);
 		return n;
-	default:	/* AAC / ADPCM: kept as bytes for the host */
-		cap_add(k, (const short *)p, n / 2);
+	default:	/* AAC / ADPCM: the bytes for the host (raw_add) */
 		return 0;
 	}
 }
@@ -679,7 +700,7 @@ static int run_rec(void)
 		r = hd_audioenc_get(ep[k], HD_AUDIOENC_PARAM_OUT, &eo);
 		LOG("audioenc get OUT: %d codec %u adts %u", r, eo.codec_type, eo.aac_adts);
 		eo.codec_type = opt.codec;
-		eo.aac_adts = opt.codec == HD_AUDIO_CODEC_AAC;
+		eo.aac_adts = opt.codec == HD_AUDIO_CODEC_AAC && !opt.raw_aac;
 		r = hd_audioenc_set(ep[k], HD_AUDIOENC_PARAM_OUT, &eo);
 		if (r != HD_OK)
 			FAIL("hd_audioenc_set(OUT)", r);
@@ -784,12 +805,13 @@ static int run_rec(void)
 	LOG("received %u bitstreams in %llu ms", n, now_ms() - t0);
 	if (opt.codec == HD_AUDIO_CODEC_PCM || opt.codec == HD_AUDIO_CODEC_ALAW || opt.codec == HD_AUDIO_CODEC_ULAW)
 		cap_report(opt.nch, opt.cap_rate, samples);
-	else if (opt.bs_name)
+	if (opt.bs_name && opt.codec != HD_AUDIO_CODEC_PCM)
 		for (k = 0; k < opt.nch; k++) {
 			char nm[48];
 
-			snprintf(nm, sizeof(nm), "%s.%u", opt.bs_name, k);
-			b64_dump(nm, (const unsigned char *)cap_buf[k], cap_len[k] * 2);
+			snprintf(nm, sizeof(nm), "%s.%u.bs", opt.bs_name, k);
+			LOG("ch %u: %zu bytes of bitstream", k, raw_len[k]);
+			b64_dump(nm, raw_buf[k], raw_len[k]);
 		}
 	for (k = 0; k < opt.nch; k++) {
 		r = hd_audiocap_stop(cp[k]);
@@ -828,6 +850,62 @@ static unsigned int encode_tone(unsigned char *out, unsigned int samples)
 	}
 }
 
+/* -F: the next push of the file's bitstream (AAC: an ADTS frame), round and round */
+static unsigned char *file_bs;
+static size_t file_len, file_pos;
+
+static unsigned int file_next(unsigned char *out, unsigned int max, unsigned int samples,
+			      unsigned int *out_samples)
+{
+	unsigned int n;
+
+	if (file_pos >= file_len)
+		file_pos = 0;
+	if (opt.codec == HD_AUDIO_CODEC_AAC) {
+		const unsigned char *p = file_bs + file_pos;
+
+		if (file_len - file_pos < 7 || p[0] != 0xff || (p[1] & 0xf6) != 0xf0) {
+			file_pos = file_len;
+			return 0;
+		}
+		n = ((p[3] & 3u) << 11) | ((unsigned int)p[4] << 3) | (p[5] >> 5);
+		*out_samples = 1024;
+	} else {
+		unsigned int bps = opt.codec == HD_AUDIO_CODEC_PCM ? 2 : 1;
+
+		n = samples * opt.ch * bps;
+		*out_samples = samples;
+	}
+	if (n > file_len - file_pos)
+		n = (unsigned int)(file_len - file_pos);
+	if (n > max)
+		n = max;
+	memcpy(out, file_bs + file_pos, n);
+	file_pos += n;
+	return n;
+}
+
+static int load_file(void)
+{
+	FILE *f = fopen(opt.file, "rb");
+	long n;
+
+	if (!f)
+		return -1;
+	fseek(f, 0, SEEK_END);
+	n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	file_bs = n > 0 ? malloc(n) : NULL;
+	if (!file_bs || fread(file_bs, 1, n, f) != (size_t)n) {
+		fclose(f);
+		return -1;
+	}
+	fclose(f);
+	file_len = n;
+	LOG("%s: %ld bytes", opt.file, n);
+	return 0;
+}
+
 static int run_play(void)
 {
 	HD_PATH_ID dp, op;
@@ -840,6 +918,10 @@ static int run_play(void)
 
 	if (samples > 4096)
 		samples = 4096;
+	if (opt.file && load_file() < 0) {
+		LOG("%s: cannot read", opt.file);
+		return -1;
+	}
 	r = hd_audiodec_open(HD_AUDIODEC_IN(0, 0), HD_AUDIODEC_OUT(0, 0), &dp);
 	if (r != HD_OK)
 		FAIL("hd_audiodec_open", r);
@@ -885,7 +967,17 @@ static int run_play(void)
 			usleep(10000);
 			continue;
 		}
-		len = encode_tone(bs, samples);
+		if (opt.file) {
+			unsigned int fs = samples;
+
+			len = file_next(bs, sizeof(bs), samples, &fs);
+			if (!len)
+				continue;
+			data_ms += fs * 1000ull / opt.rate;
+		} else {
+			len = encode_tone(bs, samples);
+			data_ms += samples * 1000ull / opt.rate;
+		}
 		if (opt.poll) {
 			HD_AUDIODEC_SEND_LIST sl;
 
@@ -925,7 +1017,6 @@ static int run_play(void)
 					break;
 			}
 		}
-		data_ms += samples * 1000ull / opt.rate;
 		n++;
 	}
 	LOG("sent %u bitstreams in %llu ms", n, now_ms() - t0);
@@ -1121,7 +1212,7 @@ int main(int argc, char **argv)
 	int c, ret = 0;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	while ((c = getopt(argc, argv, "iDm:d:c:n:r:k:R:K:s:f:v:OI:e:LN:t:B:A:P:Mh")) != -1) {
+	while ((c = getopt(argc, argv, "iDm:d:c:n:r:k:R:K:s:f:v:OI:e:LN:t:B:A:P:MhF:T")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'D': opt.drv = 1; break;
@@ -1147,6 +1238,8 @@ int main(int argc, char **argv)
 		case 'N': opt.count = atoi(optarg); break;
 		case 't': opt.secs = atoi(optarg); break;
 		case 'B': opt.bs_name = optarg; break;
+		case 'F': opt.file = optarg; break;
+		case 'T': opt.raw_aac = 1; break;
 		case 'A': opt.ahead = atoi(optarg); break;
 		case 'M': opt.no_pool_map = 1; break;
 		case 'P': opt.slots = atoi(optarg) > 0 ? atoi(optarg) : 1; break;

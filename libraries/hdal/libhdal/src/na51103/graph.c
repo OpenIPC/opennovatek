@@ -1319,14 +1319,21 @@ static int au_live_line(const struct hd_line *l)
 	return l->nr == 2 && l->m[0].unit == HD_UNIT_AUDIOCAP && l->m[1].unit == HD_UNIT_AUDIOOUT;
 }
 
-/* the vpd's encode type of an audio codec: grab entities HDAL's numbers, render ones U-law / A-law swapped */
+/*
+ * The kernel's audio codec type (the NA51068 SDK's numbers, which its
+ * libhdal sends both ways and open_kflow_audio codes by): 1 PCM, 2 AAC,
+ * 3 ADPCM, 4 A-law, 5 mu-law. The vendor's NA51103 library sends the HDAL
+ * numbers for a recording (mu-law 4, A-law 5), which its kernel never
+ * codes; this library sends the kernel's both ways.
+ */
 static unsigned int au_enc_type(HD_AUDIO_CODEC c, int render)
 {
+	(void)render;
 	switch (c) {
 	case HD_AUDIO_CODEC_AAC: return 2;
 	case HD_AUDIO_CODEC_ADPCM: return 3;
-	case HD_AUDIO_CODEC_ULAW: return render ? 5 : 4;
-	case HD_AUDIO_CODEC_ALAW: return render ? 4 : 5;
+	case HD_AUDIO_CODEC_ULAW: return 5;
+	case HD_AUDIO_CODEC_ALAW: return 4;
 	default: return 1;
 	}
 }
