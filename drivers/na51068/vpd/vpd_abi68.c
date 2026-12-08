@@ -227,15 +227,25 @@ out:
 	return r;
 }
 
-/* the SDK's layout (the channel last) into NA51103's */
+/*
+ * The SDK's layout (the channel last) into NA51103's. The shared handler
+ * copies the picture from in_buf, under kcall()'s raised address limit:
+ * the caller's picture is checked here, with the caller's limit, to be
+ * user memory (no kernel address read as pixels).
+ */
 static long clear_window(struct file *f, unsigned long arg)
 {
 	vpd68_clr_win_t s;
 	vpd_clr_win_t d;
+	unsigned int size;
 
 	if (copy_from_user(&s, UARG(arg), sizeof(s)))
 		return -EFAULT;
 	vpd68_to_clr_win(&s, &d);
+	size = vpd_clrwin_size(d.in_fmt, d.in_width > 0 ? d.in_width & ~1 : 0,
+			       d.in_height > 0 ? d.in_height & ~1 : 0);
+	if (size && !access_ok(VERIFY_READ, UARG(d.in_buf), size))
+		return -EFAULT;
 	return kcall(f, VPD_CLEAR_WINDOW, &d);
 }
 
