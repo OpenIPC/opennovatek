@@ -47,15 +47,27 @@ static int reserved, freed;
 static KDRV_VDODEC_H26X_CB_DATA last;
 static KDRV_VDODEC_H26X_CB_DATA cb_log[16];
 static int n_cb;
+static DEFINE_SPINLOCK(cb_lock);
 
+/* the decoding worker and a close (any CPU, any context) call back at once */
 static int cb(KDRV_VDODEC_H26X_CB_DATA *r)
 {
+	unsigned long flags;
+
+	spin_lock_irqsave(&cb_lock, flags);
 	last = *r;
 	if (n_cb < ARRAY_SIZE(cb_log))
 		cb_log[n_cb] = *r;
 	n_cb++;
+	spin_unlock_irqrestore(&cb_lock, flags);
 	complete(&done);
 	return 0;
+}
+
+/* the decoder's pictures triggered and channels closed so far are done */
+static void flush(void)
+{
+	kdrv_videodec_h26x_set(0, H26XD_SET_FLUSH, NULL);
 }
 
 static int reserve(unsigned int pa, unsigned int priv, unsigned int frame_id)
@@ -79,12 +91,9 @@ static KDRV_VDODEC_H26X_CB_OPS ops = { cb, reserve, free_buf };
  */
 static void close_settle(int h)
 {
-	int i;
 
 	kdrv_videodec_h26x_close(h);
-	for (i = 0; i < 100 && READ_ONCE(freed) != READ_ONCE(reserved); i++)
-		msleep(10);
-	msleep(20);
+	flush();
 }
 
 static u32 fnv(const u8 *p, int rows, int w, int stride)
@@ -323,15 +332,18 @@ static void at_close_all(void)
 			at_fails++;
 }
 
-/* waits for the pictures put (n_cb >= want) and the close work (refs balanced) */
+/*
+ * waits for the pictures put (n_cb >= want), then for the decoder (its
+ * close work too): nothing of this round is outstanding when the next
+ * reuses the job records, even if a picture never came back
+ */
 static int at_settle(int want)
 {
 	int i;
 
-	for (i = 0; i < 300 && (READ_ONCE(n_cb) < want ||
-				READ_ONCE(freed) != READ_ONCE(reserved)); i++)
+	for (i = 0; i < 300 && READ_ONCE(n_cb) < want; i++)
 		msleep(10);
-	msleep(20);
+	flush();
 	return n_cb == want && freed == reserved ? 0 : 1;
 }
 
@@ -398,14 +410,31 @@ static int run_atomic(u8 *bs, u8 **out, u8 *mb, int chans)
 		kdrv_videodec_h26x_close(at_h[at_n]);
 	}
 	at_call(at_close_all, true);
-	msleep(50);
+	flush();
 	/* no slot kept: all open again */
 	at_open_all();
 	for (i = 0; i < at_n; i++)
 		if (at_h[i] <= 0)
 			fails++;
+	/*
+	 * every channel in use: a codec switch (close, open at once, irqs
+	 * off) gets a slot while the closed one waits for its teardown (the
+	 * driver keeps as many spare slots as channels, 128 slots at most)
+	 */
+	if (at_h[at_n] > 0) {
+		kdrv_videodec_h26x_close(at_h[at_n]);
+		at_h[at_n] = 0;
+	}
+	if (2 * at_n <= H26XD_MAX_CHN_TEST) {
+		at_call(at_switch, false);
+		if (at_h[0] <= 0) {
+			pr_err("h26xdec_selftest: atomic: codec switch with %d channels open: %d\n",
+			       at_n, at_h[0]);
+			fails++;
+		}
+	}
 	at_close_all();
-	msleep(50);
+	flush();
 	fails += at_fails;
 	pr_info("h26xdec_selftest: atomic: %d channels, %d failures\n", at_n, fails);
 	tasklet_kill(&at_tasklet);
