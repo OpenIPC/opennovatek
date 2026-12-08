@@ -299,6 +299,7 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 {
 	struct video_entity_t *e = root->entity;
 	struct video_entity_job_t *j, *k;
+	unsigned int fd, id;
 	unsigned long flags;
 	int ret;
 
@@ -347,6 +348,9 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 	}
 
 	em_log(2, "em_pj %s fd 0x%x jid(%u) ver(%u)\n", e->name, root->fd, root->id, root->ver);
+	/* the entity may complete the chain, and its owner free it, before putjob returns */
+	fd = root->fd;
+	id = root->id;
 	spin_lock_irqsave(&em_ops_lock, flags);
 	ret = e->ops->putjob(root);
 	spin_unlock_irqrestore(&em_ops_lock, flags);
@@ -359,8 +363,7 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 	 */
 	if (ret < 0)
 		pr_warn("em: [Warning] Should not %s_%u_%u_%u jid(%u) status(%d)!\n", e->name,
-			EM_FD_CHIP(root->fd), EM_FD_ENGINE(root->fd), EM_FD_MINOR(root->fd),
-			root->id, ret);
+			EM_FD_CHIP(fd), EM_FD_ENGINE(fd), EM_FD_MINOR(fd), id, ret);
 	return 0;
 }
 
