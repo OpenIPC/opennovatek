@@ -992,6 +992,12 @@ static void test_clrwin_blocks(void)
 	unsigned char yuv[3];
 	unsigned int i, k, fmt;
 
+	/* sizes that do not fit 32 bits come back as ~0u, over any cap (not wrapped small) */
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV422, 0x40000000, 2), 0xffffffffu);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV420, 0x7ffffffe, 0x7ffffffe), 0xffffffffu);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV422, 65536, 32768), 0xffffffffu);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV420, 1920, 1080), 1920 * 1080 * 3 / 2);
+
 	/* 4:2:0 picture (NV21), one colour: Y 81, Cr 240, Cb 90 */
 	memset(pic, 81, 32 * 18);
 	for (i = 0; i < 32 * 18 / 2; i += 2) {

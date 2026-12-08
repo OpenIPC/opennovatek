@@ -44,6 +44,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
+#include <linux/wait.h>
 #include <kwrap/cpu.h>
 #ifndef CHIP_NA51068
 #include <kwrap/error_no.h>
@@ -78,6 +79,9 @@ struct clrwin_list {
 
 /* per display: mode-0 requests waiting for an apply, requests handed to the painter (vpd_lock) */
 static struct clrwin_list clrwin[VPD_LCD_LINES], clrwin_todo[VPD_LCD_LINES];
+/* the painter is writing into frames it took (set and cleared under vpd_lock) */
+static int clrwin_painting;
+static DECLARE_WAIT_QUEUE_HEAD(clrwin_idle);
 
 static void clrwin_work_fn(struct kthread_work *work);
 static DEFINE_KTHREAD_WORK(clrwin_work, clrwin_work_fn);
@@ -257,6 +261,8 @@ static void clrwin_paint(const struct clrwin_req *r, const struct clrwin_frames 
 	struct vpd_clrwin_block blk[2];
 	unsigned char yuv[3];
 	bool fill;
+	/* rows above the frame are not visited (clear_window() keeps the rest inside it) */
+	int j0 = c->out_y < 0 ? -(c->out_y & ~1) : 0;
 
 	fill = vpd_clrwin_uniform(r->pic, c->in_fmt, c->in_width, c->in_height, yuv);
 	nb = vpd_clrwin_blocks(f->fmt, f->fw, f->fh, c->out_x, c->out_y, c->out_width, h, fill ? yuv : NULL, blk);
@@ -286,7 +292,7 @@ static void clrwin_paint(const struct clrwin_req *r, const struct clrwin_frames 
 				continue;
 			}
 		}
-		for (j = 0; j < h; j += CLRWIN_BAND) {
+		for (j = j0; j < h; j += CLRWIN_BAND) {
 			int n = min(CLRWIN_BAND, h - j);
 
 			if (!i)
@@ -327,12 +333,30 @@ static void clrwin_work_fn(struct kthread_work *work)
 		}
 		r = clrwin_todo[lcd].q[0];
 		ok = !clrwin_frames(lcd, &f);
+		clrwin_painting = ok;
 		mutex_unlock(&vpd_lock);
 		if (ok)
 			clrwin_paint(&r, &f);
 		mutex_lock(&vpd_lock);
+		clrwin_painting = 0;
 		clrwin_remove(&clrwin_todo[lcd], 0, 1);
 		mutex_unlock(&vpd_lock);
+		wake_up_all(&clrwin_idle);
+	}
+}
+
+/*
+ * vpd_lock held, process context: returns, vpd_lock held, once the
+ * painter writes into no frame. The frames' addresses it took stay
+ * valid only while their pool does: VPD_SET_MEM_UNINIT waits here before
+ * the pools go. A request it takes next finds them gone (clrwin_frames()).
+ */
+void vpd_disp_wait_painter(void)
+{
+	while (clrwin_painting) {
+		mutex_unlock(&vpd_lock);
+		wait_event(clrwin_idle, !READ_ONCE(clrwin_painting));
+		mutex_lock(&vpd_lock);
 	}
 }
 
@@ -395,13 +419,22 @@ static long clear_window(void __user *arg)
 	r.c.out_width &= ~1;
 	r.c.out_height &= ~1;
 	li = vpd_lcd_info(lcd);
-	if (!li || r.c.in_width <= 0 || r.c.in_height <= 0 ||
-	    r.c.out_x + r.c.out_width > (int)li->fb0_win.width ||
-	    r.c.out_y + r.c.out_height > (int)li->fb0_win.height) {
+	/*
+	 * In 64 bits: the rectangle ends inside the display and starts no
+	 * further out than the display's size (a part may be left of or
+	 * above it, as the vendor's), so the painter's work is bounded.
+	 */
+	if (!li || r.c.in_width <= 0 || r.c.in_height <= 0 || r.c.out_width < 0 ||
+	    r.c.out_height < 0 ||
+	    (s64)r.c.out_x + r.c.out_width > (s64)li->fb0_win.width ||
+	    (s64)r.c.out_y + r.c.out_height > (s64)li->fb0_win.height ||
+	    (s64)r.c.out_x < -(s64)li->fb0_win.width ||
+	    (s64)r.c.out_y < -(s64)li->fb0_win.height) {
 		vpd_err("clear window lcd %u: %dx%d at %d,%d not in the display\n", lcd, r.c.out_width,
 			r.c.out_height, r.c.out_x, r.c.out_y);
 		return -EPERM;
 	}
+	/* computed in 64 bits: a picture over 8 MiB, wrapped or not, is refused */
 	size = vpd_clrwin_size(r.c.in_fmt, r.c.in_width, r.c.in_height);
 	if (size > CLRWIN_MAX_PIC)
 		return -EPERM;

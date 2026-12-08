@@ -1801,13 +1801,18 @@ void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d)
 
 /* ---- clear window ---- */
 
+/* in 64 bits: a size that does not fit 32 is ~0u (bigger than any picture taken) */
 unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h)
 {
+	unsigned long long n = (unsigned long long)w * h;
+
 	if (fmt == VPD_CLRWIN_YUV420)
-		return w * h * 3 / 2;
-	if (fmt == VPD_CLRWIN_YUV422)
-		return w * h * 2;
-	return 0;
+		n = n * 3 / 2;
+	else if (fmt == VPD_CLRWIN_YUV422)
+		n *= 2;
+	else
+		return 0;
+	return n > 0xffffffffull ? 0xffffffffu : (unsigned int)n;
 }
 
 /*

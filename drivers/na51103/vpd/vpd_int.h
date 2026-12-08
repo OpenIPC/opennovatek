@@ -97,6 +97,7 @@ extern atomic_t vpd_dt_gen;
 /* vpd_disp.c */
 long vpd_ioctl_disp(unsigned int cmd, void __user *arg);
 void vpd_disp_applied(void);
+void vpd_disp_wait_painter(void);
 void vpd_disp_exit(void);
 const vpd_lcd_sys_info_t *vpd_lcd_info(unsigned int lcd);
 

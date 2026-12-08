@@ -183,6 +183,8 @@ static long set_mem_uninit(void)
 		pr_info("vpd: HDAL mem already uninit\n");
 		return -EFAULT;
 	}
+	/* the clear-window painter may be writing into the display pools' frames */
+	vpd_disp_wait_painter();
 	/*
 	 * A pool a graph version still uses (its jobs not all back yet) is
 	 * kept, and the call fails: try again once the graphs are released.
