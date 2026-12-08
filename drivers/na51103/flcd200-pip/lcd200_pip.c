@@ -141,6 +141,13 @@ struct pip {
 	int alpha[3][2];
 	lcd200_drv_mp_t mp;
 	int mp_init_done;
+	/*
+	 * every plane has its framebuffer and memory: pip_apply() may program
+	 * them. Under lock; off while SET_MP_INIT / UNINIT (setup held) remake
+	 * them, one plane at a time, so that a mode change from another path
+	 * (lock only) does not program a plane in between.
+	 */
+	bool fbs_ready;
 	struct pip_plane plane[LCD200_PLANES];
 	/* lcd_codec */
 	codec_setup_t codec;
@@ -441,6 +448,8 @@ static int pip_apply(void)
 	unsigned int w, h, i;
 	int ret, codec;
 
+	if (!pip.fbs_ready)
+		return -EAGAIN;
 	if (!t || lcd200_indim_size(pip.indim, &w, &h))
 		return -EINVAL;
 	if (w != t->xres || h != t->yres) {
@@ -634,6 +643,7 @@ static int pip_mp_init(int chip, lcd200_drv_mp_t *mp, int len)
 	mutex_lock(&pip.setup);
 	mutex_lock(&pip.lock);
 	pip_shutdown();
+	pip.fbs_ready = false;
 	pip.indim = mp->indim;
 	pip.otype = mp->otype;
 	mutex_unlock(&pip.lock);
@@ -642,6 +652,7 @@ static int pip_mp_init(int chip, lcd200_drv_mp_t *mp, int len)
 	if (!ret)
 		ret = pip_setup_planes(mp);
 	mutex_lock(&pip.lock);
+	pip.fbs_ready = !ret;
 	if (!ret)
 		ret = pip_apply();
 	if (!ret) {
@@ -662,6 +673,7 @@ static int pip_mp_uninit(int chip)
 	mutex_lock(&pip.setup);
 	mutex_lock(&pip.lock);
 	pip_shutdown();
+	pip.fbs_ready = false;
 	pip.mp_init_done = 0;
 	mutex_unlock(&pip.lock);
 	pip_destroy_fbs();
@@ -1648,6 +1660,7 @@ static int __init pip_init(void)
 
 	if (!suspend_state) {
 		mutex_lock(&pip.lock);
+		pip.fbs_ready = true;	/* made above */
 		ret = pip_apply();
 		mutex_unlock(&pip.lock);
 		if (ret)
@@ -1683,6 +1696,7 @@ static void __exit pip_exit(void)
 	misc_deregister(&hdal_misc);
 	mutex_lock(&pip.lock);
 	pip_shutdown();
+	pip.fbs_ready = false;
 	mutex_unlock(&pip.lock);
 	pip_destroy_fbs();
 }
