@@ -44,7 +44,7 @@ NA51103 numbers keep working where they differ.
 | `VPD_POLL` | same number | | poll objects 44 -> 56 (other order, no time stamp) |
 | `VPD_GET_COPY_MULTI_DOUT` | same number | | 448 -> 480 per entry; bitstream descriptions 160 <- 192; NA51103's `retval` in `priv[0]` |
 | `VPD_PUT_COPY_MULTI_DIN` | same number | | 160 -> 192 per entry; the SDK's `ap_timestamp`/`user_flag` beside the buffer go into it |
-| `VPD_GET/RELEASE_VG_BUFFER` | `0xC0E05616` / `17`, 224 | 256 | buffer and frame info |
+| `VPD_GET/RELEASE_VG_BUFFER` | `0xC0E05616` / `17`, 224 | 256 | buffer and frame info; `entity_fd` is the entity's `sn` (as `VPD_SET_GRAPH` splits it): the em fd a graph set up for it is waited on (`vpd_sn_em_fd()`; the two packings agree only for engine 0, so a capture channel past 0, engine 4, 8, 12, timed out), any other value as it is |
 | `VPD_PULL_OUT_BUFFER` | `0xC0E05618` | `0xC1005618` | the SDK's `vpd_pull_t` (456) <-> NA51103's (520) |
 | `VPD_RELEASE_OUT_BUFFER` | `0xC0E05619`, the vendor reads 232 bytes | 256 | `vpd_get_copy_dout_t` |
 | `VPD_GET_JIFFIES_U64` | | | answered here: `get_nvt_jiffies_u64()` (ms) |

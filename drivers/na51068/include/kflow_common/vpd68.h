@@ -604,6 +604,8 @@ void vpd68_from_spec_info(const vpd_sys_spec_info_t *s, vpd68_sys_spec_info_t *d
 #define VPD68_SYS_INFO_TAIL_OFF	12700
 #define VPD68_SYS_INFO_TAIL	116
 void vpd68_au_info_build(unsigned char *sys_info, char *au_info);
+/* the em fd of a graph entity's sn (NA51068 packing), 0 if none is set up */
+unsigned int vpd_sn_em_fd(unsigned int sn);
 void vpd68_to_clr_win(const vpd68_clr_win_t *s, vpd_clr_win_t *d);
 /* VPD_UPDATE_ENTITY_SETTING: NA51068's header (graph id, then the channel) into NA51103's, in place */
 void vpd68_to_update_head(void *u);

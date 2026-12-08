@@ -275,6 +275,26 @@ static int util_graph_type(unsigned int type)
 #define SN_MINOR(sn)	((sn) & 0xfff)
 #endif
 
+#ifdef CHIP_NA51068
+/*
+ * The em fd of an entity sn a graph has set up, 0 for none (nothing is
+ * allocated). NA51068's user ABI names entities by sn (an SDK em fd), and
+ * the em fds here are packed otherwise: the two agree only for engine 0.
+ */
+unsigned int vpd_sn_em_fd(unsigned int sn)
+{
+	unsigned int em_type = vpd_em_type(sn >> 24);
+	int s;
+
+	if (!em_type)
+		return 0;
+	s = vpd_fd_slot(em_type, SN_CHIP(sn), SN_ENGINE(sn), SN_MINOR(sn));
+	if (s < 0 || s >= VPD_FD_SLOTS)
+		return 0;
+	return READ_ONCE(fd_table[s]);
+}
+#endif
+
 static int setup_entity(struct vpd_slot *s, vpd_entity_t *e, struct vpd_epriv *p, int ver_no)
 {
 	static struct vpd_em_data d;	/* under vpd_lock */

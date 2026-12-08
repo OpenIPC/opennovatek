@@ -552,10 +552,24 @@ static long vg_buffer(struct file *f, unsigned int cmd103, unsigned long arg)
 	vpd_vg_buffer_t d;
 	long r;
 
+	unsigned int fd, em;
+
 	if (copy_from_user(&s, UARG(arg), sizeof(s)))
 		return -EFAULT;
 	vpd68_to_vg_buffer(&s, &d);
+	/*
+	 * entity_fd is the entity's sn (the HDAL takes it from the graph or
+	 * the platform information): the em fd it stands for, when a graph
+	 * set one up; any other value (an fd VPD_ALLOC_USR_PROC_FD gave) as
+	 * it is. A capture channel past 0 (engine 4, 8, ...) was waited for
+	 * on an fd no job runs on (-15).
+	 */
+	fd = d.entity_fd;
+	em = fd ? vpd_sn_em_fd(fd) : 0;
+	if (em)
+		d.entity_fd = em;
 	r = kcall(f, cmd103, &d);
+	d.entity_fd = fd;
 	vpd68_from_vg_buffer(&d, &s);
 	if (copy_to_user(UARG(arg), &s, sizeof(s)))
 		return -EFAULT;
