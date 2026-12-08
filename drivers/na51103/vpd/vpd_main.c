@@ -241,9 +241,44 @@ static char *read_proc_text(const char *path)
 	return buf;
 }
 
-static void sys_info_read_lcds(vpd_sys_info_t *si, const char *path)
+/*
+ * The drivers' /proc texts the platform info is built from. They are read
+ * before vpd_lock is taken: reading a seq_file takes its mutex, and
+ * /proc/videograph/graph's show takes vpd_lock under that one (lockdep:
+ * vpd_lock -> seq_file lock -> vpd_lock).
+ */
+struct sys_info_texts {
+	char *lcd[ARRAY_SIZE(lcd_vg_info)];	/* lcd_vg_info[] */
+	char *cap, *cap_ability;	/* vcap316's vg_info, ability */
+	char *audio;			/* kflow_audioio's vg_info */
+};
+
+static void sys_info_texts_read(struct sys_info_texts *t)
 {
-	char *buf = read_proc_text(path), *line, *next;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(t->lcd); i++)
+		t->lcd[i] = read_proc_text(lcd_vg_info[i]);
+	t->cap = read_proc_text("/proc/vcap316/vcap0/vg_info");
+	t->cap_ability = read_proc_text("/proc/vcap316/vcap0/ability");
+	t->audio = read_proc_text("/proc/videograph/kflow_audioio/vg_info");
+}
+
+static void sys_info_texts_free(struct sys_info_texts *t)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(t->lcd); i++)
+		kfree(t->lcd[i]);
+	kfree(t->cap);
+	kfree(t->cap_ability);
+	kfree(t->audio);
+}
+
+/* buf: one of the LCD vg_info texts (cut into lines here), or NULL */
+static void sys_info_read_lcds(vpd_sys_info_t *si, char *buf)
+{
+	char *line, *next;
 
 	if (buf) {
 		for (line = buf; line; line = next) {
@@ -254,7 +289,6 @@ static void sys_info_read_lcds(vpd_sys_info_t *si, const char *path)
 				sys_info_lcd_line(si, line);
 		}
 	}
-	kfree(buf);
 }
 
 /*
@@ -291,12 +325,9 @@ static void sys_info_set_chips(vpd_sys_info_t *si)
  * capture and output take their devices from there ("no audio device"
  * with every entry unused).
  */
-static void sys_info_update_audio(vpd_sys_info_t *si)
+static void sys_info_update_audio(vpd_sys_info_t *si, const char *buf)
 {
-	char *buf = read_proc_text("/proc/videograph/kflow_audioio/vg_info");
-
 	vpd_au_info_build(si->rest, buf ? buf : "");
-	kfree(buf);
 }
 
 /*
@@ -353,10 +384,10 @@ static int cap_ability_value(const char *buf, const char *key)
 	return v;
 }
 
-static void sys_info_update_caps(vpd_sys_info_t *si)
+/* buf (cut into lines here) and ab: vcap316's vg_info and ability texts, or NULL */
+static void sys_info_update_caps(vpd_sys_info_t *si, char *buf, const char *ab)
 {
-	char *buf = read_proc_text("/proc/vcap316/vcap0/vg_info"), *line, *next;
-	char *ab = read_proc_text("/proc/vcap316/vcap0/ability");
+	char *line, *next;
 	unsigned int ability0, ability1;
 	int i;
 
@@ -365,7 +396,6 @@ static void sys_info_update_caps(vpd_sys_info_t *si)
 		   (cap_ability_value(ab, "Scaler_H_SD_Ratio_QTY_Max") & 0x1f) << 10 |
 		   (cap_ability_value(ab, "Scaler_V_SD_Ratio_QTY_Max") & 0x1f) << 15;
 	ability1 = cap_ability_value(ab, "Scaler_H_Size_Max") & 0xffff;
-	kfree(ab);
 	for (i = 0; i < VPD_MAX_CAPTURE_CHANNEL_NUM; i++) {
 		si->cap_info[i].word[0] |= 0x1ff;	/* vcapch */
 		si->cap_info[i].word[1] |= 0x1ff;	/* ch */
@@ -378,10 +408,9 @@ static void sys_info_update_caps(vpd_sys_info_t *si)
 			*next++ = 0;
 		sys_info_cap_line(si, line);
 	}
-	kfree(buf);
 }
 
-static void sys_info_update_lcds(vpd_sys_info_t *si)
+static void sys_info_update_lcds(vpd_sys_info_t *si, struct sys_info_texts *t)
 {
 	int i;
 
@@ -389,8 +418,17 @@ static void sys_info_update_lcds(vpd_sys_info_t *si)
 		memset(&si->lcd_info[i], 0, sizeof(si->lcd_info[i]));
 		lcd_set_unused(&si->lcd_info[i]);
 	}
-	for (i = 0; i < ARRAY_SIZE(lcd_vg_info); i++)
-		sys_info_read_lcds(si, lcd_vg_info[i]);
+	for (i = 0; i < ARRAY_SIZE(t->lcd); i++)
+		sys_info_read_lcds(si, t->lcd[i]);
+}
+
+/* the chips, the capture channels, the displays and the audio, from t */
+static void sys_info_update(vpd_sys_info_t *si, struct sys_info_texts *t)
+{
+	sys_info_set_chips(si);
+	sys_info_update_caps(si, t->cap, t->cap_ability);
+	sys_info_update_lcds(si, t);
+	sys_info_update_audio(si, t->audio);
 }
 
 static const vpd_enc_qp_ratio_t default_h26x_qp_ratio[QP_RATIO_TABLE_NU] = {
@@ -709,12 +747,15 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 		 * drivers' /proc vg_info files: the chips, the capture
 		 * channels, the displays and the audio.
 		 */
-		mutex_lock(&vpd_lock);
-		sys_info_set_chips(sys_info);
-		sys_info_update_caps(sys_info);
-		sys_info_update_lcds(sys_info);
-		sys_info_update_audio(sys_info);
-		mutex_unlock(&vpd_lock);
+		{
+			struct sys_info_texts t;
+
+			sys_info_texts_read(&t);	/* before vpd_lock */
+			mutex_lock(&vpd_lock);
+			sys_info_update(sys_info, &t);
+			mutex_unlock(&vpd_lock);
+			sys_info_texts_free(&t);
+		}
 		return 0;
 	case VPD_GET_PLATFORM_VERSION:
 		return copy_to_user(arg, &version, sizeof(version)) ? -1 : 0;
@@ -1075,10 +1116,13 @@ static int __init vpd_init(void)
 		goto fail_mem;
 	}
 	sys_info_set_unused(sys_info);
-	sys_info_set_chips(sys_info);
-	sys_info_update_caps(sys_info);
-	sys_info_update_lcds(sys_info);
-	sys_info_update_audio(sys_info);
+	{
+		struct sys_info_texts t;
+
+		sys_info_texts_read(&t);
+		sys_info_update(sys_info, &t);
+		sys_info_texts_free(&t);
+	}
 	ret = vpd_graph_init();
 	if (ret)
 		goto fail_mem;
