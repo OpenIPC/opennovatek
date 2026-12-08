@@ -13,7 +13,10 @@
  *   output, plane sizes and memory), its undo, and their read-back.
  * - The em entity "lcd200vg" (TYPE_DISPLAY2): a video job's frame goes to
  *   plane 0 at the next frame; a frame's job finishes when the next one
- *   replaces it (or the fd stops).
+ *   replaces it (or the fd stops). Its frame clock for gs (register_clock):
+ *   each frame end is reported with video_process_tick(), from a tasklet
+ *   the frame-end interrupt schedules (gs puts the windows' jobs from it,
+ *   which the hard interrupt must not), as the vendor's lcdvg_process_job.
  * - Hands the mode to the TV encoder / VGA DAC through open_lcd_codec.
  * - The lcd200_drv_* API of open_flcd200-common, through registered ops.
  * - /proc/flcd200/{output_type,input_res,pip_mode,blend,statistic}.
@@ -23,8 +26,10 @@
  * (the boards' setting) it waits for the HDAL's SET_MP_INIT.
  */
 #include <linux/fs.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -165,6 +170,9 @@ struct pip {
 	u32 gui_addr[LCD200_PLANES];	/* panned framebuffer addresses to apply */
 	bool gui_dirty[LCD200_PLANES];
 	unsigned long frames, jobs_in, jobs_done, jobs_dropped;
+	void *clk;			/* gs's reference clock (register_clock), under jlock */
+	struct tasklet_struct tick_tl;	/* reports the frame ends to it */
+	unsigned long ticks;
 	struct proc_dir_entry *proc[5];
 	/* LCD310's write-back on plane 0 (SET_WBADDR_EX) */
 	struct lcd200_wbaddr_ex wb;
@@ -282,6 +290,7 @@ static void pip_vsync(void *data)
 	struct video_entity_job_t *next = NULL;
 	unsigned int n = 0, i;
 	unsigned long flags;
+	void *clk;
 
 	spin_lock_irqsave(&pip.jlock, flags);
 	pip.frames++;
@@ -311,10 +320,39 @@ static void pip_vsync(void *data)
 	}
 	pip_wb_vsync();
 	pip.jobs_done += n;
+	clk = pip.clk;
 	spin_unlock_irqrestore(&pip.jlock, flags);
 
 	for (i = 0; i < n; i++)
 		job_finish(done[i], JOB_STATUS_FINISH);
+	if (clk)
+		tasklet_schedule(&pip.tick_tl);	/* one report for frame ends it has not seen */
+}
+
+/* the frame-end report to gs's clock, out of the hard interrupt */
+static void pip_tick_fn(struct tasklet_struct *t)
+{
+	unsigned long flags;
+	void *clk;
+
+	spin_lock_irqsave(&pip.jlock, flags);
+	clk = pip.clk;
+	if (clk)
+		pip.ticks++;
+	spin_unlock_irqrestore(&pip.jlock, flags);
+	if (clk)
+		video_process_tick(clk, (unsigned int)ktime_to_ms(ktime_get()), NULL);
+}
+
+/* em_register_clock: gs's clock for this display (NULL: none any more) */
+static int pip_register_clock(void *clk)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&pip.jlock, flags);
+	pip.clk = clk;
+	spin_unlock_irqrestore(&pip.jlock, flags);
+	return 0;
 }
 
 /* em: called with its lock held, interrupts off */
@@ -375,6 +413,7 @@ static int pip_entity_register(void)
 	pip.entity.minors = 1;
 	pip.ops.putjob = pip_putjob;
 	pip.ops.stop = pip_stop;
+	pip.ops.register_clock = pip_register_clock;
 	pip.entity.ops = &pip.ops;
 	if (video_entity_register(&pip.entity) < 0) {
 		pr_err("flcd200-pip: cannot register lcd200vg to em\n");
@@ -1430,6 +1469,8 @@ static int pip_proc_show(struct seq_file *m, void *v)
 		seq_printf(m, "jobs in %lu done %lu dropped %lu waiting %u playing %d\n",
 			   pip.jobs_in, pip.jobs_done, pip.jobs_dropped, pip.qcount,
 			   pip.playing != NULL);
+		seq_printf(m, "clock %s, frame ends reported %lu\n", pip.clk ? "on" : "off",
+			   pip.ticks);
 		if (pip.wb_shm)
 			seq_printf(m, "write-back ring of %u (shared 0x%08lx): %lu frames\n",
 				   pip.wb.num_of_piece, pip.wb.share_mem_ba, pip.wb_frames);
@@ -1651,6 +1692,7 @@ static int __init pip_init(void)
 	if (ret)
 		goto err_fb;
 	lcd200_cmn_register_ops(0, &pip_ops);
+	tasklet_setup(&pip.tick_tl, pip_tick_fn);
 	lcd200_hw_set_vsync_cb(pip_vsync, &pip);
 	ret = pip_entity_register();
 	if (ret)
@@ -1676,6 +1718,7 @@ static int __init pip_init(void)
 
 err_misc:
 	lcd200_hw_set_vsync_cb(NULL, NULL);
+	tasklet_kill(&pip.tick_tl);
 	lcd200_cmn_deregister_ops(0);
 	misc_deregister(&hdal_misc);
 err_fb:
@@ -1691,7 +1734,9 @@ static void __exit pip_exit(void)
 	flcd200_register_lcdinfo(0, NULL);
 	pip_proc_remove();
 	pip_entity_deregister();
+	pip_register_clock(NULL);
 	lcd200_hw_set_vsync_cb(NULL, NULL);
+	tasklet_kill(&pip.tick_tl);
 	lcd200_cmn_deregister_ops(0);
 	misc_deregister(&hdal_misc);
 	mutex_lock(&pip.lock);
