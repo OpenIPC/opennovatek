@@ -403,9 +403,14 @@ static int ioctl_v2132(unsigned long cmd, void *arg, int *ret)
 			fk.nr_vg_rel++;
 			return 1;
 		}
+		fk.nr_vg_get++;
+		if (fk.vg_errno) {
+			errno = fk.vg_errno;
+			*ret = -1;
+			return 1;
+		}
 		buf_out(&n->buf, &fk.vg_reply.buf);
 		memcpy(&n->info, &fk.vg_reply.info, offsetof(k132_vg_t, post_handling) - offsetof(k132_vg_t, info));
-		fk.nr_vg_get++;
 		*ret = 1;
 		return 1;
 	}
@@ -1068,8 +1073,12 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 
 		raw(cmd, arg, sizeof(fk.vg_get));
 		memcpy(&fk.vg_get, arg, sizeof(fk.vg_get));
-		memcpy(&v->buf, &fk.vg_reply.buf, offsetof(vpd_vg_buffer_t, post_handling) - offsetof(vpd_vg_buffer_t, buf));
 		fk.nr_vg_get++;
+		if (fk.vg_errno) {
+			errno = fk.vg_errno;
+			return -1;
+		}
+		memcpy(&v->buf, &fk.vg_reply.buf, offsetof(vpd_vg_buffer_t, post_handling) - offsetof(vpd_vg_buffer_t, buf));
 		return 1;
 	}
 	case VPD_RELEASE_VG_BUFFER:

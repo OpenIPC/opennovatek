@@ -592,7 +592,7 @@ HD_RESULT hd_videoproc_poll_list(HD_VIDEOPROC_POLL_LIST *p, UINT32 num, INT32 wa
 	unsigned long long end = wait_ms < 0 ? 0 : hd_now_ms() + (unsigned long long)wait_ms;
 	UINT32 i;
 
-	if (!p)
+	if (!p || !num)
 		return HD_ERR_PARAM;
 	if (num > 64)
 		return HD_ERR_NOMEM;
@@ -606,7 +606,7 @@ HD_RESULT hd_videoproc_poll_list(HD_VIDEOPROC_POLL_LIST *p, UINT32 num, INT32 wa
 		p[i].revent.event = FALSE;
 	}
 	for (;;) {
-		long long left = wait_ms < 0 ? -1 : (long long)(end - hd_now_ms());
+		HD_RESULT err = HD_OK;
 		int any = 0;
 
 		for (i = 0; i < num; i++) {
@@ -615,13 +615,22 @@ HD_RESULT hd_videoproc_poll_list(HD_VIDEOPROC_POLL_LIST *p, UINT32 num, INT32 wa
 			INT32 slice;
 
 			if (!c->polled_held[out[i]] && !c->pull_busy[out[i]]) {
-				slice = num == 1 ? (INT32)(left < 0 ? -1 : left) :
-					(INT32)(left < 0 || left > 20 ? 20 : left);
+				/* the time left now, for this pull: 0 once the deadline has passed */
+				if (wait_ms < 0) {
+					slice = num == 1 ? -1 : 20;
+				} else {
+					unsigned long long now = hd_now_ms();
+					INT32 left = now >= end ? 0 : (INT32)(end - now);
+
+					slice = num == 1 || left < 20 ? left : 20;
+				}
 				c->pull_busy[out[i]] = 1;
 				r = proc_pull(dev[i], out[i], &c->polled[out[i]], slice);
 				c->pull_busy[out[i]] = 0;
 				if (r == HD_OK)
 					c->polled_held[out[i]] = 1;
+				else if (r != HD_ERR_TIMEDOUT && err == HD_OK)
+					err = r;	/* not "nothing yet": reported if no output has one */
 			}
 			if (c->polled_held[out[i]]) {
 				p[i].revent.event = TRUE;
@@ -630,6 +639,8 @@ HD_RESULT hd_videoproc_poll_list(HD_VIDEOPROC_POLL_LIST *p, UINT32 num, INT32 wa
 		}
 		if (any)
 			return HD_OK;
+		if (err != HD_OK)
+			return err;
 		if (wait_ms >= 0 && hd_now_ms() >= end)
 			return HD_ERR_TIMEDOUT;
 	}

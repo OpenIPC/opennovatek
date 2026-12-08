@@ -6,6 +6,7 @@
  * library sent for the same calls (tools/hdal-play -L send -n 4: 640x360
  * YUV420 pictures in four 960x540 windows of a 1920x1080 display).
  */
+#include <errno.h>
 #include <string.h>
 
 #include "fake_sys.h"
@@ -138,9 +139,24 @@ int main(void)
 	memset(p, 0, sizeof(p));
 	p[0].path_id = 0x12345678;
 	CHECK_EQ(hd_videoproc_poll_list(p, 1, 0), HD_ERR_PATH);
-	/* a running line: the scaler's next picture is taken, and the next pull is it */
+	CHECK_EQ(hd_videoproc_poll_list(p, 0, 100), HD_ERR_PARAM);	/* nothing to poll */
+	CHECK_EQ(hd_videoproc_poll_list(p, 0, -1), HD_ERR_PARAM);
 	p[0].path_id = proc[1];
 	p[1].path_id = proc[2];
+	/* nothing yet (the kernel times out): the pulls' waits stay within wait_ms */
+	fk.vg_errno = 15;
+	i = fk.nr_vg_get;
+	CHECK_EQ(hd_videoproc_poll_list(p, 1, 0), HD_ERR_TIMEDOUT);
+	CHECK_EQ(fk.nr_vg_get, (int)i + 1);
+	CHECK_EQ(fk.vg_get.timeout_ms, 0);		/* not "no limit" */
+	CHECK_EQ(hd_videoproc_poll_list(p, 2, 30), HD_ERR_TIMEDOUT);
+	CHECK(fk.vg_get.timeout_ms >= 0 && fk.vg_get.timeout_ms <= 20);
+	/* a pull that fails is reported, not waited on (even without a limit) */
+	fk.vg_errno = EIO;
+	CHECK_EQ(hd_videoproc_poll_list(p, 1, -1), HD_ERR_SYS);
+	CHECK_EQ(hd_videoproc_poll_list(p, 2, 500), HD_ERR_SYS);
+	fk.vg_errno = 0;
+	/* a running line: the scaler's next picture is taken, and the next pull is it */
 	fk.vg_reply.buf.addr_pa = 0x12340000;
 	CHECK_EQ(hd_videoproc_poll_list(p, 2, 500), HD_OK);
 	CHECK_EQ(p[0].revent.event, TRUE);
