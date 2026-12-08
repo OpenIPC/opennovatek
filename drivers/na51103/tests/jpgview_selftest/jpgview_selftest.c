@@ -86,13 +86,15 @@ static int check_frame(const u8 *f)
 	return bad;
 }
 
-static void wait_frames(struct lcd310 *l, unsigned int n)
+/* 0 once LCD310 has shown n more frames, -ETIMEDOUT after 2 s without */
+static int wait_frames(struct lcd310 *l, unsigned int n)
 {
 	unsigned int f = lcd310_frame_count(l);
 	int t;
 
 	for (t = 0; t < 100 && lcd310_frame_count(l) - f < n; t++)
 		msleep(20);
+	return lcd310_frame_count(l) - f < n ? -ETIMEDOUT : 0;
 }
 
 static void show(const u8 *frame)
@@ -121,9 +123,13 @@ static void show(const u8 *frame)
 	ST_CHECK(lcd310_set_plane(l, 0, &pl) == 0);
 	for (i = 1; i < LCD300_PLANES; i++)
 		lcd310_set_plane(l, i, &off);
-	wait_frames(l, 3);
-	pr_notice("=== shot jpegview\n");
-	msleep(hold_ms);
+	if (wait_frames(l, 3)) {
+		pr_err("jpgview_selftest: LCD310 shows no frames\n");
+		failures++;
+	} else {
+		pr_notice("=== shot jpegview\n");
+		msleep(hold_ms);
+	}
 	lcd310_set_plane(l, 0, &off);
 	lcd310_stop(l);
 }
@@ -133,6 +139,7 @@ static int __init st_init(void)
 	u8 *bs = kmalloc(sizeof(jv_jpeg), GFP_KERNEL), *dec = kzalloc(OUT_SZ, GFP_KERNEL);
 	u8 *frame = kzalloc(OUT_SZ, GFP_KERNEL);
 	usr_buffer_info_t in, o, none, ib, ob;
+	bool in_flight = false;
 	usr_video_frame_info_t info, ii, oi;
 	usr_param_vpe_t p;
 	unsigned int fd;
@@ -163,8 +170,10 @@ static int __init st_init(void)
 	ST_CHECK(r == 0 && info.dim.w == JV_W && info.dim.h == JV_H);
 	usr_stop_fd(fd);
 	usr_free_fd(fd);
-	if (r)
+	if (r) {
+		in_flight = true;
 		goto out;
+	}
 	vos_cpu_dcache_sync((VOS_ADDR)dec, OUT_SZ, VOS_DMA_FROM_DEVICE);
 
 	/* into the display frame: usr_proc -> em -> kflow_vpe -> the VPE */
@@ -195,15 +204,26 @@ static int __init st_init(void)
 	ST_CHECK(r == 0);
 	usr_stop_fd(fd);
 	usr_free_fd(fd);
-	if (r)
+	if (r) {
+		in_flight = true;
 		goto out;
+	}
 	vos_cpu_dcache_sync((VOS_ADDR)frame, OUT_SZ, VOS_DMA_FROM_DEVICE);
 	ST_CHECK(check_frame(frame) == 0);
 	show(frame);
 out:
-	kfree(frame);
-	kfree(dec);
-	kfree(bs);
+	/*
+	 * A failed trigger may be a job em gave up waiting for (timeout) and
+	 * stop does not take back: the engine may still read or write these
+	 * buffers, so they are left allocated (test only).
+	 */
+	if (in_flight) {
+		pr_err("jpgview_selftest: a job failed: its buffers are kept\n");
+	} else {
+		kfree(frame);
+		kfree(dec);
+		kfree(bs);
+	}
 	pr_notice("jpgview_selftest: %d failures\n", failures);
 	return failures ? -EINVAL : 0;
 }
