@@ -33,8 +33,8 @@ static void fin(void *j)
 static void test_basic(void)
 {
 	struct vg_queue v;
-	void *out[VG_QUEUE + 2], *done[VG_QUEUE + 1], *next, *old;
-	int n, prog, stopped;
+	void *out[VG_QUEUE + 2], *done[VG_QUEUE + 1], *next, *old, *held[2];
+	int n, prog, stopped, nh;
 
 	memset(&v, 0, sizeof(v));
 	CHECK(vg_q_put(&v, J(1)) == NULL);
@@ -44,7 +44,7 @@ static void test_basic(void)
 	CHECK_EQ(n, 1);
 	CHECK(done[0] == J(1));
 	CHECK(next == J(2) && v.inflight == J(2));
-	CHECK_EQ(vg_q_programmed(&v, 1, &stopped), 1);
+	CHECK_EQ(vg_q_programmed(&v, 1, &stopped, held, &nh), 1);
 	CHECK_EQ(stopped, 0);
 	CHECK(v.pending == J(2) && !v.inflight);
 	/* latched at the next frame end; the one after replaces it */
@@ -52,14 +52,14 @@ static void test_basic(void)
 	n = vg_q_frame_end(&v, done, &next);
 	CHECK_EQ(n, 0);
 	CHECK(v.shown == J(2) && next == J(3));
-	CHECK_EQ(vg_q_programmed(&v, 1, &stopped), 1);
+	CHECK_EQ(vg_q_programmed(&v, 1, &stopped, held, &nh), 1);
 	n = vg_q_frame_end(&v, done, &next);
 	CHECK_EQ(n, 1);
 	CHECK(done[0] == J(2) && v.shown == J(3) && !next);
 	/* a failed set-up: finished by the caller, nothing pending */
 	vg_q_put(&v, J(4));
 	vg_q_frame_end(&v, done, &next);
-	CHECK_EQ(vg_q_programmed(&v, 0, &stopped), 0);
+	CHECK_EQ(vg_q_programmed(&v, 0, &stopped, held, &nh), 0);
 	CHECK(!v.pending && v.failed == 1);
 	/* a full queue pushes its oldest out */
 	for (n = 0; n < VG_QUEUE; n++)
@@ -85,35 +85,42 @@ static void test_basic(void)
 static void test_stop_in_flight(void)
 {
 	struct vg_queue v;
-	void *out[VG_QUEUE + 2], *done[VG_QUEUE + 1], *next;
-	int n, prog, stopped;
+	void *out[VG_QUEUE + 2], *done[VG_QUEUE + 1], *next, *held[2];
+	int n, prog, stopped, nh;
 
 	memset(&v, 0, sizeof(v));
 	vg_q_put(&v, J(1));
 	vg_q_frame_end(&v, done, &next);
-	vg_q_programmed(&v, 1, &stopped);	/* job 1 pending */
+	vg_q_programmed(&v, 1, &stopped, held, &nh);	/* job 1 pending */
 	vg_q_put(&v, J(2));
 	n = vg_q_frame_end(&v, done, &next);	/* job 1 shown, job 2 in flight */
 	CHECK_EQ(n, 0);
 	CHECK(next == J(2));
 	n = vg_q_stop(&v, out, &prog);		/* the stop, meanwhile */
-	CHECK_EQ(n, 1);
-	CHECK(out[0] == J(1));
+	/*
+	 * job 1 is still scanned until the frame end takes the plane off:
+	 * the stop leaves it to the frame end too (it used to finish it here,
+	 * giving the graph a buffer the screen still read)
+	 */
+	CHECK_EQ(n, 0);
 	CHECK_EQ(prog, 1);			/* the plane is the frame end's */
-	CHECK_EQ(vg_q_programmed(&v, 1, &stopped), 0);	/* job 2: finish it */
+	CHECK_EQ(vg_q_programmed(&v, 1, &stopped, held, &nh), 0);	/* job 2: finish it */
 	CHECK_EQ(stopped, 1);			/* and the plane off */
+	CHECK_EQ(nh, 1);			/* then job 1 */
+	CHECK(held[0] == J(1));
 	CHECK(!v.pending && !v.shown && !v.inflight && !v.count);
 	/* a failed set-up during a stop still turns the plane off */
 	vg_q_put(&v, J(3));
 	vg_q_frame_end(&v, done, &next);
 	vg_q_stop(&v, out, &prog);
 	CHECK_EQ(prog, 1);
-	CHECK_EQ(vg_q_programmed(&v, 0, &stopped), 0);
+	CHECK_EQ(vg_q_programmed(&v, 0, &stopped, held, &nh), 0);
 	CHECK_EQ(stopped, 1);
+	CHECK_EQ(nh, 0);
 	/* a later frame end is not affected */
 	vg_q_put(&v, J(4));
 	vg_q_frame_end(&v, done, &next);
-	CHECK_EQ(vg_q_programmed(&v, 1, &stopped), 1);
+	CHECK_EQ(vg_q_programmed(&v, 1, &stopped, held, &nh), 1);
 	CHECK_EQ(stopped, 0);
 }
 
@@ -162,8 +169,8 @@ static void *t_frame(void *a)
 {
 	(void)a;
 	while (RUNNING()) {
-		void *done[VG_QUEUE + 1], *job;
-		int n, i, pend, stopped;
+		void *done[VG_QUEUE + 1], *job, *held[2];
+		int n, i, pend, stopped, nh;
 
 		pthread_mutex_lock(&lock);
 		n = vg_q_frame_end(&sv, done, &job);
@@ -178,11 +185,13 @@ static void *t_frame(void *a)
 		plane = job;			/* the set-up, lock dropped */
 		sched_yield();
 		pthread_mutex_lock(&lock);
-		pend = vg_q_programmed(&sv, 1, &stopped);
+		pend = vg_q_programmed(&sv, 1, &stopped, held, &nh);
 		pthread_mutex_unlock(&lock);
 		if (stopped)
 			plane = NULL;
 		pthread_mutex_unlock(&plock);
+		for (i = 0; i < nh; i++)
+			fin(held[i]);
 		if (!pend)
 			fin(job);
 	}
@@ -234,8 +243,8 @@ static void *t_stop(void *a)
 static void test_stress(void)
 {
 	pthread_t a, b, c;
-	void *out[VG_QUEUE + 2], *done[VG_QUEUE + 1], *job;
-	int i, n, prog, once = 1, stopped;
+	void *out[VG_QUEUE + 2], *done[VG_QUEUE + 1], *job, *held[2];
+	int i, n, prog, once = 1, stopped, nh = 0;
 
 	memset(&sv, 0, sizeof(sv));
 	pthread_create(&a, NULL, t_put, NULL);
@@ -249,8 +258,10 @@ static void test_stress(void)
 	n = vg_q_frame_end(&sv, done, &job);
 	for (i = 0; i < n; i++)
 		fin(done[i]);
-	if (job && !vg_q_programmed(&sv, 1, &stopped))
+	if (job && !vg_q_programmed(&sv, 1, &stopped, held, &nh))
 		fin(job);
+	for (i = 0; i < nh; i++)
+		fin(held[i]);
 	n = vg_q_stop(&sv, out, &prog);
 	for (i = 0; i < n; i++)
 		fin(out[i]);

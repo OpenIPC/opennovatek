@@ -12,6 +12,8 @@
  * programming a job (in flight) cannot take that one: the frame end learns
  * of it when it is done (vg_q_programmed() returns 0), takes the plane off
  * itself and finishes the job, so no job outlives the stop on the screen.
+ * Nor can that stop finish the shown and pending jobs, which plane 0 may
+ * still scan until then: they are held for the frame end too.
  */
 #ifndef _FLCD300_VG_QUEUE_H_
 #define _FLCD300_VG_QUEUE_H_
@@ -24,6 +26,7 @@ struct vg_queue {
 	void *pending, *shown;
 	void *inflight;			/* taken by a frame end, being programmed */
 	int inflight_stopped;		/* a stop came meanwhile */
+	void *held[2];			/* shown / pending at that stop: the frame end's */
 	unsigned int put, nshown, dropped, failed, stopped;
 };
 
@@ -47,16 +50,24 @@ static inline void *vg_q_put(struct vg_queue *v, void *job)
 /*
  * stop: every job held goes to out[] (room for VG_QUEUE + 2), the count is
  * returned. *programming: a frame end has a job in flight; it takes the
- * plane off and finishes that job itself, the caller must not touch plane 0
+ * plane off and finishes that job itself, the caller must not touch plane 0;
+ * the shown and pending jobs (on the plane until then) are left to it too
  */
 static inline int vg_q_stop(struct vg_queue *v, void **out, int *programming)
 {
 	int n = 0;
 
-	if (v->shown)
-		out[n++] = v->shown;
-	if (v->pending)
-		out[n++] = v->pending;
+	if (v->inflight) {
+		if (v->shown)
+			v->held[v->held[0] ? 1 : 0] = v->shown;
+		if (v->pending)
+			v->held[v->held[0] ? 1 : 0] = v->pending;
+	} else {
+		if (v->shown)
+			out[n++] = v->shown;
+		if (v->pending)
+			out[n++] = v->pending;
+	}
 	v->shown = v->pending = NULL;
 	for (; v->count; v->count--) {
 		out[n++] = v->q[v->head];
@@ -106,12 +117,22 @@ static inline int vg_q_frame_end(struct vg_queue *v, void **done, void **next)
  * the in-flight job's plane set-up is done (ok: it is on the plane). 1: it
  * is pending now; 0: finish it -- it failed (ok 0), or a stop came
  * meanwhile. *stopped: a stop came meanwhile, so plane 0 must go off (the
- * stop left that to the frame end), whatever became of the job
+ * stop left that to the frame end), whatever became of the job; then
+ * held[] (room for 2) has the jobs that stop left, *nheld of them, to be
+ * finished once the plane is off
  */
-static inline int vg_q_programmed(struct vg_queue *v, int ok, int *stopped)
+static inline int vg_q_programmed(struct vg_queue *v, int ok, int *stopped, void **held,
+				  int *nheld)
 {
 	void *job = v->inflight;
 
+	*nheld = 0;
+	if (v->held[0])
+		held[(*nheld)++] = v->held[0];
+	if (v->held[1])
+		held[(*nheld)++] = v->held[1];
+	v->held[0] = v->held[1] = NULL;
+	v->stopped += *nheld;
 	*stopped = v->inflight_stopped;
 	v->inflight = NULL;
 	v->inflight_stopped = 0;

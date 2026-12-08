@@ -89,7 +89,8 @@ static void vg_plane_off(void)
  * flight, its lock dropped) is left to take the plane off and finish that
  * job itself when it is done: turning the plane off here could come
  * before its plane set-up, which would then show a frame of a stopped
- * graph and keep it after the stop.
+ * graph and keep it after the stop. The frames shown and pending, still
+ * on the plane until then, are finished by that frame end too.
  */
 static int vg_stop(unsigned int fd)
 {
@@ -195,10 +196,10 @@ static int vg_plane(struct pip *p, struct video_entity_job_t *job, struct l3_pla
 /* frame end: the frames the screen let go, the next one onto plane 0 */
 static void vg_frame_end(struct pip *p)
 {
-	void *job, *done[VG_QUEUE + 1];
+	void *job, *done[VG_QUEUE + 1], *held[2];
 	struct l3_plane hw;
 	unsigned long flags;
-	int ndone, i, ret, pending, stopped;
+	int ndone, i, ret, pending, stopped, nheld;
 
 	spin_lock_irqsave(&vg_lock, flags);
 	ndone = vg_q_frame_end(&vgq, done, &job);
@@ -216,13 +217,17 @@ static void vg_frame_end(struct pip *p)
 		ret = lcd310_set_plane(p->lcd, 0, &hw);
 	if (!ret)
 		p->vg_active = 1;
+	/* before the job is pending: from then on a stop may finish (free) it */
+	video_postprocess(job, NULL);
 	spin_lock_irqsave(&vg_lock, flags);
-	pending = vg_q_programmed(&vgq, !ret, &stopped);
+	pending = vg_q_programmed(&vgq, !ret, &stopped, held, &nheld);
 	spin_unlock_irqrestore(&vg_lock, flags);
 	if (stopped)
 		vg_plane_off();		/* the stop left it to us (vg_stop) */
 	mutex_unlock(&p->lock);
-	video_postprocess(job, NULL);
+	/* the frames that stop left: off the screen now */
+	for (i = 0; i < nheld; i++)
+		vg_finish(held[i], JOB_STATUS_FINISH);
 	if (!pending)
 		vg_finish(job, ret ? JOB_STATUS_FAIL : JOB_STATUS_FINISH);
 }
