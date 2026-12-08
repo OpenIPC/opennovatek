@@ -359,6 +359,7 @@ K68_SIZE(k68_pull_t, 456);
 #define K68_USR_PROC_TRIGGER_CAPTURE	_IOWR('U', 14, k68_trig_cap_t)
 #define K68_USR_PROC_TRIGGER_OSG	_IOWR('U', 15, k68_trig_osg_t)
 #define K68_USR_PROC_TRIGGER_LCD	_IOWR('U', 16, k68_trig_lcd_t)
+#define K68_USR_PROC_RECV_DATA_OSG	_IOWR('U', 35, k68_recv_osg_t)
 #define K68_USR_PROC_RECV_DATA_VPE	_IOWR('U', 31, k68_recv_vpe_t)
 #define K68_USR_PROC_RECV_DATA_DEC	_IOWR('U', 32, k68_recv_dec_t)
 #define K68_USR_PROC_TRIGGER_ADV_ENCODE	_IOWR('U', 17, k68_trig_enc_t)

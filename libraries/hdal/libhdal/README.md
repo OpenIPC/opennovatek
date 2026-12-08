@@ -594,7 +594,10 @@ What differs underneath (`abi68.c`, `kapi68.h`, `hdal_chip.h`):
 - refused (ENOTTY, so the API answers as for a kernel without them):
   DRAW_LINE, HDAL_MODULE_INFO, CLEAR_BLK_BY_POOL, CHK_TRI_BUF,
   USR_MS_GET_POOL_SIZE, SCA_UV_SWAP, the encoder's info buffers and
-  HW spec, RECV_DATA_OSG.
+  HW spec.
+- the OSG trigger (120 bytes) and its result (24 bytes, no picture
+  address: the frames in flight are remembered by queue and user data,
+  and a result takes its address from the oldest one).
 
 Checked in qemu-bench (nt98323 NBD80N32RA-KL; nt98321 AHB80N04R-MH for
 capture), each run by a script on screendumps or decoded bitstreams, on
@@ -605,7 +608,7 @@ the open modules and the boards' vendor modules:
 | playback / display | bound playback on 1 and 4 windows, crop while running, pulls of a running line, start batching, CLEAR_WIN at once and by apply, user-trigger playback (open modules); the vendor modules: the same pictures as the SDK's library (its plane is 4:2:2: `hdal-play -F 422`), crop and CLEAR_WIN; user-trigger playback is refused there with either library ("pa kept by VIDEODEC path") |
 | encode | H.264 and JPEG bound, H.264 and JPEG by push, H.265; H.264 bitstreams byte for byte the SDK library's (open and vendor modules) |
 | capture | live view of 4 channels (the SDK's graph word for word), recording H.264 (MH, open modules). Not working: pulls of a bound capture's channels 1..3 (-15), user-trigger capture pulls; the vendor modules' capture not run |
-| OSG | display stamps and masks (`hdal-play -S`: stamp, solid and hollow mask, mosaic, gone after stop). Not: virtual displays (TRIGGER_OSG / RECV_DATA_OSG not converted), encoder stamps not run |
+| OSG | display stamps and masks (`hdal-play -S`: stamp, solid and hollow mask, mosaic, gone after stop); virtual displays (`hdal-osg -d 2`: the stamp, masks and mosaic drawn into the pushed frame match the host reference; open modules). Not: encoder stamps not run, the SDK's library on a virtual display not compared |
 | audio | not done: NA51068 has `/dev/nvt_audev`, not kflow_audioio (`hd_audio*_init` answers -11) |
 | gfx | not done: NA51068 has the gm2d engine, not `/dev/kflow_gfx` (`hd_gfx_init` answers -11) |
 

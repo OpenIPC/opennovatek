@@ -29,6 +29,7 @@
  *    the decoder's HW spec (144 bytes), nvtmem's mapping types.
  */
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -742,6 +743,97 @@ static int trig_cap68(int fd, const usr_trigger_cap_t *s)
 	return hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_CAPTURE, &d, 0);
 }
 
+/*
+ * The OSG trigger: the 60-byte buffer and 40-byte picture descriptions. Its
+ * result (24 bytes) has no picture address, NA51103's has: the frames in
+ * flight are remembered here (queue, user data, address) and the result's
+ * address taken from the oldest one of its queue and user data.
+ */
+#define OSG_PENDING	32
+
+static struct {
+	pthread_mutex_t lock;
+	struct { uint32_t queue, user, pa; int used; } e[OSG_PENDING];
+} osg68 = { PTHREAD_MUTEX_INITIALIZER, { { 0, 0, 0, 0 } } };
+
+static void osg_note(uint32_t queue, uint32_t user, uint32_t pa, int add)
+{
+	unsigned int i;
+
+	pthread_mutex_lock(&osg68.lock);
+	for (i = 0; i < OSG_PENDING; i++) {
+		if (add && !osg68.e[i].used) {
+			osg68.e[i].queue = queue;
+			osg68.e[i].user = user;
+			osg68.e[i].pa = pa;
+			osg68.e[i].used = 1;
+			break;
+		}
+		if (!add && osg68.e[i].used && osg68.e[i].queue == queue && osg68.e[i].pa == pa) {
+			osg68.e[i].used = 0;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&osg68.lock);
+}
+
+/* the address of the oldest frame in flight on the queue with this user data (0: none), forgotten */
+static uint32_t osg_take(uint32_t queue, uint32_t user)
+{
+	uint32_t pa = 0;
+	unsigned int i;
+
+	pthread_mutex_lock(&osg68.lock);
+	for (i = 0; i < OSG_PENDING; i++)
+		if (osg68.e[i].used && osg68.e[i].queue == queue && osg68.e[i].user == user) {
+			pa = osg68.e[i].pa;
+			osg68.e[i].used = 0;
+			break;
+		}
+	pthread_mutex_unlock(&osg68.lock);
+	return pa;
+}
+
+static int trig_osg68(int fd, const usr_trigger_osg_t *s)
+{
+	k68_trig_osg_t d;
+	int r, err;
+
+	memset(&d, 0, sizeof(d));
+	d.fd = s->fd;
+	buf_to68(&s->in, &d.in);
+	frame_to68(&s->info, &d.info);
+	d.direction = s->direction;
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.p_user_data = (uint32_t)s->p_user_data;
+	osg_note(d.queue_handle, d.p_user_data, d.in.addr_pa, 1);
+	r = hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_OSG, &d, 0);
+	if (r < 0) {
+		err = errno;
+		osg_note(d.queue_handle, d.p_user_data, d.in.addr_pa, 0);
+		errno = err;
+	}
+	return r;
+}
+
+static int recv_osg68(int fd, usr_recv_osg_t *s)
+{
+	k68_recv_osg_t d;
+	int r;
+
+	memset(&d, 0, sizeof(d));
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.wait_ms = s->wait_ms;
+	r = hd_sys_ioctl(fd, K68_USR_PROC_RECV_DATA_OSG, &d, 0);
+	if (r < 0)
+		return r;
+	s->fd = d.fd;
+	s->addr_pa = osg_take(d.queue_handle, d.p_user_data);
+	s->status = d.status;
+	s->p_user_data = d.p_user_data;
+	return r;
+}
+
 static int recv_vpe68(int fd, usr_recv_vpe_t *s)
 {
 	k68_recv_vpe_t d;
@@ -1051,8 +1143,6 @@ static const unsigned long refused[] = {
 	VPE_IOC_SET_SCA_UV_SWAP, H26X_ENC_IOC_SET_INFO_BUFFER_INFO,
 	/* the encoder's limits: another layout (the library then checks none) */
 	KFLOW_VIDEOENC_IOC_GET_HW_SPEC,
-	/* the OSG's results, not converted yet */
-	USR_PROC_RECV_DATA_OSG,
 };
 
 int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
@@ -1099,6 +1189,10 @@ int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return trig_lcd68(fd, arg);
 	case USR_PROC_TRIGGER_CAPTURE:
 		return trig_cap68(fd, arg);
+	case USR_PROC_TRIGGER_OSG:
+		return trig_osg68(fd, arg);
+	case USR_PROC_RECV_DATA_OSG:
+		return recv_osg68(fd, arg);
 	case USR_PROC_RECV_DATA_VPE:
 		return recv_vpe68(fd, arg);
 	case USR_PROC_RECV_DATA_DEC:
