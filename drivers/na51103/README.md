@@ -224,6 +224,7 @@ from the vendor module.
 | `XmLT8612C.ko` | [`open_XmLT8612C.ko`](XmLT8612C/) | `/dev/xmlt8612c`: LT8619C HDMI receiver + NVP6201 | both |
 | `XmVideo.ko` | [`open_XmVideo.ko`](XmVideo/) | `/dev/fvideodev`: video input chips' clocks, reset, I2C register access | both |
 | (kernel, `init/main.c`) | [`open_XmInfo.ko`](XmInfo/) | `/proc/xm/xminfo` from U-Boot's `xm_bootargs`, which the stock rcS mounts by | both |
+| (kernel, `nvt_ir` / `xm_ir`) | [`open_XmIr.ko`](XmIr/) | the IR remote receiver (NEC) and its key device `/dev/Hi_IR` | both |
 | `mtprealloc.ko` | [`open_mtprealloc.ko`](mtprealloc/) | `RTMPQMemAddr`: buffers for the MT7601U Wi-Fi driver | both |
 | `vos/kwrap/kwrap.ko` | [`open_kwrap.ko`](kwrap/) | VOS kernel wrapper (90 exports), `/dev/nvt_vos` | both |
 | `hdal/comm/drv_sys/nvt_drv_sys.ko` | [`open_nvt_drv_sys.ko`](nvt_drv_sys/) | hardware timers, hwclock, nvt jiffies | both |

@@ -39,10 +39,15 @@ static void test_paths(void)
 	CHECK(dai_path_is_tx(KDRV_AUDIO_PATH_TX2));
 	CHECK(!dai_path_is_tx(KDRV_AUDIO_PATH_RX));
 	CHECK(!dai_path_is_tx(KDRV_AUDIO_PATH_TXLB));
-	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_RX), 0x200);
-	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_TX), 0x100);
-	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_TX2), 0x120);
-	CHECK_EQ(dai_path_dma(KDRV_AUDIO_PATH_TXLB), 0x180);
+	/* the vendor's: record slot 0 on multi-channel 1, DAI0/1 TX1 on multi-channel 0 */
+	CHECK_EQ(dai_path_dma(0, KDRV_AUDIO_PATH_RX), 0x220);
+	CHECK_EQ(dai_path_dma(0, KDRV_AUDIO_PATH_TX), 0x200);
+	CHECK_EQ(dai_path_dma(1, KDRV_AUDIO_PATH_TX), 0x200);
+	CHECK_EQ(dai_path_dma(2, KDRV_AUDIO_PATH_TX), 0x100);
+	CHECK_EQ(dai_path_dma(4, KDRV_AUDIO_PATH_TX), 0x100);
+	CHECK_EQ(dai_path_dma(0, KDRV_AUDIO_PATH_TX2), 0x120);
+	CHECK_EQ(dai_path_dma(0, KDRV_AUDIO_PATH_TXLB), 0x180);
+	CHECK_EQ(DAI_RXM_ADDR(DAI_RX_SLOT_CH(15)), 0x400);
 	CHECK_EQ(dai_path_ctrl(KDRV_AUDIO_PATH_RX), 0x4040);
 	CHECK_EQ(dai_path_ctrl(KDRV_AUDIO_PATH_TX), 0x1010);
 	CHECK_EQ(dai_path_ctrl(KDRV_AUDIO_PATH_TX2), 0x2020);

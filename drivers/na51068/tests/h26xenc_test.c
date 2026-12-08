@@ -76,7 +76,7 @@ static void test_image(void)
 	u32 *img = (u32 *)(ctl + VENC_CTL_IMG);
 	u32 codec, i, t;
 
-	CHECK_EQ(INT_EN_OPEN, 0x13101101);
+	CHECK_EQ(INT_EN_OPEN, 0x13101301);	/* vendor h26x_open */
 	CHECK_EQ(VENC_REG_OFS, 0x3000);
 	for (codec = VENC_CODEC_H264; ; codec = VENC_CODEC_H265) {
 		base_cfg(&cfg, codec);

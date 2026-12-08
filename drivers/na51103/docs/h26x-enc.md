@@ -26,7 +26,11 @@ NA51103 binary, not from either header.
 
 ## Registers
 
-Offsets from 0xF0500000.
+The window holds a wrapper at 0 and the codec at 0x3000 (all three
+vendor builds: `h26x_open` takes the codec at window + 0x3000 and calls
+`h26x_init_wrapper`, which writes wrapper 0x000 = 0x1000, 0x014 = 0x1F,
+0x020 = 0x1000 before the codec is touched; NA51068's layout too).
+Offsets below are the codec's, from 0xF0503000.
 
 ### Control
 
@@ -45,7 +49,7 @@ Offsets from 0xF0500000.
 | 0xD14..0xE64 | REPORT | 85 words, below |
 
 `h26x_open` (first open of the engine): CTRL |= bits 28, 29, 31; SRAM_CFG
-cycles 50, no sleep; LL_CFG = 0x13881000; INT_EN = 0x12101101.
+cycles 50, no sleep; LL_CFG = 0x13881000; INT_EN = 0x12101701.
 `h26x_reset`: INT_EN |= bit 28, CTRL |= bit 4, wait for INT bit 28.
 The interrupt handler (`h26x_isr`) reads INT, writes the value back,
 accumulates it and sets an event flag; `h26x_waitINT` polls INT & INT_EN.

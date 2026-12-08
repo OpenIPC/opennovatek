@@ -128,6 +128,8 @@ int kdrv_audioio_get(int config_type, struct au68_cfg *cfg);
 int kdrv_audioio_trigger(int trigger_type, struct au68_trigger *t);
 /* open_kflow_audio's entities: record device dev's channels (count, or -ENODEV) */
 int nvt_audio68_rec_dev(int dev, int *first);
+/* the SSP ports in use, 0 while the engine is not open (no lock: callable from em's putjob) */
+int nvt_audio68_ssp_used(void);
 #endif
 
 /* the HDAL's device set-up (dsp_init_parm_t / au_flow_parm_t, 212 bytes) */

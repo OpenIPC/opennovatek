@@ -144,12 +144,12 @@ struct ffb200 {
 	struct list_head node;
 	bool registered;
 	/*
-	 * the task in this framebuffer's fb_ioctl: the fb core holds the
-	 * fb_info lock around it, and the pip's handlers (SET_INFMT,
-	 * SET_MP_INIT through /dev/fbN, as Sofia uses them) come back to
-	 * ffb200_set_vim() / ffb200_set_mem()
+	 * the task holding the fb_info lock: in this framebuffer's fb_ioctl
+	 * (the fb core holds the lock around it, and the pip's SET_INFMT
+	 * comes back to ffb200_set_vim()), or between ffb200_lock() and
+	 * ffb200_unlock()
 	 */
-	struct task_struct *in_ioctl;
+	struct task_struct *holder;
 };
 
 static LIST_HEAD(ffb_list);
@@ -294,9 +294,9 @@ static int ffb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 
 	if (!fb->cfg.ioctl)
 		return -ENOTTY;
-	WRITE_ONCE(fb->in_ioctl, current);
+	WRITE_ONCE(fb->holder, current);
 	ret = fb->cfg.ioctl(fb, cmd, arg);
-	WRITE_ONCE(fb->in_ioctl, NULL);
+	WRITE_ONCE(fb->holder, NULL);
 	return ret;
 }
 
@@ -310,9 +310,9 @@ static int ffb_compat_ioctl(struct fb_info *info, unsigned int cmd, unsigned lon
 	if (!fb->cfg.compat_ioctl)
 		return -ENOIOCTLCMD;
 	lock_fb_info(info);
-	WRITE_ONCE(fb->in_ioctl, current);
+	WRITE_ONCE(fb->holder, current);
 	ret = fb->cfg.compat_ioctl(fb, cmd, arg);
-	WRITE_ONCE(fb->in_ioctl, NULL);
+	WRITE_ONCE(fb->holder, NULL);
 	unlock_fb_info(info);
 	return ret;
 }
@@ -478,14 +478,29 @@ void ffb200_destroy(struct ffb200 *fb)
 }
 EXPORT_SYMBOL(ffb200_destroy);
 
-/* the fb_info lock, unless this task holds it already (in ffb_ioctl) */
-static bool ffb_lock_info(struct ffb200 *fb)
+/*
+ * The fb_info lock, unless this task holds it already (in ffb_ioctl, or
+ * through ffb200_lock()). It is the outer one: the fb core takes it
+ * before calling the pip, so the pip takes its own locks inside it.
+ */
+bool ffb200_lock(struct ffb200 *fb)
 {
-	if (READ_ONCE(fb->in_ioctl) == current)
+	if (READ_ONCE(fb->holder) == current)
 		return false;
 	lock_fb_info(fb->info);
+	WRITE_ONCE(fb->holder, current);
 	return true;
 }
+EXPORT_SYMBOL(ffb200_lock);
+
+void ffb200_unlock(struct ffb200 *fb, bool locked)
+{
+	if (!locked)
+		return;
+	WRITE_ONCE(fb->holder, NULL);
+	unlock_fb_info(fb->info);
+}
+EXPORT_SYMBOL(ffb200_unlock);
 
 int ffb200_set_mem(struct ffb200 *fb, phys_addr_t paddr, void *vaddr, size_t size,
 		   unsigned int xres, unsigned int yres, unsigned int buffers, int vim)
@@ -495,7 +510,7 @@ int ffb200_set_mem(struct ffb200 *fb, phys_addr_t paddr, void *vaddr, size_t siz
 
 	if (!bpp || !xres || !yres || (size_t)xres * yres * bpp / 8 * max(buffers, 1u) > size)
 		return -EINVAL;
-	locked = ffb_lock_info(fb);
+	locked = ffb200_lock(fb);
 	fb->cfg.paddr = paddr;
 	fb->cfg.vaddr = vaddr;
 	fb->cfg.size = size;
@@ -505,8 +520,7 @@ int ffb200_set_mem(struct ffb200 *fb, phys_addr_t paddr, void *vaddr, size_t siz
 	fb->cfg.vim = vim;
 	ffb_fill_fix(fb);
 	ffb_fill_var(fb);
-	if (locked)
-		unlock_fb_info(fb->info);
+	ffb200_unlock(fb, locked);
 	return 0;
 }
 EXPORT_SYMBOL(ffb200_set_mem);
@@ -520,7 +534,7 @@ int ffb200_set_vim(struct ffb200 *fb, int vim)
 		return -EINVAL;
 	if ((size_t)fb->cfg.xres * fb->cfg.yres * bpp / 8 > fb->cfg.size)
 		return -ENOMEM;
-	locked = ffb_lock_info(fb);
+	locked = ffb200_lock(fb);
 	fb->cfg.vim = vim;
 	/* fewer buffers if they no longer fit */
 	while (fb->cfg.buffers > 1 &&
@@ -528,8 +542,7 @@ int ffb200_set_vim(struct ffb200 *fb, int vim)
 		fb->cfg.buffers--;
 	ffb_fill_fix(fb);
 	ffb_fill_var(fb);
-	if (locked)
-		unlock_fb_info(fb->info);
+	ffb200_unlock(fb, locked);
 	return 0;
 }
 EXPORT_SYMBOL(ffb200_set_vim);

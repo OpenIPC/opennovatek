@@ -61,7 +61,15 @@
 #define DAI_TX_ADDR(n)		(0x100 + 0x20 * (n))	/* +4 address bits 35:32, +8 in use, +0x10 size */
 #define DAI_RX_ADDR(n)		(0x140 + 0x20 * (n))
 #define DAI_TXLB_ADDR		0x180
-#define DAI_RXM_ADDR(k)		(0x200 + 0x20 * (k))	/* RX multi-channel buffer k = 0..20 */
+#define DAI_RXM_ADDR(k)		(0x200 + 0x20 * (k))	/* multi-channel DMA k = 0..20 */
+/*
+ * The vendor's channel use (nvt_audio.ko aud_record_rx / dai_isr): record
+ * slot k on multi-channel DMA k + 1 (done bit k + 1); TX1 of DAI0 / DAI1 on
+ * multi-channel DMA 0 (done bit 0), never on 0x100; the other ports' TX1
+ * on 0x100.
+ */
+#define DAI_RX_SLOT_CH(k)	((k) + 1)
+#define DAI_TX1_MULTICH(id)	((id) <= 1)
 #define  DMA_ADDR_HI		0x04
 #define  DMA_CUR		0x08
 #define  DMA_SIZE		0x10			/* in words, 19 bits */
@@ -205,7 +213,8 @@ static inline unsigned int dai_fmt_field(const struct dai_cfg *c)
 
 /*
  * Record buffers are split in planes, one per TDM channel, each taken by
- * its own multi-channel DMA (0x200 + 0x20 k): the buffer holds slot k at
+ * its own multi-channel DMA (slot k on DMA k + 1, DAI_RXM_ADDR(DAI_RX_SLOT_CH(k)),
+ * 0x200 + 0x20 (k + 1)): the buffer holds slot k at
  * k * (size / planes). Plain I2S (1 or 2 channels) is two planes, left and
  * right, as the vendor sets it up ((code + 1) * 2 DMA channels).
  */
@@ -247,15 +256,15 @@ static inline int dai_path_is_tx(unsigned int path)
 	return path == KDRV_AUDIO_PATH_TX || path == KDRV_AUDIO_PATH_TX2;
 }
 
-/* the DMA register set of a path (plane 0 for RX) */
-static inline unsigned int dai_path_dma(unsigned int path)
+/* the DMA register set of DAI id's path (slot 0's for RX) */
+static inline unsigned int dai_path_dma(unsigned int id, unsigned int path)
 {
 	switch (path) {
-	case KDRV_AUDIO_PATH_TX:	return DAI_TX_ADDR(0);
+	case KDRV_AUDIO_PATH_TX:	return DAI_TX1_MULTICH(id) ? DAI_RXM_ADDR(0) : DAI_TX_ADDR(0);
 	case KDRV_AUDIO_PATH_TX2:	return DAI_TX_ADDR(1);
 	case KDRV_AUDIO_PATH_TXLB:	return DAI_TXLB_ADDR;
 	}
-	return DAI_RXM_ADDR(0);
+	return DAI_RXM_ADDR(DAI_RX_SLOT_CH(0));
 }
 
 /* CTRL's DMA and enable bits of a path */

@@ -96,6 +96,13 @@ struct ffb200_cfg {
 /* registers /dev/fbN; ERR_PTR on failure */
 struct ffb200 *ffb200_create(const struct ffb200_cfg *cfg);
 void ffb200_destroy(struct ffb200 *fb);
+/*
+ * the fb_info lock (the outer one, as the fb core takes it around an
+ * ioctl), unless this task holds it already: false then; ffb200_set_mem()
+ * and ffb200_set_vim() from the holder don't take it again
+ */
+bool ffb200_lock(struct ffb200 *fb);
+void ffb200_unlock(struct ffb200 *fb, bool locked);
 /* new memory and geometry, as from SET_MP_INIT; the device stays */
 int ffb200_set_mem(struct ffb200 *fb, phys_addr_t paddr, void *vaddr, size_t size,
 		   unsigned int xres, unsigned int yres, unsigned int buffers, int vim);

@@ -494,11 +494,17 @@ static int jpg_queue(struct jpg_job *j)
 	return 0;
 }
 
-/* a job with no callback: queued like the others, waited for */
+/*
+ * a job with no callback: queued like the others, waited for; refused
+ * where waiting is not allowed (em's putjob under em_ops_lock with no
+ * callback set, e.g. after a caller cleared it), as NA51103's kdrv_jpg
+ */
 static int jpg_run_sync(struct jpg_job *j)
 {
 	DECLARE_COMPLETION_ONSTACK(done);
 
+	if (in_interrupt() || irqs_disabled())
+		return -1;
 	j->sync = &done;
 	if (jpg_queue(j))
 		return -1;

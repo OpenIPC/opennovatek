@@ -761,6 +761,33 @@ static void test_dout(void)
 	CHECK_EQ(in.timestamp, (1ULL << 32) | 2);
 	CHECK_EQ(in.codec, 2);
 
+	/*
+	 * the codec from the encoder's parameter set, its address in 0x810
+	 * (and, 64-bit, the high half in 0x811; a bound AArch64 encode's
+	 * dataout job): only a complete address is read
+	 */
+	{
+		static unsigned int params[4] = { 0, 0, 2, 0 };	/* third word: H.265 */
+		unsigned long a = (unsigned long)params;
+		struct vpd_dout_info pi;
+		struct video_property_t pp[] = {
+			P(0x800, 0), P(0x810, (unsigned int)a),	/* 0x800: H.264, then the set's */
+#if NVT_ABI_64
+			P(0x811, (unsigned int)(a >> 32)),
+#endif
+		};
+		struct video_property_t lo_only[] = { P(0x800, 0), P(0x810, (unsigned int)a) };
+
+		vpd_dout_parse(pp, sizeof(pp) / sizeof(pp[0]), &pi);
+		CHECK_EQ(pi.codec, 2);
+		params[2] = 7;
+		vpd_dout_parse(pp, sizeof(pp) / sizeof(pp[0]), &pi);
+		CHECK_EQ(pi.codec, 0);
+		params[2] = 2;
+		vpd_dout_parse(lo_only, 2, &pi);
+		CHECK_EQ(pi.codec, NVT_ABI_64 ? 1 : 2);	/* 64-bit: half an address is not read */
+	}
+
 	memset(&last, 0, sizeof(last));
 	CHECK_EQ(vpd_dout_changes(&in, &last), VPD_FLAG_NEW_FRAME_RATE | VPD_FLAG_NEW_GOP |
 					     VPD_FLAG_NEW_DIM | VPD_FLAG_NEW_BITRATE);

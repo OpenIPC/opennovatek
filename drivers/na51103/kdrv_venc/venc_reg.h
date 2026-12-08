@@ -57,7 +57,7 @@
 #define VENC_IMG_WORDS		((VENC_IMG_END - VENC_IMG_START) / 4)
 #define VENC_INT_EN		0x020		/* image word 0 */
 #ifndef INT_EN_OPEN
-#define  INT_EN_OPEN		0x12101101u	/* h26x_open */
+#define  INT_EN_OPEN		0x12101701u	/* h26x_open: time-outs (bits 9, 10) on too */
 #endif
 #ifndef INT_EN_JOB
 #define  INT_EN_JOB		0x10101701u	/* every picture's image */
@@ -151,7 +151,14 @@
 	{ 0x9FC, 54 }, { 0x1000, 143 }
 #endif
 #ifndef VENC_REG_OFS
-#define VENC_REG_OFS		0
+/*
+ * the codec's registers sit 0x3000 into the window, a wrapper at 0
+ * (h26x_open: codec = window + 0x3000; h26x_init_wrapper), as NA51068's
+ */
+#define VENC_REG_OFS		0x3000
+#define VENC_WRP_CODEC_EN	0x000
+#define VENC_WRP_1_CFG		0x014
+#define VENC_WRP_1_CACHE	0x020
 #endif
 #ifndef VENC_H264_FUNC0_B26
 #define VENC_H264_FUNC0_B26	1

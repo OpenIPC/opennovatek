@@ -15,7 +15,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
-#include <linux/vmalloc.h>
+#include <linux/mm.h>
 #include <linux/wait.h>
 #include <kwrap/cpu.h>
 #include <nvt_drv_sys.h>
@@ -181,11 +181,11 @@ static long do_getcp(void __user *arg)
 	if (!g.nr_bs || g.nr_bs > VPD_MAX_MULTI)
 		return -1;
 	size = g.nr_bs * stride;
-	m = vmalloc(size);
+	m = kvmalloc(size, GFP_KERNEL);
 	d = kcalloc(g.nr_bs, sizeof(*d), GFP_KERNEL);
 	fds = kcalloc(g.nr_bs, sizeof(*fds), GFP_KERNEL);
 	if (!m || !d || !fds || copy_from_user(m, (void __user *)(unsigned long)g.multi_bs, size)) {
-		vfree(m);
+		kvfree(m);
 		kfree(d);
 		kfree(fds);
 		return -1;
@@ -216,7 +216,7 @@ static long do_getcp(void __user *arg)
 	kfree(d);
 	if (copy_to_user((void __user *)(unsigned long)g.multi_bs, m, size))
 		n = -1;
-	vfree(m);
+	kvfree(m);
 	return n;
 }
 
@@ -288,21 +288,21 @@ static long do_putcp(void __user *arg)
 		return -1;
 	if (!p.nr_bs || p.nr_bs > VPD_MAX_MULTI)
 		return -1;
-	m = vmalloc(p.nr_bs * sizeof(*m));
-	raw = vmalloc(p.nr_bs * esize);
+	m = kvmalloc_array(p.nr_bs, sizeof(*m), GFP_KERNEL);
+	raw = kvmalloc_array(p.nr_bs, esize, GFP_KERNEL);
 	done = kzalloc(p.nr_bs, GFP_KERNEL);
 	fds = kcalloc(2 * p.nr_bs, sizeof(*fds), GFP_KERNEL);
 	if (!m || !raw || !done || !fds ||
 	    copy_from_user(raw, (void __user *)(unsigned long)p.multi_bs, p.nr_bs * esize)) {
-		vfree(m);
-		vfree(raw);
+		kvfree(m);
+		kvfree(raw);
 		kfree(done);
 		kfree(fds);
 		return -1;
 	}
 	for (i = 0; i < p.nr_bs; i++)
 		vpd_din_from_user(&m[i], raw + i * esize);
-	vfree(raw);
+	kvfree(raw);
 	vpd_din_out_offsets(&off_fail, &off_tofs);
 	for (i = 0; i < p.nr_bs; i++) {
 		if (m[i].din.channel_fd.id && m[i].din.bs_len)
@@ -359,7 +359,7 @@ static long do_putcp(void __user *arg)
 			break;
 		}
 	}
-	vfree(m);
+	kvfree(m);
 	kfree(done);
 	kfree(fds);
 	return ret;

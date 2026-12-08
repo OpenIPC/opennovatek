@@ -258,12 +258,14 @@ static void dai_program(struct dai *d, unsigned int p, const struct kdrv_audio_t
 
 
 		for (k = 0; k < n; k++) {
-			wr(d, DAI_RXM_ADDR(k), t->buf.addr_pa + k * plane);
-			wr(d, DAI_RXM_ADDR(k) + DMA_ADDR_HI, 0);
-			wr(d, DAI_RXM_ADDR(k) + DMA_SIZE, (plane / 4) & DAI_DMA_SIZE_MAX);
+			u32 dma = DAI_RXM_ADDR(DAI_RX_SLOT_CH(k));
+
+			wr(d, dma, t->buf.addr_pa + k * plane);
+			wr(d, dma + DMA_ADDR_HI, 0);
+			wr(d, dma + DMA_SIZE, (plane / 4) & DAI_DMA_SIZE_MAX);
 		}
 	} else {
-		u32 dma = dai_path_dma(p);
+		u32 dma = dai_path_dma(d->id, p);
 
 		wr(d, dma, t->buf.addr_pa);
 		wr(d, dma + DMA_ADDR_HI, 0);
@@ -418,7 +420,7 @@ static void dai_complete(struct dai *d, unsigned int p, int status, unsigned lon
 static bool dai_still_in_cur(struct dai *d, unsigned int p)
 {
 	const struct kdrv_audio_trigger *cur = dq_at(&d->path[p].dq, 0);
-	u32 pos = rd(d, dai_path_dma(p) + DMA_CUR);
+	u32 pos = rd(d, dai_path_dma(d->id, p) + DMA_CUR);
 	u32 len = p == KDRV_AUDIO_PATH_RX ? cur->buf.size / d->rx_planes : cur->buf.size;
 
 	return pos >= cur->buf.addr_pa && pos < cur->buf.addr_pa + len;
@@ -571,6 +573,15 @@ int kdrv_audioio_close(unsigned int handle)
 	if (!d || !pa->open)
 		return -1;
 	dai_stop_path(d, KDRV_AUDIO_HANDLE_PATH(handle));
+	/*
+	 * A completion the interrupt thread took off the queue just before
+	 * the stop may still be in its callback (dai_complete() calls it
+	 * without the lock): when close returns, none of this DAI's callbacks
+	 * runs any more, so the caller may free what they use (process
+	 * context, as open_lock).
+	 */
+	if (d->irq > 0)
+		synchronize_irq(d->irq);
 	mutex_lock(&open_lock);
 	pa->open = false;
 	if (!dai_any_open(d)) {
