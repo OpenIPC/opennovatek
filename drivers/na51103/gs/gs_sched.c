@@ -955,7 +955,7 @@ static int sched_tick(struct gs_enode *e)
 	struct gs_rb *newest = NULL, *out = NULL;
 	struct gs_list *l, *nx;
 	struct gs_job *j;
-	int nobuf;
+	int nobuf = 1;		/* rb_dup (on-site) failing: an allocation, retried by the service */
 
 	if (e->jobs) {
 		e->cnt.tick_drop++;
@@ -1366,10 +1366,15 @@ static void tick_locked(struct gs_clk *c)
  * tick once 1000 / fps ms of it have passed, as the vendor's
  * fn_entity_clock_tick (a display at 60 Hz drives a 25 fps clock). The
  * first report only sets the start. Without an fps every report ticks.
+ * A report ticks once; a second period passed by the same report (a
+ * display rate equal to the fps, whole-ms reports: 33 + 33 + 34 ms at 30)
+ * is owed to the next report, one at most. A long pause gives one tick
+ * and starts over.
  */
 static int ent_report_locked(struct gs_clk *c, unsigned int now)
 {
 	unsigned int diff;
+	int pause;
 
 	c->ent_calls++;
 	if (c->fps <= 0)
@@ -1381,14 +1386,17 @@ static int ent_report_locked(struct gs_clk *c, unsigned int now)
 	}
 	diff = now - c->ent_last;
 	c->ent_last = now;
-	if (diff > 1000)
+	pause = diff > 1000;
+	if (pause)
 		diff = 1000;		/* a long pause: one tick, not a burst */
 	c->ent_acc += diff * (unsigned int)c->fps;
 	if (c->ent_acc < 1000)
 		return 0;
 	c->ent_acc -= 1000;
-	if (c->ent_acc >= 1000)
+	if (pause)
 		c->ent_acc = 0;		/* after a pause: start over */
+	else if (c->ent_acc >= 2000)
+		c->ent_acc = 1000 + c->ent_acc % 1000;	/* one tick owed at most */
 	return 1;
 }
 
@@ -1419,6 +1427,26 @@ int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job)
 static int in_ver(struct gs_ver *v, ENTITY_FD fd)
 {
 	return v && gs_find_enode(v, fd) != NULL;
+}
+
+#define GS_CLK_DEPTH	8	/* nodes searched downstream for a reference clock */
+
+/* the reference clock of the first node with one downstream of e (e included) */
+static struct gs_clk *clk_downstream(struct gs_enode *e, int depth)
+{
+	int i;
+
+	if ((e->flags & EN_REF_CLOCK) && e->clk)
+		return e->clk;
+	if (!depth || !e->out)
+		return NULL;
+	for (i = 0; i < e->out->ndst; i++) {
+		struct gs_clk *c = clk_downstream(e->out->dst[i], depth - 1);
+
+		if (c)
+			return c;
+	}
+	return NULL;
 }
 
 void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
@@ -1456,12 +1484,18 @@ void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
 			}
 		}
 	}
-	/* flow-by-tick nodes without a clock of their own follow the version's first clock */
+	/*
+	 * flow-by-tick nodes without a clock of their own follow the clock of
+	 * the display (reference clock) they feed, else the version's first
+	 */
 	gs_for_each(l, &nv->enodes) {
 		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
 
-		if ((e->flags & EN_FLOW_BY_TICK) && !e->clk)
-			e->clk = first;
+		if ((e->flags & EN_FLOW_BY_TICK) && !e->clk) {
+			e->clk = clk_downstream(e, GS_CLK_DEPTH);
+			if (!e->clk)
+				e->clk = first;
+		}
 	}
 	if (!old)
 		return;

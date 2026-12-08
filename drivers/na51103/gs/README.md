@@ -116,14 +116,17 @@ Per running version:
   are skipped); without an output buffer available it waits (or, with
   `MODE_ENTITY_NON_BLOCKING`, skips the frame);
 - `MODE_FLOW_BY_TICK` nodes take the newest ready frame per tick of the
-  version's reference clock, and repeat the last frame when nothing new
+  reference clock of the display they feed (the first node downstream
+  with one; else the version's first clock), and repeat the last frame when nothing new
   came: every tick, so a display's video windows are all drawn again on
   each display tick (the vendor's time-sync jobs). The clock
   (`gs_set_reference_clock(ver, fd, fps)`; vpd sets it on the display at
   its `src_frame_rate`): `em_register_clock(fd, clk)`, then the entity
   reports its time with `video_process_tick` (em calls gs's
   `entity_clock_tick`, e.g. every display frame) and gs ticks once
-  1000 / fps ms of it have passed (`fn_entity_clock_tick`); an entity
+  1000 / fps ms of it have passed (`fn_entity_clock_tick`; one tick a
+  report, a second period passed in the same report owed to the next
+  one, a pause of over 1 s one tick and a fresh start); an entity
   without a clock is simulated at fps (100 without one). A tick finding
   no output frame free (a display holds the one shown, the one latched
   for the next frame and one queued; the one it lets go at a frame end

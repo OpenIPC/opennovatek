@@ -1419,6 +1419,30 @@ static void test_tick(void)
 		CHECK_EQ(gs_clock_tick(c, at + 60001, NULL), 0);
 		CHECK_EQ(c->ticks - t0, 1);
 		complete_all();
+		/*
+		 * a display at the clock's own rate, 30 Hz with whole-ms reports
+		 * (33, 33, 34): every report from the second period on ticks
+		 * (a tick owed by a report that passed two periods goes to the
+		 * next one; it used to be dropped, 2 ticks for 3 frames)
+		 */
+		c->fps = 30;
+		c->ent_seen = 0;
+		c->ent_acc = 0;
+		at = 70000;
+		CHECK_EQ(gs_clock_tick(c, at, NULL), 0);
+		t0 = c->ticks;
+		for (i = 1; i <= 90; i++) {
+			CHECK_EQ(gs_clock_tick(c, at + (unsigned int)(i * 100 / 3), NULL), 0);
+			complete_all();
+		}
+		CHECK_EQ(c->ticks - t0, 89);
+		/* a long pause still gives one tick and starts over */
+		t0 = c->ticks;
+		CHECK_EQ(gs_clock_tick(c, at + 90000, NULL), 0);
+		CHECK_EQ(gs_clock_tick(c, at + 90001, NULL), 0);
+		CHECK_EQ(c->ticks - t0, 1);
+		c->fps = 25;
+		complete_all();
 	}
 	/* stop: the clock is cleared at the display */
 	nclocks = 0;
@@ -1925,6 +1949,44 @@ static void test_one_of_n_windows(void)
 	CHECK_EQ(bufs_used(msd), 0);
 }
 
+#define DISP1_FD	EM_FD(TYPE_DISPLAY1, 0, 0, 0)
+
+/*
+ * two displays in one version, each with its reference clock: a window
+ * (flow-by-tick, no clock of its own) follows the clock of the display it
+ * feeds, through an on-site osg too, not the version's first clock
+ */
+static void test_two_displays(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct gs_clk *c0, *c1;
+	GRAPH_HDL g;
+	int ms, id;
+
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "2disp");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, VPE_FD, pools, &tmpl, "c0", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, VPE_FD, DISP_FD, pools, &tmpl, "d0", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, CAP2_FD, VPE2_FD, pools, &tmpl, "c1", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, VPE2_FD, OSG_FD, pools, &tmpl, "d1", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, OSG_FD, DISP1_FD, pools, &tmpl, "d1", NULL), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, VPE_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, VPE2_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP1_FD, 30), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	c0 = clk_of(DISP_FD);
+	c1 = clk_of(DISP1_FD);
+	CHECK(c0 != NULL && c1 != NULL && c0 != c1);
+	CHECK(gs_find_running_enode(VPE_FD)->clk == c0);
+	CHECK(gs_find_running_enode(VPE2_FD)->clk == c1);
+	complete_all();
+}
+
 static void test_onsite(void)
 {
 	BUFFER_POOL_HDL pools[4] = { 0 };
@@ -2075,6 +2137,7 @@ int main(int argc, char **argv)
 	test_group_frame();
 	test_tick_waits();
 	test_one_of_n_windows();
+	test_two_displays();
 	test_onsite();
 	test_putjob_fail_and_reset();
 	test_show();
