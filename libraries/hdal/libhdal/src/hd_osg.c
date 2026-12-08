@@ -319,10 +319,13 @@ HD_RESULT hd_osg_vout_set(HD_PATH_ID path, HD_VIDEOOUT_PARAM_ID id, void *p)
 			r = HD_ERR_NG;
 			break;
 		}
+		/* a picture not in the DDR it names is refused; the one set before stays */
+		if (!img->p_addr || hd_chip_ddr_of_pa(img->p_addr, &ddr) < 0 || ddr != img->ddr_id) {
+			r = HD_ERR_PARAM;
+			break;
+		}
 		s->img = *img;
 		s->img_set = 1;
-		if (!img->p_addr || hd_chip_ddr_of_pa(img->p_addr, &ddr) < 0 || ddr != img->ddr_id)
-			r = HD_ERR_PARAM;	/* kept all the same, as the vendor's */
 		break;
 	}
 	case HD_VIDEOOUT_PARAM_OUT_STAMP_ATTR:

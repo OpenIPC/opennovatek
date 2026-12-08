@@ -47,6 +47,17 @@ static void display(unsigned int dev)
 	img.dim.h = 32;
 	img.p_addr = IMG;
 	CHECK_EQ(hd_videoout_set(s, HD_VIDEOOUT_PARAM_OUT_STAMP_IMG, &img), HD_OK);
+	{
+		/* a picture at no DDR address is refused and does not replace the one set */
+		HD_OSG_STAMP_IMG bad = img, kept;
+
+		bad.p_addr = 0;
+		bad.dim.w = 16;
+		CHECK_EQ(hd_videoout_set(s, HD_VIDEOOUT_PARAM_OUT_STAMP_IMG, &bad), HD_ERR_PARAM);
+		CHECK_EQ(hd_videoout_get(s, HD_VIDEOOUT_PARAM_OUT_STAMP_IMG, &kept), HD_OK);
+		CHECK_EQ(kept.p_addr, IMG);
+		CHECK_EQ(kept.dim.w, 64);
+	}
 	memset(&at, 0, sizeof(at));
 	at.alpha = 7;
 	at.position.x = 64;
