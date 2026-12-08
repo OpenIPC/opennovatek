@@ -476,7 +476,12 @@ static void chn_apply_stop(struct venc_chn *ch)
 	venc_dbg("channel %u: stop\n", ch->id);
 }
 
-static void venc_stop_work(struct work_struct *w)
+/*
+ * Every stop asked for so far, done. wait: process context, no channel
+ * lock held (waits for a channel's picture); else a channel whose lock is
+ * taken is left for later.
+ */
+static void venc_apply_stops(bool wait)
 {
 	unsigned int i;
 
@@ -485,10 +490,18 @@ static void venc_stop_work(struct work_struct *w)
 
 		if (!READ_ONCE(ch->stop_pending))
 			continue;
-		mutex_lock(&ch->lock);
+		if (wait)
+			mutex_lock(&ch->lock);
+		else if (!mutex_trylock(&ch->lock))
+			continue;
 		chn_apply_stop(ch);
 		mutex_unlock(&ch->lock);
 	}
+}
+
+static void venc_stop_work(struct work_struct *w)
+{
+	venc_apply_stops(true);
 }
 
 static void venc_work(struct work_struct *w)
@@ -513,6 +526,11 @@ static void venc_work(struct work_struct *w)
 		if (!job)
 			break;
 
+		/*
+		 * stop_work waits behind this loop (the queue is ordered):
+		 * other channels' stops are done between pictures too
+		 */
+		venc_apply_stops(false);
 		ch = &venc_chns[job->chn];
 		mutex_lock(&ch->lock);
 		chn_apply_stop(ch);	/* a stop asked before this picture */
@@ -564,6 +582,7 @@ INT32 kdrv_videoenc_open(UINT32 chip, UINT32 engine)
 		ch->used = true;
 		ch->inited = false;
 		ch->closing = false;
+		WRITE_ONCE(ch->stop_pending, 0);
 		memset(&ch->cb, 0, sizeof(ch->cb));
 		venc_overlay_defaults(&ch->ov);
 		memset(ch->osg_win, 0, sizeof(ch->osg_win));
@@ -882,6 +901,7 @@ INT32 kdrv_videoenc_close(UINT32 id)
 		}
 	}
 	mutex_lock(&ch->lock);
+	WRITE_ONCE(ch->stop_pending, 0);	/* what it would drop goes now */
 	chn_free_mem(ch);
 	spin_lock_irqsave(&venc_eng->lock, flags);
 	ch->inited = false;
@@ -1457,8 +1477,11 @@ static int ref_buf_set(KDRV_VDOENC_SET_PARAM_ID pid, KDRV_VDOENC_REF_BUF_INFO *b
 	/*
 	 * A buffer a channel works in (ref_pool_take) stays in the pool, as
 	 * it is, until the channel closes: releasing or replacing it would
-	 * let another channel take the same memory. Refused (-1).
+	 * let another channel take the same memory. Refused (-1). Stopped
+	 * channels have given theirs back (h26xenc_stop at once): a stop
+	 * still pending is done first (ioctl, process context).
 	 */
+	venc_apply_stops(true);
 	if (pid == VDOENC_SET_RELEASE_REF_BUF && !b) {
 		spin_lock_irqsave(&venc_ref_lock, flags);
 		for (c = 0; c < VENC_REF_CHIPS; c++)
@@ -1707,6 +1730,7 @@ INT32 kdrv_videoenc_set(UINT32 id, KDRV_VDOENC_SET_PARAM_ID pid, VOID *param)
 			ret = -1;
 			break;
 		}
+		chn_apply_stop(ch);	/* a stop before: not of the buffers set up now */
 		ret = chn_init(ch, param);
 		break;
 	case VDOENC_SET_CBR:

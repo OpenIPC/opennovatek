@@ -140,7 +140,10 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   marks the channel and returns: a work item on the engine's queue (or
   the worker, before the channel's next picture, if that comes first)
   does the stop under the channel's lock, which the worker holds for a
-  whole picture. `info`
+  whole picture. The worker also does other channels' pending stops
+  between pictures (the work item waits behind it), a reference buffer
+  set or release (ioctl) does them first, a set-up (`VDOENC_SET_INIT`)
+  does its channel's first, and a close or open drops one. `info`
   lists the buffers, which channel uses each and what for. A buffer in
   use stays as it is until its channel gives it back:
   releasing or replacing it is refused (-1, so EIO), and the release of
