@@ -376,6 +376,7 @@ KAPI_SIZE(vpd_update_entity_t, 568, 584);
 #define VPD_FLAG_DIR_CB			(1 << 12)
 #define VPD_FLAG_ENODE_ENABLE		(1 << 13)
 #define VPD_FLAG_SYNC_TUNING		(1 << 14)
+#define VPD_FLAG_DIN_PICTURES		(1 << 19)	/* the vendor's, on a datain of YUV pictures; meaning not known */
 
 /* vpd pool types of graph pools */
 #define VPD_POOL_DISP_IN(n)	(n)	/* disp0_in .. disp5_in */

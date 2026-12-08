@@ -92,6 +92,7 @@ HD_RESULT hd_bind_start(enum hd_unit u, HD_PATH_ID *paths, unsigned int n);
 HD_RESULT hd_bind_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n);
 /* the started line a videodec output belongs to, and its group's graph id */
 int hd_bind_dec_line(unsigned int dev, unsigned int out, int *line_idx, int *graph_id);
+int hd_bind_proc_line(unsigned int dev, unsigned int out, int *line_idx, int *graph_id);
 int hd_bind_is_running(enum hd_unit u, unsigned int dev, unsigned int port_out);
 int hd_bind_running_line(enum hd_unit u, unsigned int dev, unsigned int port, struct hd_line *l, int *graph_id);
 HD_RESULT hd_bind_update_crop(unsigned int dev);
@@ -133,6 +134,9 @@ struct hd_proc_cfg {
 	/* HD_VIDEOPROC_PARAM_CTRL (DI, 3DNR, SHARP bits) per output, the ctrl path's for the others */
 	UINT32 ctrl[HD_VP_MAX_OUT], dev_ctrl;
 	HD_VIDEOPROC_PATTERN_SELECT pat_sel[HD_VP_MAX_OUT];	/* the last selection */
+	/* a picture hd_videoproc_poll_list() took, for the output's next pull_out_buf */
+	HD_VIDEO_FRAME polled[HD_VP_MAX_OUT];
+	unsigned char polled_held[HD_VP_MAX_OUT];
 };
 /* an output's CTRL bits */
 UINT32 hd_proc_ctrl(const struct hd_proc_cfg *c, unsigned int out);

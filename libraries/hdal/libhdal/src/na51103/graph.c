@@ -348,6 +348,48 @@ static unsigned int add_datain(struct desc *d, const struct hd_line_member *m)
 	return o;
 }
 
+/*
+ * The datain of a line that starts at a videoproc (nothing bound into it):
+ * the YUV pictures hd_videoproc_send_list() copies in, of the videoproc's
+ * HD_VIDEOPROC_PARAM_IN (the vendor's entity: sn 0x700000a0 + device, its
+ * pool a decoder-output one, three pictures).
+ */
+static unsigned int add_vin(struct desc *d, const struct hd_line_member *m, unsigned int lcd)
+{
+	struct hd_proc_cfg *c = hd_proc_cfg(m->dev);
+	int sn = 0x70000000 | (0xa0 + m->dev);
+	unsigned int o, fmt, w, h;
+	vpd_din_entity_t *din;
+	vpd_pool_t *p;
+	char name[64];
+
+	if (!c->in_set || !c->in.dim.w || !c->in.dim.h || !(fmt = nvt_buf_type(c->in.pxlfmt))) {
+		HDAL_ERR("videoproc %u: a line fed by send_list needs HD_VIDEOPROC_PARAM_IN", m->dev);
+		return 0;
+	}
+	if ((o = ent_find(d, VPD_DIN_ENTITY, sn)))
+		return o;
+	o = ent_add(d, VPD_DIN_ENTITY, sn, path_of(HD_UNIT_VIDEOPROC, m->dev, m->in, m->out), sizeof(*din));
+	if (!o)
+		return 0;
+	ent_at(d, o)->feature = VPD_FLAG_OUTBUF_MAX_CNT | VPD_FLAG_STOP_WHEN_APPLY | VPD_FLAG_DIN_PICTURES;
+	w = c->in.dim.w;
+	h = c->in.dim.h;
+	p = &ent_at(d, o)->pool[0];
+	snprintf(name, sizeof(name), "disp_dec_out_%#x", sn);
+	pool_common(p, VPD_POOL_DISP_DEC_OUT, name, w, HD_ALIGN_UP(h, 16), nvt_lcd_fps(lcd), m->dev, fmt,
+		    nvt_buf_type_size(w, h, fmt));
+	p->count_decuple = 30;
+	din = ent_data(d, o);
+	din->pch = 0;
+	din->fmt = fmt;
+	din->buf_dim.w = w;	/* dim left unset (NULL), as the vendor's */
+	din->buf_dim.h = h;
+	din->attr_vch = m->dev;
+	din->is_audio = 0;
+	return o;
+}
+
 static unsigned int add_decoder(struct desc *d, const struct hd_line_member *m)
 {
 	struct hd_dec_cfg *c = hd_dec_cfg(m->out);
@@ -776,6 +818,17 @@ static int vpe_source(struct desc *d, const struct hd_line_member *src, vpd_vpe_
 		v->src_bg_dim.w = e->dst_dim.w;
 		v->src_bg_dim.h = e->dst_dim.h;
 		v->buf_size = nvt_buf_type_size(e->dst_dim.w, e->dst_dim.h, e->dst_fmt);
+	} else if (src->unit == HD_UNIT_VIDEOPROC) {
+		/* fed by send_list: the videoproc's IN */
+		struct hd_proc_cfg *pc = hd_proc_cfg(src->dev);
+
+		v->src_fmt = nvt_buf_type(pc->in.pxlfmt);
+		v->src_bg_dim.w = pc->in.dim.w;
+		v->src_bg_dim.h = pc->in.dim.h;
+		v->src_rect.x = v->src_rect.y = 0;
+		v->src_rect.w = pc->in.dim.w;
+		v->src_rect.h = pc->in.dim.h;
+		v->buf_size = nvt_buf_type_size(pc->in.dim.w, pc->in.dim.h, v->src_fmt);
 	} else if (src->unit == HD_UNIT_VIDEODEC) {
 		struct hd_dec_cfg *dc = hd_dec_cfg(src->out);
 
@@ -1464,9 +1517,14 @@ static int add_video_line(struct desc *d, const struct hd_line *l)
 	unsigned int e[MAX_ENT_PER_LINE], di = 0;
 	int i, ne = 0, n = d->nlines;
 
+	if (l->nr == 2 && src->unit == HD_UNIT_VIDEOPROC)
+		proc = src;	/* fed by send_list: datain, vpe, osg, display */
 	if (l->nr < 2 || l->nr > 3 || (proc && proc->unit != HD_UNIT_VIDEOPROC))
 		return -1;
-	if (src->unit == HD_UNIT_VIDEODEC) {
+	if (src->unit == HD_UNIT_VIDEOPROC) {
+		if (end->unit != HD_UNIT_VIDEOOUT || !(e[ne++] = add_vin(d, src, end->dev)))
+			return -1;
+	} else if (src->unit == HD_UNIT_VIDEODEC) {
 		if (!proc || !(e[ne++] = add_datain(d, src)) || !(e[ne++] = add_decoder(d, src)))
 			return -1;
 	} else if (src->unit == HD_UNIT_VIDEOCAP) {
