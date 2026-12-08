@@ -779,57 +779,65 @@ static int trig_au_render68(int fd, const usr_trigger_au_render_t *s)
 /*
  * The OSG trigger: the 60-byte buffer and 40-byte picture descriptions. Its
  * result (24 bytes) has no picture address, NA51103's has: the frames in
- * flight are remembered here (queue, user data, address) and the result's
- * address taken from the oldest one of its queue and user data.
+ * flight are remembered here (queue, user data, address), and the kernel
+ * is given a cookie of ours as the user data, unique among them, by which
+ * the result finds its frame and the caller's user data again (several
+ * frames in flight may carry the same user data, 0 by default).
  */
 #define OSG_PENDING	32
 
 static struct {
 	pthread_mutex_t lock;
-	struct { uint32_t queue, user, pa; int used; } e[OSG_PENDING];
-} osg68 = { PTHREAD_MUTEX_INITIALIZER, { { 0, 0, 0, 0 } } };
+	uint32_t next;
+	struct { uint32_t queue, user, pa, cookie; int used; } e[OSG_PENDING];
+} osg68 = { PTHREAD_MUTEX_INITIALIZER, 0, { { 0, 0, 0, 0, 0 } } };
 
-static void osg_note(uint32_t queue, uint32_t user, uint32_t pa, int add)
+/* a frame in flight; its cookie, 0 when OSG_PENDING are in flight already */
+static uint32_t osg_note(uint32_t queue, uint32_t user, uint32_t pa)
 {
-	unsigned int i;
-
-	pthread_mutex_lock(&osg68.lock);
-	for (i = 0; i < OSG_PENDING; i++) {
-		if (add && !osg68.e[i].used) {
-			osg68.e[i].queue = queue;
-			osg68.e[i].user = user;
-			osg68.e[i].pa = pa;
-			osg68.e[i].used = 1;
-			break;
-		}
-		if (!add && osg68.e[i].used && osg68.e[i].queue == queue && osg68.e[i].pa == pa) {
-			osg68.e[i].used = 0;
-			break;
-		}
-	}
-	pthread_mutex_unlock(&osg68.lock);
-}
-
-/* the address of the oldest frame in flight on the queue with this user data (0: none), forgotten */
-static uint32_t osg_take(uint32_t queue, uint32_t user)
-{
-	uint32_t pa = 0;
+	uint32_t cookie = 0;
 	unsigned int i;
 
 	pthread_mutex_lock(&osg68.lock);
 	for (i = 0; i < OSG_PENDING; i++)
-		if (osg68.e[i].used && osg68.e[i].queue == queue && osg68.e[i].user == user) {
-			pa = osg68.e[i].pa;
-			osg68.e[i].used = 0;
+		if (!osg68.e[i].used) {
+			if (!++osg68.next)
+				osg68.next = 1;
+			cookie = osg68.next;
+			osg68.e[i].queue = queue;
+			osg68.e[i].user = user;
+			osg68.e[i].pa = pa;
+			osg68.e[i].cookie = cookie;
+			osg68.e[i].used = 1;
 			break;
 		}
 	pthread_mutex_unlock(&osg68.lock);
-	return pa;
+	return cookie;
+}
+
+/* the frame of a cookie, forgotten: 0 if none (its address and user data at *pa, *user) */
+static int osg_take(uint32_t queue, uint32_t cookie, uint32_t *pa, uint32_t *user)
+{
+	unsigned int i;
+	int found = 0;
+
+	pthread_mutex_lock(&osg68.lock);
+	for (i = 0; i < OSG_PENDING; i++)
+		if (osg68.e[i].used && osg68.e[i].queue == queue && osg68.e[i].cookie == cookie) {
+			*pa = osg68.e[i].pa;
+			*user = osg68.e[i].user;
+			osg68.e[i].used = 0;
+			found = 1;
+			break;
+		}
+	pthread_mutex_unlock(&osg68.lock);
+	return found;
 }
 
 static int trig_osg68(int fd, const usr_trigger_osg_t *s)
 {
 	k68_trig_osg_t d;
+	uint32_t pa, user;
 	int r, err;
 
 	memset(&d, 0, sizeof(d));
@@ -838,12 +846,15 @@ static int trig_osg68(int fd, const usr_trigger_osg_t *s)
 	frame_to68(&s->info, &d.info);
 	d.direction = s->direction;
 	d.queue_handle = (uint32_t)s->queue_handle;
-	d.p_user_data = (uint32_t)s->p_user_data;
-	osg_note(d.queue_handle, d.p_user_data, d.in.addr_pa, 1);
+	d.p_user_data = osg_note(d.queue_handle, (uint32_t)s->p_user_data, d.in.addr_pa);
+	if (!d.p_user_data) {
+		errno = ENOSPC;		/* not sent: its result could not be matched */
+		return -1;
+	}
 	r = hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_OSG, &d, 0);
 	if (r < 0) {
 		err = errno;
-		osg_note(d.queue_handle, d.p_user_data, d.in.addr_pa, 0);
+		osg_take(d.queue_handle, d.p_user_data, &pa, &user);
 		errno = err;
 	}
 	return r;
@@ -852,6 +863,7 @@ static int trig_osg68(int fd, const usr_trigger_osg_t *s)
 static int recv_osg68(int fd, usr_recv_osg_t *s)
 {
 	k68_recv_osg_t d;
+	uint32_t pa = 0, user = 0;
 	int r;
 
 	memset(&d, 0, sizeof(d));
@@ -861,9 +873,11 @@ static int recv_osg68(int fd, usr_recv_osg_t *s)
 	if (r < 0)
 		return r;
 	s->fd = d.fd;
-	s->addr_pa = osg_take(d.queue_handle, d.p_user_data);
+	if (!osg_take(d.queue_handle, d.p_user_data, &pa, &user))
+		user = d.p_user_data;	/* not one of ours (0 address, as before) */
+	s->addr_pa = pa;
 	s->status = d.status;
-	s->p_user_data = d.p_user_data;
+	s->p_user_data = user;
 	return r;
 }
 
