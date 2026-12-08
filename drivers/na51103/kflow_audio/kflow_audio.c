@@ -573,8 +573,8 @@ static bool rx_job_begin(struct au_rx *rx, struct au_item *it)
 	if (au_prop_find(job->in_prop.p, max, AU_PROP_CH_BMP, &v))
 		rx->ch_bmp = v;
 	rx->fill_va = au_map(b, false, &rx->fill_unmap);
-	if (au_rx_fill_init(&rx->fill, rx->fill_va, b->size, rx->planes, rx->ch_bmp,
-			    job->in_prop.p, max, rx->frame_samples, rx->fb)) {
+	if (au_rx_fill_init(&rx->fill, rx->fill_va, b->size, au_rx_job_planes(rx->planes, rx->ch_bmp),
+			    rx->ch_bmp, job->in_prop.p, max, rx->frame_samples, rx->fb)) {
 		rx->fill_va = NULL;
 		return false;
 	}
