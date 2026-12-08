@@ -675,14 +675,22 @@ static HD_RESULT groups_update(const struct hd_port *const *restarted, unsigned 
 static HD_RESULT start_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n, int start)
 {
 	const struct hd_port **restarted;
+	struct hd_port **changed;
+	unsigned char *before;
 	HD_RESULT r = HD_OK, r2;
 	unsigned int i;
 
 	if (!paths || !n)
 		return HD_ERR_NULL_PTR;
 	restarted = calloc(n, sizeof(*restarted));
-	if (!restarted)
+	changed = calloc(n, sizeof(*changed));
+	before = calloc(n, 1);
+	if (!restarted || !changed || !before) {
+		free(restarted);
+		free(changed);
+		free(before);
 		return HD_ERR_NOMEM;
+	}
 	hd_bind_lock();
 	for (i = 0; i < n; i++) {
 		enum hd_unit pu;
@@ -710,15 +718,31 @@ static HD_RESULT start_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n, i
 		/* a videoout / audioout path's state is its input's, the others' their output's */
 		ps = in_unit(pu) ? pi : po;
 		was = ps->started;
+		changed[i] = ps;
+		before[i] = (unsigned char)was;
 		ps->started = start;
 		/* starting a running path again applies the current settings */
 		if (start && was)
 			restarted[i] = ps;
 	}
 	r2 = groups_update(restarted, n, paths);
-	if (r2 != HD_OK)
+	if (r2 != HD_OK) {
+		/*
+		 * a group the kernel refused keeps its graph: the paths go back
+		 * to what they were, and the groups that did change are laid
+		 * out again from them, so that ports and graphs agree
+		 */
 		r = r2;
+		for (i = n; i-- > 0;)
+			if (changed[i])
+				changed[i]->started = before[i];
+		memset(restarted, 0, n * sizeof(*restarted));
+		if (groups_update(restarted, n, paths) != HD_OK)
+			HDAL_ERR("the graphs before a failed %s could not be restored", start ? "start" : "stop");
+	}
 	hd_bind_unlock();
+	free(before);
+	free(changed);
 	free(restarted);
 	return r;
 }

@@ -807,6 +807,12 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	case VPD_SET_GRAPH: {
 		vpd_graph_t *g = arg;
 
+		if (fk.fail_set_graph > 0) {
+			fk.fail_set_graph--;
+			errno = EINVAL;
+			return -1;
+		}
+
 		free(fk.graph);
 		fk.graph = malloc(g->len);
 		memcpy(fk.graph, arg, g->len);

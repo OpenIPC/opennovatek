@@ -156,6 +156,16 @@ int main(void)
 	CHECK_EQ(hd_videodec_start_list(dec, 4), HD_OK);
 	CHECK_EQ(hd_videoproc_start_list(proc, 4), HD_OK);
 	CHECK_EQ(fk.nr_set_graph, 0);		/* lines incomplete: nothing yet */
+	/*
+	 * a start the kernel refuses leaves the displays' paths stopped: a
+	 * later start of the videoprocs alone completes no line
+	 */
+	fk.fail_set_graph = 1;
+	CHECK(hd_videoout_start_list(out, 4) != HD_OK);
+	CHECK_EQ(fk.fail_set_graph, 0);
+	CHECK_EQ(hd_videoproc_stop_list(proc, 4), HD_OK);
+	CHECK_EQ(hd_videoproc_start_list(proc, 4), HD_OK);
+	CHECK_EQ(fk.nr_set_graph, 0);
 	CHECK_EQ(hd_videoout_start_list(out, 4), HD_OK);
 	if (KAPI_LP64)
 		printf("(LP64: the vendor's layout checks are AArch32 ones; graph contents not compared)\n");
