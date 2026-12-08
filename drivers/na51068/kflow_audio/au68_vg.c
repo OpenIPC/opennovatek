@@ -17,6 +17,11 @@
  * The data moves through open_nvt_audio's kdrv_audioio_trigger() without
  * waiting, from a work item every 10 ms; jobs queue in order per device.
  * Jobs fail while the engine is not open (no AU_DEV_INIT_DSP yet).
+ *
+ * putjob and stop run under em's em_ops_lock (a spinlock, interrupts
+ * off): they only queue and mark jobs. A stop moves the device's jobs to
+ * a dead list, or marks the one the worker is moving data for; the worker
+ * fails them (their mapping undone, memunmap sleeps) in process context.
  */
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
@@ -40,6 +45,7 @@ struct vg_job {
 	void *va;
 	bool unmap;
 	int started;
+	bool cancel;			/* stopped while the worker had it */
 	struct au_rx_fill fill;		/* record */
 	unsigned int pos;		/* playback: bytes queued */
 };
@@ -47,6 +53,8 @@ struct vg_job {
 static struct {
 	spinlock_t lock;
 	struct list_head rx[VG_DEVS], tx[VG_DEVS];
+	struct list_head dead;		/* stopped, to fail from the worker */
+	struct vg_job *cur;		/* the job the worker is moving data for */
 	struct delayed_work work;
 	int up;
 	struct au68_vg_stats st;
@@ -184,12 +192,64 @@ static bool tx_step(struct vg_job *j, int dev)
 	return j->pos >= (b->size & ~1u);
 }
 
+/* the stopped jobs fail */
+static void vg_reap(void)
+{
+	struct vg_job *j, *n;
+	unsigned long flags;
+	LIST_HEAD(gone);
+
+	spin_lock_irqsave(&vg.lock, flags);
+	list_splice_init(&vg.dead, &gone);
+	spin_unlock_irqrestore(&vg.lock, flags);
+	list_for_each_entry_safe(j, n, &gone, list) {
+		list_del(&j->list);
+		vg_finish(j, false);
+	}
+}
+
+/* the first job of a queue, now the worker's */
+static struct vg_job *vg_take(struct list_head *q)
+{
+	struct vg_job *j;
+	unsigned long flags;
+
+	spin_lock_irqsave(&vg.lock, flags);
+	j = list_first_entry_or_null(q, struct vg_job, list);
+	vg.cur = j;
+	spin_unlock_irqrestore(&vg.lock, flags);
+	return j;
+}
+
+/*
+ * The worker is done with j for now: off its queue if finished (or
+ * stopped meanwhile: then failed). true if it left the queue.
+ */
+static bool vg_release(struct vg_job *j, bool finished, bool ok)
+{
+	unsigned long flags;
+	bool cancel;
+
+	spin_lock_irqsave(&vg.lock, flags);
+	vg.cur = NULL;
+	cancel = j->cancel;
+	if (finished || cancel)
+		list_del(&j->list);
+	spin_unlock_irqrestore(&vg.lock, flags);
+	if (cancel)
+		vg_finish(j, false);
+	else if (finished)
+		vg_finish(j, ok);
+	return finished || cancel;
+}
+
 static void vg_work(struct work_struct *w)
 {
 	unsigned long flags;
 	bool more = false;
 	int d;
 
+	vg_reap();
 	for (d = 0; d < VG_DEVS; d++) {
 		struct vg_job *j;
 		int first = 0;
@@ -198,9 +258,7 @@ static void vg_work(struct work_struct *w)
 		for (;;) {
 			bool ok = true, full;
 
-			spin_lock_irqsave(&vg.lock, flags);
-			j = list_first_entry_or_null(&vg.rx[d], struct vg_job, list);
-			spin_unlock_irqrestore(&vg.lock, flags);
+			j = vg_take(&vg.rx[d]);
 			if (!j)
 				break;
 			if (!j->started)
@@ -208,48 +266,43 @@ static void vg_work(struct work_struct *w)
 			else if (nvt_audio68_rec_dev(d, &first) <= 0)
 				ok = false;
 			full = ok && rx_step(j, first);
-			if (ok && !full)
-				break;
-			if (ok) {
+			if (ok && full) {
 				struct video_entity_job_t *job = j->job;
 
 				au_rx_out_props(job->out_prop.p, job->out_prop.max_p_num ?
 						job->out_prop.max_p_num : MAX_PROCESS_PROPERTIES,
 						&j->fill);
 			}
-			spin_lock_irqsave(&vg.lock, flags);
-			list_del(&j->list);
-			spin_unlock_irqrestore(&vg.lock, flags);
-			vg_finish(j, ok);
+			if (!vg_release(j, !ok || full, ok))
+				break;
 		}
 		/* playback */
 		for (;;) {
-			bool done;
+			bool done, finished = true;
 
-			spin_lock_irqsave(&vg.lock, flags);
-			j = list_first_entry_or_null(&vg.tx[d], struct vg_job, list);
-			spin_unlock_irqrestore(&vg.lock, flags);
+			j = vg_take(&vg.tx[d]);
 			if (!j)
 				break;
 			if ((int)d >= vg_param(AU68_PARM_MAXPB_CH)) {
 				done = false;
 			} else {
 				done = tx_step(j, d);
-				if (!done)
-					break;
-				au_tx_out_props(j->job->out_prop.p, j->job->out_prop.max_p_num ?
-						j->job->out_prop.max_p_num : MAX_PROCESS_PROPERTIES,
-						j->pos);
+				finished = done;
+				if (done)
+					au_tx_out_props(j->job->out_prop.p,
+							j->job->out_prop.max_p_num ?
+							j->job->out_prop.max_p_num :
+							MAX_PROCESS_PROPERTIES, j->pos);
 			}
-			spin_lock_irqsave(&vg.lock, flags);
-			list_del(&j->list);
-			spin_unlock_irqrestore(&vg.lock, flags);
-			vg_finish(j, done);
+			if (!vg_release(j, finished, done))
+				break;
 		}
 	}
+	vg_reap();
 	spin_lock_irqsave(&vg.lock, flags);
 	for (d = 0; d < VG_DEVS; d++)
 		more |= !list_empty(&vg.rx[d]) || !list_empty(&vg.tx[d]);
+	more |= !list_empty(&vg.dead);
 	spin_unlock_irqrestore(&vg.lock, flags);
 	if (more && vg.up)
 		schedule_delayed_work(&vg.work, max(1UL, msecs_to_jiffies(VG_POLL_MS)));
@@ -295,38 +348,50 @@ static int tx_putjob(void *param)
 	return vg_put(param, true);
 }
 
-/* stop: the device's queued jobs fail */
-static void vg_flush(unsigned int d, bool tx)
+/*
+ * stop (em_ops_lock held: no waiting, no unmapping): the device's queued
+ * jobs go to the dead list, the one the worker has is marked; the worker
+ * fails them at once
+ */
+static void vg_stop_dev(unsigned int d, bool tx)
 {
 	struct vg_job *j, *n;
 	unsigned long flags;
-	LIST_HEAD(gone);
 
 	if (d >= VG_DEVS)
 		return;
 	spin_lock_irqsave(&vg.lock, flags);
-	list_splice_init(tx ? &vg.tx[d] : &vg.rx[d], &gone);
-	spin_unlock_irqrestore(&vg.lock, flags);
-	list_for_each_entry_safe(j, n, &gone, list) {
-		list_del(&j->list);
-		vg_finish(j, false);
+	list_for_each_entry_safe(j, n, tx ? &vg.tx[d] : &vg.rx[d], list) {
+		if (j == vg.cur)
+			j->cancel = true;
+		else
+			list_move_tail(&j->list, &vg.dead);
 	}
+	spin_unlock_irqrestore(&vg.lock, flags);
+	mod_delayed_work(system_wq, &vg.work, 0);
 }
 
 static int rx_stop(unsigned int fd)
 {
-	cancel_delayed_work_sync(&vg.work);
-	vg_flush(vg_dev(fd), false);
-	schedule_delayed_work(&vg.work, 0);
+	vg_stop_dev(vg_dev(fd), false);
 	return 0;
 }
 
 static int tx_stop(unsigned int fd)
 {
-	cancel_delayed_work_sync(&vg.work);
-	vg_flush(vg_dev(fd), true);
-	schedule_delayed_work(&vg.work, 0);
+	vg_stop_dev(vg_dev(fd), true);
 	return 0;
+}
+
+/* at unload, the worker stopped: every job fails */
+static void vg_flush(struct list_head *q)
+{
+	struct vg_job *j, *n;
+
+	list_for_each_entry_safe(j, n, q, list) {
+		list_del(&j->list);
+		vg_finish(j, false);
+	}
 }
 
 static struct video_entity_ops_t rx_ops = { .putjob = rx_putjob, .stop = rx_stop };
@@ -349,6 +414,7 @@ int au68_vg_init(void)
 		INIT_LIST_HEAD(&vg.rx[d]);
 		INIT_LIST_HEAD(&vg.tx[d]);
 	}
+	INIT_LIST_HEAD(&vg.dead);
 	INIT_DELAYED_WORK(&vg.work, vg_work);
 	vg.up = 1;
 	ret = video_entity_register(&rx_entity);
@@ -368,9 +434,10 @@ void au68_vg_exit(void)
 	video_entity_deregister(&rx_entity);
 	vg.up = 0;
 	cancel_delayed_work_sync(&vg.work);
+	vg_flush(&vg.dead);
 	for (d = 0; d < VG_DEVS; d++) {
-		vg_flush(d, false);
-		vg_flush(d, true);
+		vg_flush(&vg.rx[d]);
+		vg_flush(&vg.tx[d]);
 	}
 }
 
