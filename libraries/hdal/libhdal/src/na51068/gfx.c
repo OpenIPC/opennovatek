@@ -138,13 +138,22 @@ int hd_chip_gfx_fmt_ok(int age, HD_VIDEO_PXLFMT f)
 
 /* ---- lists ---- */
 
-static void cl_begin(void)
+/*
+ * Takes the library lock (other processes share the command buffers) and
+ * picks the buffer to prepare; HD_ERR_SYS if the lock was not taken (a
+ * signal while another process holds it): nothing may be written then.
+ */
+static HD_RESULT cl_begin(void)
 {
 	volatile uint32_t *sw = g.map + 0x4004 / 4;	/* the buffer the user prepares */
 
-	gioctl(K68_GM2D_GET_LIB_LOCK, K68_GM2D_LOCK_FIRE);
+	if (gioctl(K68_GM2D_GET_LIB_LOCK, K68_GM2D_LOCK_FIRE) < 0) {
+		HDAL_ERR("GM2D_GET_LIB_LOCK: %s", strerror(errno));
+		return HD_ERR_SYS;
+	}
 	cl = g.map + (*sw & 1) * G_WORDS;
 	cn = 0;
+	return HD_OK;
 }
 
 static void put(uint32_t reg, uint32_t val)
@@ -276,7 +285,8 @@ HD_RESULT hd_chip_gfx_draw(const struct hd_gfx_draw *d)
 		return HD_ERR_INIT;
 	if (gm2d_fmt(t->fmt) < 0)
 		return HD_ERR_NG;
-	cl_begin();
+	if (cl_begin() != HD_OK)
+		return HD_ERR_SYS;
 	target(t);
 	switch (d->op) {
 	case HD_GFX_DOP_COPY:
@@ -390,7 +400,8 @@ static HD_RESULT ssca_job(const struct hd_gfx_win *in, const struct hd_gfx_win *
 	f = (uint32_t)(h & 0xffff) | (uint32_t)(v & 0xffff) << 16;
 	taps(in->w, out->w, &hc, &he, &he2);
 	taps(in->h, out->h, &vc, &ve, &ve2);
-	cl_begin();
+	if (cl_begin() != HD_OK)
+		return HD_ERR_SYS;
 	put(WAIT_SSCA | NOP, 0);
 	put(SSCA(0x04), 0x3ff01000u | (uint32_t)ssca_fmt(out->fmt) << 4 | (uint32_t)ssca_fmt(in->fmt));
 	put(SSCA(0x08), 0);
