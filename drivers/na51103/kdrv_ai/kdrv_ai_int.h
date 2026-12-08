@@ -15,6 +15,8 @@
 struct kai_eng {
 	const struct kai_eng_desc *d;
 	void __iomem *base;		/* NULL: not set up */
+	bool ready;			/* set up, interrupt too: jobs may come (under lock) */
+	bool resetting;			/* being reset with the lock dropped: nothing starts */
 	phys_addr_t phys;
 	resource_size_t size;
 	int irq;

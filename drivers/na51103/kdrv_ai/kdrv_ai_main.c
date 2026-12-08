@@ -152,9 +152,13 @@ static int kdrv_ai_probe(struct platform_device *pdev)
 {
 	int ret, i, up = 0;
 
-	for (i = 0; i < KDRV_AI_ENG_CNN2; i++)
-		if (!kai_eng_init(pdev, i))
+	for (i = 0; i < KDRV_AI_ENG_CNN2; i++) {
+		ret = kai_eng_init(pdev, i);
+		if (ret == -EPROBE_DEFER)	/* probed again once the interrupt is there */
+			goto err_eng;
+		if (!ret)
 			up++;
+	}
 	ret = alloc_chrdev_region(&kai.devt, 0, 1, KDRV_AI_NAME);
 	if (ret)
 		goto err_eng;

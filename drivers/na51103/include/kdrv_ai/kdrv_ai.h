@@ -11,7 +11,9 @@
  * engine reported a broken list (-EIO) or the job ran past its timeout
  * (-ETIMEDOUT; the engine is reset before the next job starts). done()
  * runs in the interrupt thread or a workqueue: it may submit, not sleep
- * long. kdrv_ai_cancel() takes the queued jobs back (not the running one).
+ * long. kdrv_ai_cancel() ends a submitter's jobs: the running one is
+ * stopped (the engine reset), the queued ones taken back, each one's
+ * done() called with -ECANCELED before it returns (process context).
  *
  * The vendor's kdrv_ai exports kdrv_ai_open/set/trigger/waitdone with its
  * own parameter structures; the open modules use this interface instead,
@@ -45,7 +47,10 @@ bool kdrv_ai_eng_present(enum kdrv_ai_eng eng);
 int kdrv_ai_submit(enum kdrv_ai_eng eng, struct kdrv_ai_job *job);
 /* run one list and wait for it; returns its status */
 int kdrv_ai_run(enum kdrv_ai_eng eng, u64 ll_pa, unsigned int timeout_ms);
-/* take back the queued jobs whose ctx is ctx (NULL: all); done() is not called */
+/*
+ * end the jobs whose ctx is ctx (NULL: all), queued and running, each
+ * with done(job, -ECANCELED) before returning; their count
+ */
 unsigned int kdrv_ai_cancel(void *ctx);
 /* reset an engine (idle it, software reset): kflow's recovery path */
 void kdrv_ai_engine_reset(enum kdrv_ai_eng eng);
