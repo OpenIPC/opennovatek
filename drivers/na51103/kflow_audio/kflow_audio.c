@@ -31,6 +31,7 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
+#include <linux/llist.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -136,6 +137,7 @@ struct au_tx;
 
 struct au_item {
 	struct list_head list;
+	struct llist_node unmap_node;	/* waiting for au_unmap_work */
 	struct video_entity_job_t *job;
 	struct au_tx *tx;		/* playback */
 	enum item_state state;
@@ -255,10 +257,35 @@ static void *au_map(const struct video_buf_t *b, bool may_sleep, bool *unmap)
 	return memremap(b->addr_pa, b->size, MEMREMAP_WB);
 }
 
-static void au_unmap(void *va, bool unmap)
+/*
+ * A finished item goes away: one with a mapping of its own (a highmem
+ * buffer, au_map's memremap) is freed by a work item, since memunmap()
+ * sleeps and the item ends in atomic context: em's stop under its
+ * em_ops_lock (spinlock, interrupts off), the engine's completion.
+ */
+static LLIST_HEAD(au_unmap_list);
+
+static void au_unmap_fn(struct work_struct *w)
 {
-	if (va && unmap)
-		memunmap(va);
+	struct llist_node *n = llist_del_all(&au_unmap_list);
+	struct au_item *it, *t;
+
+	llist_for_each_entry_safe(it, t, n, unmap_node) {
+		memunmap(it->va);
+		kfree(it);
+	}
+}
+
+static DECLARE_WORK(au_unmap_work, au_unmap_fn);
+
+static void au_item_free(struct au_item *it)
+{
+	if (it->va && it->unmap) {
+		if (llist_add(&it->unmap_node, &au_unmap_list))
+			schedule_work(&au_unmap_work);
+		return;
+	}
+	kfree(it);
 }
 
 static void au_sync(void *va, unsigned int size, VOS_DMA_DIRECTION dir)
@@ -327,13 +354,12 @@ static void tx_done(const struct kdrv_audio_done *d, void *user)
 	tx->triggered--;
 	spin_unlock_irqrestore(&tx->lock, flags);
 	au_tx_out_props(it->job->out_prop.p, out_prop_room(it->job), d->buf.size);
-	au_unmap(it->va, it->unmap);
 	if (d->status)
 		tx->failed++;
 	else
 		tx->done++;
 	au_job_finish(it->job, !d->status);
-	kfree(it);
+	au_item_free(it);
 	tx_kick(tx, 0);
 }
 
@@ -350,10 +376,9 @@ static void tx_fail_queued(struct au_tx *tx)
 	spin_unlock_irqrestore(&tx->lock, flags);
 	list_for_each_entry_safe(it, n, &fail, list) {
 		list_del(&it->list);
-		au_unmap(it->va, it->unmap);
 		tx->failed++;
 		au_job_finish(it->job, false);
-		kfree(it);
+		au_item_free(it);
 	}
 }
 
@@ -1669,6 +1694,7 @@ static void __exit kflow_audio_exit(void)
 		cancel_delayed_work_sync(&txs[n].work);
 	video_entity_deregister(&tx_entity);
 	video_entity_deregister(&rx_entity);
+	flush_work(&au_unmap_work);
 }
 
 module_init(kflow_audio_init);
