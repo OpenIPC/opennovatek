@@ -213,7 +213,8 @@ static inline unsigned int dai_fmt_field(const struct dai_cfg *c)
 
 /*
  * Record buffers are split in planes, one per TDM channel, each taken by
- * its own multi-channel DMA (0x200 + 0x20 k): the buffer holds slot k at
+ * its own multi-channel DMA (slot k on DMA k + 1, DAI_RXM_ADDR(DAI_RX_SLOT_CH(k)),
+ * 0x200 + 0x20 (k + 1)): the buffer holds slot k at
  * k * (size / planes). Plain I2S (1 or 2 channels) is two planes, left and
  * right, as the vendor sets it up ((code + 1) * 2 DMA channels).
  */
