@@ -415,6 +415,21 @@ K68_SIZE(k68_au_volume_t, 16);
 #define K68_AU_E_SSP		6
 #define K68_AU_E_GROUP		7
 
+/*
+ * /dev/gm2d (open_gm2d / the vendor's gm2d.ko): every ioctl _IOW('T', nr,
+ * unsigned int), the argument the value (a pointer for the HW info);
+ * the library lock 2 serialises lists, START_BLOCK runs the prepared one
+ */
+#define K68_GM2D_START_BLOCK		_IOW('T', 3, unsigned int)
+#define K68_GM2D_GET_HW_INFO		_IOW('T', 15, unsigned int)
+#define K68_SSCA_GET_HW_INFO		_IOW('T', 16, unsigned int)
+#define K68_SSCA_SET_HW_CLK		_IOW('T', 17, unsigned int)
+#define K68_GM2D_GET_LIB_LOCK		_IOW('T', 18, unsigned int)
+#define K68_GM2D_REL_LIB_LOCK		_IOW('T', 19, unsigned int)
+#define K68_SSCA_DIS_HW_CLK		_IOW('T', 20, unsigned int)
+#define K68_SSCA_GET_CLK_GATING		_IOW('T', 21, unsigned int)
+#define K68_GM2D_LOCK_FIRE		2
+
 /* ---- ioctl numbers that differ (the NA51103 ones are kapi.h's) ---- */
 
 #define K68_VPD_GET_PLATFORM_INFO	_IOR('V', 52, unsigned char[K68_SYS_INFO_SIZE])

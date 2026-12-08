@@ -27,6 +27,7 @@ int hd_sys_open(const char *path, int flags);
 int hd_sys_close(int fd);
 /* dump_len: bytes of arg to trace when the command's size field is smaller */
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len);
+int hd_sys_ioctl_val(int fd, unsigned long cmd, unsigned long val);
 void *hd_sys_mmap(size_t len, int fd, uint64_t off);
 int hd_sys_munmap(void *p, size_t len);
 ssize_t hd_sys_read(int fd, void *buf, size_t len);

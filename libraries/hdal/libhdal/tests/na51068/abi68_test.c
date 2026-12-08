@@ -77,6 +77,15 @@ void *hd_sys_mmap(size_t len, int fd, uint64_t off)
 	return NULL;
 }
 
+int hd_sys_ioctl_val(int fd, unsigned long cmd, unsigned long val)
+{
+	(void)fd;
+	(void)cmd;
+	(void)val;
+	errno = ENOTTY;
+	return -1;
+}
+
 int hd_sys_munmap(void *p, size_t len)
 {
 	return 0;

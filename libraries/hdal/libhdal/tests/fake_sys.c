@@ -753,6 +753,16 @@ static int gfx_ioctl(unsigned long cmd, void *arg)
 	return errno = ENOTTY, -1;
 }
 
+/* value-argument ioctls (NA51068's /dev/gm2d): no fake device takes them */
+int hd_sys_ioctl_val(int fd, unsigned long cmd, unsigned long val)
+{
+	(void)fd;
+	(void)cmd;
+	(void)val;
+	errno = ENOTTY;
+	return -1;
+}
+
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 {
 	fk.nr_ioctls++;

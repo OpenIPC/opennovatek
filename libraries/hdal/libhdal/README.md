@@ -624,7 +624,17 @@ the open modules and the boards' vendor modules:
 | capture | live view of 4 channels (the SDK's graph word for word), recording H.264 (MH, open modules); pulls of a bound capture on every channel (with `open_vpd` b5d9b88: the pulled pictures checked, the SDK's library the same) and user-trigger pulls on every channel (open modules and the MH vendor modules). The vendor modules' bound capture gives zero pictures in qemu with either library (live view black), not this library's. qemu-bench: `ahd-cameras=0xf,ahd-xcap=0x03020100` puts a camera on each of the four BT.656 pads (the board feeds two) |
 | OSG | display stamps and masks (`hdal-play -S`: stamp, solid and hollow mask, mosaic, gone after stop); virtual displays (`hdal-osg -d 2`: the stamp, masks and mosaic drawn into the pushed frame match the host reference; open modules). Not: encoder stamps not run, the SDK's library on a virtual display not compared |
 | audio | AHB80N04R-MH, open modules (`hdal-audio`, the model's SSP tx files checked by script): push to audioout 0 (SSP1, 1000 Hz) and 1 (HDMI, 1500 Hz), bitstream playback audiodec -> audioout (700 Hz), live sound (record channel 0 on SSP1), recording audiocap -> audioenc of two TDM channels (pull, and poll_list / recv_list: 250 / 500 Hz), audiocap pull (an addition, as on NA51103); the SDK's library the same sounds on the same SSPs (after `open_kflow_audio` 8cb2908). Not: the vendor modules (the NBD stack has no record device, the MH vendor stack not run with audio), codecs other than PCM (no codec module) |
-| gfx | not done: NA51068 has the gm2d engine, not `/dev/kflow_gfx` (`hd_gfx_init` answers -11) |
+| gfx | through `/dev/gm2d` (`src/na51068/gfx.c`: the GM2D's and the SSCA's command lists, as the SDK's library over libgm2d writes them): scale (Y8, UYVY, ARGB8888, ARGB1555; the SSCA lists byte for byte the SDK's), copy ARGB8888 / ARGB1555 (also blended, colour key), rotate 90 / 180 / 270 / MIRRORX / MIRRORY (ARGB), rectangles and straight lines (ARGB), slanted ARGB1555 lines (the CPU), arithmetic, memset, memcpy; `hdal-gfx` on the open modules: the same results as the SDK's library for every call, the same destination bytes for scale, copy, blend, key, solid rectangles and the ARGB1555 line. Not: 4:2:0 / Y8 in the GM2D and 4:2:0 scaling (refused, as the SDK's), pictures wider than 1024 for the SSCA (the SDK's cuts stripes), slanted ARGB8888 lines (the SDK's draws them) |
+
+gfx differs from the SDK's library on purpose where the SDK's ignores the
+API: a rotation uses the source region (the SDK's rotates the whole
+source picture), hollow rectangles and lines keep the thickness and
+NA51103's geometry (four bars; the SDK's draws a two-pixel outline and a
+one-pixel line). The fill colour goes to the GM2D as the SDK's library
+writes it (ARGB8888 turned to RGBA; for ARGB1555 the colour's low 16
+bits as a pixel); qemu-bench's nvt-gm2d reads that register as ARGB, so
+in qemu both libraries' rectangles come out in other colours than the
+API's (the model's reading, not checked on silicon).
 
 Known differences from the SDK's library: the encoder's `line_idx` (it
 sends 128, we 0), unused rate-control words (it fills 0xfefefefe, we

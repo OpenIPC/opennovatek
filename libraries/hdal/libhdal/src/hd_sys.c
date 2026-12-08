@@ -132,6 +132,31 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 	return ret;
 }
 
+/* an ioctl whose argument is a value, not a structure (traced without its bytes) */
+int hd_sys_ioctl_val(int fd, unsigned long cmd, unsigned long val)
+{
+	unsigned long seq = 0;
+	int ret, err;
+
+	if (trace) {
+		pthread_mutex_lock(&trace_lock);
+		seq = trace_seq++;
+		fprintf(trace, "T%lu [%ld] ioctl %d(%s) cmd=%08lx '%c' nr=%lu val=%#lx\n", seq,
+			(long)syscall(SYS_gettid), fd, fd >= 0 && fd < 256 ? fd_names[fd] : "?", cmd,
+			(int)((cmd >> 8) & 0xff), cmd & 0xff, val);
+		pthread_mutex_unlock(&trace_lock);
+	}
+	ret = ioctl(fd, cmd, val);
+	err = errno;
+	if (trace) {
+		pthread_mutex_lock(&trace_lock);
+		fprintf(trace, "T%lu ret=%d%s%s\n", seq, ret, ret < 0 ? " " : "", ret < 0 ? strerror(err) : "");
+		pthread_mutex_unlock(&trace_lock);
+	}
+	errno = err;
+	return ret;
+}
+
 void *hd_sys_mmap(size_t len, int fd, uint64_t off)
 {
 	void *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)off);
