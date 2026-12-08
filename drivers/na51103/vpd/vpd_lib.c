@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #endif
+#include <nvt_abi.h>
 #include "vpd_lib.h"
 
 #define NUL	VPLIB_NULL_VALUE
@@ -1182,10 +1183,26 @@ int vpd_usr_recv_fill(int type, const void *info, unsigned long user, void *out)
 
 /* ---- dataout bitstreams ---- */
 
+/*
+ * The codec of the HDAL parameter set at addr (the encoder's
+ * h26x_param_addr, a kernel address): its third word, 1 H.264, 2 H.265,
+ * anything else 0.
+ */
+static int dout_param_codec(unsigned long addr)
+{
+	unsigned int c;
+
+	if (!addr)
+		return 0;
+	c = ((const unsigned int *)addr)[2];
+	return c == 1 || c == 2 ? (int)c : 0;
+}
+
 void vpd_dout_parse(const struct video_property_t *p, int n, struct vpd_dout_info *in)
 {
 	unsigned int au_off = 0, ts_h = 0, ts_l = 0;
-	int k, got_h = 0, got_l = 0;
+	unsigned long param = 0;
+	int k, got_h = 0, got_l = 0, got_param = 0;
 
 	memset(in, 0, sizeof(*in));
 	in->slice_type = -1;
@@ -1220,16 +1237,25 @@ void vpd_dout_parse(const struct video_property_t *p, int n, struct vpd_dout_inf
 		case 0x409: ts_h = v; got_h = 1; break;
 		case 0x40a: ts_l = v; got_l = 1; break;
 		case 0x800: in->codec = (v & 0xf) ? 2 : 1; break;
+		/*
+		 * h26x_param_addr: the low 32 bits; in AArch64 the high ones
+		 * in 0x811 (as em builds it and the vendor's aarch64 vpd reads
+		 * it). The codec is read once the address is complete.
+		 */
 		case 0x810:
-#ifndef HOST_TEST
-			/* the parameter set's codec (h26x_param_addr is a kernel address) */
-			if (v) {
-				unsigned int c = ((const unsigned int *)(unsigned long)v)[2];
-
-				in->codec = c == 1 || c == 2 ? c : 0;
-			}
-#endif
+			param |= v;
+			got_param |= 1;
+			if (got_param == (NVT_ABI_64 ? 3 : 1))
+				in->codec = dout_param_codec(param);
 			break;
+#if NVT_ABI_64
+		case 0x811:
+			param |= (unsigned long)v << 32;
+			got_param |= 2;
+			if (got_param == 3)
+				in->codec = dout_param_codec(param);
+			break;
+#endif
 		/* audio: the identifier (channel) comes first */
 		case 0xc05: au_off = v; break;
 		case 0xc06:
