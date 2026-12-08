@@ -121,7 +121,11 @@ static int selftest(int group, int num)
 
 	EXPECT(xioctl(XM_GPIO_PRINT, &v, "XM_GPIO_PRINT") == 0);
 	EXPECT(cancel(h) == 0);
-	EXPECT(ioctl(fd, XM_GPIO_CANCEL_REQUEST, &h) < 0 && errno == ENOENT);
+	{
+		unsigned long stale = h;	/* the argument is pointer-sized */
+
+		EXPECT(ioctl(fd, XM_GPIO_CANCEL_REQUEST, &stale) < 0 && errno == ENOENT);
+	}
 	gv.handle = h;
 	EXPECT(ioctl(fd, XM_GPIO_READ, &gv) < 0 && errno == ENOENT);
 
