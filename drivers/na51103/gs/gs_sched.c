@@ -42,6 +42,8 @@
 static unsigned int service_ms;
 static unsigned int rb_frees;	/* counts rb_free() calls */
 
+static void kick(int all);
+
 static void want_service(unsigned long long ms)
 {
 	if (!ms)
@@ -640,10 +642,13 @@ static void grp_settle(void)
 		gs_queue_action_locked(ACT_PUTJOB, g->root->em.fd, g->root, NULL);
 		grp_free(g);
 	}
-	gs_for_each(gl, &gs.vers) {
-		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
+	/* turns are only taken in the graphs this run scheduled */
+	gs_for_each(gl, &gs.graphs) {
+		struct gs_graph *gr = gs_entry(gl, struct gs_graph, link);
 
-		gs_for_each(l, &v->enodes)
+		if (!gr->curr || !(gr->dirty || gs.sched_all))
+			continue;
+		gs_for_each(l, &gr->curr->enodes)
 			gs_entry(l, struct gs_enode, link)->grp_turn = 0;
 	}
 }
@@ -821,10 +826,11 @@ int gs_job_callback(void *p)
 			break;
 		}
 		n = root->next_job;
+		j->en->ver->graph->dirty = 1;
 		job_done_locked(j);
 	}
 	gsp_unlock(flags);
-	gs_kick();		/* also wakes the notifications when a version finished */
+	kick(0);		/* also wakes the notifications when a version finished */
 	gsp_module_hold(0);
 	return 0;
 }
@@ -1191,7 +1197,11 @@ static void update_need_service(void)
 
 		if (v->state == VS_STOPPING)
 			want_service(GS_RETRY_MS);
-		if (v->state != VS_RUNNING)
+		/*
+		 * a node that waits (a buffer from ms, a refused job) is in a
+		 * graph this run scheduled; others asked for the service before
+		 */
+		if (v->state != VS_RUNNING || !(v->graph->dirty || gs.sched_all))
 			continue;
 		gs_for_each(l, &v->enodes) {
 			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
@@ -1212,8 +1222,9 @@ static void sched_pass(void)
 		struct gs_graph *g = gs_entry(gl, struct gs_graph, link);
 		struct gs_ver *v = g->curr;
 
-		if (!v || v->state != VS_RUNNING)
+		if (!v || v->state != VS_RUNNING || !(g->dirty || gs.sched_all))
 			continue;
+		g->runs++;
 		/* high priority nodes first */
 		gs_for_each(l, &v->enodes) {
 			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
@@ -1232,9 +1243,17 @@ static void sched_pass(void)
 	flush_chains();
 }
 
+/*
+ * A scheduling run over the graphs marked dirty (a job of theirs came
+ * back, their clock ticked), or all of them (gs.sched_all: an apply, the
+ * service). A graph's frames, jobs and ticks only change through its own
+ * callbacks and clock, or the service (retries for ms buffers, timeouts):
+ * the 64-bit NBD App's audio jobs (~170/s) need not walk its video graph.
+ */
 void gs_sched_locked(void)
 {
 	unsigned int before;
+	struct gs_list *gl;
 	int pass = 0;
 
 	/* a buffer freed late in a pass (a node skipped a frame) can feed a head earlier in it */
@@ -1244,6 +1263,9 @@ void gs_sched_locked(void)
 	} while (rb_frees != before && ++pass < 4);
 	grp_settle();
 	update_need_service();
+	gs.sched_all = 0;
+	gs_for_each(gl, &gs.graphs)
+		gs_entry(gl, struct gs_graph, link)->dirty = 0;
 }
 
 /*
@@ -1252,13 +1274,15 @@ void gs_sched_locked(void)
  * asks it to go round once more, instead of spinning on the lock for a
  * scheduling run of its own.
  */
-void gs_kick(void)
+static void kick(int all)
 {
 	unsigned long flags;
 	unsigned int svc;
 	int wake;
 
 	gsp_lock(&flags);
+	if (all)
+		gs.sched_all = 1;
 	if (gs.kicking) {
 		gs.kick_again = 1;
 		gsp_unlock(flags);
@@ -1282,6 +1306,12 @@ void gs_kick(void)
 		gsp_service_later(svc);
 	if (wake)
 		gsp_wake_notify();
+}
+
+/* a scheduling run over every graph (an apply, the service) */
+void gs_kick(void)
+{
+	kick(1);
 }
 
 /* ---- reference clocks ---- */
@@ -1322,6 +1352,7 @@ static void tick_locked(struct gs_clk *c)
 	c->ticks++;
 	if (!c->ver || c->ver->state != VS_RUNNING)
 		return;
+	c->ver->graph->dirty = 1;
 	gs_for_each(l, &c->ver->enodes) {
 		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
 
@@ -1379,7 +1410,7 @@ int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job)
 		tick_locked(c);
 	gsp_unlock(flags);
 	if (ok)
-		gs_kick();
+		kick(0);
 	return 0;
 }
 

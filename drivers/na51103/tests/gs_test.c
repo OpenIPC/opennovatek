@@ -882,6 +882,44 @@ static void test_ratio_count(void)
 	complete_all();
 }
 
+/*
+ * A job coming back schedules its own graph only (the NBD Apps' audio
+ * graphs call back ~170 times a second; their video graph need not be
+ * walked for each); an apply and the service take them all.
+ */
+static void test_graph_scope(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct gs_graph *ga, *gb;
+	GRAPH_HDL g, g2;
+	unsigned int runs;
+	int ms, id, id2;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	pools[0] = make_pool("p2", POOL_FIXED_SIZE, NULL);
+	g2 = gs_create_graph(on_notify, NULL, "other");
+	id2 = gs_new_graph_version(g2, 1);
+	CHECK_EQ(gs_add_link(id2, CAP2_FD, VPE2_FD, pools, &tmpl, "c2", NULL), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	CHECK_EQ(apply_one(id2), GS_OK);
+	ga = g;
+	gb = g2;
+	runs = gb->runs;
+	CHECK(runs > 0);
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(count_jobs(ENC_FD), 1);		/* its own graph ran */
+	CHECK_EQ(gb->runs, runs);			/* the other did not */
+	CHECK(ga->runs > 0);
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	CHECK(gb->runs > runs);
+	CHECK_EQ(count_jobs(VPE2_FD), 1);
+	runs = gb->runs;
+	gs_service();
+	CHECK(gb->runs > runs);
+	complete_all();
+}
+
 static void test_exhaust(void)
 {
 	GRAPH_HDL g;
@@ -2025,6 +2063,7 @@ int main(int argc, char **argv)
 	test_flow();
 	test_ratio_count();
 	test_exhaust();
+	test_graph_scope();
 	test_reserve();
 	test_varlen();
 	test_varlen_fragments();

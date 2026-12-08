@@ -124,8 +124,8 @@ void gs_show_graph(struct gs_out *o, int mode)
 	gs_for_each(gl, &gs.graphs) {
 		struct gs_graph *g = gs_entry(gl, struct gs_graph, link);
 
-		gs_printf(o, "graph %s (current ver %d)\n", g->name[0] ? g->name : "-",
-			  g->curr ? g->curr->ver_no : -1);
+		gs_printf(o, "graph %s (current ver %d) runs %u\n", g->name[0] ? g->name : "-",
+			  g->curr ? g->curr->ver_no : -1, g->runs);
 		gs_for_each(l, &g->vers) {
 			struct gs_ver *v = gs_entry(l, struct gs_ver, link);
 

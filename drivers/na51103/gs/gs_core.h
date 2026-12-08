@@ -319,6 +319,8 @@ struct gs_graph {
 	void *priv;
 	struct gs_list vers;
 	struct gs_ver *curr, *prev;
+	int dirty;			/* a job of it came back or its clock ticked: schedule it */
+	unsigned int runs;		/* scheduling passes over it */
 };
 
 /*
@@ -375,6 +377,7 @@ struct gs_state {
 	unsigned int next_job_id, next_rb_id, apply_id;
 	int draining;
 	int kicking, kick_again;	/* gs_kick() running on some CPU; go round once more */
+	int sched_all;			/* the next scheduling run takes every graph */
 	int notify_wanted;		/* a version became notify_pending */
 	struct gs_clk clk[GS_MAX_CLOCKS];
 	struct {
