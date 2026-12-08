@@ -57,7 +57,7 @@
 #define VENC_IMG_WORDS		((VENC_IMG_END - VENC_IMG_START) / 4)
 #define VENC_INT_EN		0x020		/* image word 0 */
 #ifndef INT_EN_OPEN
-#define  INT_EN_OPEN		0x12101101u	/* h26x_open */
+#define  INT_EN_OPEN		0x12101701u	/* h26x_open: time-outs (bits 9, 10) on too */
 #endif
 #ifndef INT_EN_JOB
 #define  INT_EN_JOB		0x10101701u	/* every picture's image */

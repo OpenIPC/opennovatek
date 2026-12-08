@@ -15,7 +15,7 @@
 #define VENC68_WRP_1_CACHE	0x020
 
 /* h26x_open's interrupt enables, every picture's (no frame time-out) */
-#define INT_EN_OPEN		0x13101101u
+#define INT_EN_OPEN		0x13101301u
 #define INT_EN_JOB		0x10101301u
 
 /* the register image, H26XRegSet: 0x020..0x1224 (h26x_getHwRegSize 0x1208) */

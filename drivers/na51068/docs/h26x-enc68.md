@@ -51,7 +51,7 @@ debug) are left alone.
 | Link list parts (`h26xEnc_wrapLLCmd`) | 0x020 140, 0x400 81, 0x550 32, 0x600 255, 0x9FC 54, 0x1000 143 words | 0x020 146, 0x400 81, 0x550 32, 0x600 252, 0x9F0 57, 0x1000 138 |
 | Report dump | 85 words from 0xD14 | 87 words from 0xD14 (`CHK_REPORT[87]`); the bitstream length is report word 6 (`h26x_getBslen` reads 0xD2C) |
 | List length | 716 words | 717 words |
-| INT_EN at open (`h26x_open`) | 0x12101101 | 0x13101101 (bit 24, the TMNR compression error, on) |
+| INT_EN at open (`h26x_open`) | 0x12101701 | 0x13101301 (bit 24, the TMNR compression error, on; bit 10 off) |
 | INT_EN in a picture (`wrapSeqCfg`) | 0x10101701 | 0x10101301 (no frame time-out, bit 10) |
 | FUNC_CFG0 bit 26 (H.264) | 1 | 0 |
 | PIC_CFG bit 9 ("first pictures"), bits 10, 11 | set by `wrapPicCfg` | not written |

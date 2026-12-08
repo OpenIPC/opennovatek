@@ -1777,6 +1777,7 @@ int main(void)
 {
 	/* the codec 0x3000 into the window, the wrapper at 0 (vendor h26x_open) */
 	CHECK_EQ(VENC_REG_OFS, 0x3000);
+	CHECK_EQ(INT_EN_OPEN, 0x12101701);	/* h26x_open, all three vendor builds */
 	test_bits();
 	test_h264_seq();
 	test_h264_pictures();
