@@ -144,14 +144,18 @@ static int __init st_init(void)
 			goto out;
 		}
 
-	/* plane 0: the stripes, 4:2:0, on the whole 1280x720 desktop */
+	/*
+	 * plane 0: the stripes, 4:2:0, on the whole 1280x720 desktop; the
+	 * chroma pairs Cr first, HDAL's YUV420 on NA51103 / NA51068 being NV21
+	 * (the NT9832x SDK's vendor_common.h)
+	 */
 	y = pic.va;
 	for (y0 = 0; y0 < PH; y0++)
 		for (x0 = 0; x0 < PW; x0++)
 			y[y0 * PW + x0] = quad[stripe(x0, PW)][0];
 	for (y0 = 0; y0 < PH / 2; y0++)
 		for (x0 = 0; x0 < PW; x0++)
-			y[PW * PH + y0 * PW + x0] = quad[stripe(x0, PW)][1 + (x0 & 1)];
+			y[PW * PH + y0 * PW + x0] = quad[stripe(x0, PW)][2 - (x0 & 1)];
 	ST_CHECK(lcd310_set_mode(l, t, 1280, 720) == 0);
 	pl.enable = 1;
 	pl.fmt = L3_FMT_YUV420;
@@ -194,7 +198,7 @@ static int __init st_init(void)
 	x.wb_width = WW;
 	x.fmt = 2;
 	ST_CHECK(flcd300_set_writeback(0, &x) == -EINVAL);
-	/* 4:2:0: Y, then CbCr at w * h */
+	/* 4:2:0: Y, then the pairs (Cr first, as the LCD reads them) at w * h */
 	x.fmt = 1;
 	x.wb_lx = x.wb_ty = x.wb_rx = x.wb_by = 0;
 	memset(one.va, 0x55, WSZ);
@@ -205,10 +209,10 @@ static int __init st_init(void)
 	wait_frames(l, 3);
 	y = one.va;
 	ST_CHECK(y[120 * WW + 90] == quad[0][0] && y[360 * WW + 630] == quad[3][0]);
-	ST_CHECK(y[WW * WH + 60 * WW + 90] == quad[0][1] &&
-		 y[WW * WH + 60 * WW + 91] == quad[0][2]);
-	ST_CHECK(y[WW * WH + 180 * WW + 630] == quad[3][1] &&
-		 y[WW * WH + 180 * WW + 631] == quad[3][2]);
+	ST_CHECK(y[WW * WH + 60 * WW + 90] == quad[0][2] &&
+		 y[WW * WH + 60 * WW + 91] == quad[0][1]);
+	ST_CHECK(y[WW * WH + 180 * WW + 630] == quad[3][2] &&
+		 y[WW * WH + 180 * WW + 631] == quad[3][1]);
 	ST_CHECK(y[WW * WH * 3 / 2] == 0x55);			/* nothing past it */
 #endif
 	x.enable = 0;

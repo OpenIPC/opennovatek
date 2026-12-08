@@ -2,12 +2,15 @@
 /*
  * jpg68_selftest.ko: on-target test of NA51068's open_kdrv_jpg through the
  * kdrv API, as kflow_videoenc / kflow_videodec use it.  Encodes a 320x240
- * gradient in YUV420 MB (NV12 in 16x16 tiles, what NA51068's engine reads
- * and its kflow_videoenc takes: the vendor encodes in MB scan) (synchronously, with no callback set, then with the
+ * gradient in YUV420 MB (4:2:0 in 16x16 tiles, its chroma pairs Cr first:
+ * HDAL's YUV420 is NV21 on NA51068, the NT9832x SDK's vendor_common.h; what
+ * NA51068's engine reads and its kflow_videoenc takes: the vendor encodes
+ * in MB scan) (synchronously, with no callback set, then with the
  * callback; rotated 90 both ways; with a restart interval; into a buffer
  * too small), checks each JPEG's markers and size, then decodes them back
  * through the decode API (synchronously and with a callback) and compares
- * the pictures with the source.  Run it before open_kflow_videoenc is
+ * the pictures with the source, luma and chroma (the decoder writes CbCr,
+ * as the vendor's software decoder does).  Run it before open_kflow_videoenc is
  * loaded: the callbacks are global, as the vendor's.  One
  * "jpg68_selftest: <check> PASS/FAIL" line each; insmod fails (-EINVAL)
  * if one does not hold.
@@ -96,10 +99,21 @@ static u8 src_y(u32 x, u32 y)
 	       (u8)(16 + (x + y) * 200 / (W + H));
 }
 
+/* the chroma of pixel (x, y): Cb across, Cr down */
+static u8 src_cb(u32 x, u32 y)
+{
+	return (u8)(64 + (x & ~1u) * 128 / W);
+}
+
+static u8 src_cr(u32 x, u32 y)
+{
+	return (u8)(192 - (y / 2) * 128 / (H / 2));
+}
+
 /*
  * The source in YUV420 MB: luma in 16x16 tiles of 256 bytes, chroma
- * (CbCr interleaved, a line for two) in 16x8 tiles of 128 bytes, both in
- * raster order, a tile row W * 16 / W * 8 bytes; chroma after W * H.
+ * (the pairs Cr first, NV21; a line for two) in 16x8 tiles of 128 bytes,
+ * both in raster order, a tile row W * 16 / W * 8 bytes; chroma after W * H.
  */
 static void fill_source(u8 *p)
 {
@@ -113,8 +127,8 @@ static void fill_source(u8 *p)
 		for (x = 0; x < W; x += 2) {
 			u8 *c = p + W * H + (y / 8) * W * 8 + (x / 16) * 128 + (y % 8) * 16 + x % 16;
 
-			c[0] = (u8)(64 + x * 128 / W);			/* Cb */
-			c[1] = (u8)(192 - y * 128 / (H / 2));		/* Cr */
+			c[0] = src_cr(x, 2 * y);
+			c[1] = src_cb(x, 2 * y);
 		}
 }
 
@@ -168,6 +182,7 @@ static void run_encode(int id)
 		{ 2, 0, "90 clockwise" }, { 0, 4, "restart interval 4" },
 	};
 	KDRV_VDOJPGE_PARAM p;
+	KDRV_CALLBACK_FUNC *none;
 	u32 i, w, h, dri;
 	int r;
 
@@ -177,6 +192,16 @@ static void run_encode(int id)
 	r |= kdrv_videoenc_jpeg_trigger(id, NULL);
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)bs[0].va, BS_SIZE, VOS_DMA_FROM_DEVICE);
 	check(!r, "synchronous encode", r, 0);
+	/*
+	 * kdrv_jpg keeps the callback pointer and refuses NULL: the one left
+	 * at the end (below) is allocated before ours is set, so that this
+	 * module's never stays set after it
+	 */
+	none = kzalloc(sizeof(*none), GFP_KERNEL);
+	if (!none) {
+		check(false, "allocate", 0, 0);
+		return;
+	}
 	r = kdrv_videoenc_jpeg_set(id, VDOJPGE_SET_JPEG_CB_FUN, &enc_cbf);
 	check(!r, "set the callback", r, 0);
 	check(kdrv_videoenc_jpeg_set(id, VDOJPGE_SET_JPEG_CB_FUN, NULL) < 0,
@@ -219,6 +244,13 @@ static void run_encode(int id)
 		bs_len[3] = enc_res.bs_len;
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)bs[3].va, BS_SIZE, VOS_DMA_FROM_DEVICE);
 	check(kdrv_videoenc_jpeg_trigger(0x330001, NULL) < 0, "a decode id refused by encode", 0, 0);
+	/*
+	 * kdrv_jpg keeps the pointer and refuses NULL: leave it one with no
+	 * function, synchronous again, that outlives this module (busybox's
+	 * insmod runs a failed init again; kflow_videoenc sets its own)
+	 */
+	check(!kdrv_videoenc_jpeg_set(id, VDOJPGE_SET_JPEG_CB_FUN, none),
+	      "callback left with no function", 0, 0);
 }
 
 /* mean absolute difference of the luma, the source rotated as asked */
@@ -239,10 +271,34 @@ static u32 luma_diff(const u8 *d, u32 stride, int rot)
 	return (u32)div_u64(sum, ow * oh);
 }
 
+/*
+ * mean |dCb| + |dCr| of the decoded chroma (CbCr, a line for two, after
+ * ALIGN16(height) luma rows) against the source's, rotated as asked: a
+ * picture coded with its chroma swapped is ~100 off
+ */
+static u32 chroma_diff(const u8 *d, u32 stride, u32 rows, int rot)
+{
+	u32 x, y, ow = rot ? H : W, oh = rot ? W : H, n = 0;
+	const u8 *uv = d + stride * rows;
+	u64 sum = 0;
+
+	for (y = 0; y < oh; y += 2)
+		for (x = 0; x < ow; x += 2) {
+			u32 sx = rot == 1 ? W - 1 - y : rot == 2 ? y : x;
+			u32 sy = rot == 1 ? x : rot == 2 ? H - 1 - x : y;
+			int cb = uv[(y / 2) * stride + x], cr = uv[(y / 2) * stride + x + 1];
+
+			sum += abs(cb - src_cb(sx, sy)) + abs(cr - src_cr(sx, sy));
+			n++;
+		}
+	return (u32)div_u64(sum, n);
+}
+
 static void run_decode(void)
 {
 	KDRV_VDODEC_PARAM p;
 	int id, r, i;
+	bool ok;
 	u32 diff;
 
 	id = kdrv_videodec_jpeg_open(0, 0);
@@ -258,10 +314,16 @@ static void run_decode(void)
 	p.y_addr = (UINT32)(uintptr_t)out.va;
 	p.raw_size = out.size;
 	r = kdrv_videodec_jpeg_trigger(id, &p);
-	diff = luma_diff(out.va, ALIGN(p.uiWidth, 16), 0);
-	check(!r && !p.errorcode && p.uiWidth == W && p.uiHeight == H && p.yuv_fmt == 8 &&
-	      p.bs_addr > p.jpeg_hdr_addr, "decode: synchronous, size", p.uiWidth, p.uiHeight);
-	check(diff < 6, "decode: the picture (mean luma difference)", diff, 0);
+	ok = !r && !p.errorcode && p.uiWidth == W && p.uiHeight == H && p.yuv_fmt == 8;
+	check(ok && p.bs_addr > p.jpeg_hdr_addr, "decode: synchronous, size", p.uiWidth,
+	      p.uiHeight);
+	/* the pixels only of a picture of the expected layout (it fits out) */
+	if (ok) {
+		diff = luma_diff(out.va, ALIGN(p.uiWidth, 16), 0);
+		check(diff < 6, "decode: the picture (mean luma difference)", diff, 0);
+		diff = chroma_diff(out.va, ALIGN(p.uiWidth, 16), ALIGN(p.uiHeight, 16), 0);
+		check(diff < 8, "decode: the picture's colours (mean |dCb| + |dCr|)", diff, 0);
+	}
 	r = kdrv_videodec_jpeg_set(id, VDODEC_SET_CB_FUNC, &dec_cbf);
 	check(!r, "decode: set the callback", r, 0);
 	for (i = 1; i < 4; i++) {
@@ -279,10 +341,16 @@ static void run_decode(void)
 			check(false, "decode: with the callback", r, i);
 			continue;
 		}
+		if (p.errorcode || p.uiWidth != (rot ? H : W) || p.uiHeight != (rot ? W : H)) {
+			check(false, i == 3 ? "decode: restart interval" : "decode: rotated picture",
+			      p.uiWidth, p.uiHeight);
+			continue;
+		}
 		diff = luma_diff(out.va, ALIGN(p.uiWidth, 16), rot);
-		check(!p.errorcode && p.uiWidth == (rot ? H : W) && p.uiHeight == (rot ? W : H) &&
-		      diff < 6, i == 3 ? "decode: restart interval" : "decode: rotated picture",
+		check(diff < 6, i == 3 ? "decode: restart interval" : "decode: rotated picture",
 		      p.uiWidth, diff);
+		diff = chroma_diff(out.va, ALIGN(p.uiWidth, 16), ALIGN(p.uiHeight, 16), rot);
+		check(diff < 8, "  its colours (mean |dCb| + |dCr|)", diff, i);
 	}
 	/* garbage fails through the callback */
 	memset(&p, 0, sizeof(p));

@@ -173,6 +173,16 @@ if [ -f vdec68_e2e.ko ] && have kflow_videodec && have usr_proc; then
 	dmesg | grep "vdec68_e2e:"
 	dmesg | grep -q "vdec68_e2e: PASS" || { echo "vdec68_e2e failed"; fails=$((fails + 1)); }
 fi
+# a decoded JPEG on the HD screen, the vendor's user playback (usr_proc's
+# decode and VPE triggers, the UV swap for the decoder's CbCr picture):
+# "=== shot jpegview" (qemu-shots.py checks it)
+# (JV_MODS: the modules it needs, the same list qemu-boot.sh expects the shot by)
+JV_MODS="kdrv_jpg kflow_videodec usr_proc em kflow_vpe flcd300-common"
+jv=1; for m in $JV_MODS; do have "$m" || jv=; done
+if [ -f jpgview_selftest.ko ] && [ -n "$jv" ]; then
+	x insmod jpgview_selftest.ko && dmesg | grep "jpgview_selftest:" && x rmmod jpgview_selftest
+	dmesg | grep -q "jpgview_selftest: 0 failures" || { echo "jpgview_selftest failed"; fails=$((fails + 1)); }
+fi
 if have kflow_videodec; then	# the App's hardware spec query (0x90 bytes), the H.265 work buffer ioctls
 	x test -c /dev/vdodec_ioctl
 	x bin/vdodec68 spec

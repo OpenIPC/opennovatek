@@ -35,6 +35,9 @@ Known shots:
         red square with a white border at (100, 100).
   hdcursor  flcd300 cursor 100 100: LCD310's hardware cursor, the same
         square on the first console.
+  jpegview  jpgview_selftest: 1280x720, a decoded JPEG of four stripes
+        (red, green, blue, white) shown 4x in the middle: its colours, the
+        UV order through decoder, VPE and display.
 """
 import os
 import re
@@ -180,8 +183,24 @@ def check_cursor(path, log):
     return fails
 
 
+def check_jpegview(path, log):
+    w, h, px = ppm_read(path)
+    if (w, h) != (1280, 720):
+        return ['size %dx%d, not 1280x720' % (w, h)]
+    fails = []
+    want = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)]
+    for i in range(4):
+        x, y = 448 + 128 * i, 360
+        o = (y * w + x) * 3
+        got = tuple(px[o:o + 3])
+        if not near(got, want[i], 32):
+            fails.append('stripe %d at (%d, %d): %s, not %s' % (i, x, y, got, want[i]))
+    return fails
+
+
 CHECKS = {'cvbs': check_cvbs, 'cvbswb': check_cvbswb, 'cvbsiq': check_cvbsiq,
-          'cvbscursor': check_cursor, 'hdcursor': check_cursor}
+          'cvbscursor': check_cursor, 'hdcursor': check_cursor,
+          'jpegview': check_jpegview}
 
 
 def alive(pid):

@@ -288,16 +288,21 @@ static void test_420(void)
 	ST_EQ(outside, 0);
 	pr_info("vcap_selftest: path 1 scaled 2:1: %u of %u pixels off the ramp (its wraps)\n",
 		bad, w * h);
-	/* CbCr after the Y plane, a line for two, from line y0 / 2 */
+	/*
+	 * the chroma after the Y plane, a line for two, from line y0 / 2: the
+	 * pairs Cr first, HDAL's YUV420 on NA51103 / NA51068 being NV21 (the
+	 * NT9832x SDK's vendor_common.h); the model's Cb is 0x42 here, its Cr
+	 * the frame counter
+	 */
 	uv = b.va + bw * bh;
-	cr = uv[(y0 / 2) * bw + x0 + 1];
+	cr = uv[(y0 / 2) * bw + x0];
 	bad = outside = 0;
 	for (y = 0; y < bh / 2; y++)
 		for (x = 0; x < bw; x++) {
 			u8 v = uv[y * bw + x];
 			bool in = x >= x0 && x < x0 + w && y >= y0 / 2 && y < y0 / 2 + h / 2;
 
-			if (in && v != ((x - x0) & 1 ? cr : 0x42) && !bad++)
+			if (in && v != ((x - x0) & 1 ? 0x42 : cr) && !bad++)
 				pr_err("vcap_selftest: UV(%u,%u) = %02x\n", x, y, v);
 			if (!in && v != FILL)
 				outside++;
@@ -441,8 +446,8 @@ static void test_mask(void)
 	ST_EQ(capture(1, 0x10, 160, 120, 160, 120, 0, 0, &b4, NULL), 0);
 	buf_fetch(&b4);
 	ST_EQ(b4.va[14 * 160 + 28], 0x52);
-	ST_EQ(b4.va[160 * 120 + 7 * 160 + 28], 0x5a);	/* Cb, Cr */
-	ST_EQ(b4.va[160 * 120 + 7 * 160 + 29], 0xf0);
+	ST_EQ(b4.va[160 * 120 + 7 * 160 + 28], 0xf0);	/* Cr, Cb (NV21) */
+	ST_EQ(b4.va[160 * 120 + 7 * 160 + 29], 0x5a);
 	/* where window 1 alone is on path 0: the ramp here */
 	ST_CHECK(cdist(b4.va[20 * 160 + 40], (40 * (319 * 4096 / 159) + 20 * (239 * 4096 / 119)) / 4096) <= 2);
 	for (i = 0; i < 2; i++)
@@ -885,10 +890,10 @@ static void test_420_interlaced(void)
 				pr_err("vcap_selftest: Y(%u,%u) = %02x\n", x, y, b.va[y * 320 + x]);
 	ST_EQ(bad, 0);
 	uv = b.va + 320 * 240;
-	cr = uv[1];
+	cr = uv[0];			/* NV21: Cr, then Cb (0x46) */
 	for (bad = 0, y = 0; y < 120; y++)
 		for (x = 0; x < 320; x += 2)
-			if (uv[y * 320 + x] != 0x46 || uv[y * 320 + x + 1] != cr)
+			if (uv[y * 320 + x] != cr || uv[y * 320 + x + 1] != 0x46)
 				bad++;
 	ST_EQ(bad, 0);
 	pr_info("vcap_selftest: interlaced 320x240 into a YUV420 frame\n");

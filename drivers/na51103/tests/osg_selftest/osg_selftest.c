@@ -65,6 +65,14 @@ MODULE_PARM_DESC(pa, "physical base of the 7 MiB of test memory (HDAL, not kerne
 #define GRN_CR	18
 #define WHT_Y	255
 
+/*
+ * 4:2:0 targets hold their chroma pairs Cr first: HDAL's YUV420 is NV21 on
+ * NA51103 and NA51068 (the NT9832x SDK's vendor_common.h), and the OSG
+ * draws the Cb / Cr it is given into them so
+ */
+#define UV_EVEN(cb, cr)	(cr)
+#define UV_ODD(cb, cr)	(cb)
+
 static int failures, checks;
 
 #define ST_CHECK(cond) do { \
@@ -211,8 +219,8 @@ static void test_put_job(void)
 	ST_EQ(pix(TGT_PA + 50 * TGT_W + 100), 0x10);
 	ST_EQ(pix(TGT_PA + 50 * TGT_W + 101), 0x11);
 	ST_EQ(pix(TGT_PA + 149 * TGT_W + 299), 0x11);
-	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 25 * TGT_W + 100), 0x80);	/* Cb */
-	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 25 * TGT_W + 101), 0x81);	/* Cr */
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 25 * TGT_W + 100), UV_EVEN(0x80, 0x81));
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 25 * TGT_W + 101), UV_ODD(0x80, 0x81));
 	ST_EQ(reg(0x030), 0);		/* fire bits cleared by the engine */
 	ST_EQ(reg(0x070), 0);		/* status written back */
 	pr_info("osg_selftest: put_job: 3 jobs done, engine registers as programmed\n");
@@ -453,14 +461,15 @@ static void test_flow(void)
 	ST_EQ(pix(TGT_PA + (TGT_H - 64) * TGT_W + TGT_W - 128), 0x21);
 #endif
 	ST_EQ(pix(TGT_PA + (TGT_H - 33) * TGT_W + TGT_W - 65), 0x21);
-	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + (TGT_H - 64) / 2 * TGT_W + TGT_W - 128), 0x90);
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + (TGT_H - 64) / 2 * TGT_W + TGT_W - 128),
+	      UV_EVEN(0x90, 0x91));
 	/* the graphic window at (32, 16): its first column A 0, the rest opaque red */
 	ST_EQ(pix(TGT_PA + 16 * TGT_W + 32), 0x10);
 	ST_EQ(pix(TGT_PA + 16 * TGT_W + 33), RED_Y);
 	ST_EQ(pix(TGT_PA + 47 * TGT_W + 79), RED_Y);
 	ST_EQ(pix(TGT_PA + 48 * TGT_W + 40), 0x10);
-	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 8 * TGT_W + 34), RED_CB);
-	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 8 * TGT_W + 35), RED_CR);
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 8 * TGT_W + 34), UV_EVEN(RED_CB, RED_CR));
+	ST_EQ(pix(TGT_PA + TGT_W * TGT_H + 8 * TGT_W + 35), UV_ODD(RED_CB, RED_CR));
 
 	/* nothing set on fd2: done at once */
 	ST_EQ(usr_trigger_osg(fd2, &buf, &info, &prm, NULL, NULL), 0);
@@ -603,10 +612,10 @@ static void test_graph_pixels(void)
 	ST_EQ(gr_y(10, 4), RED_Y);
 	ST_EQ(gr_y(13, 5), GRN_Y);
 	ST_EQ(gr_y(14, 4), 0x10);
-	ST_EQ(gr_uv(10, 4), RED_CB);
-	ST_EQ(gr_uv(11, 4), RED_CR);
-	ST_EQ(gr_uv(12, 4), GRN_CB);
-	ST_EQ(gr_uv(13, 4), GRN_CR);
+	ST_EQ(gr_uv(10, 4), UV_EVEN(RED_CB, RED_CR));
+	ST_EQ(gr_uv(11, 4), UV_ODD(RED_CB, RED_CR));
+	ST_EQ(gr_uv(12, 4), UV_EVEN(GRN_CB, GRN_CR));
+	ST_EQ(gr_uv(13, 4), UV_ODD(GRN_CB, GRN_CR));
 	ST_EQ(gr_uv(8, 4), 0x80);
 	ST_EQ(gr_uv(14, 4), 0x80);
 	/* ARGB8888: alpha 0x80 (129/256 over 0x10), 0xff, 0 */
@@ -705,12 +714,12 @@ static void test_mask_pixels(void)
 	ST_EQ(sm_y(7, 4), 0x10);
 	ST_EQ(sm_y(24, 4), 0x10);
 	ST_EQ(sm_y(8, 12), 0x10);
-	ST_EQ(sm_uv(8, 4), 0x20);
-	ST_EQ(sm_uv(9, 4), 0xe0);
+	ST_EQ(sm_uv(8, 4), UV_EVEN(0x20, 0xe0));
+	ST_EQ(sm_uv(9, 4), UV_ODD(0x20, 0xe0));
 	ST_EQ(sm_uv(6, 4), 0x80);
 	/* half: (0xf0 + 0x10) / 2 */
 	ST_EQ(sm_y(32, 4), 0x80);
-	ST_EQ(sm_uv(32, 4), 0x50);
+	ST_EQ(sm_uv(32, 4), (UV_EVEN(0x20, 0xe0) + 0x80) / 2);
 	ST_EQ(sm_y(31, 4), 0x10);
 	/* hollow, 2-pixel border */
 	ST_EQ(sm_y(8, 16), 0xf0);
@@ -810,8 +819,8 @@ static void test_mb_pixels(void)
 	ST_EQ(mb_y(23, 11), 0xf0);
 	ST_EQ(mb_y(24, 4), 0x10);
 	ST_EQ(mb_y(8, 12), 0x10);
-	ST_EQ(mb_uv(16, 4), 0x20);
-	ST_EQ(mb_uv(17, 4), 0xe0);
+	ST_EQ(mb_uv(16, 4), UV_EVEN(0x20, 0xe0));
+	ST_EQ(mb_uv(17, 4), UV_ODD(0x20, 0xe0));
 	ST_EQ(mb_uv(24, 4), 0x80);
 	/* the turned graphics */
 	for (v = 0; v < 4; v++)

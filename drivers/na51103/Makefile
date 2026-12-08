@@ -21,6 +21,7 @@ SELFTESTS += venc_selftest jpg_selftest venc_e2e
 SELFTESTS += h26xdec_selftest
 SELFTESTS += vpe_selftest osg_selftest dei_selftest
 SELFTESTS += flcd300_selftest flcd200_selftest au_selftest wb_selftest hdmi_selftest
+SELFTESTS += jpgview_selftest
 
 all:
 	$(MAKE) -C $(KERNELDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPILE) M=$(CURDIR) modules

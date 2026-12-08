@@ -10,8 +10,9 @@
 #   hevcb   176x144 H.265 Main with B-frames (b-pyramid), 6 frames
 # and, for h26xdec_selftest (the qemu run), ffmpeg's decode of bp and b
 # (display order) as FNV-1a
-# hashes per frame of the Y plane and of the interleaved UV plane (rows of
-# the picture width), the layout the decoder writes.
+# hashes per frame of the Y plane and of the interleaved chroma plane (rows
+# of the picture width, the pairs V then U: NA51103's and NA51068's YUV420 is
+# NV21, the NT9832x SDK's vendor_common.h), the layout the decoder writes.
 # h26xdec_more.h, for h26xdec_selftest only: 176x144, 8 frames each, the
 # pictures in display order (FNV-1a as above), streams that exercise what
 # the decoder model checks of the register image (qemu-bench's
@@ -27,7 +28,9 @@
 #   hcra  H.265 in GOPs of 4 (an IDR, then CRAs), explicit SPS scaling
 #         lists (some predicted from others, DC values)
 # Run: python3 -I gen_h26xdec_data.py [data|more]  (needs ffmpeg with
-# libx264 and libx265; both files without an argument)
+# libx264 and libx265; both files without an argument). rehash: only the
+# hashes again, from the access units already in both files (ffmpeg's
+# decoders alone; the streams stay as they are).
 import os
 import subprocess
 import sys
@@ -170,7 +173,7 @@ def decode_hashes(bs, w, h, fmt='h264'):
         y, u, v = fr[:w * h], fr[w * h:w * h * 5 // 4], fr[w * h * 5 // 4:]
         uv = bytearray()
         for i in range(len(u)):
-            uv += bytes((u[i], v[i]))
+            uv += bytes((v[i], u[i]))     # NV21
         ys.append(fnv(y))
         uvs.append(fnv(uv))
     return ys, uvs
@@ -251,8 +254,35 @@ def more():
     print('wrote h26xdec_more.h', file=sys.stderr)
 
 
+def rehash(path):
+    """the _y_fnv / _uv_fnv lines of a generated file, from its own access
+    units; the Y hashes must come out as they were"""
+    import re
+    text = open(path).read()
+    for name in re.findall(r'static const unsigned int (\w+)_y_fnv\[\]', text):
+        aus = re.findall(r'static const unsigned char %s_au\d+\[\] = \{(.*?)\};' % name,
+                         text, re.S)
+        bs = b''.join(bytes(int(v, 16) for v in re.findall(r'0x([0-9a-f]{2})', a))
+                      for a in aus)
+        hevc = b'\x00\x00\x01\x40\x01' in bs[:64]          # a VPS first
+        ys, uvs = decode_hashes(bs, 176, 144, 'hevc' if hevc else 'h264')
+        line = 'static const unsigned int %s_y_fnv[] = { %s };' % (
+            name, ', '.join('0x%08x' % x for x in ys))
+        if line not in text:
+            sys.exit('%s: %s: the Y hashes differ, not rewritten' % (path, name))
+        text = re.sub(r'static const unsigned int %s_uv_fnv\[\] = \{[^}]*\};' % name,
+                      'static const unsigned int %s_uv_fnv[] = { %s };' % (
+                          name, ', '.join('0x%08x' % x for x in uvs)), text)
+    open(path, 'w').write(text)
+    print('rehashed', path, file=sys.stderr)
+
+
 if __name__ == '__main__':
     what = sys.argv[1:] or ['data', 'more']
+    if 'rehash' in what:
+        rehash('h26xdec_data.h')
+        rehash('h26xdec_more.h')
+        sys.exit(0)
     if 'data' in what:
         data()
     if 'more' in what:

@@ -96,7 +96,7 @@ static void check_samples(const unsigned char *b, unsigned int bw, const unsigne
 		const unsigned char *p = b + ((24 + y) * bw + 32 + x) * 2;	/* U Y0 V Y1 */
 		const unsigned char *c = frame + W * H + (y / 2) * W + x;
 		unsigned int y0 = frame[y * W + x], y1 = frame[y * W + x + 1];
-		unsigned int u = c[0], v = c[1];
+		unsigned int u = c[1], v = c[0];	/* the frame is NV21 */
 
 		if (iq) {
 			y0 = min(y0 + 40, 255u);
@@ -207,10 +207,14 @@ static int __init st_init(void)
 	for (y = 0; y < H; y++)
 		for (x = 0; x < W; x++)
 			va[y * W + x] = 16 + x * 219 / W;
+	/*
+	 * the chroma pairs Cr first: HDAL's YUV420 is NV21 on NA51103 and
+	 * NA51068 (the NT9832x SDK's vendor_common.h), as the LCD reads it
+	 */
 	for (y = 0; y < H / 2; y++)
 		for (x = 0; x < W; x += 2) {
-			va[W * H + y * W + x] = (x * 4 / W) & 1 ? 64 : 192;	/* Cb */
-			va[W * H + y * W + x + 1] = (x * 4 / W) & 2 ? 64 : 192;	/* Cr */
+			va[W * H + y * W + x] = (x * 4 / W) & 2 ? 64 : 192;	/* Cr */
+			va[W * H + y * W + x + 1] = (x * 4 / W) & 1 ? 64 : 192;	/* Cb */
 		}
 
 	fd = em_alloc_fd(TYPE_DISPLAY0, 0, 0, 0);

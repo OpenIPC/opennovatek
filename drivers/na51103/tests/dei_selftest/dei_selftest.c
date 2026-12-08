@@ -379,8 +379,9 @@ static void test_kflow(void)
 		ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
 		for (i = 0; i < 64 * 64; i++)
 			bad += VA(DST_PA)[i] != prog_px((i % 64) & ~1u, i / 64, 1 + 2 * (i & 1));
+		/* the chroma pairs Cr first: NA51103 / NA51068 YUV420 is NV21 */
 		for (i = 0; i < 64 * 32; i++)
-			bad += VA(DST_PA)[64 * 64 + i] != prog_px(0, i / 64 * 2, (i & 1) * 2);
+			bad += VA(DST_PA)[64 * 64 + i] != prog_px(0, i / 64 * 2, !(i & 1) * 2);
 		ST_EQ(bad, 0);
 		pr_info("dei_selftest: kflow pixels: the interleaved frame deinterlaced into 4:2:0\n");
 	}
