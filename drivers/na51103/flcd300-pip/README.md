@@ -127,4 +127,7 @@ Mode, outputs, each plane's state and memory, the entity's counters.
   on plane 0, the ioctls; the frame read back through the write-back
   (pixel checks of the HD picture, 2x up and 1/2 down). `tests/wb_selftest`:
   one buffer (4:2:2 with a margin, 4:2:0) and the ring mirrored on LCD210,
-  pixel checks and a CVBS screendump (`cvbswb`).
+  pixel checks and a CVBS screendump (`cvbswb`). On the host
+  (`tests/flcd300_vg_test.c`): lcd0vg's frames (`vg_queue.h`: queue, frame
+  ends, stops, a stop while a frame end sets plane 0 up) and a three-thread
+  stress run in the driver's locking.
