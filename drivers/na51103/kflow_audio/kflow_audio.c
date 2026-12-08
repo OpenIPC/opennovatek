@@ -1690,6 +1690,11 @@ static void __exit kflow_audio_exit(void)
 	for (n = 0; n < TX_DEVS; n++)
 		tx_close_if_unused(&txs[n]);
 	mutex_unlock(&dev_lock);
+	/*
+	 * the paths are closed: nvt_audio's close waited for their last
+	 * completions (which free items and kick the playback work), so
+	 * nothing queues either work any more
+	 */
 	for (n = 0; n < TX_DEVS; n++)
 		cancel_delayed_work_sync(&txs[n].work);
 	video_entity_deregister(&tx_entity);

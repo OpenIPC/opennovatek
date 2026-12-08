@@ -573,6 +573,15 @@ int kdrv_audioio_close(unsigned int handle)
 	if (!d || !pa->open)
 		return -1;
 	dai_stop_path(d, KDRV_AUDIO_HANDLE_PATH(handle));
+	/*
+	 * A completion the interrupt thread took off the queue just before
+	 * the stop may still be in its callback (dai_complete() calls it
+	 * without the lock): when close returns, none of this DAI's callbacks
+	 * runs any more, so the caller may free what they use (process
+	 * context, as open_lock).
+	 */
+	if (d->irq > 0)
+		synchronize_irq(d->irq);
 	mutex_lock(&open_lock);
 	pa->open = false;
 	if (!dai_any_open(d)) {
