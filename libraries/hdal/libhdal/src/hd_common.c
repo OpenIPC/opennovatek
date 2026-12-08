@@ -294,8 +294,10 @@ HD_COMMON_MEM_VB_BLK hd_common_mem_get_block(HD_COMMON_MEM_POOL_TYPE type, UINT3
 	if (hd_mem_alloc_blk(name, blk_size, ddr, &pa) < 0)
 		return HD_COMMON_MEM_VB_INVALID_BLK;
 	if (pa & 0xff) {
+		/* the handle carries the DDR in its low byte: such a block could not be released */
 		HDAL_ERR("block at %#lx is not 256-byte aligned", (unsigned long)pa);
-		return pa;
+		hd_mem_free_blk(pa, ddr);
+		return HD_COMMON_MEM_VB_INVALID_BLK;
 	}
 	return pa | (UINTPTR)ddr;
 }

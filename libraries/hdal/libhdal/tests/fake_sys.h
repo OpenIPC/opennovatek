@@ -51,6 +51,8 @@ struct fake_kernel {
 	vpd_mem_init_t mem;
 	int mem_init;
 	char last_pool[32];
+	unsigned long ms_alloc_pa;		/* what USR_MS_ALLOC_BUFFER gives (0: 0x20000000) */
+	int nr_ms_alloc, nr_ms_free;
 	/* user triggers and pulled buffers: the last argument of each, raw */
 	usr_trigger_decode_t trig_dec;
 	usr_trigger_vpe_t trig_vpe;

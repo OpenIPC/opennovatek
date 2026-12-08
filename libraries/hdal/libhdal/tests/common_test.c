@@ -235,6 +235,12 @@ int main(void)
 	CHECK(!strcmp(fk.last_pool, "user_blk_ddr1"));
 	CHECK_EQ(hd_common_mem_blk2pa(blk), 0x20000000);
 	CHECK_EQ(hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, 0, DDR_ID0), HD_COMMON_MEM_VB_INVALID_BLK);
+	/* a block not 256-byte aligned cannot carry its DDR: refused and given back */
+	fk.ms_alloc_pa = 0x20000080;
+	fk.nr_ms_free = 0;
+	CHECK_EQ(hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, 4096, DDR_ID0), HD_COMMON_MEM_VB_INVALID_BLK);
+	CHECK_EQ(fk.nr_ms_free, 1);
+	fk.ms_alloc_pa = 0;
 
 	/* frame sizes */
 	memset(&f, 0, sizeof(f));

@@ -249,6 +249,16 @@ static void test_vpe(void)
 	CHECK_EQ(v->side_info_ofs, 0x5a000);
 	CHECK_EQ(v->side_info_size, 0x5000);
 	CHECK_EQ(v->tail, VPD_NULL);
+	/* a bad input with no output frame: refused before a frame is taken from the pool */
+	{
+		HD_VIDEO_FRAME bad = in;
+		int a = fk.nr_ms_alloc, t = fk.nr_trig_vpe;
+
+		bad.phy_addr[0] = 0;
+		CHECK_EQ(hd_videoproc_push_in_buf(proc, &bad, NULL, 1000), HD_ERR_PARAM);
+		CHECK_EQ(fk.nr_ms_alloc, a);
+		CHECK_EQ(fk.nr_trig_vpe, t);
+	}
 
 	memset(r, 0, sizeof(*r));
 	r->fd = 0x40000000;

@@ -293,6 +293,8 @@ HD_RESULT hd_chip_vpe_push(const struct hd_trig_vpe *t, const HD_VIDEO_FRAME *in
 		in_w = t->bg.w;
 		in_h = t->bg.h;
 	}
+	if (!pa_ok(in->phy_addr[0], in->ddr_id))
+		return HD_ERR_PARAM;
 	if (out) {
 		UINT32 have = ms_buffer_size(out->phy_addr[0], out->ddr_id);
 
@@ -310,8 +312,6 @@ HD_RESULT hd_chip_vpe_push(const struct hd_trig_vpe *t, const HD_VIDEO_FRAME *in
 		out_ddr = 0;
 		user = 0;
 	}
-	if (!pa_ok(in->phy_addr[0], in->ddr_id))
-		return HD_ERR_PARAM;
 	memset(group, 0, sizeof(group));
 	v->fd = t->fd;
 	v->in.ddr_id = in->ddr_id;

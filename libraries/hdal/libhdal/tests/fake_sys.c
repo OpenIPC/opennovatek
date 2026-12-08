@@ -843,9 +843,13 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		ms_alloc_info_t *a = arg;
 
 		strcpy(fk.last_pool, a->info.pool_name);
-		a->info.addr_pa = 0x20000000;
+		a->info.addr_pa = fk.ms_alloc_pa ? fk.ms_alloc_pa : 0x20000000;
+		fk.nr_ms_alloc++;
 		return 0;
 	}
+	case USR_MS_FREE_BUFFER:
+		fk.nr_ms_free++;
+		return 0;
 	case VPD_GET_MEM_INIT_STATE:
 		*(int *)arg = fk.mem_state ? fk.mem_state : fk.mem_init;	/* what a test sets, else laid by VPD_SET_MEM_INIT */
 		return 0;
