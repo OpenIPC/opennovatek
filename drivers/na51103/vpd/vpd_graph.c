@@ -211,15 +211,21 @@ static int retire_version(struct vpd_version *v, int force)
  * (GS_OLD_VERSION_NOT_FINISH) a version that still has jobs, which is
  * then tried again at the next notification.
  */
-static void retire_work_fn(struct work_struct *w)
+int vpd_graph_retire(void)
 {
 	struct vpd_version *v, *n;
-	int i;
+	int i, left = 0;
 
-	mutex_lock(&vpd_lock);
 	for (i = 1; i <= VPD_MAX_GRAPH_ID; i++)
 		list_for_each_entry_safe(v, n, &slots[i].old, node)
-			retire_version(v, 0);
+			left += retire_version(v, 0) != 0;
+	return left;
+}
+
+static void retire_work_fn(struct work_struct *w)
+{
+	mutex_lock(&vpd_lock);
+	vpd_graph_retire();
 	mutex_unlock(&vpd_lock);
 }
 
