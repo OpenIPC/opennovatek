@@ -81,7 +81,51 @@ int kai_graph_bind(struct kai_graph *g, u32 job_id, u32 next_id)
 	return 0;
 }
 
-/* parent / child counts, children grouped by parent, dest jobs */
+/* a bind between two set jobs: the others (a job not set, or cleared) never run */
+static int bind_live(const struct kai_graph *g, u32 i)
+{
+	return g->job[g->bind_from[i]].set && g->job[g->bind_to[i]].set;
+}
+
+/*
+ * Whether the set jobs make a cycle: such a run could never end. Kahn's
+ * order over the csr, job.state as the "taken" mark and job.wait as the
+ * parents left (run_start sets both again).
+ */
+static int has_cycle(struct kai_graph *g)
+{
+	u32 i, k, taken = 0, again = 1;
+
+	for (i = 0; i < g->max_jobs; i++) {
+		g->job[i].wait = g->job[i].nparent;
+		g->job[i].state = 0;
+	}
+	while (again) {
+		again = 0;
+		for (i = 0; i < g->max_jobs; i++) {
+			struct kai_job *j = &g->job[i];
+
+			if (!j->set || j->state || j->wait)
+				continue;
+			j->state = 1;
+			taken++;
+			again = 1;
+			for (k = 0; k < j->nchild; k++)
+				g->job[g->csr[j->child + k]].wait--;
+		}
+	}
+	for (i = 0; i < g->max_jobs; i++) {
+		g->job[i].wait = 0;
+		g->job[i].state = KAI_JS_IDLE;
+	}
+	return taken != g->nset;
+}
+
+/*
+ * Parent / child counts, children grouped by parent, dest jobs: of the
+ * binds between set jobs only (a bind to or from a job never set would
+ * leave its other end waiting for ever); whether they make a cycle.
+ */
 static void build(struct kai_graph *g)
 {
 	u32 i, at = 0;
@@ -91,6 +135,8 @@ static void build(struct kai_graph *g)
 		g->job[i].nchild = 0;
 	}
 	for (i = 0; i < g->nbind; i++) {
+		if (!bind_live(g, i))
+			continue;
 		g->job[g->bind_from[i]].nchild++;
 		g->job[g->bind_to[i]].nparent++;
 	}
@@ -105,8 +151,10 @@ static void build(struct kai_graph *g)
 	for (i = 0; i < g->nbind; i++) {
 		struct kai_job *p = &g->job[g->bind_from[i]];
 
-		g->csr[p->child + p->wait++] = g->bind_to[i];
+		if (bind_live(g, i))
+			g->csr[p->child + p->wait++] = g->bind_to[i];
 	}
+	g->cyclic = has_cycle(g);
 	g->dirty = 0;
 }
 
@@ -135,8 +183,20 @@ int kai_run_push(struct kai_graph *g, u32 job_id, u32 *ready, int max)
 
 	if (job_id >= g->max_jobs || !g->job[job_id].set)
 		return -1;
-	if (!g->running)
+	if (!g->running) {
+		if (g->dirty)
+			build(g);
+		if (g->cyclic)
+			return -1;
+		/*
+		 * A job with parents cannot start a run: it would wait for
+		 * parents nobody pushed (a late push of a job of a run that
+		 * failed before it, say), and the run would never end.
+		 */
+		if (g->job[job_id].nparent)
+			return 0;
 		run_start(g);
+	}
 	j = &g->job[job_id];
 	/* a job already in the run (a parent made it ready, or pushed twice) */
 	if (j->state != KAI_JS_WAIT || j->wait || max < 1)

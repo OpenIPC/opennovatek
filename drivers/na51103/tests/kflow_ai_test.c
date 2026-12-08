@@ -563,6 +563,40 @@ static void test_graph(void)
 	CHECK_EQ(kai_graph_clr(&g, 3), 0);
 	CHECK_EQ(g.nbind, 2);
 	CHECK_EQ(g.nset, 6);
+
+	/* a job with parents pushed while no run goes on starts none */
+	n = kai_run_push(&g, 1, order, G_JOBS);
+	CHECK_EQ(n, 0);
+	CHECK(!g.running);
+
+	/* binds to and from a job never set: its neighbours do not wait for it */
+	kai_graph_init(&g, G_JOBS, 64, gjob, gfrom, gto, gcsr);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(kai_graph_set(&g, i, 10 + i, 0, 0), 0);
+	CHECK_EQ(kai_graph_bind(&g, 0, 1), 0);
+	CHECK_EQ(kai_graph_bind(&g, 9, 2), 0);		/* 9 is never set */
+	CHECK_EQ(kai_graph_bind(&g, 1, 9), 0);
+	heads[0] = 0;
+	heads[1] = 2;
+	CHECK_EQ(run_all(&g, heads, 2, -1, order, &n), 1);
+	CHECK_EQ(n, 3);
+	CHECK_EQ(g.ndest, 2);
+	CHECK_EQ(g.rv, 0);
+
+	/* a cycle (1 -> 2 -> 1 behind head 0): refused, no run */
+	kai_graph_init(&g, G_JOBS, 64, gjob, gfrom, gto, gcsr);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(kai_graph_set(&g, i, 10 + i, 0, 0), 0);
+	CHECK_EQ(kai_graph_bind(&g, 0, 1), 0);
+	CHECK_EQ(kai_graph_bind(&g, 1, 2), 0);
+	CHECK_EQ(kai_graph_bind(&g, 2, 1), 0);
+	CHECK_EQ(kai_run_push(&g, 0, order, G_JOBS), -1);
+	CHECK(!g.running);
+	/* the cycle cleared: runs again */
+	CHECK_EQ(kai_graph_clr(&g, 2), 0);
+	heads[0] = 0;
+	CHECK_EQ(run_all(&g, heads, 1, -1, order, &n), 1);
+	CHECK_EQ(n, 2);
 }
 
 int main(void)

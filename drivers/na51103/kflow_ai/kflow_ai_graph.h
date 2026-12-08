@@ -56,6 +56,7 @@ struct kai_graph {
 	u32 nset;		/* jobs set */
 	u32 ndest;		/* set jobs without children */
 	unsigned int dirty:1;	/* binds changed since the csr was built */
+	unsigned int cyclic:1;	/* the set jobs' binds make a cycle: no run */
 	/* the run */
 	unsigned int running:1;
 	u32 dest_left;		/* dest jobs still to end */
@@ -72,9 +73,11 @@ int kai_graph_clr(struct kai_graph *g, u32 job_id);
 int kai_graph_bind(struct kai_graph *g, u32 job_id, u32 next_id);
 
 /*
- * PUSH_JOB of job_id: starts a run if none goes on. Fills ready[] (up to
+ * PUSH_JOB of job_id: starts a run if none goes on and job_id has no
+ * parents (a job with parents does not start one). Fills ready[] (up to
  * max) with the jobs to start now; returns their count, or -1 for a job
- * that is not set (the vendor answers wait_ms -1).
+ * that is not set or a graph whose binds make a cycle (the vendor answers
+ * wait_ms -1).
  */
 int kai_run_push(struct kai_graph *g, u32 job_id, u32 *ready, int max);
 /*
