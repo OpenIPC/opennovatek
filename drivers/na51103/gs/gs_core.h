@@ -242,6 +242,7 @@ struct gs_clk {				/* a reference clock (gs_set_reference_clock) */
 
 struct gs_counters {
 	unsigned int putjob, cb_succ, cb_fail, dircb, skip, repeat, nobuf, pj_fail;
+	unsigned int tick, tick_wait, tick_drop;	/* ticks done; passes a due tick waited; dropped */
 };
 
 struct gs_enode {
@@ -262,7 +263,7 @@ struct gs_enode {
 	int jobs;			/* put to the entity, not called back */
 	int blocked;			/* waits for a buffer */
 	int pj_error;			/* em refused a job: wait for the service tick */
-	int tick_due;			/* a tick arrived for this node */
+	int tick_due;			/* a tick arrived for this node, not done yet */
 	int grp_turn;			/* group member: had its turn in this scheduling run */
 	unsigned int oldest_jiffies;
 	struct gs_rb *keep;		/* flow-by-tick: last frame, repeated */

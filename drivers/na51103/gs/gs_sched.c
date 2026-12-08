@@ -864,7 +864,14 @@ static int take(struct gs_enode *e, struct gs_rb *rb)
 				consume(rb, e);
 				return 0;
 			}
-			e->blocked = 1;
+			/*
+			 * a full buffer node gets a frame back through a job
+			 * callback or a pass, which both schedule again: only
+			 * ms running dry needs the retry (and a tick node's
+			 * tick stays due meanwhile)
+			 */
+			if (nobuf || !(e->flags & EN_FLOW_BY_TICK))
+				e->blocked = 1;
 			if (nobuf)
 				e->cnt.nobuf++;
 			return -1;
@@ -920,7 +927,75 @@ static void sched_head(struct gs_enode *e, int ticked)
 	}
 }
 
-static void sched_consumer(struct gs_enode *e, int ticked)
+/*
+ * A flow-by-tick node's tick: its newest input frame, older ones dropped,
+ * or its last frame again (the vendor's BUF_REPEAT), so that every window
+ * of a display is drawn into every display frame. 1: done (a job, nothing
+ * to show yet, or the tick dropped); 0: not now, the tick stays due.
+ * - Its previous job still out: the tick is dropped, as the vendor's
+ *   time-sync skips a source whose run buffer before is not done
+ *   (check_run_buffer). A display's windows go to em as one chain, so all
+ *   of them skip that tick alike; on a busy CPU (the 32-bit NBD App's one
+ *   core) the display then gives way to the decoders, as the vendor's.
+ * - No output frame free (the display holds them all; its callback for
+ *   the frame it let go at this frame end comes after the clock report):
+ *   the tick stays due and the frame coming back schedules again, so it
+ *   is served late rather than lost (the vendor ticks right after its
+ *   callbacks have freed the frame).
+ */
+static int sched_tick(struct gs_enode *e)
+{
+	unsigned long long bit = BIT64(e->dst_idx);
+	struct gs_rb *newest = NULL, *out = NULL;
+	struct gs_list *l, *nx;
+	struct gs_job *j;
+	int nobuf;
+
+	if (e->jobs) {
+		e->cnt.tick_drop++;
+		return 1;
+	}
+	gs_for_each_safe(l, nx, &e->in->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state != RB_READY || !(rb->pending & bit))
+			continue;
+		if (newest) {
+			/* an older frame nobody showed: dropped for this node */
+			e->cnt.skip++;
+			consume(newest, e);
+		}
+		newest = rb;
+	}
+	if (newest)
+		return take(e, newest) == 0 ? 1 : (e->cnt.tick_wait++, 0);
+	if (!e->keep)
+		return 1;
+	if (e->out) {
+		out = (e->flags & EN_ONSITE) ? rb_dup(e, e->keep) : rb_alloc(e, &nobuf);
+		if (!out) {
+			if (nobuf)
+				e->blocked = 1;
+			goto wait;
+		}
+	}
+	j = job_new(e, e->keep, out);
+	if (!j) {
+		if (out)
+			rb_unclaim(out, e);
+		e->blocked = 1;
+		goto wait;
+	}
+	j->repeat = 1;
+	e->cnt.repeat++;
+	add_chain(j);
+	return 1;
+wait:
+	e->cnt.tick_wait++;
+	return 0;
+}
+
+static void sched_consumer(struct gs_enode *e)
 {
 	struct gs_bnode *b = e->in;
 	unsigned long long bit;
@@ -929,45 +1004,6 @@ static void sched_consumer(struct gs_enode *e, int ticked)
 	if (e->dst_idx < 0)
 		return;
 	bit = BIT64(e->dst_idx);
-	if (ticked) {
-		struct gs_rb *newest = NULL;
-
-		gs_for_each_safe(l, nx, &b->rbs) {
-			struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
-
-			if (rb->state != RB_READY || !(rb->pending & bit))
-				continue;
-			if (newest) {
-				/* an older frame nobody showed: dropped for this node */
-				e->cnt.skip++;
-				consume(newest, e);
-			}
-			newest = rb;
-		}
-		if (newest) {
-			take(e, newest);
-		} else if (e->keep && !e->jobs) {
-			struct gs_rb *out = NULL;
-			struct gs_job *j;
-			int nobuf;
-
-			if (e->out) {
-				out = (e->flags & EN_ONSITE) ? rb_dup(e, e->keep) : rb_alloc(e, &nobuf);
-				if (!out)
-					return;
-			}
-			j = job_new(e, e->keep, out);
-			if (!j) {
-				if (out)
-					rb_unclaim(out, e);
-				return;
-			}
-			j->repeat = 1;
-			e->cnt.repeat++;
-			add_chain(j);
-		}
-		return;
-	}
 	gs_for_each_safe(l, nx, &b->rbs) {
 		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
 
@@ -1088,30 +1124,37 @@ static void ts_drop_stale(struct gs_enode *e)
 
 static void sched_enode(struct gs_enode *e)
 {
-	int ticked = 0;
+	int tick = (e->flags & EN_FLOW_BY_TICK) && e->clk;
 
 	e->blocked = 0;
-	/* a group member's turn: its tick, or any pass without a clock (or it cannot put) */
-	if (!(e->flags & EN_FLOW_BY_TICK) || !e->clk || e->tick_due || e->pj_error)
+	/*
+	 * a group member's turn: any pass without a clock (or when it cannot
+	 * put); with one, its tick once done (below), not while it waits
+	 */
+	if (!tick || e->pj_error)
 		e->grp_turn = 1;
 	if (e->status == ENODE_NO_PJ || e->pj_error)
 		return;
-	if ((e->flags & EN_FLOW_BY_TICK) && e->clk) {
-		if (!e->tick_due)
-			return;
-		e->tick_due = 0;
-		if (!tick_gate_open(e)) {
-			ts_drop_stale(e);
-			return;
-		}
-		if ((e->flags & EN_TICK_ONE_JOB) && e->jobs)
-			return;
-		ticked = 1;
+	if (!tick) {
+		if (!e->in)
+			sched_head(e, 0);
+		else
+			sched_consumer(e);
+		return;
 	}
-	if (!e->in)
-		sched_head(e, ticked);
-	else
-		sched_consumer(e, ticked);
+	if (!e->tick_due)
+		return;
+	if (!tick_gate_open(e)) {
+		ts_drop_stale(e);
+	} else if (!e->in) {
+		if (!((e->flags & EN_TICK_ONE_JOB) && e->jobs))
+			sched_head(e, 1);	/* MODE_TICK_ONE_JOB: none while one is out */
+	} else if (e->dst_idx >= 0 && !sched_tick(e)) {
+		return;		/* still due */
+	}
+	e->tick_due = 0;
+	e->grp_turn = 1;
+	e->cnt.tick++;
 }
 
 static int clk_active(struct gs_clk *c)

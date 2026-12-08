@@ -1653,6 +1653,138 @@ static void test_group_frame(void)
 	CHECK_EQ(bufs_used(msc), 0);
 }
 
+/* the queued job of fd whose input frame is at pa */
+static struct video_entity_job_t *find_job_in(ENTITY_FD fd, unsigned int pa)
+{
+	int i;
+
+	for (i = 0; i < nputq; i++)
+		if ((ENTITY_FD)putq[i]->fd == fd && putq[i]->in_buf.buf[0].addr_pa == pa)
+			return putq[i];
+	return NULL;
+}
+
+/*
+ * The display holds every frame of its input (3: the one shown, the one
+ * latched for the next frame, a queued one) when a tick comes: the tick is
+ * not lost. The windows are drawn into the frame the display gives back,
+ * as soon as it does (its callback comes after its frame-end report), not
+ * a whole tick later. A tick while the windows' previous chain is still
+ * out is dropped by all of them (the vendor's time-sync skips a source
+ * whose run buffer before is not done); the next takes camera 0's newest
+ * frame.
+ */
+static void test_tick_waits(void)
+{
+	BUFFER_POOL_HDL pc[4] = { 0 }, pd[4] = { 0 };
+	static const ENTITY_FD vpe[3] = { VPE_FD, VPE2_FD, VPE3_FD };
+	static const ENTITY_FD cap[3] = { CAP_FD, CAP2_FD, CAP3_FD };
+	struct video_entity_job_t *r, *x;
+	unsigned int pa[3], kpa = 0;
+	struct gs_enode *e1;
+	struct gs_clk *cd;
+	GRAPH_HDL g;
+	int msc, msd, id, i;
+
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		/* the modes vpd gives the NBD Apps' liveview vpes */
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_TICK_ONE_JOB, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2040000, 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_buffer_count(id, "d", 3, MAX_BUF_COUNT), GS_OK);
+	/* the display's clock; the display itself takes frames as they come */
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	CHECK(cd != NULL);
+	e1 = gs_find_running_enode(VPE_FD);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
+
+	/* three ticks: three frames, all of them at the display, which keeps them */
+	for (i = 0; i < 3; i++) {
+		etick(cd);
+		r = find_job(VPE_FD);
+		CHECK(r != NULL);
+		CHECK_EQ(chain_len(r), 3);
+		pa[i] = r->out_buf.buf[0].addr_pa;
+		complete(r, JOB_STATUS_FINISH);
+		CHECK(find_job_in(DISP_FD, pa[i]) != NULL);
+	}
+	CHECK_EQ(bufs_used(msd), 3);
+	CHECK_EQ(e1->cnt.tick, 3);
+	/* a tick with no frame free: no job, the tick is due still */
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK_EQ(e1->cnt.tick, 3);
+	CHECK(e1->tick_due && e1->cnt.tick_wait >= 1);
+	/* the display lets the oldest go: the windows are drawn into it at once */
+	complete(find_job_in(DISP_FD, pa[0]), JOB_STATUS_FINISH);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(r->out_buf.buf[0].addr_pa, pa[0]);
+	CHECK_EQ(e1->cnt.tick, 4);
+	CHECK(!e1->tick_due);
+	CHECK_EQ(gs.grp_timeout, 0);
+
+	/*
+	 * a tick while that chain is still out is dropped by every window (the
+	 * vendor skips a source whose run buffer before is not done), even
+	 * camera 0 with a new frame: no second chain, nothing left due
+	 */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK(e1->keep != NULL);
+	kpa = e1->keep->info.buf[0].addr_pa;
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD), 1);
+	CHECK(!e1->tick_due);
+	CHECK_EQ(e1->cnt.tick_drop, 1);
+	CHECK_EQ(gs_find_running_enode(VPE3_FD)->cnt.tick_drop, 1);
+	/* the chain comes back: its frame goes to the display, which now holds 3 again */
+	complete(r, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK(find_job_in(DISP_FD, pa[0]) != NULL);
+	/* the next tick waits for a frame; the display lets one go: camera 0's new frame, the others again */
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK(e1->tick_due);
+	complete(find_job_in(DISP_FD, pa[1]), JOB_STATUS_FINISH);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(r->out_buf.buf[0].addr_pa, pa[1]);
+	for (x = r; x; x = x->next_job)
+		if ((ENTITY_FD)x->fd == VPE_FD)
+			CHECK(x->in_buf.buf[0].addr_pa != kpa);
+	CHECK_EQ(e1->cnt.repeat, 3);			/* ticks 2, 3, 4 */
+	CHECK_EQ(gs_find_running_enode(VPE2_FD)->cnt.repeat, 4);
+	CHECK_EQ(e1->cnt.tick, 6);			/* the dropped one counted */
+	CHECK_EQ(gs.grp_timeout, 0);
+	complete(r, JOB_STATUS_FINISH);
+	complete_all();
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(msd), 0);
+}
+
 /*
  * One camera on a many-window layout (the 32-bit NBD App's 25/36 split
  * with one camera, the 64-bit App's 1+5 with one): the windows without a
@@ -1902,6 +2034,7 @@ int main(int argc, char **argv)
 	test_tick();
 	test_group_modes();
 	test_group_frame();
+	test_tick_waits();
 	test_one_of_n_windows();
 	test_onsite();
 	test_putjob_fail_and_reset();

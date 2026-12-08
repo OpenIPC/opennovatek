@@ -111,6 +111,9 @@ static void show_ver(struct gs_out *o, struct gs_ver *v, int mode)
 				  e->jobs, e->cnt.putjob, e->cnt.cb_succ, e->cnt.cb_fail,
 				  e->cnt.dircb, e->cnt.skip, e->cnt.repeat, e->cnt.nobuf,
 				  e->cnt.pj_fail, e->blocked ? " (waits for a buffer)" : "");
+		if ((mode == MODE_PERF || mode == MODE_STAT) && (e->flags & EN_FLOW_BY_TICK))
+			gs_printf(o, "    ticks %u waited %u dropped %u%s\n", e->cnt.tick,
+				  e->cnt.tick_wait, e->cnt.tick_drop, e->tick_due ? " (tick due)" : "");
 	}
 }
 
