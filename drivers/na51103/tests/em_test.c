@@ -672,10 +672,13 @@ static void test_type_build(void)
 		nv_fill(&d, sizeof(d));
 		d.src_fmt = 0x20;
 		d.src_dim = WH(1920, 1080);
-		p = tl(&t, 2);
+		p = tl(&t, 1);
 		CHECK_EQ(em_build_property(TYPE_DISPLAY0, &d, 1, 0, p), -1);
+		p = tl(&t, 2);			/* full: no end mark needed */
+		CHECK_EQ(em_build_property(TYPE_DISPLAY0, &d, 1, 0, p), 2);
 		p = tl(&t, 3);
 		CHECK_EQ(em_build_property(TYPE_DISPLAY2, &d, 1, 0, p), 2);
+		CHECK_EQ(t.e[2].id, 0);
 	}
 }
 
@@ -783,6 +786,39 @@ static void test_type_prepare(void)
 	ver.e[1].value = EM_SLICE_TYPE_RAW;
 	tl(&in, 32);
 	CHECK_EQ(em_prepare_job_in(TYPE_DATAOUT, &c), 4);
+	/*
+	 * a bound AArch64 H.264 encode's dataout job: the encoder's 31 buffer
+	 * properties (parameter address in 0x810 and 0x811) and the version's
+	 * frame rate fill the 32-entry list exactly
+	 */
+	{
+		static const unsigned short ids[] = {
+			0x409, 0x40a, 0x003, 0x810, 0x811, 0x809, 0x700, 0x814, 0x812, 0x813,
+			0x815, 0x816, 0x833, 0x830, 0x831, 0x832, 0x834, 0x840, 0x841, 0x842,
+			0x843, 0x844, 0x845, 0x846, 0x847, 0x850, 0x851, 0x852, 0x853, 0x854,
+			0x855 };
+		static struct tlist bi, bu, bv;
+		struct em_prepare d;
+		unsigned int k;
+
+		memset(&d, 0, sizeof(d));
+		d.in = tl(&bi, 32);
+		d.up = tl(&bu, 32);
+		d.ver = tl(&bv, 32);
+		d.in_buf_size = 0x8000;
+		tadd(&bv, 0, ID_SRC_FRAME_RATE, 10);
+		for (k = 0; k < N_OF(ids); k++)
+			tadd(&bu, 0, ids[k], k);
+		CHECK_EQ(em_prepare_job_in(TYPE_DATAOUT, &d), 32);
+		CHECK_EQ(d.warn, 0);
+		CHECK_EQ(em_props_count(&bi.l), 32);
+		CHECK_EQ(bi.e[0].id, ID_SRC_FRAME_RATE);
+		CHECK_EQ(bi.e[31].id, 0x855);
+		CHECK_EQ(bi.e[32].id, 0);		/* nothing written past the list */
+		d.in = tl(&bi, 31);
+		CHECK_EQ(em_prepare_job_in(TYPE_DATAOUT, &d), -1);	/* one too many */
+		CHECK_EQ(bi.e[31].id, 0);
+	}
 
 	/* audio render: the version, then everything upstream */
 	tl(&in, 32);

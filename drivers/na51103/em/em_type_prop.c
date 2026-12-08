@@ -94,10 +94,17 @@ static void pl_copy(struct plist *w, const struct video_property_t *p)
 	pl_put(w, p->pch, p->id, p->value);
 }
 
-/* ends the list; the count, or -1 if anything (or the end mark) did not fit */
+/*
+ * Ends the list; the count, or -1 if an entry did not fit. A full list
+ * needs no end mark: a list ends at max_p_num or at the first id 0. (A
+ * bound AArch64 dataout job takes 32 entries: the encoder's 31 buffer
+ * properties, which hold the parameter address in two ids there, and the
+ * version's frame rate; the vendor's em writes the 32 and then its end
+ * mark past the list.)
+ */
 static int pl_end(struct plist *w)
 {
-	if (w->err || w->n >= (int)w->l->max_p_num)
+	if (w->err)
 		return -1;
 	em_props_end(w->l, w->n);
 	return w->n;
