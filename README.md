@@ -26,4 +26,5 @@ reconstruction documents.
 
 See [bootrom/README](bootrom/README) for the layout and the workflow.
 
-Licensed under the GNU General Public License v3.0, as openhisilicon is.
+Licensed under the GNU General Public License v3.0, as openhisilicon is, except
+libraries/hdal/libhdal (the open HDAL user library): LGPL-2.1-or-later, see its COPYING.

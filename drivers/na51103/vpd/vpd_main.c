@@ -117,6 +117,14 @@ DEFINE_MUTEX(vpd_lock);
 /* ---- state ---- */
 
 static vpd_sys_info_t *sys_info;
+
+/* a display's platform entry (its plane size and format), NULL for none */
+const vpd_lcd_sys_info_t *vpd_lcd_info(unsigned int lcd)
+{
+	if (!sys_info || lcd >= VPD_MAX_LCD_NUM || (sys_info->lcd_info[lcd].word[0] & 0xf) == 0xf)
+		return NULL;
+	return &sys_info->lcd_info[lcd];
+}
 static vpd_sys_spec_info_t spec_info;
 static vpd_version_t version;
 static vpd_hdal_module_info_t hdal_module_info;
@@ -602,34 +610,49 @@ static long flush(void __user *arg)
 	return 0;
 }
 
+/*
+ * The HDAL processes, as the vendor vpd answers VPD_GET_HDAL_MODULE_INFO
+ * (words counted from cmd, word 0): word 2 bit 0 set while a pid is
+ * registered, word 3 their count, words 4..11 the pids, word 12 the share
+ * flag (VPD_HDAL_CMD_FLAG). A library reads words 2 and 12 to know that it
+ * runs next to another process (hd_common_check_pid, get_checkvpd).
+ */
+#define HDAL_INFO_REGISTERED	1	/* arg[] indices */
+#define HDAL_INFO_COUNT		2
+#define HDAL_INFO_PIDS		3
+#define HDAL_INFO_MAX_PIDS	8
+#define HDAL_INFO_FLAG		11
+
 static long hdal_module_info_set(void __user *arg)
 {
 	vpd_hdal_module_info_t m;
-	unsigned int *pids = &hdal_module_info.arg[4];	/* 8 pids, words 5..12 */
-	unsigned int *count = &hdal_module_info.arg[3];
-	int i;
+	unsigned int *pids = &hdal_module_info.arg[HDAL_INFO_PIDS];
+	unsigned int *count = &hdal_module_info.arg[HDAL_INFO_COUNT];
+	unsigned int i;
 
 	if (copy_from_user(&m, arg, sizeof(m)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
 	if (m.cmd == VPD_HDAL_CMD_PID) {
 		if (m.arg[0]) {
-			pids[*count % 8] = m.arg[3];
-			(*count)++;
-			hdal_module_info.arg[2] |= 1;
+			if (*count < HDAL_INFO_MAX_PIDS)
+				pids[(*count)++] = m.arg[3];
 		} else {
-			for (i = 0; i < 8; i++)
-				if (pids[i] == m.arg[3] && m.arg[3]) {
-					pids[i] = 0;
-					if (*count)
-						(*count)--;
+			for (i = 0; i < *count; i++)
+				if (pids[i] == m.arg[3])
 					break;
-				}
-			if (!*count)
-				hdal_module_info.arg[2] &= ~1u;
+			if (i < *count) {
+				for (; i + 1 < *count; i++)
+					pids[i] = pids[i + 1];
+				pids[--(*count)] = 0;
+			}
 		}
+		if (*count)
+			hdal_module_info.arg[HDAL_INFO_REGISTERED] |= 1;
+		else
+			hdal_module_info.arg[HDAL_INFO_REGISTERED] &= ~1u;
 	} else if (m.cmd == VPD_HDAL_CMD_FLAG) {
-		hdal_module_info.arg[12] = m.arg[0] ? 1 : 0;
+		hdal_module_info.arg[HDAL_INFO_FLAG] = m.arg[0] ? 1 : 0;
 	}
 	mutex_unlock(&vpd_lock);
 	return 0;
@@ -777,6 +800,10 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 	case VPD_RELEASE_VG_BUFFER:
 	case VPD_PULL_OUT_BUFFER:
 	case VPD_RELEASE_OUT_BUFFER:
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 22, 248):	/* v2.132 VG buffers */
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 23, 248):
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248):	/* v2.132 pull / release out */
+	case _IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248):
 		return vpd_ioctl_vgbuf(cmd, arg);
 	case VPD_CLEAR_WINDOW:
 	case VPD_GET_CLEAR_STATE:

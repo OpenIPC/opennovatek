@@ -623,6 +623,8 @@ out:
 		ret = -1;
 	if (dropped)
 		set_pool_layouts();	/* back to the versions that run */
+	if (!ret)
+		vpd_disp_applied();	/* the clear windows waiting for it */
 	mutex_unlock(&vpd_lock);
 	return ret;
 }

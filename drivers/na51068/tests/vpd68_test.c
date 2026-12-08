@@ -479,6 +479,41 @@ static void test_au_info(void)
 	CHECK((au_le32(si + VPD68_AU_GRAB_OFF) & 0x3ff) == 0x3ff && au_le32(si + VPD68_AU_GRAB_OFF + 4) == 0);
 }
 
+/* VPD_UPDATE_ENTITY_SETTING: the SDK's header (graph id, then the channel) into NA51103's */
+static void test_clr_win(void)
+{
+	vpd68_clr_win_t s;
+	vpd_clr_win_t d;
+
+	memset(&s, 0, sizeof(s));
+	s.in_width = 64;
+	s.in_height = 32;
+	s.in_fmt = 0x10;
+	s.in_buf = 0x1234000;
+	s.lcd_vch = 0;
+	s.out_x = 960;
+	s.out_y = 540;
+	s.out_width = 960;
+	s.out_height = 540;
+	s.mode = 1;
+	vpd68_to_clr_win(&s, &d);
+	CHECK(offsetof(vpd68_clr_win_t, mode) == 36 && offsetof(vpd68_clr_win_t, channel_fd) == 44);
+	CHECK(d.in_width == 64 && d.in_height == 32 && d.in_fmt == 0x10 && d.in_buf == 0x1234000);
+	CHECK(d.out_x == 960 && d.out_height == 540 && d.mode == 1 && d.lcd_vch == 0);
+}
+
+static void test_update_head(void)
+{
+	vpd_update_entity_t u;
+	unsigned int w[6] = { 0x10001, 2, 0x10001, 0, 0, 0 };
+
+	memset(&u, 0x5a, sizeof(u));
+	memcpy((char *)&u + offsetof(vpd_update_entity_t, channel_fd), w, sizeof(w));
+	vpd68_to_update_head(&u);
+	CHECK(u.channel_fd.line_idx == 2 && u.channel_fd.id == 0x10001 && u.id == 0x10001);
+	CHECK(u.channel_fd.entity_fd == 0 && u.channel_fd.gs_ver_id == 0 && u.magic == 0x5a5a5a5a);
+}
+
 int main(void)
 {
 	test_sizes();
@@ -488,5 +523,7 @@ int main(void)
 	test_graph();
 	test_pools_dout();
 	test_au_info();
+	test_update_head();
+	test_clr_win();
 	TEST_DONE();
 }

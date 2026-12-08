@@ -961,6 +961,169 @@ static unsigned int le32(const unsigned char *p)
 	return p[0] | p[1] << 8 | p[2] << 16 | (unsigned int)p[3] << 24;
 }
 
+/* a DMA engine's block fill / copy, as open_vpd hands the blocks to HWCOPY */
+static void blk_fill(unsigned char *f, const struct vpd_clrwin_block *b)
+{
+	unsigned int j, i;
+
+	for (j = 0; j < b->height; j++)
+		for (i = 0; i < b->width; i++)
+			f[b->off + j * b->lineoffset + i] = (unsigned char)(b->pattern >> (8 * (i & 3)));
+}
+
+static void blk_copy(unsigned char *d, const unsigned char *s, const struct vpd_clrwin_block *b)
+{
+	unsigned int j;
+
+	for (j = 0; j < b->height; j++)
+		memcpy(d + b->off + j * b->lineoffset, s + b->off + j * b->lineoffset, b->width);
+}
+
+/*
+ * clear window by DMA blocks: a one-colour picture filled block by block
+ * equals the painter's result, in 4:2:0 and 4:2:2 frames, clipped; the
+ * blocks copied equal vpd_clrwin_copy()
+ */
+static void test_clrwin_blocks(void)
+{
+	enum { FW = 96, FH = 70 };
+	static unsigned char pic[32 * 18 * 2], a[FW * FH * 2], b[FW * FH * 2], c[FW * FH * 2];
+	struct vpd_clrwin_block blk[2];
+	unsigned char yuv[3];
+	unsigned int i, k, fmt;
+
+	/* sizes that do not fit 32 bits come back as ~0u, over any cap (not wrapped small) */
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV422, 0x40000000, 2), 0xffffffffu);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV420, 0x7ffffffe, 0x7ffffffe), 0xffffffffu);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV422, 65536, 32768), 0xffffffffu);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV420, 1920, 1080), 1920 * 1080 * 3 / 2);
+
+	/* 4:2:0 picture (NV21), one colour: Y 81, Cr 240, Cb 90 */
+	memset(pic, 81, 32 * 18);
+	for (i = 0; i < 32 * 18 / 2; i += 2) {
+		pic[32 * 18 + i] = 240;
+		pic[32 * 18 + i + 1] = 90;
+	}
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV420, 32, 18, yuv), 1);
+	CHECK_EQ(yuv[0], 81);
+	CHECK_EQ(yuv[1], 90);
+	CHECK_EQ(yuv[2], 240);
+	for (fmt = VPD_CLRWIN_YUV420; fmt <= VPD_CLRWIN_YUV422; fmt += 0x10) {
+		for (k = 0; k < 2; k++) {
+			/* (4, 2) 80x64, then (60, 40) 80x64 clipped at the right and the bottom */
+			int x = k ? 60 : 4, y = k ? 40 : 2, n;
+
+			memset(a, 0x11, sizeof(a));
+			memset(b, 0x11, sizeof(b));
+			CHECK_EQ(vpd_clrwin_paint(a, fmt, FW, FH, pic, VPD_CLRWIN_YUV420, 32, 18, x, y, 80, 64), 0);
+			n = vpd_clrwin_blocks(fmt, FW, FH, x, y, 80, 64, yuv, blk);
+			CHECK_EQ(n, fmt == VPD_CLRWIN_YUV420 ? 2 : 1);
+			for (i = 0; i < (unsigned int)n; i++)
+				blk_fill(b, &blk[i]);
+			CHECK(!memcmp(a, b, sizeof(a)));
+			memset(c, 0x22, sizeof(c));
+			for (i = 0; i < (unsigned int)n; i++)
+				blk_copy(c, a, &blk[i]);
+			memset(b, 0x22, sizeof(b));
+			CHECK_EQ(vpd_clrwin_copy(b, a, fmt, FW, FH, x, y, 80, 64), 0);
+			CHECK(!memcmp(b, c, sizeof(b)));
+		}
+	}
+	/* 4:2:2 picture (U Y V Y), one colour; then one pixel off */
+	for (i = 0; i < 32 * 18 * 2; i += 4) {
+		pic[i] = 90;
+		pic[i + 1] = 81;
+		pic[i + 2] = 240;
+		pic[i + 3] = 81;
+	}
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV422, 32, 18, yuv), 1);
+	CHECK_EQ(yuv[0] * 0x10000 + yuv[1] * 0x100 + yuv[2], 81 * 0x10000 + 90 * 0x100 + 240);
+	pic[7] = 82;
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV422, 32, 18, yuv), 0);
+	pic[32 * 18 + 5] = 91;
+	CHECK_EQ(vpd_clrwin_uniform(pic, VPD_CLRWIN_YUV420, 32, 18, yuv), 0);
+	CHECK_EQ(vpd_clrwin_uniform(pic, 0x33, 32, 18, yuv), 0);
+	CHECK_EQ(vpd_clrwin_blocks(0x33, FW, FH, 0, 0, 8, 8, NULL, blk), -1);
+	CHECK_EQ(vpd_clrwin_blocks(VPD_CLRWIN_YUV420, FW, FH, FW, 0, 8, 8, NULL, blk), 0);
+}
+
+/*
+ * clear window at an App's sizes: a 30x18 4:2:2 picture (Y = x + 40 * y)
+ * upscaled into 80x64 at (4, 2) of a 96x70 4:2:0 frame: every pixel the
+ * nearest sample (x * 30 / 80, y * 18 / 64); then the painted rectangle
+ * copied into a second frame, which equals the first while the rest stays
+ */
+static void test_clrwin_scaled(void)
+{
+	enum { PW = 30, PH = 18, FW = 96, FH = 70 };
+	static unsigned char pic[PW * PH * 2], a[FW * FH * 3 / 2], b[FW * FH * 3 / 2];
+	unsigned int x, y, bad = 0, i;
+
+	for (y = 0; y < PH; y++)
+		for (x = 0; x < PW; x++) {
+			pic[(y * PW + x) * 2 + 1] = (unsigned char)(x + 40 * y);	/* U Y V Y */
+			if (!(x & 1)) {
+				pic[(y * PW + x) * 2] = (unsigned char)(100 + y);
+				pic[(y * PW + x) * 2 + 2] = (unsigned char)(200 - y);
+			}
+		}
+	memset(a, 0x11, sizeof(a));
+	CHECK_EQ(vpd_clrwin_paint(a, VPD_CLRWIN_YUV420, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 4, 2, 80, 64), 0);
+	for (y = 0; y < FH; y++)
+		for (x = 0; x < FW; x++) {
+			int in = x >= 4 && x < 84 && y >= 2 && y < 66;
+			unsigned int sx = (x - 4) * PW / 80, sy = (y - 2) * PH / 64;
+
+			if (a[y * FW + x] != (in ? (unsigned char)(sx + 40 * sy) : 0x11))
+				bad++;
+		}
+	CHECK_EQ(bad, 0u);
+	/* chroma row 1 (frame rows 2, 3): the last row painted, 3, picture row 3 * 18 / 64 = 0 */
+	CHECK_EQ(a[FW * FH + FW + 4], 200);	/* Cr first */
+	CHECK_EQ(a[FW * FH + FW + 5], 100);
+	CHECK_EQ(a[FW * FH + FW + 2], 0x11);
+	/* the same painted in bands of 16, 16, 16 and 16 rows (and one out of range) */
+	memset(b, 0x11, sizeof(b));
+	for (y = 0; y < 64; y += 16)
+		CHECK_EQ(vpd_clrwin_paint_rows(b, VPD_CLRWIN_YUV420, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 4, 2,
+					       80, 64, y, y + 16), 0);
+	CHECK_EQ(vpd_clrwin_paint_rows(b, VPD_CLRWIN_YUV420, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 4, 2, 80, 64,
+				       64, 80), 0);
+	CHECK(!memcmp(a, b, sizeof(a)));
+	memset(b, 0x22, sizeof(b));
+	CHECK_EQ(vpd_clrwin_copy(b, a, VPD_CLRWIN_YUV420, FW, FH, 4, 2, 80, 64), 0);
+	for (i = 0, bad = 0; i < sizeof(a); i++) {
+		unsigned int px = i < FW * FH ? i % FW : (i - FW * FH) % FW;
+		unsigned int py = i < FW * FH ? i / FW : (i - FW * FH) / FW * 2;
+		int in = px >= 4 && px < 84 && py >= 2 && py < 66;
+
+		if (b[i] != (in ? a[i] : 0x22))
+			bad++;
+	}
+	CHECK_EQ(bad, 0u);
+	/* 4:2:2 frames, the rectangle clipped at the right and the bottom */
+	{
+		static unsigned char c[FW * FH * 2], d[FW * FH * 2];
+
+		memset(c, 0x11, sizeof(c));
+		memset(d, 0x22, sizeof(d));
+		CHECK_EQ(vpd_clrwin_paint(c, VPD_CLRWIN_YUV422, FW, FH, pic, VPD_CLRWIN_YUV422, PW, PH, 60, 40, 80, 64), 0);
+		/* copied in bands of 16 rows, as open_vpd's painter does */
+		for (y = 0; y < 64; y += 16)
+			CHECK_EQ(vpd_clrwin_copy(d, c, VPD_CLRWIN_YUV422, FW, FH, 60, 40 + y, 80, 16), 0);
+		for (i = 0, bad = 0; i < sizeof(c); i++) {
+			unsigned int px = i / 2 % FW, py = i / 2 / FW;
+			int in = px >= 60 && py >= 40;
+
+			if (d[i] != (in ? c[i] : 0x22) || (in && c[i] == 0x11))
+				bad++;
+		}
+		CHECK_EQ(bad, 0u);
+		CHECK_EQ(vpd_clrwin_copy(d, c, 0x33, FW, FH, 0, 0, 8, 8), -1);
+		CHECK_EQ(vpd_clrwin_copy(d, c, VPD_CLRWIN_YUV422, FW, FH, FW, 0, 8, 8), 0);
+	}
+}
+
 /* kflow_audioio's vg_info into the audio entries, as the vendor's vpd */
 static void test_au_info(void)
 {
@@ -1112,8 +1275,270 @@ static void test_din_builds(void)
 	CHECK_EQ(a[1].din.din_buf.fail_job_count, 7);
 }
 
+/* the v2.132 trigger layouts (60-byte buffers) expanded and back */
+static void test_usr_v2132(void)
+{
+	static const unsigned short bufs[] = {
+		offsetof(usr_proc_trigger_decode_t, in_bs_buffer),
+		offsetof(usr_proc_trigger_decode_t, out_frame_buffer),
+		offsetof(usr_proc_trigger_decode_t, vps_buffer),
+		offsetof(usr_proc_trigger_decode_t, sps_buffer),
+		offsetof(usr_proc_trigger_decode_t, pps_buffer),
+		offsetof(usr_proc_trigger_decode_t, ref_frame_buffer),
+	};
+	static const unsigned short lcd_buf[] = { 4 };
+	unsigned int u[440 / 4], back[440 / 4], w;
+	usr_proc_trigger_decode_t d;
+	usr_proc_trigger_lcd_t l;
+	usr_buffer_info_t b;
+	int i;
+
+	/* what libhdal of the NBD build sends: fd, bs {ddr, pa, va, size, pa2..}, out ... */
+	for (i = 0; i < 440 / 4; i++)
+		u[i] = 0x1000 + i;
+	vpd_usr_from_v2132(&d, sizeof(d), u, sizeof(u), bufs, 6);
+	CHECK_EQ(d.fd, 0x1000u);
+	memcpy(&b, &d.in_bs_buffer, sizeof(b));
+	CHECK_EQ(b.addr_pa, 0x1002u);
+	CHECK_EQ(b.size, 0x1004);
+	CHECK_EQ(b.reserved, 0u);
+	CHECK_EQ(b.addr_pa2, 0x1005u);
+	CHECK_EQ(b.size2, 0x1007);
+	memcpy(&b, &d.out_frame_buffer, sizeof(b));
+	CHECK_EQ((unsigned int)b.ddr_id, 0x1000u + 64 / 4);	/* v2.132 +64 */
+	CHECK_EQ(b.addr_pa, 0x1000u + 68 / 4);
+	CHECK_EQ(b.addr_pa2, 0x1000u + 80 / 4);
+	memcpy(&w, (char *)&d + offsetof(usr_proc_trigger_decode_t, decoded_out_frame_info), 4);
+	CHECK_EQ(w, 0x1000u + 364 / 4);				/* frame info: v2.132 +364 */
+	CHECK_EQ(d.queue_handle, 0x1000u + 428 / 4);
+	CHECK_EQ(d.p_user_data, 0x1000u + 432 / 4);
+	vpd_usr_to_v2132(back, sizeof(back), &d, sizeof(d), bufs, 6);
+	CHECK_EQ(memcmp(back, u, 436), 0);
+
+	/* the display trigger: same size in both builds, fields 4 bytes earlier in v2.132 */
+	memset(u, 0, sizeof(u));
+	u[0] = 0x60000000;
+	u[2] = 0x19000000;				/* addr_pa */
+	u[64 / 4] = 0x10;				/* in_frame_info.type */
+	u[132 / 4] = 30;				/* src_fps */
+	u[180 / 4] = 0xabcd;				/* queue_handle */
+	u[184 / 4] = 0x7b;				/* p_user_data */
+	vpd_usr_from_v2132(&l, sizeof(l), u, sizeof(l), lcd_buf, 1);
+	CHECK_EQ(l.fd, 0x60000000u);
+	CHECK_EQ(l.in_frame_buffer.addr_pa, 0x19000000u);
+	CHECK_EQ(l.in_frame_info.type, 0x10u);
+	CHECK_EQ(l.lcd_param.src_fps, 30);
+	CHECK_EQ(l.queue_handle, 0xabcdu);
+	CHECK_EQ(l.p_user_data, 0x7bu);
+
+	/* the capture trigger: 216 bytes in v2.132, the fields after the buffer 4 bytes earlier */
+	{
+		static const unsigned short cap_buf[] = { 4 };
+		unsigned int c[216 / 4];
+		usr_proc_trigger_capture_t t;
+
+		memset(c, 0, sizeof(c));
+		c[0] = 0x10004001;			/* fd */
+		c[2] = 0x19000000;			/* addr_pa */
+		c[16 / 4] = 0xbf400;			/* size */
+		c[64 / 4] = 0x10;			/* out_frame_info.type */
+		c[128 / 4] = 1280;			/* src_bg_dim.w */
+		c[148 / 4] = 1;				/* scale.enable */
+		c[184 / 4] = 2;				/* flip_mode */
+		c[196 / 4] = 1;				/* cap_method */
+		c[208 / 4] = 0xabcd;			/* queue_handle */
+		c[212 / 4] = 0x7c;			/* p_user_data */
+		vpd_usr_from_v2132(&t, sizeof(t), c, sizeof(c), cap_buf, 1);
+		CHECK_EQ(t.fd, 0x10004001u);
+		CHECK_EQ(t.out_frame_buffer.addr_pa, 0x19000000u);
+		CHECK_EQ(t.out_frame_buffer.size, 0xbf400);
+		CHECK_EQ(t.out_frame_info.type, 0x10u);
+		CHECK_EQ(t.src_bg_dim.w, 1280);
+		CHECK_EQ(t.scale.enable, 1);
+		CHECK_EQ(t.flip_mode, 2u);
+		CHECK_EQ(t.cap_method, 1u);
+		CHECK_EQ(t.queue_handle, 0xabcdu);
+		CHECK_EQ(t.p_user_data, 0x7cu);
+	}
+
+	/* the audio triggers: 96 bytes in v2.132 (what the NBD libhdal's audioout pushes) */
+	{
+		static const unsigned short au_buf[] = { 4 };
+		unsigned int a[96 / 4];
+		usr_proc_trigger_au_render_t r;
+		usr_proc_trigger_au_grab_t g;
+
+		memset(a, 0, sizeof(a));
+		a[0] = 0x80000000;			/* fd */
+		a[2] = 0x11b00000;			/* addr_pa */
+		a[16 / 4] = 0x800;			/* size */
+		a[64 / 4] = 1;				/* ch_bmp */
+		a[68 / 4] = 8000;			/* sample_rate */
+		a[72 / 4] = 16;				/* bit_width */
+		a[76 / 4] = 1;				/* mode */
+		a[80 / 4] = 1;				/* codec_type */
+		a[84 / 4] = 0xabcd;			/* queue_handle */
+		a[88 / 4] = 0xea;			/* p_user_data */
+		vpd_usr_from_v2132(&r, sizeof(r), a, sizeof(a), au_buf, 1);
+		CHECK_EQ(r.fd, 0x80000000u);
+		CHECK_EQ(r.in_frame_buffer.addr_pa, 0x11b00000u);
+		CHECK_EQ(r.in_frame_buffer.size, 0x800);
+		CHECK_EQ(r.au_render_param.channel_bmp, 1u);
+		CHECK_EQ(r.au_render_param.sample_rate, 8000u);
+		CHECK_EQ(r.au_render_param.bit_width, 16u);
+		CHECK_EQ(r.au_render_param.codec_type, 1u);
+		CHECK_EQ(r.queue_handle, 0xabcdu);
+		CHECK_EQ(r.p_user_data, 0xeau);
+		CHECK_EQ(r.is_cb_put_queue, 0);
+
+		a[0] = 0x81000000;
+		a[84 / 4] = 320;			/* frame_samples */
+		a[88 / 4] = 0xabcd;			/* queue_handle */
+		a[92 / 4] = 0x5a;			/* p_user_data */
+		vpd_usr_from_v2132(&g, sizeof(g), a, sizeof(a), au_buf, 1);
+		CHECK_EQ(g.fd, 0x81000000u);
+		CHECK_EQ(g.out_frame_buffer.size, 0x800);
+		CHECK_EQ(g.au_grab_param.sample_rate, 8000u);
+		CHECK_EQ(g.au_grab_param.frame_samples, 320u);
+		CHECK_EQ(g.queue_handle, 0xabcdu);
+		CHECK_EQ(g.p_user_data, 0x5au);
+	}
+}
+
+/* the encoder's v2.132 structures: what the NBD libhdal sends and reads */
+static void test_enc_v2132(void)
+{
+	unsigned int u[744 / 4], k[42];
+	unsigned char o[232];
+	usr_proc_trigger_adv_encode_t t;
+	vpd_get_copy_dout_t d, d2;
+	vpd_dout_bs_t bs;
+	usr_buffer_info_t b;
+	int i;
+
+	for (i = 0; i < 744 / 4; i++)
+		u[i] = 0x2000 + i;
+	vpd_enc_from_v2132(&t, u);
+	CHECK_EQ(t.fd, 0x2000u);
+	memcpy(&b, &t.max_out_bs_buffer, sizeof(b));
+	CHECK_EQ(b.addr_pa, 0x2000u + 68 / 4);
+	CHECK_EQ(b.size, (int)(0x2000u + 76 / 4));
+	CHECK_EQ(t.in_frame_info.dim.w, (int)(0x2000u + 128 / 4));
+	CHECK_EQ(t.enc_type, 0x2000u + 248 / 4);
+	CHECK_EQ(t.force_keyframe, 0u);
+	CHECK_EQ(t.reserved67, 0x2000u + 252 / 4);		/* src_framerate */
+	CHECK_EQ(t.jpeg_fps_ratio, 0x2000u + 256 / 4);
+	CHECK_EQ(t.h26x.ver, 0x2000u + 260 / 4);
+	CHECK_EQ((unsigned int)t.out_bs_length, 0x2000u + VPD_V2132_ENC_OUT_OFS / 4);
+	CHECK_EQ(t.queue_handle, 0x2000u + 736 / 4);
+	CHECK_EQ(t.p_user_data, 0x2000u + 740 / 4);
+
+	memset(&bs, 0, sizeof(bs));
+	bs.bs_len = 1000;
+	bs.bs2_len = 24;
+	bs.codec = 1;
+	bs.bitstream_type = 2;
+	bs.timestamp = 0x123456789ull;
+	bs.sps_offset = 4;
+	bs.pps_offset = 20;
+	bs.vps_offset = 0xffffffff;
+	bs.bs_offset = 30;
+	bs.qp_value = 26;
+	bs.motion_ratio = 7;
+	bs.priv = 99;
+	vpd_bs_to_v2132(k, &bs);
+	CHECK_EQ(k[3], 1024u);
+	CHECK_EQ(k[5], 1u);
+	CHECK_EQ(k[6], 2u);
+	CHECK_EQ(k[10], 0x23456789u);
+	CHECK_EQ(k[11], 1u);
+	CHECK_EQ(k[16], 4u);
+	CHECK_EQ(k[17], 20u);
+	CHECK_EQ(k[18], 0xffffffffu);
+	CHECK_EQ(k[19], 30u);
+	CHECK_EQ(k[37], 26u);
+	CHECK_EQ(k[39], 7u);
+	CHECK_EQ(k[40], 99u);
+
+	memset(&d, 0, sizeof(d));
+	d.channel_fd.line_idx = 3;
+	d.channel_fd.id = 0x10002;
+	d.bs = bs;
+	d.bs_buf_len = 4096;
+	d.bs_buf = 0x7e000000;
+	d.retval = -2;
+	d.priv = 5;
+	vpd_dout_to_v2132(o, &d);
+	CHECK_EQ(*(unsigned int *)(o + 4), 0x10002u);
+	CHECK_EQ(*(unsigned int *)(o + 20 + 12), 1024u);	/* k3 at libhdal's +244 - 224 */
+	CHECK_EQ(*(unsigned int *)(o + 188), 4096u);
+	CHECK_EQ(*(unsigned int *)(o + 192), 0x7e000000u);
+	CHECK_EQ(*(int *)(o + 208), -2);			/* libhdal's +432 */
+	vpd_dout_from_v2132(&d2, o);
+	CHECK_EQ(d2.channel_fd.line_idx, 3);
+	CHECK_EQ(d2.channel_fd.id, 0x10002);
+	CHECK_EQ(d2.bs_buf_len, 4096u);
+	CHECK_EQ(d2.bs_buf, 0x7e000000u);
+	CHECK_EQ(d2.priv, 5);
+}
+
+/* clear window: a picture scaled into a rectangle of a 4:2:0 and a 4:2:2 frame */
+static void test_clrwin(void)
+{
+	unsigned char pic[8 * 4 * 2], f420[16 * 8 * 3 / 2], f422[16 * 8 * 2];
+	unsigned int x, y;
+
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV420, 16, 8), 192u);
+	CHECK_EQ(vpd_clrwin_size(VPD_CLRWIN_YUV422, 16, 8), 256u);
+	CHECK_EQ(vpd_clrwin_size(0x33, 16, 8), 0u);
+	/* an 8x4 4:2:0 picture (NV21: Cr first): Y = 10 + x + 10 * y, Cr 200, Cb 100 */
+	for (y = 0; y < 4; y++)
+		for (x = 0; x < 8; x++)
+			pic[y * 8 + x] = 10 + x + 10 * y;
+	for (x = 0; x < 16; x += 2) {
+		pic[32 + x] = 200;
+		pic[32 + x + 1] = 100;
+	}
+	memset(f420, 0x55, sizeof(f420));
+	/* into (3, 1) 9x5: made (2, 0) 8x4, the picture at its own size */
+	CHECK_EQ(vpd_clrwin_paint(f420, VPD_CLRWIN_YUV420, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 3, 1, 9, 5), 0);
+	CHECK_EQ(f420[0 * 16 + 2], 10);
+	CHECK_EQ(f420[3 * 16 + 9], 10 + 7 + 30);
+	CHECK_EQ(f420[0 * 16 + 1], 0x55);
+	CHECK_EQ(f420[0 * 16 + 10], 0x55);
+	CHECK_EQ(f420[4 * 16 + 2], 0x55);
+	CHECK_EQ(f420[128 + 2], 200);
+	CHECK_EQ(f420[128 + 3], 100);
+	CHECK_EQ(f420[128 + 16 + 9], 100);
+	CHECK_EQ(f420[128 + 0], 0x55);
+	CHECK_EQ(f420[128 + 2 * 16 + 2], 0x55);
+	/* doubled into a 4:2:2 frame (U Y V Y), clipped at the right edge */
+	memset(f422, 0x55, sizeof(f422));
+	CHECK_EQ(vpd_clrwin_paint(f422, VPD_CLRWIN_YUV422, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 4, 0, 16, 8), 0);
+	CHECK_EQ(f422[4 * 2 + 0], 100);		/* pixel 4: U */
+	CHECK_EQ(f422[4 * 2 + 1], 10);		/* Y of picture pixel 0 */
+	CHECK_EQ(f422[4 * 2 + 2], 200);		/* V */
+	CHECK_EQ(f422[5 * 2 + 1], 10);		/* pixel 5: picture pixel 0 again */
+	CHECK_EQ(f422[6 * 2 + 1], 11);
+	CHECK_EQ(f422[7 * 16 * 2 + 15 * 2 + 1], 10 + 5 + 30);	/* (15, 7): picture (5, 3) */
+	CHECK_EQ(f422[3 * 2 + 1], 0x55);
+	/* back from 4:2:2 into 4:2:0 */
+	memset(f420, 0x55, sizeof(f420));
+	CHECK_EQ(vpd_clrwin_paint(f420, VPD_CLRWIN_YUV420, 16, 8, f422, VPD_CLRWIN_YUV422, 16, 8, 0, 0, 16, 8), 0);
+	CHECK_EQ(f420[7 * 16 + 15], 10 + 5 + 30);
+	CHECK_EQ(f420[0], 0x55);
+	CHECK_EQ(f420[128 + 4], 200);		/* Cr first again */
+	CHECK_EQ(f420[128 + 5], 100);
+	CHECK_EQ(vpd_clrwin_paint(f420, 0x33, 16, 8, pic, VPD_CLRWIN_YUV420, 8, 4, 0, 0, 8, 4), -1);
+	test_clrwin_scaled();
+	test_clrwin_blocks();
+}
+
 int main(void)
 {
+	test_clrwin();
+	test_usr_v2132();
+	test_enc_v2132();
 	test_em_sizes();
 	test_dout();
 	test_usr_codec();

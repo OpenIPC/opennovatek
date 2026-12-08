@@ -270,6 +270,74 @@ const char *vpd_vendor_build_name(void);
  * user flag, [4] din_buf.reserved); vpd_din_out_offsets: where in a user
  * entry vpd writes back fail_job_count and time_ofs (all it writes).
  */
+/*
+ * The user-trigger and VG-buffer structures of the v2.132 build: its
+ * usr_buffer_info_t lacks the word at +16 (60 bytes, as the SDK), so each
+ * structure with buffers is 4 bytes shorter per buffer before its padding
+ * to 8. The ioctl numbers carry the sizes, so both layouts can be served
+ * at once, except USR_PROC_TRIGGER_LCD and _OSG, whose sizes come out the
+ * same (vendor_build decides). vpd_usr_from_v2132 expands a v2.132
+ * structure (src, ssize bytes) into the v2.133 one (dst, dsize; bufs: the
+ * v2.133 offsets of its n buffers, ascending); vpd_usr_to_v2132 is the
+ * inverse.
+ */
+void vpd_usr_from_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+			const unsigned short *bufs, int n);
+void vpd_usr_to_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+		      const unsigned short *bufs, int n);
+
+/*
+ * The encoder's v2.132 structures. USR_PROC_TRIGGER_ADV_ENCODE is 744
+ * bytes: the three buffers one word shorter (as above) and no
+ * force_keyframe word after enc_type (v2.133 +264); vpd_enc_from_v2132
+ * expands it, VPD_V2132_ENC_OUT_OFS is where out_bs_length (then
+ * out_slice_type) lies in it. Dataout bitstreams: v2.132's vpd_dout_bs_t is
+ * 168 bytes (no ddr_id, bs_pa, second part; see vpd_bs_to_v2132),
+ * vpd_get_copy_dout_t 232, a VPD_GET_COPY_MULTI_DOUT entry 456 (224 private
+ * + 232) and VPD_PULL_OUT_BUFFER's buffer 456: channel_fd +0, the
+ * bitstream words up to motion_ratio +48, ddr_id +208, bs_pa +212, bs_len
+ * +216, timeout_ms +220, the dout +224; VPD_RELEASE_OUT_BUFFER takes that
+ * 232-byte dout. The ioctl numbers of both say 248.
+ */
+#define VPD_V2132_ENC_SIZE	744
+#define VPD_V2132_ENC_OUT_OFS	728
+#define VPD_V2132_DOUT_SIZE	232
+#define VPD_V2132_MULTI_DOUT	456
+#define VPD_V2132_PULL_SIZE	456
+void vpd_enc_from_v2132(usr_proc_trigger_adv_encode_t *t, const void *src);
+void vpd_bs_to_v2132(unsigned int *k, const vpd_dout_bs_t *bs);
+void vpd_dout_from_v2132(vpd_get_copy_dout_t *d, const void *src);
+void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d);
+
+/*
+ * Clear window: a picture (YUV420 semi-planar 0x10 or YUV422 packed U Y V Y
+ * 0x20) scaled (nearest sample) into a rectangle of a display frame of either
+ * format. The rectangle and the picture's size are made even; the part out
+ * of the frame is left. 0, or -1 for a format it does not know.
+ */
+#define VPD_CLRWIN_YUV420	0x10
+#define VPD_CLRWIN_YUV422	0x20
+unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h);
+int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+		     const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+		     int x, int y, int w, int h);
+/* rows j0..j1-1 of the rectangle only (as vpd_clrwin_paint() paints them): a long paint in pieces */
+int vpd_clrwin_paint_rows(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+			  const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+			  int x, int y, int w, int h, int j0, int j1);
+/* a one-colour picture: 1 and its Y, Cb, Cr; else 0 */
+int vpd_clrwin_uniform(const unsigned char *pic, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned char *yuv);
+/* the rectangle as DMA blocks (byte offset in the frame, line offset, bytes a line, lines, fill pattern) */
+struct vpd_clrwin_block {
+	unsigned int off, lineoffset, width, height, pattern;
+};
+int vpd_clrwin_blocks(unsigned int fmt, unsigned int fw, unsigned int fh, int x, int y, int w, int h,
+		      const unsigned char *yuv, struct vpd_clrwin_block *b);
+/* the painted rectangle of one frame into another of the same format and size */
+int vpd_clrwin_copy(unsigned char *dst, const unsigned char *src, unsigned int fmt, unsigned int fw,
+		    unsigned int fh, int x, int y, int w, int h);
+
 unsigned int vpd_din_entry_size(void);
 void vpd_din_from_user(vpd_multi_din_t *m, const void *entry);
 void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs);

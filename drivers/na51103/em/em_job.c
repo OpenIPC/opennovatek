@@ -740,18 +740,38 @@ static void *reserve(struct video_entity_job_t *job, int dir, int index)
 			goto fail;
 		}
 		if (!w || !w->em_cb_func.reserve_buf) {
-			/* nothing to reserve with: the user keeps the buffer */
-			h->bypass = 1;
-			return h;
+			/*
+			 * No reserve function of the work's own (vpd's user
+			 * triggers give none): the entity's tag holds buffer 0
+			 * in ms, as the vendor's em does (a decoder's reference
+			 * picture shows owner 0x120 there: lib + dec), so the
+			 * caller giving its block back (hd_common_mem_release_
+			 * block) does not hand it out again while the entity
+			 * still reads it. A buffer ms does not hold (the
+			 * caller's own memory) or already holds under this tag
+			 * stays the caller's, as before.
+			 */
+			if (h->buf_info.buf[0].addr_pa &&
+			    !ms_check_user_buffer((void *)(unsigned long)h->buf_info.buf[0].addr_pa,
+						  h->buf_info.buf[0].ddr_id) &&
+			    ms_reserve_buffer((void *)(unsigned long)h->buf_info.buf[0].addr_pa,
+					      (enum MS_TAG)h->bitmap, h->buf_info.buf[0].ddr_id, h->fd) >= 0) {
+				h->index = 1;
+				h->ms_reserve = 1;
+			} else {
+				h->bypass = 1;
+				return h;
+			}
+		} else {
+			h->index = 0;
+			h->free_buf = w->em_cb_func.free_buf;
+			if (w->em_cb_func.reserve_buf(h->buf_info.buf[0].addr_pa,
+						      h->buf_info.buf[0].ddr_id, h->fd) < 0) {
+				em_err("Error! user reserve function failed, fd(%x) value!\n", h->fd);
+				goto fail;
+			}
+			h->user_reserve = 1;
 		}
-		h->index = 0;
-		h->free_buf = w->em_cb_func.free_buf;
-		if (w->em_cb_func.reserve_buf(h->buf_info.buf[0].addr_pa,
-					      h->buf_info.buf[0].ddr_id, h->fd) < 0) {
-			em_err("Error! user reserve function failed, fd(%x) value!\n", h->fd);
-			goto fail;
-		}
-		h->user_reserve = 1;
 	} else {
 		if (!em_buf_ops.buffer_reserve_func) {
 			em_err("Error buffer_reserve_func\n");
@@ -815,7 +835,11 @@ int video_free_buffer(void *rev_handle)
 		ms_cache_free(em_cache.buf_handle, h);
 		return 0;
 	}
-	if (h->user_reserve) {
+	if (h->ms_reserve) {
+		ret = ms_release_buffer((void *)(unsigned long)h->buf_info.buf[0].addr_pa,
+					(enum MS_TAG)h->bitmap, h->buf_info.buf[0].ddr_id);
+		ret = ret < 0 ? ret : 0;
+	} else if (h->user_reserve) {
 		if (!h->free_buf) {
 			em_err("Call user_free_buf, but it is NULL. jid(%u)\n", h->jid);
 			ret = -1;

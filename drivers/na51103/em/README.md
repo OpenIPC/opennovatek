@@ -92,8 +92,10 @@ Buffers: `video_reserve_buffer(job, dir)` /
 `..._with_buf_index(job, dir, 0|1)` record the job's buffers in a handle
 and ask gs's `buffer_reserve_func(job, index, dir, bitmap)` (bitmap
 `MS_EM << type index`); for user jobs the trigger's `reserve_buf(pa,
-ddr, fd)` of the job's own work is used instead (buffer 0 only), and
-buffers marked `behavior_bitmap & 2` are not reserved. A refused
+ddr, fd)` of the job's own work is used instead (buffer 0 only), or,
+when the work has none (vpd's user triggers), buffer 0 is reserved in
+ms under the entity's tag directly (a buffer no pool holds stays the
+caller's), and buffers marked `behavior_bitmap & 2` are not reserved. A refused
 reservation returns NULL. `video_free_buffer(handle)`
 releases through the matching free function; a double free is refused.
 

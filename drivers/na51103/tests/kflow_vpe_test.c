@@ -175,6 +175,13 @@ static void test_job(void)
 	CHECK_EQ(c.in.bg.h, 544);
 	CHECK_EQ(c.in.crop.w, 960);
 	CHECK_EQ(c.in.crop.h, 540);
+	/* the same fraction as open_kflow_videodec writes it (den << 16 | num) */
+	props[n - 1].value = 1 << 16 | 2;
+	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), 0);
+	CHECK_EQ(j.sub_ratio, 512);
+	CHECK_EQ(vpe_flow_build(&j, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
+	CHECK_EQ(c.in.crop.w, 960);
+	CHECK_EQ(c.in.crop.h, 540);
 	props[n - 1].value = 0;			/* den 0 */
 	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), -1);
 	props[n - 1].id = 0;

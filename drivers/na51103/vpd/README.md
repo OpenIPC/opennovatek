@@ -36,7 +36,7 @@ that layer does not exist.
 | `vpd_dt.c` | the datain/dataout em entities and the exported `dt_*` |
 | `vpd_data.c` | `VPD_POLL`, bitstream/frame copy out and in, free by time |
 | `vpd_vgbuf.c` | buffers handed out by address (`VPD_GET/RELEASE_VG_BUFFER`, `VPD_PULL_OUT/RELEASE_OUT_BUFFER`) |
-| `vpd_disp.c` | clear window and draw lines (accepted, not drawn) |
+| `vpd_disp.c` | clear window (painted into the display frames), draw lines (accepted, not drawn) |
 | `vpd_lib.c/.h` | host-buildable: graph walking and checks, em fd slots, entity data to em parameter words, features to gs modes, pool parameters, time helpers, trigger/result conversions |
 | `vpd_abi.c` | static asserts of the ABI |
 
@@ -57,7 +57,7 @@ returns for most failures.
 | V20 | `VPD_REQUEST_KEYFRAME` | channel fd (20) | `em_signal(h26x fd, 'FKEY')` |
 | V22..25 | `VPD_GET/RELEASE_VG_BUFFER`, `PULL_OUT/RELEASE_OUT_BUFFER` | 256 | implemented (App; PULL_OUT copies 520 bytes) |
 | V30 | `VPD_FREE_DATAOUT_JOB_BY_TIME` | 16 | implemented |
-| V40, 42 | `VPD_CLEAR_WINDOW`, `VPD_GET_CLEAR_STATE` | 80, 24 | accepted, nothing painted; the state is always "ready" (App) |
+| V40, 42 | `VPD_CLEAR_WINDOW`, `VPD_GET_CLEAR_STATE` | 80, 24 | the picture scaled (CPU, nearest) into the rectangle of every frame of `disp<lcd>_in`, by a nice-19 kthread worker outside the ioctl (as the vendor's kthread): a one-colour picture filled by HWCOPY, any other painted into the first frame and copied by HWCOPY: mode 1 at once, mode 0 after the next apply; state 2 while one waits (dropped 1 s after the first look), 0 while one is painted, else 1 (App) |
 | V43, 44 | `VPD_DRAW_LINE`, get | 32 | lines kept per display and returned; not drawn (App) |
 | V50 | `VPD_GET_GMLIB_DBG_MODE` | 12 | gmlib_dbglevel, gmlib_dbgmode, quiet (App) |
 | V51 | `VPD_SEND_LOGMSG` | 8 | printm("AP", text), at most 318 bytes (App) |
@@ -95,7 +95,7 @@ returns for most failures.
 | U15 | `USR_PROC_TRIGGER_OSG` | 144 | `usr_trigger_osg` (App) |
 | U16 | `USR_PROC_TRIGGER_LCD` | 192 | `usr_trigger_lcd` (always asynchronous) (App) |
 | U17 | `USR_PROC_TRIGGER_ADV_ENCODE` | 760 | implemented (App) |
-| U18, 19 | `USR_PROC_TRIGGER_AU_GRAB/RENDER` | 104 | `usr_trigger_au_grab/render` (App) |
+| U18, 19 | `USR_PROC_TRIGGER_AU_GRAB/RENDER` | 104 | `usr_trigger_au_grab/render` (App); a render job with a result queue holds its buffer in ms (a pool block) until it is played, as the vendor's (-2 when ms will not); a record job's buffer gets its kernel address from ms |
 | U30..37 | `USR_PROC_RECV_DATA_*` | 24..280 | one result of the queue (waits `wait_ms`); -15 when none (App) |
 
 Sizes are the AHB build's (v2.133, Aug 2023). The NBD build (v2.132, Feb
@@ -110,12 +110,40 @@ Sizes are the AHB build's (v2.133, Aug 2023). The NBD build (v2.132, Feb
   parameters); the ioctl number is the same in both builds (it carries
   only the 12-byte header).
 - `usr_buffer_info_t` is one word shorter (60 bytes, as the SDK): the
-  VG-buffer structures are 248 bytes and the triggers with buffers 8 bytes
-  less per buffer (U10 352, U11 440, U14 216, U17 752, U18/19 96). These
-  sizes are in the ioctl numbers, so the NBD App's calls of V22..25 and of
-  those triggers do not match this module's numbers and fail as unknown
-  ioctls (-ENOTTY, logged once). This module, like open_usr_proc, follows
-  the AHB layout for them, whatever `vendor_build` says.
+  VG-buffer structures are 248 bytes and the triggers with buffers 4 bytes
+  less per buffer before their padding to 8 (U10/U12 352, U11 440, U14
+  216, U18/19 96). U17 (`TRIGGER_ADV_ENCODE`) is 744: its three buffers
+  are shorter and it has no `force_keyframe` word after `enc_type`, so
+  everything after that is 16 bytes earlier (`out_bs_length` /
+  `out_slice_type` at 728 / 732). These sizes are in the ioctl numbers.
+  This module serves both layouts of V22/V23 (`VPD_GET/RELEASE_VG_BUFFER`)
+  and of U10, U11, U12, U14, U17, U18 and U19 at once (a v2.132 structure
+  is expanded to the AHB one, `vpd_usr_from_v2132()`, `vpd_enc_from_v2132()`;
+  U18/19 96 bytes, the NBD libhdal's audioout push); U15 and U16
+  (`TRIGGER_OSG`, `TRIGGER_LCD`) come out the same size in both builds, so
+  `vendor_build` says which layout they are.
+- The dataout bitstream description (`vpd_dout_bs_t`) is 168 bytes (no
+  `ddr_id`, `bs_pa`, second part; `vpd_bs_to_v2132()`), so
+  `vpd_get_copy_dout_t` is 232 and a `VPD_GET_COPY_MULTI_DOUT` entry 456
+  (with `vendor_build=v2.132` the entries are read and written in that
+  layout); `VPD_PULL_OUT_BUFFER` / `RELEASE_OUT_BUFFER` (V24/V25) carry 248
+  in their numbers but pass a 456-byte buffer (channel +0, the bitstream
+  words +48, `ddr_id` / `bs_pa` / `bs_len` +208/+212/+216, `timeout_ms`
+  +220, the dout to release it with +224) and that 232-byte dout. Both
+  layouts are served; v2.132 has no second part, so a bitstream that
+  wrapped round its buffer is given with its first part (logged).
+
+As the vendor vpd, `USR_PROC_TRIGGER_VPE` / `PUSH_LIST_VPE` take a job
+group either linked through `p_next` or, as libhdal sends it (`p_next` 0,
+`vpe_num` > 1), as `vpe_num` entries one after the other; and since
+libhdal states an input picture's size rather than its buffer's (a
+640x360 picture in a 640x384 decoder buffer), the input size is raised to
+the frame size of `in_frame_info` (4:2:0 / 4:2:2) for the scaler's
+bounds check. `VPD_RELEASE_VG_BUFFER` finds the held buffer by
+`entity_fd`, or, when that is 0 (libhdal sends the line, the entity type
+and the buffer only), by the buffer's address. `VPD_UPDATE_ENTITY_SETTING`
+reads the line index at +8 and the graph id at +12, where libhdal puts
+them.
 
 ### Graphs (what apply does)
 
@@ -252,10 +280,16 @@ frame request upstream).
 
 ## Not implemented (and why)
 
-- Clear window and draw lines: the vendor paints the picture or the lines
-  into the display's frames from em preprocess hooks with its own scaler
-  jobs. open_vpd accepts the requests (logged once), keeps the lines for
-  `VPD_GET_DRAW_LINE` and reports the clear window state as ready.
+- Draw lines: the vendor paints the lines into the display's frames from
+  em preprocess hooks with its own scaler jobs. open_vpd accepts them
+  (logged once) and keeps them for `VPD_GET_DRAW_LINE`.
+- Clear window frame by frame: the vendor paints a mode-0 picture with
+  scaler jobs into each frame as the display takes it (an em preprocess
+  hook), a mode-1 one into all frames from its kthread. open_vpd paints all
+  frames at once from a low-priority kthread after the apply or the
+  ioctl, never in the caller's ioctl: a one-colour picture by HWCOPY block
+  sets, any other by the CPU into the first frame and HWCOPY block copies
+  (see `vpd_disp.c`).
 - Time alignment of datain timestamps to the frame rate.
 - `VPD_ENV_UPDATE` rebuilds only part of the platform info: the chip
   part (one chip, the byte at 0x2066 libhdal's videoproc needs, chip 0's

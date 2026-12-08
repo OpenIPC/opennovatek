@@ -1627,6 +1627,60 @@ const char *vpd_vendor_build_name(void)
 	return vpd_build == VPD_BUILD_V2132 ? "v2.132" : "v2.133";
 }
 
+#define V2133_BUF_SIZE	sizeof(usr_buffer_info_t)	/* 64 */
+#define V2132_BUF_SIZE	(V2133_BUF_SIZE - 4)
+#define BUF_GAP_AT	16				/* the word v2.132 lacks */
+
+void vpd_usr_from_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+			const unsigned short *bufs, int n)
+{
+	unsigned char *d = dst;
+	const unsigned char *s = src;
+	size_t dp = 0, sp = 0, len;
+	int i;
+
+	memset(dst, 0, dsize);
+	for (i = 0; i < n; i++) {
+		len = bufs[i] - dp;
+		if (dp + len + V2133_BUF_SIZE > dsize || sp + len + V2132_BUF_SIZE > ssize)
+			return;
+		memcpy(d + dp, s + sp, len);
+		dp += len;
+		sp += len;
+		memcpy(d + dp, s + sp, BUF_GAP_AT);
+		memcpy(d + dp + BUF_GAP_AT + 4, s + sp + BUF_GAP_AT, V2132_BUF_SIZE - BUF_GAP_AT);
+		dp += V2133_BUF_SIZE;
+		sp += V2132_BUF_SIZE;
+	}
+	len = dsize - dp < ssize - sp ? dsize - dp : ssize - sp;
+	memcpy(d + dp, s + sp, len);
+}
+
+void vpd_usr_to_v2132(void *dst, size_t dsize, const void *src, size_t ssize,
+		      const unsigned short *bufs, int n)
+{
+	unsigned char *d = dst;
+	const unsigned char *s = src;
+	size_t dp = 0, sp = 0, len;
+	int i;
+
+	memset(dst, 0, dsize);
+	for (i = 0; i < n; i++) {
+		len = bufs[i] - sp;
+		if (sp + len + V2133_BUF_SIZE > ssize || dp + len + V2132_BUF_SIZE > dsize)
+			return;
+		memcpy(d + dp, s + sp, len);
+		dp += len;
+		sp += len;
+		memcpy(d + dp, s + sp, BUF_GAP_AT);
+		memcpy(d + dp + BUF_GAP_AT, s + sp + BUF_GAP_AT + 4, V2132_BUF_SIZE - BUF_GAP_AT);
+		dp += V2132_BUF_SIZE;
+		sp += V2133_BUF_SIZE;
+	}
+	len = dsize - dp < ssize - sp ? dsize - dp : ssize - sp;
+	memcpy(d + dp, s + sp, len);
+}
+
 unsigned int vpd_din_entry_size(void)
 {
 	return vpd_build == VPD_BUILD_V2132 ? sizeof(vpd_multi_din_v2132_t) :
@@ -1679,4 +1733,297 @@ void vpd_din_out_offsets(unsigned int *fail_job_count, unsigned int *time_ofs)
 		*fail_job_count = offsetof(vpd_multi_din_t, din.din_buf.fail_job_count);
 		*time_ofs = offsetof(vpd_multi_din_t, din.din_buf.time_ofs);
 	}
+}
+
+/* ---- v2.132 encoder structures ---- */
+
+void vpd_enc_from_v2132(usr_proc_trigger_adv_encode_t *t, const void *src)
+{
+	static const unsigned short bufs[] = {
+		offsetof(usr_proc_trigger_adv_encode_t, in_frame_buffer),
+		offsetof(usr_proc_trigger_adv_encode_t, max_out_bs_buffer),
+		offsetof(usr_proc_trigger_adv_encode_t, ref_frame_buffer),
+	};
+	unsigned char *d = (unsigned char *)t;
+	size_t kf = offsetof(usr_proc_trigger_adv_encode_t, force_keyframe);
+
+	/* everything after enc_type lands one word early: no force_keyframe */
+	vpd_usr_from_v2132(t, sizeof(*t), src, VPD_V2132_ENC_SIZE, bufs, 3);
+	memmove(d + kf + 4, d + kf, sizeof(*t) - kf - 4);
+	t->force_keyframe = 0;
+}
+
+void vpd_bs_to_v2132(unsigned int *k, const vpd_dout_bs_t *bs)
+{
+	memset(k, 0, VPD_V2132_DOUT_SIZE - 64);
+	k[0] = bs->extra_va;
+	k[1] = bs->extra_len;
+	k[2] = bs->bs_va;
+	k[3] = bs->bs_len + bs->bs2_len;	/* one contiguous bitstream */
+	k[4] = bs->new_bs;
+	k[5] = bs->codec;
+	k[6] = bs->bitstream_type;
+	k[7] = bs->ref_frame;
+	k[8] = bs->reserved13;
+	k[9] = bs->checksum;
+	memcpy(&k[10], &bs->timestamp, 8);
+	/* slice_offset[4] .. motion_ratio, priv, reserved: the same order */
+	memcpy(&k[12], bs->slice_offset, (const char *)&bs->reserved + 4 - (const char *)bs->slice_offset);
+}
+
+void vpd_dout_from_v2132(vpd_get_copy_dout_t *d, const void *src)
+{
+	const unsigned char *s = src;
+
+	memset(d, 0, sizeof(*d));
+	memcpy(&d->channel_fd, s, sizeof(d->channel_fd));
+	memcpy(&d->bs_buf_len, s + 188, 4);
+	memcpy(&d->bs_buf, s + 192, 4);
+	memcpy(&d->extra_buf_len, s + 196, 4);
+	memcpy(&d->extra_buf, s + 200, 4);
+	memcpy(&d->priv, s + 212, 4);
+}
+
+void vpd_dout_to_v2132(void *dst, const vpd_get_copy_dout_t *d)
+{
+	unsigned char *o = dst;
+
+	memset(o, 0, VPD_V2132_DOUT_SIZE);
+	memcpy(o, &d->channel_fd, sizeof(d->channel_fd));
+	vpd_bs_to_v2132((unsigned int *)(o + 20), &d->bs);
+	memcpy(o + 188, &d->bs_buf_len, 4);
+	memcpy(o + 192, &d->bs_buf, 4);
+	memcpy(o + 196, &d->extra_buf_len, 4);
+	memcpy(o + 200, &d->extra_buf, 4);
+	memcpy(o + 208, &d->retval, 4);
+	memcpy(o + 212, &d->priv, 4);
+}
+
+/* ---- clear window ---- */
+
+/* in 64 bits: a size that does not fit 32 is ~0u (bigger than any picture taken) */
+unsigned int vpd_clrwin_size(unsigned int fmt, unsigned int w, unsigned int h)
+{
+	unsigned long long n = (unsigned long long)w * h;
+
+	if (fmt == VPD_CLRWIN_YUV420)
+		n = n * 3 / 2;
+	else if (fmt == VPD_CLRWIN_YUV422)
+		n *= 2;
+	else
+		return 0;
+	return n > 0xffffffffull ? 0xffffffffu : (unsigned int)n;
+}
+
+/*
+ * The Y, Cb and Cr of pixel (x, y) of a picture. A 4:2:0 picture's chroma
+ * pairs are Cr Cb (NV21: HDAL's YUV420 on NA51103, which the display and
+ * the vendor's scaler jobs read so); a 4:2:2 one is U Y V Y.
+ */
+static void clrwin_get(const unsigned char *p, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned int x, unsigned int y, unsigned char *yuv)
+{
+	if (fmt == VPD_CLRWIN_YUV420) {
+		const unsigned char *c = p + w * h + (y / 2) * w + (x & ~1u);
+
+		yuv[0] = p[y * w + x];
+		yuv[1] = c[1];
+		yuv[2] = c[0];
+	} else {
+		const unsigned char *q = p + y * w * 2 + (x & ~1u) * 2;
+
+		yuv[0] = q[1 + (x & 1) * 2];
+		yuv[1] = q[0];
+		yuv[2] = q[2];
+	}
+}
+
+static void clrwin_put(unsigned char *p, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned int x, unsigned int y, const unsigned char *yuv)
+{
+	if (fmt == VPD_CLRWIN_YUV420) {
+		unsigned char *c = p + w * h + (y / 2) * w + (x & ~1u);
+
+		p[y * w + x] = yuv[0];
+		c[0] = yuv[2];
+		c[1] = yuv[1];
+	} else {
+		unsigned char *q = p + y * w * 2 + (x & ~1u) * 2;
+
+		q[1 + (x & 1) * 2] = yuv[0];
+		q[0] = yuv[1];
+		q[2] = yuv[2];
+	}
+}
+
+/*
+ * A rectangle painted into one frame, copied row by row into another frame
+ * of the same format and size: the rectangle as vpd_clrwin_paint() takes it
+ * (made even, the part out of the frame left), widened to whole pixel pairs
+ * as the painter writes them.
+ */
+int vpd_clrwin_copy(unsigned char *dst, const unsigned char *src, unsigned int fmt, unsigned int fw,
+		    unsigned int fh, int x, int y, int w, int h)
+{
+	unsigned int x0, x1, y0, y1, n, j;
+
+	if (!vpd_clrwin_size(fmt, 2, 2))
+		return -1;
+	x &= ~1;
+	y &= ~1;
+	w &= ~1;
+	h &= ~1;
+	if (w <= 0 || h <= 0 || x >= (int)fw || y >= (int)fh || x + w <= 0 || y + h <= 0)
+		return 0;
+	x0 = x < 0 ? 0 : x;
+	y0 = y < 0 ? 0 : y;
+	x1 = x + w > (int)fw ? fw : (unsigned int)(x + w);
+	y1 = y + h > (int)fh ? fh : (unsigned int)(y + h);
+	n = (x1 - x0 + 1) & ~1u;
+	if (x0 + n > fw)
+		n = fw - x0;
+	if (fmt == VPD_CLRWIN_YUV422) {
+		for (j = y0; j < y1; j++)
+			memcpy(dst + (j * fw + x0) * 2, src + (j * fw + x0) * 2, n * 2);
+		return 0;
+	}
+	for (j = y0; j < y1; j++)
+		memcpy(dst + j * fw + x0, src + j * fw + x0, n);
+	for (j = y0 / 2; j <= (y1 - 1) / 2; j++)
+		memcpy(dst + fw * fh + j * fw + x0, src + fw * fh + j * fw + x0, n);
+	return 0;
+}
+
+/*
+ * A one-colour picture (the usual "no video" picture): its Y, Cb, Cr in
+ * yuv and 1; 0 for any other picture or format.
+ */
+int vpd_clrwin_uniform(const unsigned char *pic, unsigned int fmt, unsigned int w, unsigned int h,
+		       unsigned char *yuv)
+{
+	unsigned int i, n;
+
+	if (!w || !h || !vpd_clrwin_size(fmt, w, h))
+		return 0;
+	if (fmt == VPD_CLRWIN_YUV420) {
+		const unsigned char *c = pic + w * h;
+
+		n = w * h;
+		for (i = 1; i < n; i++)
+			if (pic[i] != pic[0])
+				return 0;
+		for (i = 2; i + 1 < n / 2; i += 2)
+			if (c[i] != c[0] || c[i + 1] != c[1])
+				return 0;
+		yuv[0] = pic[0];
+		yuv[1] = c[1];		/* NV21: Cr Cb */
+		yuv[2] = c[0];
+		return 1;
+	}
+	n = w * h * 2;
+	for (i = 4; i + 3 < n; i += 4)
+		if (pic[i] != pic[0] || pic[i + 1] != pic[1] || pic[i + 2] != pic[2] || pic[i + 3] != pic[1])
+			return 0;
+	if (pic[3] != pic[1])
+		return 0;
+	yuv[0] = pic[1];
+	yuv[1] = pic[0];
+	yuv[2] = pic[2];
+	return 1;
+}
+
+/*
+ * The rectangle of a frame (as vpd_clrwin_copy() takes it) as blocks a DMA
+ * engine can fill or copy: Y and the 4:2:0 chroma, or the one 4:2:2 plane;
+ * for a one-colour picture yuv (else NULL) each block's 32-bit fill
+ * pattern, the bytes as vpd_clrwin_paint() writes them. The number of
+ * blocks (0 when nothing is left in the frame), -1 for a format it does
+ * not know.
+ */
+int vpd_clrwin_blocks(unsigned int fmt, unsigned int fw, unsigned int fh, int x, int y, int w, int h,
+		      const unsigned char *yuv, struct vpd_clrwin_block *b)
+{
+	unsigned int x0, x1, y0, y1, n;
+
+	if (!vpd_clrwin_size(fmt, 2, 2))
+		return -1;
+	x &= ~1;
+	y &= ~1;
+	w &= ~1;
+	h &= ~1;
+	if (w <= 0 || h <= 0 || x >= (int)fw || y >= (int)fh || x + w <= 0 || y + h <= 0)
+		return 0;
+	x0 = x < 0 ? 0 : x;
+	y0 = y < 0 ? 0 : y;
+	x1 = x + w > (int)fw ? fw : (unsigned int)(x + w);
+	y1 = y + h > (int)fh ? fh : (unsigned int)(y + h);
+	n = (x1 - x0 + 1) & ~1u;
+	if (x0 + n > fw)
+		n = fw - x0;
+	if (fmt == VPD_CLRWIN_YUV422) {
+		b[0].off = (y0 * fw + x0) * 2;
+		b[0].lineoffset = fw * 2;
+		b[0].width = n * 2;
+		b[0].height = y1 - y0;
+		b[0].pattern = yuv ? yuv[1] | yuv[0] << 8 | yuv[2] << 16 | (unsigned int)yuv[0] << 24 : 0;
+		return 1;
+	}
+	b[0].off = y0 * fw + x0;
+	b[0].lineoffset = fw;
+	b[0].width = n;
+	b[0].height = y1 - y0;
+	b[0].pattern = yuv ? yuv[0] * 0x01010101u : 0;
+	b[1].off = fw * fh + (y0 / 2) * fw + x0;
+	b[1].lineoffset = fw;
+	b[1].width = n;
+	b[1].height = (y1 - 1) / 2 - y0 / 2 + 1;
+	b[1].pattern = yuv ? yuv[2] | yuv[1] << 8 | yuv[2] << 16 | (unsigned int)yuv[1] << 24 : 0;
+	return 2;
+}
+
+int vpd_clrwin_paint(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+		     const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+		     int x, int y, int w, int h)
+{
+	return vpd_clrwin_paint_rows(frame, fmt, fw, fh, pic, pfmt, pw, ph, x, y, w, h, 0, h);
+}
+
+int vpd_clrwin_paint_rows(unsigned char *frame, unsigned int fmt, unsigned int fw, unsigned int fh,
+			  const unsigned char *pic, unsigned int pfmt, unsigned int pw, unsigned int ph,
+			  int x, int y, int w, int h, int j0, int j1)
+{
+	int i, j;
+
+	if (!vpd_clrwin_size(fmt, 2, 2) || !vpd_clrwin_size(pfmt, 2, 2))
+		return -1;
+	pw &= ~1u;
+	ph &= ~1u;
+	x &= ~1;
+	y &= ~1;
+	w &= ~1;
+	h &= ~1;
+	if (!pw || !ph || w <= 0 || h <= 0)
+		return 0;
+	if (j0 < 0)
+		j0 = 0;
+	if (j1 > h)
+		j1 = h;
+	for (j = j0; j < j1; j++) {
+		unsigned int sy = (unsigned int)j * ph / h, sx = 0, acc = 0;
+
+		if (y + j < 0 || y + j >= (int)fh)
+			continue;
+		/* sx = i * pw / w, stepped (i * pw = sx * w + acc) */
+		for (i = 0; i < w; i++) {
+			unsigned char yuv[3];
+
+			if (x + i >= 0 && x + i < (int)fw) {
+				clrwin_get(pic, pfmt, pw, ph, sx, sy, yuv);
+				clrwin_put(frame, fmt, fw, fh, x + i, y + j, yuv);
+			}
+			for (acc += pw; acc >= (unsigned int)w; acc -= w)
+				sx++;
+		}
+	}
+	return 0;
 }

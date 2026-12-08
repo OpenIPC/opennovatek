@@ -43,7 +43,14 @@
 #define VPE_PROP_SUB_YUV	0x500
 #define VPE_PROP_YUV_RANGE	0x512
 #define VPE_PROP_SUB_BG_DIM	0x513
-#define VPE_PROP_SUB_YUV_FRAC	0x517	/* num << 16 | den: the sub picture is num/den smaller */
+/*
+ * The sub picture's size as a fraction of the main one's, written either
+ * way round: open_kflow_videodec sends main/sub as den << 16 | num (half:
+ * 0x10002), other writers sub/main the other way (half: 0x20001). The sub
+ * picture is never the larger, so the larger half over the smaller is how
+ * many times smaller it is.
+ */
+#define VPE_PROP_SUB_YUV_FRAC	0x517
 
 #define VPE_HI(v)		((unsigned int)(v) >> 16)
 #define VPE_LO(v)		((unsigned int)(v) & 0xffff)
@@ -258,11 +265,12 @@ static inline int vpe_flow_parse(const struct video_property_t *p, unsigned int 
 		case VPE_PROP_YUV_RANGE: j->yuv_range = (int)v; break;
 		case VPE_PROP_SUB_BG_DIM: j->sub_bg_w = VPE_HI(v); j->sub_bg_h = VPE_LO(v); break;
 		case VPE_PROP_SUB_YUV_FRAC:
-			if (!VPE_LO(v)) {
+			if (!VPE_LO(v) || !VPE_HI(v)) {
 				snprintf(msg, len, "sub_yuv_frac %#x", v);
 				return -1;
 			}
-			j->sub_ratio = (VPE_HI(v) << 8) / VPE_LO(v);
+			j->sub_ratio = VPE_HI(v) >= VPE_LO(v) ? (VPE_HI(v) << 8) / VPE_LO(v) :
+				       (VPE_LO(v) << 8) / VPE_HI(v);
 			if (!j->sub_ratio)
 				j->sub_ratio = 256;
 			break;
