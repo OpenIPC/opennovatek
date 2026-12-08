@@ -359,6 +359,25 @@ static int selftest(void)
 			}
 		}
 	}
+	/*
+	 * the header's channel_configuration: a mono frame said to be stereo
+	 * is refused (nothing written, state kept), more than two channels
+	 * not supported, configuration 0 takes the payload's
+	 */
+	CHECK(ac_aacenc_init(&e, 16000, 1, 0) == 0);
+	CHECK(ac_aacdec_init(&d, 0, 0) == 0);
+	r = ac_aacenc_frame(&e, in, buf, sizeof(buf));
+	CHECK(r > 7 && ((buf[2] & 1) << 2 | buf[3] >> 6) == 1);
+	CHECK(ac_aacdec_frame(&d, buf, r, &used, out) == 1024 && ac_aacdec_channels(&d) == 1);
+	buf[3] = (buf[3] & 0x3f) | 2 << 6;		/* 2: stereo */
+	out[0] = 0x1234;
+	CHECK(ac_aacdec_frame(&d, buf, r, &used, out) < 0 && used == (unsigned int)r);
+	CHECK(out[0] == 0x1234 && ac_aacdec_channels(&d) == 1);
+	buf[2] |= 1;					/* 6: 5.1 */
+	CHECK(ac_aacdec_frame(&d, buf, r, &used, out) == -EOPNOTSUPP);
+	buf[2] &= ~1;
+	buf[3] &= 0x3f;					/* 0: from the payload */
+	CHECK(ac_aacdec_frame(&d, buf, r, &used, out) == 1024 && ac_aacdec_channels(&d) == 1);
 	/* partial ADTS input: need more */
 	CHECK(ac_aacenc_init(&e, 16000, 1, 0) == 0);
 	CHECK(ac_aacdec_init(&d, 0, 0) == 0);

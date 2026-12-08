@@ -830,8 +830,9 @@ static int ac_dec_raw(struct ac_aacdec *d, struct ac_br *br)
 	}
 }
 
+/* want: the channels the ADTS header names (1 or 2), 0 for any (raw, or configuration 0) */
 static int ac_dec_frame(struct ac_aacdec *d, const u8 *p, unsigned int len, unsigned int sfi,
-			unsigned int *used, s16 *pcm)
+			unsigned int want, unsigned int *used, s16 *pcm)
 {
 	struct ac_br br;
 	int nch, c;
@@ -842,6 +843,8 @@ static int ac_dec_frame(struct ac_aacdec *d, const u8 *p, unsigned int len, unsi
 	*used = (br.pos + 7) / 8;
 	if (nch < 0)
 		return nch;
+	if (want && (unsigned int)nch != want)
+		return -EBADMSG;	/* the payload is not the layout the header says */
 	if ((unsigned int)nch != d->channels || sfi != d->sf_index) {
 		for (c = 0; c < AC_AAC_MAX_CH; c++) {
 			memset(d->ch[c].overlap, 0, sizeof(d->ch[c].overlap));
@@ -872,7 +875,7 @@ static unsigned int ac_resync(const u8 *in, unsigned int len)
 int ac_aacdec_frame(struct ac_aacdec *d, const u8 *in, unsigned int len, unsigned int *used,
 		    s16 *pcm)
 {
-	unsigned int sfi, flen, hlen, n;
+	unsigned int sfi, flen, hlen, n, cfg;
 	int ret;
 
 	*used = 0;
@@ -896,11 +899,14 @@ int ac_aacdec_frame(struct ac_aacdec *d, const u8 *in, unsigned int len, unsigne
 			return -EOPNOTSUPP;
 		if (in[6] & 3)			/* several raw_data_blocks */
 			return -EOPNOTSUPP;
-		ret = ac_dec_frame(d, in + hlen, flen - hlen, sfi, &n, pcm);
+		cfg = (in[2] & 1) << 2 | in[3] >> 6;	/* channel_configuration */
+		if (cfg > 2)			/* more than two channels */
+			return -EOPNOTSUPP;
+		ret = ac_dec_frame(d, in + hlen, flen - hlen, sfi, cfg, &n, pcm);
 		return ret;
 	}
 	if (d->cfg_rate && !d->adts_seen) {
-		ret = ac_dec_frame(d, in, len, d->cfg_sf_index, &n, pcm);
+		ret = ac_dec_frame(d, in, len, d->cfg_sf_index, 0, &n, pcm);
 		*used = ret < 0 || n > len ? len : n;
 		return ret;
 	}
