@@ -545,6 +545,15 @@ compat path serves the v2.133 sizes only (see the opennovatek
 na51103-arm64 notes): load open_vpd there with its default
 vendor_build=v2.133 and the library follows (not tried).
 
+Checked in qemu-bench on the open AArch64 modules (NBD80N36RA-KL-V3,
+native 64-bit and this library's 32-bit build through compat, the same
+results both ways): paused videoout and videoproc pulls (the frame
+shown), videoproc send_list on four windows and poll_list, every hd_gfx
+call (the destination pictures the AArch32 ones byte for byte), audio
+recordings in AAC (ADTS and raw), A-law and playback of AAC and mu-law
+streams (host ffmpeg checks as on AArch32: the played samples ffmpeg's
+decode within 1 LSB).
+
 ## NA51068 (NT98321, NT98323)
 
 `make CHIPARCH=na51068` builds the library for the NT9832x SDK's kernel
