@@ -239,7 +239,7 @@ int pip_plane_apply(struct pip *p, int n)
 	hw.enable = pl->state && pl->pa && pl->src_w && pl->src_h;
 	/* the scanout (from the pan offset on) stays inside the plane's buffer */
 	ext = ((u64)pl->yoffset + pl->src_h) * pl->src_w * bpp / 8;
-	if (hw.enable && (ext > pl->len || pl->pa + ext > 0x100000000ull)) {
+	if (hw.enable && (ext > pl->len || !nvt_pa32_ok(pl->pa, ext))) {
 		pr_err_ratelimited("flcd300: plane %d: %ux%u (y offset %u) past its buffer 0x%lx+%u: off\n",
 				   n, pl->src_w, pl->src_h, pl->yoffset, pl->pa, pl->len);
 		hw.enable = 0;

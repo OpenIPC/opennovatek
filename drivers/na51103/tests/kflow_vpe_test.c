@@ -644,8 +644,23 @@ static void test_iq_jobs(void)
 	CHECK_EQ(c.in.y_addr, 0x09600000);
 }
 
+/* the 4 GiB limit of the engines' 32-bit address registers, without a wrapping sum */
+static void test_pa_ok(void)
+{
+	CHECK(vpe_pa_ok(0, 0x100000000ull));
+	CHECK(vpe_pa_ok(0xfffff000ull, 0x1000));
+	CHECK(!vpe_pa_ok(0xfffff000ull, 0x1001));
+	CHECK(!vpe_pa_ok(0x100000000ull, 1));
+	CHECK(vpe_pa_ok(0x100000000ull, 0));
+	/* a full-width base whose end wraps to a small number */
+	CHECK(!vpe_pa_ok(0xfffffffffffff000ull, 0x2000));
+	CHECK(!vpe_pa_ok(0x1000, 0xffffffffffffff00ull));
+	CHECK(nvt_pa32_ok(0x20000000, 0x1000) && !nvt_pa32_ok(~0ull, 2));
+}
+
 int main(void)
 {
+	test_pa_ok();
 	test_mask_lines();
 	test_iq_jobs();
 	test_abi();

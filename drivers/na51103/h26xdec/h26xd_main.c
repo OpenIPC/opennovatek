@@ -34,6 +34,7 @@
 #include <linux/math64.h>
 #include <kdrv_videodec/kdrv_videodec.h>
 #include <kwrap/cpu.h>
+#include <nvt_abi.h>
 #include "h264_ps.h"
 #include "h264_dpb.h"
 #include "h26xd_hw.h"
@@ -431,7 +432,7 @@ EXPORT_SYMBOL(kdrv_videodec_h26x_close);
 /* a buffer the engine can address: all of it below 4 GiB (addresses are longs) */
 static bool buf_pa32(const KDRV_VDODEC_BUFFER_INFO *b)
 {
-	return b->size >= 0 && (u64)b->addr_pa + (u32)b->size <= 0x100000000ull;
+	return b->size >= 0 && nvt_pa32_ok(b->addr_pa, (u32)b->size);
 }
 
 static int set_initial(u32 handle, KDRV_VDODEC_H26X_DATA *data)
@@ -1013,7 +1014,8 @@ static int h265_fifo_buffers(struct h265_pic_cfg *cfg, const struct h265_sps *sp
 		u64 start = cabac.cabac_buffer.addr_pa;
 		u64 bend = start + (u32)cabac.cabac_buffer.size, bin = ALIGN(start, 128);
 
-		if (!start || bend > 0x100000000ull || bin + 0x1000 > bend) {
+		if (!start || !nvt_pa32_ok(start, (u32)cabac.cabac_buffer.size) ||
+		    bin + 0x1000 > bend) {
 			pr_err_ratelimited(DRV_NAME ": job %u: a picture with tiles needs the H.265 CABAC buffer\n",
 					   frame_id);
 			return -1;
@@ -1184,7 +1186,8 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 		x = (ALIGN(sps->height, 64) >> 4) * 160 + 4;
 		cmd = ALIGN(start, 64);
 		bin = ALIGN(cmd + x, 128);
-		if (!start || end > 0x100000000ull || bin + x + 0x1000 > end) {
+		if (!start || !nvt_pa32_ok(start, (u32)cabac.cabac_buffer.size) ||
+		    bin + x + 0x1000 > end) {
 			pr_err_ratelimited(DRV_NAME ": job %u: no (or too small) H.265 CABAC buffer\n",
 					   p->frame_id);
 			goto out;

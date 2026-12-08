@@ -50,7 +50,7 @@ static inline unsigned int vpe_ioc_size(unsigned int nr)
  */
 static inline bool vpe_pa_ok(unsigned long long pa, unsigned long long size)
 {
-	return pa + size <= 0x100000000ull;
+	return nvt_pa32_ok(pa, size);
 }
 
 struct vpe_flow_ctx {

@@ -47,4 +47,14 @@
 #define NVT_ABI_VALUE(expr, v32, v64) \
 	static_assert((expr) == NVT_ABI(v32, v64), #expr)
 
+/*
+ * size bytes at physical address pa end at or below 4 GiB, for an engine
+ * with 32-bit address registers. pa is pointer-sized in AArch64: the check
+ * does not add, so a value near the top of 64 bits cannot wrap past it.
+ */
+static inline int nvt_pa32_ok(unsigned long long pa, unsigned long long size)
+{
+	return pa <= 0x100000000ull && size <= 0x100000000ull - pa;
+}
+
 #endif /* _NVT_ABI_H_ */

@@ -44,7 +44,7 @@ NVT_ABI_VALUE(DMA_UTIL_DO_DMA_MEMCPY, 0x40186801, 0x40286801);
 /* the HWCOPY engine takes 32-bit physical addresses */
 static bool dmasys_below_4g(u64 pa, u32 size)
 {
-	return pa + size <= 0x100000000ull;
+	return nvt_pa32_ok(pa, size);
 }
 
 /*
