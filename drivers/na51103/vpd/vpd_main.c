@@ -748,12 +748,20 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 		 * channels, the displays and the audio.
 		 */
 		{
+			/*
+			 * one refresh at a time, from its reads to its update:
+			 * a refresh that read earlier does not publish over a
+			 * later one (the reads stay outside vpd_lock)
+			 */
+			static DEFINE_MUTEX(env_update_lock);
 			struct sys_info_texts t;
 
+			mutex_lock(&env_update_lock);
 			sys_info_texts_read(&t);	/* before vpd_lock */
 			mutex_lock(&vpd_lock);
 			sys_info_update(sys_info, &t);
 			mutex_unlock(&vpd_lock);
+			mutex_unlock(&env_update_lock);
 			sys_info_texts_free(&t);
 		}
 		return 0;
