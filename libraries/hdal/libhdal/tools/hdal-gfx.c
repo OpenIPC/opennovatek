@@ -276,6 +276,9 @@ static const struct rot_case rots[] = {
 	{ "rot-420-90", FMT_420, HD_VIDEO_DIR_ROTATE_90, { 0, 0, 64, 48 }, { 8, 8 } },
 	{ "rot-420-180", FMT_420, HD_VIDEO_DIR_ROTATE_180, { 8, 8, 64, 48 }, { 16, 16 } },
 	{ "rot-8888-0", FMT_8888, HD_VIDEO_DIR_NONE, { 4, 2, 40, 24 }, { 8, 8 } },
+	/* another region and place: what a rotation takes from its source */
+	{ "rot-8888-90-r2", FMT_8888, HD_VIDEO_DIR_ROTATE_90, { 10, 6, 30, 20 }, { 4, 4 } },
+	{ "rot-1555-180-r2", FMT_1555, HD_VIDEO_DIR_ROTATE_180, { 12, 8, 40, 30 }, { 20, 2 } },
 };
 
 static void t_rot(const struct rot_case *c)
@@ -313,6 +316,11 @@ static const struct rect_case rects[] = {
 	{ "rect-1555-solid", FMT_1555, 0x011f1f00, { 9, 1, 33, 17 }, HD_GFX_RECT_SOLID, 0 },
 	{ "rect-1555-hollow", FMT_1555, 0x00001f01, { 20, 20, 50, 30 }, HD_GFX_RECT_HOLLOW, 2 },
 	{ "rect-420-odd", FMT_420, 0xff808080, { 11, 13, 31, 21 }, HD_GFX_RECT_SOLID, 0 },
+	/* opaque and half-transparent colours, other thicknesses (how a fill blends, the outline) */
+	{ "rect-8888-opaque", FMT_8888, 0xff123456, { 6, 4, 30, 20 }, HD_GFX_RECT_SOLID, 0 },
+	{ "rect-1555-opaque", FMT_1555, 0x0000fc1f, { 10, 12, 40, 16 }, HD_GFX_RECT_SOLID, 0 },
+	{ "rect-8888-hollow1", FMT_8888, 0x80ff0000, { 8, 6, 40, 30 }, HD_GFX_RECT_HOLLOW, 1 },
+	{ "rect-1555-hollow5", FMT_1555, 0x000083e0, { 4, 4, 60, 40 }, HD_GFX_RECT_HOLLOW, 5 },
 };
 
 static void t_rect(const struct rect_case *c)
@@ -348,6 +356,9 @@ static const struct line_case lines[] = {
 	{ "line-1555-slant", FMT_1555, 0x01001f1f, { 80, 6 }, { 10, 60 }, 1 },
 	{ "line-8888-slant", FMT_8888, 0xffffffff, { 4, 4 }, { 60, 40 }, 1 },
 	{ "line-420-back", FMT_420, 0xffffff00, { 80, 30 }, { 10, 30 }, 2 },
+	/* a half-transparent ARGB8888 line, an opaque ARGB1555 one (how a line blends) */
+	{ "line-8888-semi", FMT_8888, 0x8000ff00, { 70, 10 }, { 20, 50 }, 1 },
+	{ "line-1555-opaque", FMT_1555, 0x0000801f, { 6, 30 }, { 88, 30 }, 2 },
 };
 
 static void t_line(const struct line_case *c)
@@ -669,6 +680,9 @@ int main(int argc, char **argv)
 	hd_common_mem_release_block(bsrc.blk);
 	hd_common_mem_release_block(bsrc2.blk);
 	hd_common_mem_release_block(bdst.blk);
+	/* the pools laid here go too, so that the next program lays its own */
+	if (init)
+		hd_common_mem_uninit();
 	hd_common_uninit();
 	return 0;
 }

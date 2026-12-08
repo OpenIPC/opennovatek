@@ -4,6 +4,8 @@
  * (VPD_SET_MEM_INIT): each entry becomes a gs hybrid pool (the pool and
  * its shared pools) with one layout per member, which graphs fill at apply.
  */
+#include <linux/delay.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
@@ -182,18 +184,39 @@ static long set_mem_init(void __user *arg)
 	return ret < 0 ? -EFAULT : 0;
 }
 
+/* how long an uninit waits for the versions the process replaced to finish */
+#define UNINIT_WAIT_MS	2000
+
+/* vpd_lock held (dropped while it waits) */
 static long set_mem_uninit(void)
 {
-	if (!mem_init) {
-		pr_info("vpd: HDAL mem already uninit\n");
-		return -EFAULT;
+	unsigned long end = jiffies + msecs_to_jiffies(UNINIT_WAIT_MS);
+
+	/*
+	 * The versions a process replaced at its stop (an empty graph
+	 * applied) are deleted once their last jobs are back, from gs's idle
+	 * notification, and until then they hold their pools: a capture job
+	 * of 1024 samples is out for 128 ms, and the work item can run later
+	 * still on a busy CPU. The process' uninit comes right after its
+	 * stop, so it waits for them; without that the pools stayed, mem
+	 * init with them, and the next process could not lay its own.
+	 */
+	for (;;) {
+		if (!mem_init) {
+			pr_info("vpd: HDAL mem already uninit\n");
+			return -EFAULT;
+		}
+		if (!vpd_graph_retire() || time_after(jiffies, end))
+			break;
+		mutex_unlock(&vpd_lock);
+		msleep(10);
+		mutex_lock(&vpd_lock);
 	}
 	/* the clear-window painter may be writing into the display pools' frames */
 	vpd_disp_wait_painter();
-	/*
-	 * A pool a graph version still uses (its jobs not all back yet) is
-	 * kept, and the call fails: try again once the graphs are released.
-	 */
+	if (!mem_init)
+		return -EFAULT;
+	/* a pool a graph version still uses is kept, and the call fails */
 	if (destroy_pools())
 		return -EBUSY;
 	vfree(mem_init);

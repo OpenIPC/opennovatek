@@ -93,6 +93,7 @@ struct em_container {
 	int ongoing_putjob;		/* under em_pj_lock */
 	int list_count;			/* jobs waiting for the putjob thread */
 	int put_job_count;		/* jobs at the entity */
+	struct video_entity_job_t *last_put;	/* the newest job at the entity, under em_stat_lock */
 	int fail_count;
 	struct em_callback_func cb;	/* user jobs: from the last em_user_putjob() */
 };

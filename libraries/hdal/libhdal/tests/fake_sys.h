@@ -65,6 +65,8 @@ struct fake_kernel {
 	usr_recv_dec_t recv_dec;	/* what the RECVs answer (queue/wait kept) */
 	usr_recv_vpe_t recv_vpe;
 	vpd_vg_buffer_t vg_reply;
+	int mmap_fail;			/* hd_sys_mmap answers NULL */
+	int vg_errno;			/* VPD_GET_VG_BUFFER fails with it (0: answers vg_reply) */
 	unsigned int status_left, status_done;
 	int mem_state;			/* VPD_GET_MEM_INIT_STATE */
 	/* the encoder */

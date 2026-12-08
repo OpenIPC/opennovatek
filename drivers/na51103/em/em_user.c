@@ -306,6 +306,8 @@ int em_user_callback(void *p)
 		if (j->status == JOB_STATUS_FAIL)
 			c->fail_count++;
 		c->put_job_count--;
+		if (c->last_put == j)
+			c->last_put = NULL;
 		spin_unlock_irqrestore(&em_stat_lock, flags);
 	}
 

@@ -41,6 +41,8 @@ int vpd_send_sig(vpd_sig_info_t *sig);
 /* vpd_graph.c */
 int vpd_graph_init(void);
 void vpd_graph_exit(void);
+/* vpd_lock held: deletes the replaced versions gs has done with; how many are left */
+int vpd_graph_retire(void);
 long vpd_ioctl_graph(unsigned int cmd, void __user *arg);
 unsigned int vpd_em_fd(unsigned int em_type, int chip, int engine, int minor);
 int vpd_proc_graph_show(struct seq_file *m, void *v);

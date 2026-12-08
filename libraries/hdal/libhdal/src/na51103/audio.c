@@ -27,6 +27,12 @@
 #include "hdal_int.h"
 #include "na51103.h"
 
+/*
+ * The audio devices and their configuration through /dev/kflow_audioio;
+ * a chip with another audio device (NA51068: /dev/nvt_audev) defines
+ * HDAL_AU_DEVICE_OWN and its own versions of these.
+ */
+#ifndef HDAL_AU_DEVICE_OWN
 static struct {
 	int fd;				/* /dev/kflow_audioio */
 	int users;
@@ -220,6 +226,15 @@ HD_RESULT hd_chip_au_livesound(const struct hd_au_hw *rx, unsigned int rx_ch, co
 	}
 	return HD_OK;
 }
+
+/* DRV_CONFIG: NA51103's audio ports are the device tree's, the settings only kept */
+HD_RESULT hd_chip_au_drv_config(int tx, const void *cfg)
+{
+	(void)tx;
+	(void)cfg;
+	return HD_OK;
+}
+#endif /* HDAL_AU_DEVICE_OWN */
 
 /* the vendor library's user data word of a playback job */
 #define AU_RENDER_USER_DATA	0xea

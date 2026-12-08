@@ -150,7 +150,7 @@ c0000080 00000000   wait for both
 | 0x18 / 0x1C | clip min / max (exclusive), y << 16 \| x | |
 | 0x20 DRAW_CMD | 1 line, 2 filled rectangle, 3 pixel | an outline is four lines (two nested for the 2-pixel outline libgm2d draws) |
 | 0x24 / 0x28 | start / end, y << 16 \| x, inclusive | |
-| 0x2C | colour | libgm2d passes the HDAL's ARGB8888 colour through unchanged for every target format; the GM813x model (qemu-bench gm-2d) reads this register as RGBA, so the order on NA51068 is unconfirmed |
+| 0x2C | colour | RGBA: R [31:24], G [23:16], B [15:8], A [7:0]. The SDK's libhdal / libgm2d writes the HDAL's ARGB8888 colour rotated left by 8 (0x80123456 -> 0x12345680 in its recorded lists); qemu-bench's gm2d model reads it so. tools/gm2d.c takes ARGB and writes it the same way |
 | 0x30 BLIT_CMD | [3:0] source format, [22:20] rotation, [24:23] / [26:25] horizontal / vertical scaling (1 up, 2 down) | rotations: 1 libgm2d's DEG090, 2 DEG180, 3 DEG270, 4 left-right mirror, 5 upside down |
 | 0x34 / 0x38 / 0x3C | source address (crop: + y \* stride + x \* bpp) / [31:16] height [15:0] width / stride | |
 | 0x40 / 0x44 | source colour key / foreground colour | |

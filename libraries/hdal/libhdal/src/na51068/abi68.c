@@ -29,6 +29,7 @@
  *    the decoder's HW spec (144 bytes), nvtmem's mapping types.
  */
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -407,6 +408,11 @@ static void sys_from68(const unsigned char *s, vpd_sys_info_t *d)
 	memcpy(b + SYS103_TAIL_OFF, s + K68_SYS_INFO_TAIL_OFF, K68_SYS_INFO_TAIL);
 }
 
+const unsigned char *k68_sys_info(void)
+{
+	return sys68;
+}
+
 static int sys_info68(int fd, unsigned long cmd, vpd_sys_info_t *info)
 {
 	int r;
@@ -742,6 +748,139 @@ static int trig_cap68(int fd, const usr_trigger_cap_t *s)
 	return hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_CAPTURE, &d, 0);
 }
 
+/* audio: the 60-byte buffer description; the parameters NA51103's */
+static int trig_au_grab68(int fd, const usr_trigger_au_grab_t *s)
+{
+	k68_trig_au_grab_t d;
+
+	memset(&d, 0, sizeof(d));
+	d.fd = s->fd;
+	buf_to68(&s->out, &d.out);
+	memcpy(d.param, &s->param, sizeof(d.param));
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.p_user_data = (uint32_t)s->p_user_data;
+	return hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_AU_GRAB, &d, 0);
+}
+
+static int trig_au_render68(int fd, const usr_trigger_au_render_t *s)
+{
+	k68_trig_au_render_t d;
+
+	memset(&d, 0, sizeof(d));
+	d.fd = s->fd;
+	buf_to68(&s->in, &d.in);
+	memcpy(d.param, &s->param, sizeof(d.param));
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.p_user_data = (uint32_t)s->p_user_data;
+	d.is_cb_put_queue = s->is_cb_put_queue;
+	return hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_AU_RENDER, &d, 0);
+}
+
+/*
+ * The OSG trigger: the 60-byte buffer and 40-byte picture descriptions. Its
+ * result (24 bytes) has no picture address, NA51103's has: the frames in
+ * flight are remembered here (queue, user data, address), and the kernel
+ * is given a cookie of ours as the user data, unique among them, by which
+ * the result finds its frame and the caller's user data again (several
+ * frames in flight may carry the same user data, 0 by default).
+ */
+#define OSG_PENDING	32
+
+static struct {
+	pthread_mutex_t lock;
+	uint32_t next;
+	struct { uint32_t queue, user, pa, cookie; int used; } e[OSG_PENDING];
+} osg68 = { PTHREAD_MUTEX_INITIALIZER, 0, { { 0, 0, 0, 0, 0 } } };
+
+/* a frame in flight; its cookie, 0 when OSG_PENDING are in flight already */
+static uint32_t osg_note(uint32_t queue, uint32_t user, uint32_t pa)
+{
+	uint32_t cookie = 0;
+	unsigned int i;
+
+	pthread_mutex_lock(&osg68.lock);
+	for (i = 0; i < OSG_PENDING; i++)
+		if (!osg68.e[i].used) {
+			if (!++osg68.next)
+				osg68.next = 1;
+			cookie = osg68.next;
+			osg68.e[i].queue = queue;
+			osg68.e[i].user = user;
+			osg68.e[i].pa = pa;
+			osg68.e[i].cookie = cookie;
+			osg68.e[i].used = 1;
+			break;
+		}
+	pthread_mutex_unlock(&osg68.lock);
+	return cookie;
+}
+
+/* the frame of a cookie, forgotten: 0 if none (its address and user data at *pa, *user) */
+static int osg_take(uint32_t queue, uint32_t cookie, uint32_t *pa, uint32_t *user)
+{
+	unsigned int i;
+	int found = 0;
+
+	pthread_mutex_lock(&osg68.lock);
+	for (i = 0; i < OSG_PENDING; i++)
+		if (osg68.e[i].used && osg68.e[i].queue == queue && osg68.e[i].cookie == cookie) {
+			*pa = osg68.e[i].pa;
+			*user = osg68.e[i].user;
+			osg68.e[i].used = 0;
+			found = 1;
+			break;
+		}
+	pthread_mutex_unlock(&osg68.lock);
+	return found;
+}
+
+static int trig_osg68(int fd, const usr_trigger_osg_t *s)
+{
+	k68_trig_osg_t d;
+	uint32_t pa, user;
+	int r, err;
+
+	memset(&d, 0, sizeof(d));
+	d.fd = s->fd;
+	buf_to68(&s->in, &d.in);
+	frame_to68(&s->info, &d.info);
+	d.direction = s->direction;
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.p_user_data = osg_note(d.queue_handle, (uint32_t)s->p_user_data, d.in.addr_pa);
+	if (!d.p_user_data) {
+		errno = ENOSPC;		/* not sent: its result could not be matched */
+		return -1;
+	}
+	r = hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_OSG, &d, 0);
+	if (r < 0) {
+		err = errno;
+		osg_take(d.queue_handle, d.p_user_data, &pa, &user);
+		errno = err;
+	}
+	return r;
+}
+
+static int recv_osg68(int fd, usr_recv_osg_t *s)
+{
+	k68_recv_osg_t d;
+	uint32_t pa = 0, user = 0;
+	int r;
+
+	memset(&d, 0, sizeof(d));
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.wait_ms = s->wait_ms;
+	r = hd_sys_ioctl(fd, K68_USR_PROC_RECV_DATA_OSG, &d, 0);
+	if (r < 0)
+		return r;
+	s->fd = d.fd;
+	if (!osg_take(d.queue_handle, d.p_user_data, &pa, &user))
+		user = d.p_user_data;	/* not one of ours (0 address, as before) */
+	s->addr_pa = pa;
+	s->status = d.status;
+	s->p_user_data = user;
+	return r;
+}
+
 static int recv_vpe68(int fd, usr_recv_vpe_t *s)
 {
 	k68_recv_vpe_t d;
@@ -1051,8 +1190,6 @@ static const unsigned long refused[] = {
 	VPE_IOC_SET_SCA_UV_SWAP, H26X_ENC_IOC_SET_INFO_BUFFER_INFO,
 	/* the encoder's limits: another layout (the library then checks none) */
 	KFLOW_VIDEOENC_IOC_GET_HW_SPEC,
-	/* the OSG's results, not converted yet */
-	USR_PROC_RECV_DATA_OSG,
 };
 
 int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
@@ -1099,6 +1236,14 @@ int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return trig_lcd68(fd, arg);
 	case USR_PROC_TRIGGER_CAPTURE:
 		return trig_cap68(fd, arg);
+	case USR_PROC_TRIGGER_AU_GRAB:
+		return trig_au_grab68(fd, arg);
+	case USR_PROC_TRIGGER_AU_RENDER:
+		return trig_au_render68(fd, arg);
+	case USR_PROC_TRIGGER_OSG:
+		return trig_osg68(fd, arg);
+	case USR_PROC_RECV_DATA_OSG:
+		return recv_osg68(fd, arg);
 	case USR_PROC_RECV_DATA_VPE:
 		return recv_vpe68(fd, arg);
 	case USR_PROC_RECV_DATA_DEC:

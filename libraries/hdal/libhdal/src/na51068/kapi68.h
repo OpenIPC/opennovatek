@@ -343,6 +343,93 @@ typedef struct {
 } K68_PACKED k68_pull_t;
 K68_SIZE(k68_pull_t, 456);
 
+/* ---- audio: the user triggers (96 bytes) ---- */
+
+typedef struct {
+	uint32_t fd;
+	k68_buf_t out;
+	uint32_t param[6];		/* NA51103's usr_au_grab_param_t */
+	uint32_t queue_handle;
+	uint32_t p_user_data;
+} K68_PACKED k68_trig_au_grab_t;
+K68_SIZE(k68_trig_au_grab_t, 96);
+
+typedef struct {
+	uint32_t fd;
+	k68_buf_t in;
+	uint32_t param[5];		/* NA51103's usr_au_render_param_t */
+	uint32_t queue_handle;
+	uint32_t p_user_data;
+	int32_t is_cb_put_queue;
+} K68_PACKED k68_trig_au_render_t;
+K68_SIZE(k68_trig_au_render_t, 96);
+
+/*
+ * /dev/nvt_audev (open_kflow_audio / the vendor's kflow_audio.ko): the
+ * engine's set-up, 13 arrays of the four SSP slots and the length
+ * (dsp_init_parm_t), its read-back, alignment, volume and live sound.
+ */
+#define K68_AU_SLOTS	4
+typedef struct {
+	int32_t ssp_num[K68_AU_SLOTS];
+	int32_t in_enable[K68_AU_SLOTS];
+	int32_t out_enable[K68_AU_SLOTS];
+	int32_t ssp_chan[K68_AU_SLOTS];
+	int32_t sample_size[K68_AU_SLOTS];
+	int32_t sample_rate[K68_AU_SLOTS];
+	int32_t ssp_clock[K68_AU_SLOTS];
+	int32_t bit_clock[K68_AU_SLOTS];
+	int32_t master[K68_AU_SLOTS];
+	int32_t resample_ratio[K68_AU_SLOTS];
+	int32_t live_sound_ch[K68_AU_SLOTS];
+	int32_t playback_chmap[K68_AU_SLOTS];
+	int32_t is_stereo[K68_AU_SLOTS];
+	int32_t param_len;		/* 212 */
+} k68_au_init_t;
+K68_SIZE(k68_au_init_t, 212);
+
+typedef struct {
+	uint32_t in_align, out_align;
+} k68_au_hw_t;
+K68_SIZE(k68_au_hw_t, 8);
+
+typedef struct {
+	uint32_t volume[K68_AU_SLOTS];	/* per playback device, 0..100 */
+} k68_au_volume_t;
+K68_SIZE(k68_au_volume_t, 16);
+
+#define K68_AU_SET_RUNMODE		_IOWR('f', 8, int)	/* 0 live sound, 1 playback */
+#define K68_AU_SET_PLAYBACK_CH		_IOWR('f', 10, int)
+#define K68_AU_SET_LVSND_OUT_CH		_IOWR('f', 11, int)
+#define K68_AU_INIT_DSP			_IOWR('f', 13, k68_au_init_t)
+#define K68_AU_UNINIT_DSP		_IOWR('f', 14, k68_au_init_t)
+#define K68_AU_GET_HW_SPEC_INFO		_IOWR('f', 15, k68_au_hw_t)
+#define K68_AU_GET_DRV_CONFIG		_IOWR('f', 16, k68_au_init_t)
+#define K68_AU_SET_PLAYBACK_VOLUME	_IOWR('f', 17, k68_au_volume_t)
+
+/* the platform information's audio entries (84 bytes): words */
+#define K68_AU_E_ID		0	/* vch [9:0] (0x3ff unused), chip [11:10] */
+#define K68_AU_E_RATES		2	/* bitmap: 8k, 16k, 22.05k, 32k, 44.1k, 48k */
+#define K68_AU_E_SIZES		3	/* bitmap: 8, 16 bit */
+#define K68_AU_E_CHANS		4	/* bitmap: mono, stereo */
+#define K68_AU_E_SSP		6
+#define K68_AU_E_GROUP		7
+
+/*
+ * /dev/gm2d (open_gm2d / the vendor's gm2d.ko): every ioctl _IOW('T', nr,
+ * unsigned int), the argument the value (a pointer for the HW info);
+ * the library lock 2 serialises lists, START_BLOCK runs the prepared one
+ */
+#define K68_GM2D_START_BLOCK		_IOW('T', 3, unsigned int)
+#define K68_GM2D_GET_HW_INFO		_IOW('T', 15, unsigned int)
+#define K68_SSCA_GET_HW_INFO		_IOW('T', 16, unsigned int)
+#define K68_SSCA_SET_HW_CLK		_IOW('T', 17, unsigned int)
+#define K68_GM2D_GET_LIB_LOCK		_IOW('T', 18, unsigned int)
+#define K68_GM2D_REL_LIB_LOCK		_IOW('T', 19, unsigned int)
+#define K68_SSCA_DIS_HW_CLK		_IOW('T', 20, unsigned int)
+#define K68_SSCA_GET_CLK_GATING		_IOW('T', 21, unsigned int)
+#define K68_GM2D_LOCK_FIRE		2
+
 /* ---- ioctl numbers that differ (the NA51103 ones are kapi.h's) ---- */
 
 #define K68_VPD_GET_PLATFORM_INFO	_IOR('V', 52, unsigned char[K68_SYS_INFO_SIZE])
@@ -359,6 +446,9 @@ K68_SIZE(k68_pull_t, 456);
 #define K68_USR_PROC_TRIGGER_CAPTURE	_IOWR('U', 14, k68_trig_cap_t)
 #define K68_USR_PROC_TRIGGER_OSG	_IOWR('U', 15, k68_trig_osg_t)
 #define K68_USR_PROC_TRIGGER_LCD	_IOWR('U', 16, k68_trig_lcd_t)
+#define K68_USR_PROC_TRIGGER_AU_GRAB	_IOWR('U', 18, k68_trig_au_grab_t)
+#define K68_USR_PROC_TRIGGER_AU_RENDER	_IOWR('U', 19, k68_trig_au_render_t)
+#define K68_USR_PROC_RECV_DATA_OSG	_IOWR('U', 35, k68_recv_osg_t)
 #define K68_USR_PROC_RECV_DATA_VPE	_IOWR('U', 31, k68_recv_vpe_t)
 #define K68_USR_PROC_RECV_DATA_DEC	_IOWR('U', 32, k68_recv_dec_t)
 #define K68_USR_PROC_TRIGGER_ADV_ENCODE	_IOWR('U', 17, k68_trig_enc_t)
@@ -372,5 +462,8 @@ K68_SIZE(k68_pull_t, 456);
 #define K68_VCAP_HOST_VI	16
 #define K68_VCAP_IOC_HOST_INIT	_IOW('V', 2, unsigned char[0xb0])
 #define K68_VDODEC_GET_HW_SPEC_INFO	_IOWR('d', 102, unsigned char[0x90])
+
+/* the last NA51068 platform information read (abi68.c): its audio entries */
+const unsigned char *k68_sys_info(void);
 
 #endif

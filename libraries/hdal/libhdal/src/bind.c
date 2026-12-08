@@ -438,8 +438,21 @@ static int line_of(enum hd_unit eu, unsigned int edev, unsigned int ein, struct 
 		pout = HD_GET_OUT(src) - 1;
 		p_out = hd_port_out(HD_UNIT_VIDEOPROC, pdev, pout);
 		p_in = hd_port_in(HD_UNIT_VIDEOPROC, pdev, 0);
-		if (!p_out || !p_in || !p_in->bound_from)
+		if (!p_out || !p_in)
 			return -1;
+		if (!p_in->bound_from) {
+			/*
+			 * nothing bound into the videoproc: its pictures come by
+			 * hd_videoproc_send_list() (a datain), to a display, as the
+			 * vendor's
+			 */
+			if (eu != HD_UNIT_VIDEOOUT || !p_out->opened)
+				return -1;
+			memset(l, 0, sizeof(*l));
+			l->m[l->nr++] = (struct hd_line_member){ HD_UNIT_VIDEOPROC, pdev, 0, pout };
+			l->m[l->nr++] = (struct hd_line_member){ eu, edev, ein, 0 };
+			return p_out->started && e_in->started;
+		}
 		src = p_in->bound_from;
 	}
 	if (hd_unit_dev(HD_UNIT_VIDEODEC, HD_GET_DEV(src), &sdev) == 0)
@@ -897,6 +910,26 @@ int hd_bind_dec_line(unsigned int dev, unsigned int out, int *line_idx, int *gra
 			const struct hd_line_member *m = &groups[g].lines[i].m[0];
 
 			if (m->unit == HD_UNIT_VIDEODEC && m->dev == dev && m->out == out) {
+				*line_idx = groups[g].lines[i].idx;
+				*graph_id = groups[g].graph_id;
+				return 0;
+			}
+		}
+	}
+	return -1;
+}
+
+/* the running line that starts at videoproc dev's output out (fed by send_list) */
+int hd_bind_proc_line(unsigned int dev, unsigned int out, int *line_idx, int *graph_id)
+{
+	unsigned int g;
+	int i;
+
+	for (g = 0; g < HD_GROUPS; g++) {
+		for (i = 0; i < groups[g].nr; i++) {
+			const struct hd_line_member *m = &groups[g].lines[i].m[0];
+
+			if (m->unit == HD_UNIT_VIDEOPROC && m->dev == dev && m->out == out) {
 				*line_idx = groups[g].lines[i].idx;
 				*graph_id = groups[g].graph_id;
 				return 0;

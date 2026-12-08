@@ -27,6 +27,7 @@ int hd_sys_open(const char *path, int flags);
 int hd_sys_close(int fd);
 /* dump_len: bytes of arg to trace when the command's size field is smaller */
 int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len);
+int hd_sys_ioctl_val(int fd, unsigned long cmd, unsigned long val);
 void *hd_sys_mmap(size_t len, int fd, uint64_t off);
 int hd_sys_munmap(void *p, size_t len);
 ssize_t hd_sys_read(int fd, void *buf, size_t len);
@@ -92,6 +93,7 @@ HD_RESULT hd_bind_start(enum hd_unit u, HD_PATH_ID *paths, unsigned int n);
 HD_RESULT hd_bind_stop(enum hd_unit u, HD_PATH_ID *paths, unsigned int n);
 /* the started line a videodec output belongs to, and its group's graph id */
 int hd_bind_dec_line(unsigned int dev, unsigned int out, int *line_idx, int *graph_id);
+int hd_bind_proc_line(unsigned int dev, unsigned int out, int *line_idx, int *graph_id);
 int hd_bind_is_running(enum hd_unit u, unsigned int dev, unsigned int port_out);
 int hd_bind_running_line(enum hd_unit u, unsigned int dev, unsigned int port, struct hd_line *l, int *graph_id);
 HD_RESULT hd_bind_update_crop(unsigned int dev);
@@ -133,6 +135,9 @@ struct hd_proc_cfg {
 	/* HD_VIDEOPROC_PARAM_CTRL (DI, 3DNR, SHARP bits) per output, the ctrl path's for the others */
 	UINT32 ctrl[HD_VP_MAX_OUT], dev_ctrl;
 	HD_VIDEOPROC_PATTERN_SELECT pat_sel[HD_VP_MAX_OUT];	/* the last selection */
+	/* a picture hd_videoproc_poll_list() took, for the output's next pull_out_buf */
+	HD_VIDEO_FRAME polled[HD_VP_MAX_OUT];
+	unsigned char polled_held[HD_VP_MAX_OUT];
 };
 /* an output's CTRL bits */
 UINT32 hd_proc_ctrl(const struct hd_proc_cfg *c, unsigned int out);
@@ -237,6 +242,7 @@ struct hd_au_hw {
 	unsigned int rate, bits, channels;	/* channels: 1 mono, 2 stereo */
 	unsigned int chnum;		/* TDM channels (record) */
 	int tdm;			/* a multi-channel record device */
+	unsigned int base;		/* NA51068: the device's first record channel */
 };
 
 /* an audiocap device: its kernel device and settings */
@@ -521,6 +527,8 @@ HD_RESULT hd_chip_au_get_basic(int tx, const struct hd_au_hw *hw, UINT32 *rate, 
 HD_RESULT hd_chip_au_set_basic(int tx, const struct hd_au_hw *hw, UINT32 rate, UINT32 bits, UINT32 mode,
 			       UINT32 minor, UINT32 target_rate);
 HD_RESULT hd_chip_au_volume(const struct hd_au_hw *hw, UINT32 volume);
+/* DRV_CONFIG of the audio devices (tx: audioout's, else audiocap's): applied where the chip takes one */
+HD_RESULT hd_chip_au_drv_config(int tx, const void *cfg);
 HD_RESULT hd_chip_au_livesound(const struct hd_au_hw *rx, unsigned int rx_ch, const struct hd_au_hw *tx, int on);
 /* user triggers: one buffer played / recorded */
 HD_RESULT hd_chip_au_render(int fd, unsigned long queue, unsigned int dev, const HD_AUDIO_FRAME *f);
@@ -563,6 +571,25 @@ void hd_chip_gfx_close(void);
 int hd_chip_gfx_fmt_ok(int age, HD_VIDEO_PXLFMT f);
 HD_RESULT hd_chip_gfx_scale(const struct hd_gfx_win *in, const struct hd_gfx_win *out, unsigned int n);
 HD_RESULT hd_chip_gfx_age(enum hd_gfx_age_op op, const struct hd_gfx_age_job *j, unsigned int n);
+/*
+ * A chip whose vendor library draws rotations, rectangles and lines its own
+ * way (NA51068: hdal_chip.h defines HDAL_GFX_CHIP_DRAW) gets them whole:
+ * the pictures (whole) and the request's geometry, after the API's checks.
+ */
+enum hd_gfx_draw_op { HD_GFX_DOP_ROTATE, HD_GFX_DOP_RECT, HD_GFX_DOP_LINE, HD_GFX_DOP_COPY };
+struct hd_gfx_draw {
+	enum hd_gfx_draw_op op;
+	struct hd_gfx_win src, dst;	/* whole pictures (src: rotate; copy: the source region) */
+	INT32 x0, y0, x1, y1;		/* rotate, copy: x0, y0 the destination position; line: the ends */
+	UINT32 w, h;			/* rect */
+	UINT32 color;			/* copy: the colour key (0: none) */
+	int hollow;			/* rect */
+	int blend;			/* copy: alpha 1 */
+	unsigned int rot_mode;		/* rotate: as hd_gfx_age_job's */
+};
+/* HD_OK, or the vendor's result for a request the chip's engine has not */
+HD_RESULT hd_chip_gfx_draw_check(const struct hd_gfx_draw *d);
+HD_RESULT hd_chip_gfx_draw(const struct hd_gfx_draw *d);
 
 /* ---- on-screen graphics (hd_osg.c; na51103: /dev/kflow_osg) ---- */
 /* a path of a stamp or mask port (its input or output byte past the unit's ports) */

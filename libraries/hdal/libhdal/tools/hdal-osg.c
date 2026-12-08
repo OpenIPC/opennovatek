@@ -149,7 +149,11 @@ static void push_pull(const char *name)
 	memset(&o, 0, sizeof(o));
 	r = hd_videoout_pull_out_buf(win, &o, 1000);
 	R("pull_out_buf", r, " pa %#lx (frame %#lx)", (unsigned long)o.phy_addr[0], (unsigned long)frame.pa);
-	if (r == HD_OK && o.phy_addr[0] == frame.pa)
+	/*
+	 * the OSG draws into the pushed frame: a result without an address
+	 * (the NT9832x SDK's library leaves it 0 on NA51068) is that frame too
+	 */
+	if (r == HD_OK && (o.phy_addr[0] == frame.pa || !o.phy_addr[0]))
 		dump(name, frame.va, FW * FH * 3 / 2);
 }
 

@@ -167,6 +167,34 @@ int em_check_postprocess(int fd)
 }
 EXPORT_SYMBOL(em_check_postprocess);
 
+/*
+ * Ours (the vendor's em has no such call): fn, as a hook, on the newest
+ * job of fd still at its entity, under em_stat_lock (fn must not sleep;
+ * the job cannot complete meanwhile). A display's newest job is the
+ * picture on the screen: open_vpd hands it out to a pull while the line
+ * is paused. fn's result, or -1 when no job of fd is at its entity.
+ */
+int em_peek_putjob(int fd, em_process_fn fn, void *priv_param)
+{
+	struct video_entity_t *e = em_entity_by_fd(fd);
+	struct em_container *c = e ? em_container_get(e, fd, false) : NULL;
+	struct video_entity_job_t *j;
+	unsigned long flags;
+	int ret = -1;
+
+	if (!c || !fn)
+		return -1;
+	spin_lock_irqsave(&em_stat_lock, flags);
+	j = c->last_put;
+	if (j)
+		ret = fn(j->fd, j->ver, &j->in_prop, &j->out_prop, &j->in_buf.buf[0],
+			 &j->out_buf.buf[0], &j->in_buf.buf[1], &j->out_buf.buf[1],
+			 (unsigned int)j->root_time, priv_param ? priv_param : j);
+	spin_unlock_irqrestore(&em_stat_lock, flags);
+	return ret;
+}
+EXPORT_SYMBOL(em_peek_putjob);
+
 #define EM_PROCESS_BATCH	32
 
 /* runs (and drops) the hooks queued for the job's fd; process context */
@@ -307,6 +335,7 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 	for_each_job(j, root) {
 		spin_lock_irqsave(&em_stat_lock, flags);
 		job_container(j)->put_job_count++;
+		job_container(j)->last_put = j;
 		spin_unlock_irqrestore(&em_stat_lock, flags);
 		j->status = JOB_STATUS_ONGOING;
 		if (!j->callback)
@@ -332,6 +361,8 @@ static int putjob_process(struct video_entity_job_t *root, bool from_thread)
 				for_each_job(k, root) {
 					spin_lock_irqsave(&em_stat_lock, flags);
 					job_container(k)->put_job_count--;
+					if (job_container(k)->last_put == k)
+						job_container(k)->last_put = NULL;
 					spin_unlock_irqrestore(&em_stat_lock, flags);
 					k->internal_flags = 0;
 				}
@@ -481,6 +512,8 @@ static void handle_callback(struct video_entity_job_t *root)
 			em_err("Error merge_buf_out_property fd 0x%x jid(%u)\n", j->fd, j->id);
 		spin_lock_irqsave(&em_stat_lock, flags);
 		c->put_job_count--;
+		if (c->last_put == j)
+			c->last_put = NULL;
 		if (j->status == JOB_STATUS_FAIL)
 			c->fail_count++;
 		spin_unlock_irqrestore(&em_stat_lock, flags);

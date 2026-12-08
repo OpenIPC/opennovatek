@@ -113,19 +113,47 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		pthread_mutex_unlock(&trace_lock);
 	}
 	/*
-	 * Interrupted calls are made again, but for usr_proc ('U') and
-	 * kflow_gfx ('G'): kflow_gfx answers a failed job with -4, which reads
-	 * as EINTR.
+	 * Interrupted calls are made again, but for vpd ('V'), usr_proc ('U')
+	 * and kflow_gfx ('G'): vpd answers a VPD_PULL_OUT_BUFFER / VPD_POLL
+	 * that timed out with -4 and kflow_gfx a failed job, which read as
+	 * EINTR (made again, a pull that never gets a bitstream never
+	 * returned).
 	 */
 	do {
 		ret = ioctl(fd, cmd, arg);
-	} while (ret < 0 && errno == EINTR && (cmd & 0xff00) != ('U' << 8) && (cmd & 0xff00) != ('G' << 8));
+	} while (ret < 0 && errno == EINTR && (cmd & 0xff00) != ('V' << 8) &&
+		 (cmd & 0xff00) != ('U' << 8) && (cmd & 0xff00) != ('G' << 8));
 	err = errno;
 	if (trace) {
 		pthread_mutex_lock(&trace_lock);
 		fprintf(trace, "T%lu ret=%d%s%s\n", seq, ret, ret < 0 ? " " : "", ret < 0 ? strerror(err) : "");
 		if (ret >= 0 && arg && size && (dir & _IOC_READ))
 			trace_hex("out", arg, size);
+		pthread_mutex_unlock(&trace_lock);
+	}
+	errno = err;
+	return ret;
+}
+
+/* an ioctl whose argument is a value, not a structure (traced without its bytes) */
+int hd_sys_ioctl_val(int fd, unsigned long cmd, unsigned long val)
+{
+	unsigned long seq = 0;
+	int ret, err;
+
+	if (trace) {
+		pthread_mutex_lock(&trace_lock);
+		seq = trace_seq++;
+		fprintf(trace, "T%lu [%ld] ioctl %d(%s) cmd=%08lx '%c' nr=%lu val=%#lx\n", seq,
+			(long)syscall(SYS_gettid), fd, fd >= 0 && fd < 256 ? fd_names[fd] : "?", cmd,
+			(int)((cmd >> 8) & 0xff), cmd & 0xff, val);
+		pthread_mutex_unlock(&trace_lock);
+	}
+	ret = ioctl(fd, cmd, val);
+	err = errno;
+	if (trace) {
+		pthread_mutex_lock(&trace_lock);
+		fprintf(trace, "T%lu ret=%d%s%s\n", seq, ret, ret < 0 ? " " : "", ret < 0 ? strerror(err) : "");
 		pthread_mutex_unlock(&trace_lock);
 	}
 	errno = err;

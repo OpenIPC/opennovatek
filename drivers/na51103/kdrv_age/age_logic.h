@@ -366,8 +366,14 @@ static inline void age_program(const struct age_job_cfg *c, struct age_img *im)
 			((f2->planes > 2 ? (uint32_t)c->src2.lofs[2] : 0) << 16));
 		for (i = 0; i < 3; i++)
 			age_set(im, AGE_SRC2_FMT0 + 4 * i, f2->unpack[i]);
-		/* the vendor converts nothing on source 2's way in (seen for same-class jobs) */
-		age_in_csc(f2, 0, t, csc);
+		/*
+		 * Source 2 joins source 1 in source 1's colours: a YUV picture
+		 * under an RGB source 1 (hd_gfx_copy blending ARGB onto a YUV
+		 * frame) goes through YUV -> RGB of the destination's type, as
+		 * the vendor's; same-class pictures and source 2 alone pass as
+		 * they are.
+		 */
+		age_in_csc(f2, f1 && (f1->rgb || fd->rgb) && !f2->rgb, t, csc);
 		for (i = 0; i < 5; i++)
 			age_set(im, AGE_SRC2_CSC + 4 * i, csc[i]);
 	} else {

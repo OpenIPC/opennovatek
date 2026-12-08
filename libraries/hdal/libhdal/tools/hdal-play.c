@@ -95,6 +95,7 @@ static struct {
 	int init, user, blk, quiet, clear, share;
 	unsigned int crop_at, pull_every, queue, wb_count, paused_pulls, stop_at, osg_at, vpe_at, pat_at;
 	int probe;
+	int lmode;		/* -L: 1 poll (videoproc output not bound), 2 send (its input not bound), 3 bpoll (poll a bound line) */
 	HD_VIDEO_CODEC wb_codec;
 	int empty;
 	unsigned int dev, cvbs, p422;
@@ -521,10 +522,26 @@ static int setup_paths(void)
 			if ((r = hd_videoproc_set(proc_path[i], HD_VIDEOPROC_PARAM_IN_CROP, &crop)) != HD_OK)
 				FAIL("hd_videoproc_set(IN_CROP)", r);
 		}
+		if (opt.lmode == 2) {
+			/* nothing bound to the videoproc's input: it says what send_list brings */
+			HD_VIDEOPROC_IN pin;
+
+			memset(&pin, 0, sizeof(pin));
+			pin.func = 0;
+			pin.dim.w = opt.w;
+			pin.dim.h = opt.h;
+			pin.pxlfmt = HD_VIDEO_PXLFMT_YUV420;
+			pin.dir = HD_VIDEO_DIR_NONE;
+			pin.frc = HD_VIDEO_FRC_RATIO(1, 1);
+			if ((r = hd_videoproc_set(proc_path[i], HD_VIDEOPROC_PARAM_IN, &pin)) != HD_OK)
+				FAIL("hd_videoproc_set(IN)", r);
+		}
 		if (!opt.user) {
-			if ((r = hd_videodec_bind(HD_VIDEODEC_OUT(0, i), HD_VIDEOPROC_IN(i, 0))) != HD_OK)
+			if (opt.lmode != 2 &&
+			    (r = hd_videodec_bind(HD_VIDEODEC_OUT(0, i), HD_VIDEOPROC_IN(i, 0))) != HD_OK)
 				FAIL("hd_videodec_bind", r);
-			if ((r = hd_videoproc_bind(HD_VIDEOPROC_OUT(i, 0), HD_VIDEOOUT_IN(opt.dev, i))) != HD_OK)
+			if (opt.lmode != 1 &&
+			    (r = hd_videoproc_bind(HD_VIDEOPROC_OUT(i, 0), HD_VIDEOOUT_IN(opt.dev, i))) != HD_OK)
 				FAIL("hd_videoproc_bind", r);
 		}
 	}
@@ -547,12 +564,12 @@ static int setup_paths(void)
 			clear_window(opt.empty, HD_ACTIVE_IMMEDIATELY);
 		return 0;
 	}
-	if ((r = hd_videodec_start_list(dec_path, opt.nwin)) != HD_OK)
+	if (opt.lmode != 2 && (r = hd_videodec_start_list(dec_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videodec_start_list", r);
 	if ((r = hd_videoproc_start_list(proc_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videoproc_start_list", r);
 	/* a videoout input starts only with something bound to it */
-	if (!opt.user && (r = hd_videoout_start_list(out_path, opt.nwin)) != HD_OK)
+	if (!opt.user && opt.lmode != 1 && (r = hd_videoout_start_list(out_path, opt.nwin)) != HD_OK)
 		FAIL("hd_videoout_start_list", r);
 	if (opt.clear && opt.empty >= 0 && opt.empty < (int)opt.nwin)
 		clear_window(opt.empty, HD_ACTIVE_IMMEDIATELY);
@@ -597,14 +614,17 @@ static void teardown_paths(void)
 {
 	unsigned int i;
 
-	hd_videodec_stop_list(dec_path, opt.nwin);
+	if (opt.lmode != 2)
+		hd_videodec_stop_list(dec_path, opt.nwin);
 	hd_videoproc_stop_list(proc_path, opt.nwin);
-	if (!opt.user)
+	if (!opt.user && opt.lmode != 1)
 		hd_videoout_stop_list(out_path, opt.nwin);
 	for (i = 0; i < opt.nwin; i++) {
 		if (!opt.user) {
-			hd_videodec_unbind(HD_VIDEODEC_OUT(0, i));
-			hd_videoproc_unbind(HD_VIDEOPROC_OUT(i, 0));
+			if (opt.lmode != 2)
+				hd_videodec_unbind(HD_VIDEODEC_OUT(0, i));
+			if (opt.lmode != 1)
+				hd_videoproc_unbind(HD_VIDEOPROC_OUT(i, 0));
 		}
 		hd_videodec_close(dec_path[i]);
 		hd_videoproc_close(proc_path[i]);
@@ -785,6 +805,85 @@ static void *pull_thread(void *arg)
 		usleep(20000);
 	}
 	return NULL;
+}
+
+/*
+ * -L poll: the videoproc's output is not bound; a thread waits for its
+ * pictures with poll_list and pulls each one (window 0's rectangle of the
+ * frame the videoproc OUT describes)
+ */
+static unsigned int poll_n, poll_good, poll_bad;
+
+static void *poll_thread(void *arg)
+{
+	(void)arg;
+	while (!stop_flag) {
+		HD_VIDEOPROC_POLL_LIST pl[MAX_WIN];
+		HD_VIDEO_FRAME f;
+		HD_URECT rc;
+		HD_RESULT r;
+		unsigned int i;
+		int bars;
+
+		memset(pl, 0, sizeof(pl));
+		for (i = 0; i < opt.nwin; i++)
+			pl[i].path_id = proc_path[i];
+		r = hd_videoproc_poll_list(pl, opt.nwin, 500);
+		if (r != HD_OK) {
+			if (!stop_flag)
+				printf("hdal-play: poll_list: %d\n", (int)r);
+			continue;
+		}
+		for (i = 0; i < opt.nwin; i++) {
+			if (!pl[i].revent.event)
+				continue;
+			memset(&f, 0, sizeof(f));
+			r = hd_videoproc_pull_out_buf(proc_path[i], &f, 0);
+			if (r != HD_OK) {
+				printf("hdal-play: poll %u: event, pull %d\n", i, (int)r);
+				poll_bad++;
+				continue;
+			}
+			win_rect(i, &rc);
+			bars = bars_ok(f.phy_addr[0], f.dim.w, f.dim.h, &rc, 0);
+			poll_n++;
+			if (bars == 8)
+				poll_good++;
+			if (poll_n <= 3 || poll_n % 20 == 0)
+				printf("hdal-play: poll %u: %ux%u fmt %#x at %#lx, bars %d/8, release %d\n", i,
+				       (unsigned)f.dim.w, (unsigned)f.dim.h, (unsigned)f.pxlfmt,
+				       (unsigned long)f.phy_addr[0], bars,
+				       (int)hd_videoproc_release_out_buf(proc_path[i], &f));
+			else
+				hd_videoproc_release_out_buf(proc_path[i], &f);
+		}
+	}
+	return NULL;
+}
+
+/*
+ * -L send: the fake camera's eight bars (NV21, opt.w x opt.h) with a
+ * white square that steps right every picture, sent to the videoproc
+ */
+static void bars_frame(unsigned char *p, unsigned long long n)
+{
+	static const unsigned char yvu[8][3] = {	/* BT.601 limited: Y, Cr, Cb */
+		{ 235, 128, 128 }, { 210, 146, 16 }, { 170, 16, 166 }, { 145, 34, 54 },
+		{ 106, 222, 202 }, { 81, 240, 90 }, { 41, 110, 240 }, { 16, 128, 128 },
+	};
+	unsigned int x, y, w = opt.w, h = opt.h, sq = (unsigned int)(n % 16) * (w / 16);
+	unsigned char *uv = p + w * h;
+
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+			p[y * w + x] = y < h / 8 && x >= sq && x < sq + w / 16 ? 235 : yvu[x * 8 / w][0];
+	for (y = 0; y < h / 2; y++)
+		for (x = 0; x < w; x += 2) {
+			int top = y < h / 16 && x >= sq && x < sq + w / 16;
+
+			uv[y * w + x] = top ? 128 : yvu[x * 8 / w][1];
+			uv[y * w + x + 1] = top ? 128 : yvu[x * 8 / w][2];
+		}
 }
 
 /* ---- -w: the display written back and encoded ---- */
@@ -1295,6 +1394,7 @@ static int play_bound(void)
 	pthread_t pt, wt;
 	int pull_thr = 0, wb_thr = 0;
 	struct buf bsbuf = { 0 };
+	unsigned char *yuv = NULL;
 	size_t k = 0;
 	unsigned int i;
 	HD_RESULT r;
@@ -1303,6 +1403,10 @@ static int play_bound(void)
 		FAIL("bitstream block", -1);
 	if (opt.pull_every && pthread_create(&pt, NULL, pull_thread, NULL) == 0)
 		pull_thr = 1;
+	if ((opt.lmode == 1 || opt.lmode == 3) && pthread_create(&pt, NULL, poll_thread, NULL) == 0)
+		pull_thr = 1;
+	if (opt.lmode == 2 && !(yuv = malloc(opt.w * opt.h * 3 / 2)))
+		FAIL("malloc", -1);
 	if (opt.wb_count && wb_enc_setup() == 0 && pthread_create(&wt, NULL, wb_thread, NULL) == 0)
 		wb_thr = 1;
 	while (!stop_flag && (!opt.secs || now_ms() - t0 < opt.secs * 1000ull)) {
@@ -1314,7 +1418,23 @@ static int play_bound(void)
 			continue;
 		}
 		next += 1000 / opt.fps;
-		if (opt.blk) {
+		if (opt.lmode == 2) {
+			HD_VIDEOPROC_SEND_LIST l[MAX_WIN];
+
+			bars_frame(yuv, sent);
+			memset(l, 0, sizeof(l));
+			for (i = 0; i < opt.nwin; i++) {
+				l[i].path_id = proc_path[i];
+				l[i].user_bs.sign = MAKEFOURCC('V', 'F', 'R', 'M');
+				l[i].user_bs.p_bs_buf = (CHAR *)yuv;
+				l[i].user_bs.bs_buf_size = opt.w * opt.h * 3 / 2;
+				l[i].user_bs.timestamp = hd_gettime_us();
+			}
+			r = hd_videoproc_send_list(l, opt.nwin, 500);
+			if (r < 0 || (sent < 3 && !opt.quiet))
+				printf("hdal-play: videoproc send_list picture %llu: %d (%d)\n", sent, (int)r,
+				       (int)l[0].retval);
+		} else if (opt.blk) {
 			HD_VIDEODEC_BS in;
 
 			memcpy(bsbuf.va, bs + a->off, a->len);
@@ -1388,6 +1508,10 @@ static int play_bound(void)
 		pthread_join(pt, NULL);
 		stop_flag = 0;
 	}
+	if (opt.lmode == 1 || opt.lmode == 3)
+		LOG("poll: %u pictures pulled, %u with the 8 bars, %u failed pulls", poll_n, poll_good,
+		    poll_bad);
+	free(yuv);
 	for (i = 0; opt.pull_every && i < opt.paused_pulls && !stop_flag; i++) {
 		sleep(1);
 		LOG("paused pull %u (nothing fed for %u s)", i + 1, i + 1);
@@ -1636,7 +1760,7 @@ int main(int argc, char **argv)
 	HD_RESULT r;
 	int c, ret = 0;
 
-	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:YGA:F:")) != -1) {
+	while ((c = getopt(argc, argv, "if:c:W:H:r:n:o:d:t:ubqE:KkC:P:Q:w:e:z:x:S:V:YGA:F:L:")) != -1) {
 		switch (c) {
 		case 'i': opt.init = 1; break;
 		case 'f': opt.file = optarg; break;
@@ -1668,6 +1792,8 @@ int main(int argc, char **argv)
 		case 'Y': opt.share = 1; break;
 		case 'G': opt.probe = 1; break;
 		case 'A': opt.pat_at = atoi(optarg); break;
+		case 'L': opt.lmode = !strcmp(optarg, "poll") ? 1 : !strcmp(optarg, "send") ? 2 :
+				      !strcmp(optarg, "bpoll") ? 3 : 0; break;
 		case 'E': opt.empty = atoi(optarg); break;
 		case 'K': opt.clear = 1; break;
 		case 'k': opt.clear = 2; break;

@@ -5,7 +5,15 @@
  * VPD_GET_VG_BUFFER: an em hook on the entity's next job keeps that job's
  * input or output buffer (reserved in ms and tagged in gs so the graph
  * does not reuse it) and hands its address and description back;
- * VPD_RELEASE_VG_BUFFER gives it back. At most VPD_VG_SLOTS fds wait at a
+ * VPD_RELEASE_VG_BUFFER gives it back. A display's input (post_handling
+ * 0) is the picture on the screen, its newest job's frame, taken at once
+ * (em_peek_putjob()): the display holds that job until the next picture,
+ * so a line that is paused still answers with what it shows, as the
+ * vendor's, whose display repeats the shown picture every tick. A
+ * scaler's output (post_handling 1) of a line that ends at a display is
+ * its next job's, or, when none comes within VG_SHOWN_MS (the line is
+ * paused), the display's shown frame, which holds what the scaler last
+ * wrote (the vendor's scaler too redoes its job every tick). At most VPD_VG_SLOTS fds wait at a
  * time, one request per fd.
  *
  * VPD_PULL_OUT_BUFFER: the next bitstream of a dataout, by physical
@@ -26,6 +34,8 @@
 #define VG_ERROR	2
 #define VG_RESERVE_FAIL	3
 #define VG_GOT		4
+
+#define VG_SHOWN_MS	150	/* a scaler's pull waits this long for a job of its own */
 
 struct vg_slot {
 	unsigned int fd;
@@ -183,6 +193,47 @@ static int hook(int fd, int ver, void *in_prop, void *out_prop, void *in_buf0, v
 	return 0;
 }
 
+/*
+ * The display's newest job (em_peek_putjob) for slot priv, a scaler's
+ * pull: the frame it shows, its input buffer
+ */
+static int hook_shown(int fd, int ver, void *in_prop, void *out_prop, void *in_buf0, void *out_buf0,
+		      void *in_buf1, void *out_buf1, unsigned int root_time, void *priv)
+{
+	struct vg_slot *s = priv;
+	unsigned long flags;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	if (s->used && s->state == VG_WAIT &&
+	    !vpd_vgbuf_take(EM_FD_TYPE(fd), 0, in_prop, out_prop, in_buf0, in_buf1, &s->buf)) {
+		if (!s->buf.has_timestamp)
+			s->buf.timestamp = (unsigned long long)root_time * 1000;
+		if (!reserve(s))
+			s->state = VG_GOT;
+	}
+	spin_unlock_irqrestore(&vg_lock, flags);
+	return 0;
+}
+
+/* the display a scaler's line ends at (scaler -> [osg ->] display), 0 if none */
+static unsigned int line_display(unsigned int fd)
+{
+	ENTITY_FD k[8];
+	unsigned int f = fd;
+	int hop, n, i;
+
+	for (hop = 0; hop < 3; hop++) {
+		n = gs_query_entity_fd(f, DOWN_STREAM, k, ARRAY_SIZE(k));
+		if (n <= 0)
+			return 0;
+		for (i = 0; i < n; i++)
+			if (EM_FD_TYPE(k[i]) >= TYPE_DISPLAY0 && EM_FD_TYPE(k[i]) <= TYPE_DISPLAY3)
+				return k[i];
+		f = k[0];
+	}
+	return 0;
+}
+
 static int hook_pre(int fd, int ver, void *in_prop, void *out_prop, void *in_buf0, void *out_buf0,
 		    void *in_buf1, void *out_buf1, unsigned int root_time, void *priv)
 {
@@ -227,7 +278,7 @@ static long get_vg_buffer(void __user *arg, int v2132)
 	vpd_vg_buffer_t v;
 	struct vg_slot *s = NULL;
 	struct vpd_vgbuf b;
-	unsigned long flags, deadline;
+	unsigned long flags, deadline, shown_at;
 	int i, state;
 
 	if (vg_get_user(&v, arg, v2132))
@@ -250,19 +301,43 @@ static long get_vg_buffer(void __user *arg, int v2132)
 	spin_unlock_irqrestore(&vg_lock, flags);
 	if (!s)
 		return -1;
-	if (em_queue_postprocess(v.entity_fd, 0, s->post ? hook : hook_pre, s) < 0) {
+	/* a display's shown picture: its newest job, if one is at the display */
+	if (!s->post && EM_FD_TYPE(v.entity_fd) >= TYPE_DISPLAY0 &&
+	    EM_FD_TYPE(v.entity_fd) <= TYPE_DISPLAY3 &&
+	    em_peek_putjob(v.entity_fd, hook_pre, s) == 0) {
+		spin_lock_irqsave(&vg_lock, flags);
+		if (s->state != VG_GOT)
+			s->state = VG_WAIT;	/* not taken: wait for the next job instead */
+		spin_unlock_irqrestore(&vg_lock, flags);
+	}
+	if (READ_ONCE(s->state) == VG_GOT) {
+		/* the shown picture, taken at once: no hook to queue */
+	} else if (em_queue_postprocess(v.entity_fd, 0, s->post ? hook : hook_pre, s) < 0) {
 		spin_lock_irqsave(&vg_lock, flags);
 		s->used = 0;
 		spin_unlock_irqrestore(&vg_lock, flags);
 		return -1;
 	}
 	deadline = jiffies + msecs_to_jiffies(v.timeout_ms < 0 ? 8000 : v.timeout_ms);
+	shown_at = s->post && EM_FD_TYPE(v.entity_fd) == TYPE_VPE ?
+		   jiffies + msecs_to_jiffies(VG_SHOWN_MS) : 0;
 	for (;;) {
 		long left = (long)(deadline - jiffies);
 
 		state = READ_ONCE(s->state);
+		if (state == VG_WAIT && shown_at && time_after_eq(jiffies, shown_at)) {
+			/* no job of its own: the paused line's frame on the screen */
+			unsigned int disp = line_display(v.entity_fd);
+
+			shown_at = 0;
+			if (disp)
+				em_peek_putjob(disp, hook_shown, s);
+			state = READ_ONCE(s->state);
+		}
 		if (state != VG_WAIT || left <= 0)
 			break;
+		if (shown_at && (long)(shown_at - jiffies) < left)
+			left = (long)(shown_at - jiffies) > 0 ? (long)(shown_at - jiffies) : 1;
 		if (wait_event_interruptible_timeout(vg_wait, READ_ONCE(s->state) != VG_WAIT,
 						     left) < 0)
 			break;

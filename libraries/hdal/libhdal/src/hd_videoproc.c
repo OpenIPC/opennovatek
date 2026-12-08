@@ -7,6 +7,7 @@
  */
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "hdal_int.h"
 
@@ -77,12 +78,16 @@ HD_RESULT hd_videoproc_open(HD_IN_ID in_id, HD_OUT_ID out_id, HD_PATH_ID *p_path
 	return r;
 }
 
+static void polled_drop(unsigned int dev, unsigned int out);
+
 HD_RESULT hd_videoproc_close(HD_PATH_ID path_id)
 {
 	unsigned int dev, out;
 	int open_out = proc_cfg && proc_path(path_id, &dev, &out) == 0 && out != ~0u && proc_cfg[dev].usr_fd[out];
 	HD_RESULT r;
 
+	if (open_out)
+		polled_drop(dev, out);
 	/* as the vendor's: the vpe's UV swap off (while its minor is the path's) */
 	if (open_out)
 		hd_chip_vpe_uv_swap_off(dev, out);
@@ -127,6 +132,13 @@ HD_RESULT hd_videoproc_start_list(HD_PATH_ID *path_id, UINT num)
 
 HD_RESULT hd_videoproc_stop_list(HD_PATH_ID *path_id, UINT num)
 {
+	unsigned int dev, out;
+	UINT i;
+
+	/* a picture poll_list took goes back while its line still runs */
+	for (i = 0; proc_cfg && path_id && i < num; i++)
+		if (proc_path(path_id[i], &dev, &out) == 0 && out != ~0u)
+			polled_drop(dev, out);
 	return hd_bind_stop(HD_UNIT_VIDEOPROC, path_id, num);
 }
 
@@ -465,14 +477,53 @@ HD_RESULT hd_videoproc_push_in_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *in, HD_VI
 }
 
 /* unbound: the result of a push; on a running line: the scaler's next output, held */
-HD_RESULT hd_videoproc_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32 wait_ms)
+static HD_RESULT proc_pull(unsigned int dev, unsigned int out, HD_VIDEO_FRAME *f, INT32 wait_ms)
 {
-	unsigned int dev, out;
-	struct hd_proc_cfg *c;
 	struct hd_trig_vpe t;
 	struct hd_line l;
 	struct hd_line_buf lb;
 	int gid;
+
+	if (proc_running(dev, out, &l, &gid))
+		return hd_chip_line_buf(&l, gid, HD_UNIT_VIDEOPROC, &lb) < 0 ? HD_ERR_NG :
+		       hd_chip_line_pull(&lb, f, wait_ms);
+	trig_of(&proc_cfg[dev], out, &t);
+	return hd_chip_vpe_pull(&t, f, wait_ms);
+}
+
+/* a pulled picture back: to its running line, or (unbound) its buffer to ms */
+static HD_RESULT proc_release(unsigned int dev, unsigned int out, HD_VIDEO_FRAME *f)
+{
+	struct hd_line l;
+	struct hd_line_buf lb;
+	int gid;
+	HD_RESULT r;
+
+	if (proc_running(dev, out, &l, &gid)) {
+		if (hd_chip_line_buf(&l, gid, HD_UNIT_VIDEOPROC, &lb) < 0)
+			return HD_ERR_NG;
+		r = hd_chip_line_release(&lb, f);
+		if (r == HD_OK)
+			f->phy_addr[0] = 0;
+		return r;
+	}
+	return hd_chip_usr_free(f->phy_addr[0], f->ddr_id) == HD_OK ? HD_OK : HD_ERR_NG;
+}
+
+static void polled_drop(unsigned int dev, unsigned int out)
+{
+	struct hd_proc_cfg *c = &proc_cfg[dev];
+
+	if (c->polled_held[out]) {
+		c->polled_held[out] = 0;
+		proc_release(dev, out, &c->polled[out]);
+	}
+}
+
+HD_RESULT hd_videoproc_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32 wait_ms)
+{
+	unsigned int dev, out;
+	struct hd_proc_cfg *c;
 	HD_RESULT r;
 
 	if (!proc_cfg)
@@ -486,14 +537,14 @@ HD_RESULT hd_videoproc_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32
 		return HD_ERR_NOT_OPEN;
 	if (c->pull_busy[out])
 		return HD_ERR_STATE;
-	c->pull_busy[out] = 1;
-	if (proc_running(dev, out, &l, &gid)) {
-		r = hd_chip_line_buf(&l, gid, HD_UNIT_VIDEOPROC, &lb) < 0 ? HD_ERR_NG :
-		    hd_chip_line_pull(&lb, f, wait_ms);
-	} else {
-		trig_of(c, out, &t);
-		r = hd_chip_vpe_pull(&t, f, wait_ms);
+	if (c->polled_held[out]) {
+		/* the picture poll_list found */
+		*f = c->polled[out];
+		c->polled_held[out] = 0;
+		return HD_OK;
 	}
+	c->pull_busy[out] = 1;
+	r = proc_pull(dev, out, f, wait_ms);
 	c->pull_busy[out] = 0;
 	return r;
 }
@@ -506,10 +557,6 @@ HD_RESULT hd_videoproc_pull_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f, INT32
 HD_RESULT hd_videoproc_release_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f)
 {
 	unsigned int dev, out;
-	struct hd_line l;
-	struct hd_line_buf lb;
-	int gid;
-	HD_RESULT r;
 
 	if (!proc_cfg)
 		return HD_ERR_UNINIT;
@@ -517,36 +564,147 @@ HD_RESULT hd_videoproc_release_out_buf(HD_PATH_ID path_id, HD_VIDEO_FRAME *f)
 		return HD_ERR_PATH;
 	if (!f)
 		return HD_ERR_PARAM;
-	if (proc_running(dev, out, &l, &gid)) {
-		if (hd_chip_line_buf(&l, gid, HD_UNIT_VIDEOPROC, &lb) < 0)
-			return HD_ERR_NG;
-		r = hd_chip_line_release(&lb, f);
-		if (r == HD_OK)
-			f->phy_addr[0] = 0;
-		return r;
-	}
-	return hd_chip_usr_free(f->phy_addr[0], f->ddr_id) == HD_OK ? HD_OK : HD_ERR_NG;
+	return proc_release(dev, out, f);
+}
+
+static unsigned long long hd_now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (unsigned long long)ts.tv_sec * 1000u + (unsigned long long)ts.tv_nsec / 1000000u;
 }
 
 /*
- * YUV frames into, and events out of, lines that start or end at a
- * videoproc (datain / dataout entities). This library builds no such lines
- * (only videodec -> videoproc -> videoout), so no path qualifies.
+ * Waits until a pull of one of the outputs would return a picture: the
+ * scaler's next output on a running line, or the result of a push on an
+ * output that is not bound. The picture found is kept and is what that
+ * output's next pull_out_buf returns (stop and close give it back). One
+ * output: the kernel waits; several: each is tried in turn for up to
+ * 20 ms. HD_ERR_TIMEDOUT when none has one within wait_ms (< 0: no limit).
+ * (The vendor's NA51103 library asks VPD_POLL for the line's dataout, which
+ * a videoproc's line has not: it times out, or, for an output not bound,
+ * answers HD_ERR_SYS.)
  */
 HD_RESULT hd_videoproc_poll_list(HD_VIDEOPROC_POLL_LIST *p, UINT32 num, INT32 wait_ms)
 {
-	if (!p)
+	unsigned int dev[64], out[64];
+	unsigned long long end = wait_ms < 0 ? 0 : hd_now_ms() + (unsigned long long)wait_ms;
+	UINT32 i;
+
+	if (!p || !num)
 		return HD_ERR_PARAM;
 	if (num > 64)
 		return HD_ERR_NOMEM;
-	return HD_ERR_NOT_SUPPORT;
+	if (!proc_cfg)
+		return HD_ERR_UNINIT;
+	for (i = 0; i < num; i++) {
+		if (proc_path(p[i].path_id, &dev[i], &out[i]) < 0 || out[i] == ~0u)
+			return HD_ERR_PATH;
+		if (!proc_cfg[dev[i]].usr_fd[out[i]])
+			return HD_ERR_NOT_OPEN;
+		p[i].revent.event = FALSE;
+	}
+	for (;;) {
+		HD_RESULT err = HD_OK;
+		int any = 0;
+
+		for (i = 0; i < num; i++) {
+			struct hd_proc_cfg *c = &proc_cfg[dev[i]];
+			HD_RESULT r;
+			INT32 slice;
+
+			if (!c->polled_held[out[i]] && !c->pull_busy[out[i]]) {
+				/* the time left now, for this pull: 0 once the deadline has passed */
+				if (wait_ms < 0) {
+					slice = num == 1 ? -1 : 20;
+				} else {
+					unsigned long long now = hd_now_ms();
+					INT32 left = now >= end ? 0 : (INT32)(end - now);
+
+					slice = num == 1 || left < 20 ? left : 20;
+				}
+				c->pull_busy[out[i]] = 1;
+				r = proc_pull(dev[i], out[i], &c->polled[out[i]], slice);
+				c->pull_busy[out[i]] = 0;
+				if (r == HD_OK)
+					c->polled_held[out[i]] = 1;
+				else if (r != HD_ERR_TIMEDOUT && err == HD_OK)
+					err = r;	/* not "nothing yet": reported if no output has one */
+			}
+			if (c->polled_held[out[i]]) {
+				p[i].revent.event = TRUE;
+				any = 1;
+			}
+		}
+		if (any)
+			return HD_OK;
+		if (err != HD_OK)
+			return err;
+		if (wait_ms >= 0 && hd_now_ms() >= end)
+			return HD_ERR_TIMEDOUT;
+	}
 }
 
+/*
+ * YUV pictures (the videoproc's HD_VIDEOPROC_PARAM_IN, in the caller's
+ * memory) into running lines that start at a videoproc with nothing bound
+ * into it (videoproc -> videoout: datain, vpe, osg, display, as the
+ * vendor's); copied into the line's datain buffer (VPD_PUT_COPY_MULTI_DIN),
+ * one call for one kernel graph.
+ */
 HD_RESULT hd_videoproc_send_list(HD_VIDEOPROC_SEND_LIST *l, UINT32 num, INT32 wait_ms)
 {
+	struct hd_chip_bs bs[64];
+	unsigned int dev, out;
+	int graph = -1, gid;
+	HD_RESULT r;
+	UINT32 i, j;
+
 	if (!l)
 		return HD_ERR_PARAM;
 	if (num > 64)
 		return HD_ERR_NOMEM;
-	return HD_ERR_NOT_SUPPORT;
+	if (!proc_cfg)
+		return HD_ERR_UNINIT;
+	memset(bs, 0, num * sizeof(bs[0]));
+	hd_bind_lock();
+	for (i = 0; i < num; i++) {
+		HD_VIDEOPROC_USER_BS *u = &l[i].user_bs;
+
+		if (!l[i].path_id || !u->p_bs_buf || !u->bs_buf_size)
+			continue;
+		if (proc_path(l[i].path_id, &dev, &out) < 0 || out == ~0u) {
+			hd_bind_unlock();
+			return HD_ERR_PATH;
+		}
+		for (j = 0; j < i; j++)
+			if (l[j].path_id == l[i].path_id) {
+				hd_bind_unlock();
+				return HD_ERR_NG;
+			}
+		if (hd_bind_proc_line(dev, out, &bs[i].line_idx, &gid) < 0) {
+			hd_bind_unlock();
+			return HD_ERR_PATH;
+		}
+		if (graph >= 0 && gid != graph) {
+			hd_bind_unlock();
+			return HD_ERR_NG;
+		}
+		graph = gid;
+		bs[i].graph_id = gid;
+		bs[i].buf = u->p_bs_buf;
+		bs[i].len = u->bs_buf_size;
+		bs[i].time_align = u->time_align;
+		bs[i].time_diff = u->time_diff;
+		bs[i].timestamp = u->timestamp;
+		bs[i].user_flag = u->user_flag;
+	}
+	hd_bind_unlock();
+	if (graph < 0)
+		return HD_ERR_NG;
+	r = hd_chip_send_bs(bs, num, wait_ms);
+	for (i = 0; i < num; i++)
+		l[i].retval = l[i].user_bs.retval = r == HD_OK ? 0 : r;
+	return r;
 }

@@ -48,6 +48,7 @@
 #include <kwrap/cpu.h>
 #include <nvt_compat.h>
 #include "kflow_logic.h"
+#include "au_codec.h"
 
 /* ---- module parameters (the vendor's names; see README for which act) ---- */
 static int rs_lib_buf_size = 0x4800;
@@ -146,6 +147,9 @@ struct au_item {
 	void *va;
 	bool unmap;
 	bool prepared;
+	/* playback of a coded stream: the decoded PCM played instead (au_codec) */
+	void *dec;
+	unsigned int dec_len;
 };
 
 struct au_cfg {
@@ -199,6 +203,7 @@ struct au_rx {
 	struct au_live_target live[LIVE_TARGETS];
 	unsigned int nlive;
 	atomic_t cb_active;		/* record callbacks running */
+	unsigned int codec_gen;		/* the recording: one more at each stop (under lock) */
 	unsigned int put, done, failed, blocks;
 };
 
@@ -353,6 +358,7 @@ static void tx_done(const struct kdrv_audio_done *d, void *user)
 	list_del(&it->list);
 	tx->triggered--;
 	spin_unlock_irqrestore(&tx->lock, flags);
+	kfree(it->dec);		/* played */
 	au_tx_out_props(it->job->out_prop.p, out_prop_room(it->job), d->buf.size);
 	if (d->status)
 		tx->failed++;
@@ -375,6 +381,7 @@ static void tx_fail_queued(struct au_tx *tx)
 			list_move_tail(&it->list, &fail);
 	spin_unlock_irqrestore(&tx->lock, flags);
 	list_for_each_entry_safe(it, n, &fail, list) {
+		kfree(it->dec);
 		list_del(&it->list);
 		tx->failed++;
 		au_job_finish(it->job, false);
@@ -441,12 +448,29 @@ static void tx_work(struct work_struct *w)
 		t.cb = tx_done;
 		if (!it->prepared) {
 			it->va = au_map(b, true, &it->unmap);
-			if (it->va && tx->volume != AU_DEFAULT_VOLUME && tx->cfg.width == 16)
-				au_volume_s16(it->va, t.buf.size / 2, tx->volume);
-			au_sync(it->va, t.buf.size, VOS_DMA_TO_DEVICE);
+			/* a coded stream: its PCM, in a buffer of its own */
+			it->dec = au_codec_tx_decode(it->job, tx->dev, it->va, b->size,
+						     tx->cfg.stereo ? 2 : 1, tx->cfg.rate, &it->dec_len);
+			if (IS_ERR(it->dec)) {
+				it->dec = NULL;
+				it->dec_len = 0;	/* plays nothing: fails */
+				t.buf.size = 0;
+			}
+			if (it->dec)
+				t.buf.size = it->dec_len;
+			if ((it->dec || it->va) && tx->volume != AU_DEFAULT_VOLUME &&
+			    tx->cfg.width == 16)
+				au_volume_s16(it->dec ? it->dec : it->va, t.buf.size / 2, tx->volume);
+			au_sync(it->dec ? it->dec : it->va, t.buf.size, VOS_DMA_TO_DEVICE);
 			it->prepared = true;
 		}
 		t.buf.addr_va = (unsigned long)it->va;
+		if (it->dec) {
+			t.buf.ddr_id = 0;
+			t.buf.addr_pa = virt_to_phys(it->dec);
+			t.buf.addr_va = (unsigned long)it->dec;
+			t.buf.size = it->dec_len;
+		}
 		ret = t.buf.size ? kdrv_audioio_trigger(tx->handle, &t) : KDRV_AUDIO_E_NOT_OPEN;
 
 		spin_lock_irqsave(&tx->lock, flags);
@@ -525,6 +549,7 @@ static void rx_fail_jobs(struct au_rx *rx)
 	spin_lock_irqsave(&rx->lock, flags);
 	list_splice_init(&rx->jobs, &fail);
 	rx->fill_va = NULL;
+	rx->codec_gen++;	/* the next job codes afresh (au_codec) */
 	spin_unlock_irqrestore(&rx->lock, flags);
 	list_for_each_entry_safe(it, n, &fail, list) {
 		list_del(&it->list);
@@ -563,7 +588,7 @@ static void rx_block_done(const struct kdrv_audio_done *d, void *user)
 {
 	struct au_rx *rx = user;
 	void *block = (void *)(unsigned long)d->buf.addr_va;
-	unsigned int pos = 0;
+	unsigned int pos = 0, gen;
 	struct au_item *it, *n;
 	unsigned long flags;
 	LIST_HEAD(finished);
@@ -592,6 +617,7 @@ static void rx_block_done(const struct kdrv_audio_done *d, void *user)
 			list_move_tail(&it->list, &finished);
 		}
 	}
+	gen = rx->codec_gen;	/* of the jobs finished here: a stop after them starts a new one */
 	spin_unlock_irqrestore(&rx->lock, flags);
 
 	list_for_each_entry_safe(it, n, &failed, list) {
@@ -603,7 +629,15 @@ static void rx_block_done(const struct kdrv_audio_done *d, void *user)
 	list_for_each_entry_safe(it, n, &finished, list) {
 		list_del(&it->list);
 		rx->done++;
-		au_job_finish(it->job, true);
+		/*
+		 * coded channels: encoded and finished by the codec work queue;
+		 * a coded job that cannot be queued fails (not PCM as if coded)
+		 */
+		if (rx->cfg.width != 16 || !au_codec_rx_coded(it->job))
+			au_job_finish(it->job, true);
+		else if (au_codec_rx_finish(it->job, rx->dev, rx->cfg.rate,
+					    rx->lb && rx->cfg.stereo ? 2 : 1, gen))
+			au_job_finish(it->job, false);
 		kfree(it);
 	}
 	if (rx->nlive)
@@ -1652,9 +1686,15 @@ static int __init kflow_audio_init(void)
 		INIT_LIST_HEAD(&txs[n].jobs);
 		INIT_DELAYED_WORK(&txs[n].work, tx_work);
 	}
-	ret = video_entity_register(&rx_entity);
+	BUILD_BUG_ON(RX_DEVS != AU_CODEC_RX_DEVS || TX_DEVS != AU_CODEC_TX_DEVS);
+	ret = au_codec_init();
 	if (ret)
 		return ret;
+	ret = video_entity_register(&rx_entity);
+	if (ret) {
+		au_codec_exit();
+		return ret;
+	}
 	ret = video_entity_register(&tx_entity);
 	if (ret)
 		goto err_rx;
@@ -1667,6 +1707,7 @@ err_tx:
 	video_entity_deregister(&tx_entity);
 err_rx:
 	video_entity_deregister(&rx_entity);
+	au_codec_exit();
 	return ret;
 }
 
@@ -1690,6 +1731,7 @@ static void __exit kflow_audio_exit(void)
 	for (n = 0; n < TX_DEVS; n++)
 		tx_close_if_unused(&txs[n]);
 	mutex_unlock(&dev_lock);
+	au_codec_exit();	/* record jobs it holds finish first */
 	/*
 	 * the paths are closed: nvt_audio's close waited for their last
 	 * completions (which free items and kick the playback work), so

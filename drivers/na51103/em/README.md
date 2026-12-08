@@ -86,7 +86,11 @@ priv)`, `em_queue_postprocess`) are one-shot: they run for the fd's next
 job, highest `high_priority` first, with `(fd, ver, &in_prop, &out_prop,
 &in_buf.buf[0], &out_buf.buf[0], &in_buf.buf[1], &out_buf.buf[1],
 root_time, priv ?: job)`. `/proc/videograph/em/user_process` switches
-them off.
+them off. `em_peek_putjob(fd, fn, priv)` (ours) calls such a function at
+once on the newest job of the fd that is still at its entity (under a
+spinlock, so it must not sleep), or returns -1 when there is none: a
+display's newest job is the picture on the screen, which open_vpd hands
+to a pull while the line is paused.
 
 Buffers: `video_reserve_buffer(job, dir)` /
 `..._with_buf_index(job, dir, 0|1)` record the job's buffers in a handle
@@ -241,7 +245,7 @@ em_register_vpd_ops em_register_clock em_sync_tuning_setup_latency_range
 em_sync_tuning_target_register em_function_init em_function_cleanup
 em_signal em_get_entity_buffer_info em_get_entity_spec
 em_get_align_level_table video_scaling`. Stub: `video_scaling2` (logs
-once, -1; see "Entity types").
+once, -1; see "Entity types"). Ours: `em_peek_putjob`.
 
 ## Not implemented
 

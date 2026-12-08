@@ -174,6 +174,7 @@ a README per module, host tests in `tests/<name>_test.c`, tools in
 | `hdal/kflow_videoout/lcd210/flcd200-pip.ko` | [`open_flcd200-pip`](flcd200-pip/) | LCD210, `/dev/hdal_lcd200_0` (with `flcd200-drv`) | all |
 | `hdal/kdrv_audioio/nvt_audio.ko` | [`open_nvt_audio`](nvt_audio/) | FTSSP010 / FTDMAC020 audio engine, `/dev/nvt_audev`, `/dev/gm_audev` ([docs](docs/audio68.md)) | — |
 | `hdal/kflow_audioio/kflow_audio.ko` | [`open_kflow_audio`](kflow_audio/) | audio em entities | job layout helpers |
+| (none: codec modules register with `gm_codec_register()`, none ships) | [`open_audcodec68`](audcodec68/) (ours) | AAC-LC, G.711 for the audio flow | NA51103's codec glue, drivers/common/audcodec |
 | `hdal/kdrv_videoprocess/vpe321/vpe321_drv.ko` | [`open_vpe321_drv`](vpe321_drv/) | VPE321 scaler ([docs](docs/vpe321.md)) | — |
 | `hdal/kflow_videoprocess/vpe/kflow_vpe.ko` | [`open_kflow_vpe`](kflow_vpe/) | VPE em entity, `/dev/kflow_vpe` | — |
 | `hdal/kdrv_videoprocess/dei321/dei321_drv.ko` | [`open_dei321_drv`](dei321_drv/) | DEI321 ([docs](docs/dei321.md)) | — |

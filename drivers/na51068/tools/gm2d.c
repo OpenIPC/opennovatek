@@ -95,9 +95,10 @@ static void target(uint32_t off, uint32_t w, uint32_t h, uint32_t fmt, uint32_t 
 	cmd(GM2D_CLIPMAX, h << 16 | w);
 }
 
+/* color: ARGB; the engine's draw colour register takes it as RGBA (the SDK's libgm2d rotates it so) */
 static int draw(uint32_t op, uint32_t color, int x0, int y0, int x1, int y1)
 {
-	cmd(GM2D_DRAW_COLOR, color);
+	cmd(GM2D_DRAW_COLOR, color << 8 | color >> 24);
 	cmd(GM2D_TARGET_BLEND, GM2D_BLEND_SRCCOPY);
 	cmd(GM2D_DRAW_STARTXY, (uint32_t)y0 << 16 | (uint32_t)x0);
 	if (op != GM2D_DRAW_PIXEL)

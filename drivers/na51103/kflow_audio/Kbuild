@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0
 obj-m += open_kflow_audio.o
-open_kflow_audio-y := kflow_audio.o
+open_kflow_audio-y := kflow_audio.o au_codec.o
+# the codec core (drivers/common/audcodec): G.711, AAC-LC
+AUDCODEC := ../../common/audcodec
+open_kflow_audio-y += $(AUDCODEC)/g711.o $(AUDCODEC)/aacenc.o $(AUDCODEC)/aacdec.o \
+	$(AUDCODEC)/ac_dct.o $(AUDCODEC)/ac_tables.o $(AUDCODEC)/ac_aactab.o
 ccflags-y += -I$(src)/../include -Werror

@@ -228,7 +228,7 @@ HD_RESULT hd_audioout_set(HD_PATH_ID path_id, HD_AUDIOOUT_PARAM_ID id, VOID *p)
 		return HD_OK;
 	case HD_AUDIOOUT_PARAM_DRV_CONFIG:
 		memcpy(&c->drv, p, sizeof(c->drv));
-		return HD_OK;
+		return hd_chip_au_drv_config(1, p);
 	case HD_AUDIOOUT_PARAM_OUT: {
 		const HD_AUDIOOUT_OUT *o = p;
 		UINT32 rate, bits, mode, target;

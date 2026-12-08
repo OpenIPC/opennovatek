@@ -306,6 +306,24 @@ static const struct age_vec_reg vec276_regs[] = {
 	{ 0x150, 0x00000000 }, { 0x154, 0x00000000 }, { 0x158, 0x00000100 }, { 0x15c, 0x00000000 },
 	{ 0x160, 0x00000000 },
 };
+/* hdal-gfx copy-1555-blend on the vendor stack (qemu-bench nvt-engine trace=on, AGE job 7) */
+static const struct age_vec_reg vec_blend1555_nv21_regs[] = {
+	{ 0x018, 0x10000301 }, { 0x01c, 0x04440a00 }, { 0x020, 0x00ff40ff }, { 0x024, 0x00000100 },
+	{ 0x028, 0x00040000 }, { 0x02c, 0x10000000 }, { 0x030, 0x00000000 }, { 0x034, 0x00000000 },
+	{ 0x038, 0x11800000 }, { 0x03c, 0x00000000 }, { 0x040, 0x00000000 }, { 0x044, 0x11840610 },
+	{ 0x048, 0x11841e10 }, { 0x04c, 0x00000000 }, { 0x054, 0x000000c0 }, { 0x058, 0x00600000 },
+	{ 0x05c, 0x00000060 }, { 0x060, 0x00012233 }, { 0x064, 0x07770d01 }, { 0x068, 0x00ff20ff },
+	{ 0x06c, 0x10059c00 }, { 0x070, 0x1002dc58 }, { 0x074, 0x100001c6 }, { 0x078, 0x59ba1418 },
+	{ 0x07c, 0x716843bb }, { 0x080, 0x00180000 }, { 0x0a4, 0x002f003f }, { 0x0a8, 0x002f003f },
+	{ 0x0c0, 0x00000000 }, { 0x0d0, 0x00000000 }, { 0x0d4, 0x00000000 }, { 0x0d8, 0x00000000 },
+	{ 0x0dc, 0x00000000 }, { 0x0e0, 0x00000000 }, { 0x0e4, 0x00000000 }, { 0x0e8, 0x00000000 },
+	{ 0x0ec, 0x00000000 }, { 0x0f0, 0x00000000 }, { 0x0f8, 0x00000000 }, { 0x0fc, 0x00001000 },
+	{ 0x100, 0x00000002 }, { 0x104, 0x45002300 }, { 0x110, 0x00000000 }, { 0x114, 0x00000000 },
+	{ 0x11c, 0x00000000 }, { 0x120, 0x0801542b }, { 0x124, 0x0151ac80 }, { 0x128, 0x01d2584d },
+	{ 0x12c, 0x40000033 }, { 0x130, 0x00004000 }, { 0x134, 0xff100000 }, { 0x138, 0x00081018 },
+	{ 0x13c, 0x00101003 }, { 0x140, 0x00003001 }, { 0x14c, 0x11840610 }, { 0x150, 0x11841e10 },
+	{ 0x154, 0x00000000 }, { 0x158, 0x00600060 }, { 0x15c, 0x00000000 }, { 0x160, 0x00000000 },
+};
 static const struct age_vec age_vecs[] = {
 	{ "copy ARGB8888->NV12 type 1", 152,
 	  { 1, AGE_FMT_ARGB8888, { 0x09600000, 0x00000000, 0x00000000 }, { 256, 0, 0 }, 64, 32, 0, 0, 0, 0, 0 },
@@ -415,6 +433,12 @@ static const struct age_vec age_vecs[] = {
 	  { 0 },
 	  { AGE_FMT_R_G_B, { 0x0af90000, 0x0af98000, 0x0afa0000 }, { 64, 64, 64 }, 2 },
 	  vec377_regs, sizeof(vec377_regs) / sizeof(vec377_regs[0]) },
+	{ "blend ARGB1555 over NV21 (source 2 YUV -> RGB)", 7,
+	  { 1, AGE_FMT_ARGB1555, { 0x11800000, 0x00000000, 0x00000000 }, { 192, 0, 0 }, 64, 48, 0, 0, 0, 0, 255 },
+	  { 1, 0, AGE_FMT_Y_VU_420, { 0x11840610, 0x11841e10, 0x00000000 }, { 96, 96, 0 }, 0x00000000 },
+	  { 1, 0, 2, {  } },
+	  { AGE_FMT_Y_VU_420, { 0x11840610, 0x11841e10, 0x00000000 }, { 96, 96, 0 }, 0 },
+	  vec_blend1555_nv21_regs, sizeof(vec_blend1555_nv21_regs) / sizeof(vec_blend1555_nv21_regs[0]) },
 	{ "copy UYVY->ARGB8888 type 1", 276,
 	  { 1, AGE_FMT_UYVY, { 0x09600000, 0x00000000, 0x00000000 }, { 128, 0, 0 }, 64, 32, 0, 0, 0, 0, 0 },
 	  { 0 },
@@ -451,8 +475,8 @@ static void vec_cfg(const struct age_vec *v, struct age_job_cfg *c)
 			c->src2.addr[p] = v->s2.addr[p];
 			c->src2.lofs[p] = v->s2.lofs[p];
 		}
-		c->src2.width = 64;
-		c->src2.height = 32;
+		c->src2.width = v->s1.en ? v->s1.w : 64;	/* kflow_gfx: source 1's size */
+		c->src2.height = v->s1.en ? v->s1.h : 32;
 		c->src2.fmt = v->s2.fmt;
 		memcpy(c->src2.data, &v->s2.color, 4);
 	}

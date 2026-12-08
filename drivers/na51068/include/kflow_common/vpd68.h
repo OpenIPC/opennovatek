@@ -309,8 +309,9 @@ typedef struct {			/* 64 bytes (NA51103: 68) */
 /*
  * One shared pool: the boards' Sofia (its static HDAL) fills 32-byte
  * entries, 4096 bytes for VPD_SET_MEM_INIT (0x5000564a) and 32 for
- * VPD_GET_POOL_INFO (0xc020564c); the NT9832x SDK v1.02.024's headers have
- * four (44 / 5632), which the App does not use.
+ * VPD_GET_POOL_INFO (0xc020564c); the NT9832x SDK v1.02.024's libhdal has
+ * four (44-byte entries: 5632 bytes, 0x5600564a, and 0xc02c564c; its
+ * hd_common_mem_init() marks an unused one VPD_END_POOL), below.
  */
 #define VPD68_SHARED_POOL_NUM	1
 typedef struct {			/* 32 bytes (NA51103: 52) */
@@ -327,6 +328,22 @@ typedef struct {			/* 32 bytes (NA51103: 52) */
 typedef struct {
 	vpd68_pool_size_info_t pool_info[VPD_MAX_POOL_NUM];
 } vpd68_mem_init_t;			/* 4096 */
+
+#define VPD68_SDK_SHARED_POOL_NUM	4
+typedef struct {			/* 44 bytes: the SDK's libhdal */
+	unsigned int ddr_id;
+	unsigned int type;
+	unsigned int size;
+	unsigned int start_addr;
+	unsigned int blk_size;
+	unsigned int blk_cnt;
+	unsigned int shared_pool[VPD68_SDK_SHARED_POOL_NUM];
+	unsigned int add_to_ms;
+} vpd68_sdk_pool_size_info_t;
+
+typedef struct {
+	vpd68_sdk_pool_size_info_t pool_info[VPD_MAX_POOL_NUM];
+} vpd68_sdk_mem_init_t;			/* 5632 */
 
 #define VPD68_JPG_QP_RATIO_TABLE_NU	20
 typedef struct {
@@ -517,6 +534,8 @@ typedef struct {
 #define VPD68_GET_SYS_SPEC_INFO		_IOR('V', 61, vpd68_sys_spec_info_t)
 #define VPD68_SET_MEM_INIT		_IOW('V', 74, vpd68_mem_init_t)
 #define VPD68_GET_POOL_INFO		_IOWR('V', 76, vpd68_pool_size_info_t)
+#define VPD68_SDK_SET_MEM_INIT		_IOW('V', 74, vpd68_sdk_mem_init_t)
+#define VPD68_SDK_GET_POOL_INFO		_IOWR('V', 76, vpd68_sdk_pool_size_info_t)
 #define VPD68_CLEAR_ALL_BLK		_IOWR('V', 78, int)
 #define VPD68_FLUSH_BY_CPU		_IOWR('V', 83, vpd68_flush_data_by_cpu_t)
 #define VPD68_ADJUST_TIMESTAMP		_IOWR('V', 84, vpd68_adjust_timestamp_t)
@@ -578,6 +597,8 @@ int vpd68_to_graph(const void *in, unsigned int len, void *out, unsigned int out
 
 void vpd68_to_pool_info(const vpd68_pool_size_info_t *s, vpd_pool_size_info_t *d);
 void vpd68_from_pool_info(const vpd_pool_size_info_t *s, vpd68_pool_size_info_t *d);
+void vpd68_sdk_to_pool_info(const vpd68_sdk_pool_size_info_t *s, vpd_pool_size_info_t *d);
+void vpd68_sdk_from_pool_info(const vpd_pool_size_info_t *s, vpd68_sdk_pool_size_info_t *d);
 void vpd68_from_spec_info(const vpd_sys_spec_info_t *s, vpd68_sys_spec_info_t *d);
 
 /*
@@ -604,6 +625,8 @@ void vpd68_from_spec_info(const vpd_sys_spec_info_t *s, vpd68_sys_spec_info_t *d
 #define VPD68_SYS_INFO_TAIL_OFF	12700
 #define VPD68_SYS_INFO_TAIL	116
 void vpd68_au_info_build(unsigned char *sys_info, char *au_info);
+/* the em fd of a graph entity's sn (NA51068 packing), 0 if none is set up */
+unsigned int vpd_sn_em_fd(unsigned int sn);
 void vpd68_to_clr_win(const vpd68_clr_win_t *s, vpd_clr_win_t *d);
 /* VPD_UPDATE_ENTITY_SETTING: NA51068's header (graph id, then the channel) into NA51103's, in place */
 void vpd68_to_update_head(void *u);

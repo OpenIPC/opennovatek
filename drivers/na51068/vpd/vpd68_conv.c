@@ -727,6 +727,38 @@ void vpd68_from_pool_info(const vpd_pool_size_info_t *s, vpd68_pool_size_info_t 
 	d->add_to_ms = s->add_to_ms;
 }
 
+/* the SDK's 44-byte entries: four shared pools */
+void vpd68_sdk_to_pool_info(const vpd68_sdk_pool_size_info_t *s, vpd_pool_size_info_t *d)
+{
+	unsigned int i;
+
+	memset(d, 0, sizeof(*d));
+	d->ddr_id = s->ddr_id;
+	d->type = s->type;
+	d->size = s->size;
+	d->start_addr = s->start_addr;
+	d->blk_size = s->blk_size;
+	d->blk_cnt = s->blk_cnt;
+	for (i = 0; i < VPD_SHARED_POOL_NUM; i++)
+		d->shared_pool[i] = i < VPD68_SDK_SHARED_POOL_NUM ? s->shared_pool[i] : VPD_END_POOL;
+	d->add_to_ms = s->add_to_ms;
+}
+
+void vpd68_sdk_from_pool_info(const vpd_pool_size_info_t *s, vpd68_sdk_pool_size_info_t *d)
+{
+	unsigned int i;
+
+	d->ddr_id = s->ddr_id;
+	d->type = s->type;
+	d->size = s->size;
+	d->start_addr = s->start_addr;
+	d->blk_size = s->blk_size;
+	d->blk_cnt = s->blk_cnt;
+	for (i = 0; i < VPD68_SDK_SHARED_POOL_NUM; i++)
+		d->shared_pool[i] = s->shared_pool[i];
+	d->add_to_ms = s->add_to_ms;
+}
+
 void vpd68_from_spec_info(const vpd_sys_spec_info_t *s, vpd68_sys_spec_info_t *d)
 {
 	memcpy(d->h264_qp_ratio_table, s->h264_qp_ratio_table, sizeof(d->h264_qp_ratio_table));

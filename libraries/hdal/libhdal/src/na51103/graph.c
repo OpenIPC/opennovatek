@@ -348,6 +348,48 @@ static unsigned int add_datain(struct desc *d, const struct hd_line_member *m)
 	return o;
 }
 
+/*
+ * The datain of a line that starts at a videoproc (nothing bound into it):
+ * the YUV pictures hd_videoproc_send_list() copies in, of the videoproc's
+ * HD_VIDEOPROC_PARAM_IN (the vendor's entity: sn 0x700000a0 + device, its
+ * pool a decoder-output one, three pictures).
+ */
+static unsigned int add_vin(struct desc *d, const struct hd_line_member *m, unsigned int lcd)
+{
+	struct hd_proc_cfg *c = hd_proc_cfg(m->dev);
+	int sn = 0x70000000 | (0xa0 + m->dev);
+	unsigned int o, fmt, w, h;
+	vpd_din_entity_t *din;
+	vpd_pool_t *p;
+	char name[64];
+
+	if (!c->in_set || !c->in.dim.w || !c->in.dim.h || !(fmt = nvt_buf_type(c->in.pxlfmt))) {
+		HDAL_ERR("videoproc %u: a line fed by send_list needs HD_VIDEOPROC_PARAM_IN", m->dev);
+		return 0;
+	}
+	if ((o = ent_find(d, VPD_DIN_ENTITY, sn)))
+		return o;
+	o = ent_add(d, VPD_DIN_ENTITY, sn, path_of(HD_UNIT_VIDEOPROC, m->dev, m->in, m->out), sizeof(*din));
+	if (!o)
+		return 0;
+	ent_at(d, o)->feature = VPD_FLAG_OUTBUF_MAX_CNT | VPD_FLAG_STOP_WHEN_APPLY | VPD_FLAG_DIN_PICTURES;
+	w = c->in.dim.w;
+	h = c->in.dim.h;
+	p = &ent_at(d, o)->pool[0];
+	snprintf(name, sizeof(name), "disp_dec_out_%#x", sn);
+	pool_common(p, VPD_POOL_DISP_DEC_OUT, name, w, HD_ALIGN_UP(h, 16), nvt_lcd_fps(lcd), m->dev, fmt,
+		    nvt_buf_type_size(w, h, fmt));
+	p->count_decuple = 30;
+	din = ent_data(d, o);
+	din->pch = 0;
+	din->fmt = fmt;
+	din->buf_dim.w = w;	/* dim left unset (NULL), as the vendor's */
+	din->buf_dim.h = h;
+	din->attr_vch = m->dev;
+	din->is_audio = 0;
+	return o;
+}
+
 static unsigned int add_decoder(struct desc *d, const struct hd_line_member *m)
 {
 	struct hd_dec_cfg *c = hd_dec_cfg(m->out);
@@ -776,6 +818,17 @@ static int vpe_source(struct desc *d, const struct hd_line_member *src, vpd_vpe_
 		v->src_bg_dim.w = e->dst_dim.w;
 		v->src_bg_dim.h = e->dst_dim.h;
 		v->buf_size = nvt_buf_type_size(e->dst_dim.w, e->dst_dim.h, e->dst_fmt);
+	} else if (src->unit == HD_UNIT_VIDEOPROC) {
+		/* fed by send_list: the videoproc's IN */
+		struct hd_proc_cfg *pc = hd_proc_cfg(src->dev);
+
+		v->src_fmt = nvt_buf_type(pc->in.pxlfmt);
+		v->src_bg_dim.w = pc->in.dim.w;
+		v->src_bg_dim.h = pc->in.dim.h;
+		v->src_rect.x = v->src_rect.y = 0;
+		v->src_rect.w = pc->in.dim.w;
+		v->src_rect.h = pc->in.dim.h;
+		v->buf_size = nvt_buf_type_size(pc->in.dim.w, pc->in.dim.h, v->src_fmt);
 	} else if (src->unit == HD_UNIT_VIDEODEC) {
 		struct hd_dec_cfg *dc = hd_dec_cfg(src->out);
 
@@ -1266,14 +1319,21 @@ static int au_live_line(const struct hd_line *l)
 	return l->nr == 2 && l->m[0].unit == HD_UNIT_AUDIOCAP && l->m[1].unit == HD_UNIT_AUDIOOUT;
 }
 
-/* the vpd's encode type of an audio codec: grab entities HDAL's numbers, render ones U-law / A-law swapped */
+/*
+ * The kernel's audio codec type (the NA51068 SDK's numbers, which its
+ * libhdal sends both ways and open_kflow_audio codes by): 1 PCM, 2 AAC,
+ * 3 ADPCM, 4 A-law, 5 mu-law. The vendor's NA51103 library sends the HDAL
+ * numbers for a recording (mu-law 4, A-law 5), which its kernel never
+ * codes; this library sends the kernel's both ways.
+ */
 static unsigned int au_enc_type(HD_AUDIO_CODEC c, int render)
 {
+	(void)render;
 	switch (c) {
 	case HD_AUDIO_CODEC_AAC: return 2;
 	case HD_AUDIO_CODEC_ADPCM: return 3;
-	case HD_AUDIO_CODEC_ULAW: return render ? 5 : 4;
-	case HD_AUDIO_CODEC_ALAW: return render ? 4 : 5;
+	case HD_AUDIO_CODEC_ULAW: return 5;
+	case HD_AUDIO_CODEC_ALAW: return 4;
 	default: return 1;
 	}
 }
@@ -1304,7 +1364,7 @@ static unsigned int add_au_grab(struct desc *d, const struct hd_line_member *m, 
 	unsigned int tracks = c->in.mode == HD_AUDIO_SOUND_MODE_STEREO ? 2 : 1;
 	unsigned int bytes = c->in.sample_bit / 8, chans = c->hw.tdm ? c->hw.chnum : 1;
 	unsigned int ch_size = c->in.frame_sample * tracks * bytes, o, k;
-	int sn = EM_FD(0x81, c->hw.chip, c->hw.dev, 0);
+	int sn = EM_FD(0x81, c->hw.chip, AU_EM_ENGINE(0, c->hw.dev), AU_EM_MINOR(0, c->hw.dev));
 	vpd_au_grab_entity_t *g;
 
 	o = ent_find(d, VPD_AU_GRAB_ENTITY, sn);
@@ -1352,10 +1412,10 @@ static unsigned int add_au_grab(struct desc *d, const struct hd_line_member *m, 
 	return o;
 }
 
-/* the dataout of an audioenc output (sn 0x71000100 + output) */
+/* the dataout of an audioenc output (sn 0x71000000 | AU_DOUT_MINOR(output)) */
 static unsigned int add_au_dout(struct desc *d, const struct hd_line_member *src, const struct hd_line_member *m)
 {
-	int sn = 0x71000000 | (0x100 + m->out);
+	int sn = 0x71000000 | AU_DOUT_MINOR(m->out);
 	unsigned int o;
 	uint32_t *w;
 
@@ -1371,13 +1431,13 @@ static unsigned int add_au_dout(struct desc *d, const struct hd_line_member *src
 	return o;
 }
 
-/* the datain of an audiodec path (sn 0x700000c0 + output); its channel the audioout's kflow device */
+/* the datain of an audiodec path (sn 0x70000000 | AU_DIN_MINOR(output)); its channel the audioout's kflow device */
 static unsigned int add_au_din(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *end)
 {
 	struct hd_adec_cfg *c = hd_adec_cfg(m->out);
 	unsigned int vch = hd_aout_cfg(end->dev)->hw.dev;
 	const HD_AUDIODEC_POOL *dp = &c->path.data_pool[0];
-	int sn = 0x70000000 | (0xc0 + m->out);
+	int sn = 0x70000000 | AU_DIN_MINOR(m->out);
 	vpd_din_entity_t *din;
 	unsigned int o;
 
@@ -1402,7 +1462,7 @@ static unsigned int add_au_render(struct desc *d, const struct hd_line_member *s
 {
 	struct hd_aout_cfg *c = hd_aout_cfg(m->dev);
 	struct hd_adec_cfg *dc = hd_adec_cfg(src->out);
-	int sn = EM_FD(0x80, c->hw.chip, c->hw.dev, 0);
+	int sn = EM_FD(0x80, c->hw.chip, AU_EM_ENGINE(1, c->hw.dev), AU_EM_MINOR(1, c->hw.dev));
 	vpd_au_render_entity_t *r;
 	unsigned int o;
 
@@ -1464,9 +1524,14 @@ static int add_video_line(struct desc *d, const struct hd_line *l)
 	unsigned int e[MAX_ENT_PER_LINE], di = 0;
 	int i, ne = 0, n = d->nlines;
 
+	if (l->nr == 2 && src->unit == HD_UNIT_VIDEOPROC)
+		proc = src;	/* fed by send_list: datain, vpe, osg, display */
 	if (l->nr < 2 || l->nr > 3 || (proc && proc->unit != HD_UNIT_VIDEOPROC))
 		return -1;
-	if (src->unit == HD_UNIT_VIDEODEC) {
+	if (src->unit == HD_UNIT_VIDEOPROC) {
+		if (end->unit != HD_UNIT_VIDEOOUT || !(e[ne++] = add_vin(d, src, end->dev)))
+			return -1;
+	} else if (src->unit == HD_UNIT_VIDEODEC) {
 		if (!proc || !(e[ne++] = add_datain(d, src)) || !(e[ne++] = add_decoder(d, src)))
 			return -1;
 	} else if (src->unit == HD_UNIT_VIDEOCAP) {

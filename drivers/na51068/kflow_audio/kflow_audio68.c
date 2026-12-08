@@ -45,13 +45,18 @@ static struct {
 
 static struct au68_codec_funs codecs[AU_TYPE_MAX];
 static unsigned int codec_en;
+static DEFINE_SPINLOCK(codec_lock);	/* codecs[], codec_en */
 
 void gm_codec_register(int type, struct au68_codec_funs *funs)
 {
+	unsigned long flags;
+
 	if (type <= AU_TYPE_NONE || type >= AU_TYPE_MAX || !funs)
 		return;
+	spin_lock_irqsave(&codec_lock, flags);
 	codecs[type] = *funs;
 	codec_en |= 1u << (type - 1);
+	spin_unlock_irqrestore(&codec_lock, flags);
 	/* the vendor hands init() the record channels and the SSPs in use */
 	if (codecs[type].init)
 		codecs[type].init(au68_get(AU68_PARM_MAXREC_CH), au68_get(AU68_PARM_SSP_USED));
@@ -60,12 +65,50 @@ EXPORT_SYMBOL(gm_codec_register);
 
 void gm_codec_deregister(int type)
 {
+	unsigned long flags;
+
 	if (type <= AU_TYPE_NONE || type >= AU_TYPE_MAX)
 		return;
+	spin_lock_irqsave(&codec_lock, flags);
 	memset(&codecs[type], 0, sizeof(codecs[type]));
 	codec_en &= ~(1u << (type - 1));
+	spin_unlock_irqrestore(&codec_lock, flags);
 }
 EXPORT_SYMBOL(gm_codec_deregister);
+
+/*
+ * The workers call a codec's functions outside any lock (they sleep):
+ * they get a copy and a reference on the module the functions are in. A
+ * module that unloads deregisters in its exit, which only runs once no
+ * such reference is held; after that try_module_get() fails.
+ */
+bool au68_codec_get(int type, struct au68_codec_funs *f, struct module **owner)
+{
+	struct module *m = NULL;
+	unsigned long flags, fn;
+	bool ok = false;
+
+	*owner = NULL;
+	if (type <= AU_TYPE_NONE || type >= AU_TYPE_MAX)
+		return false;
+	spin_lock_irqsave(&codec_lock, flags);	/* preemption off: __module_address */
+	if (codec_en & 1u << (type - 1)) {
+		*f = codecs[type];
+		fn = (unsigned long)(f->encode ? (void *)f->encode : f->decode ? (void *)f->decode :
+				     f->enc_destory ? (void *)f->enc_destory : (void *)f->dec_destory);
+		m = fn ? __module_address(fn) : NULL;
+		ok = !m || try_module_get(m);
+	}
+	spin_unlock_irqrestore(&codec_lock, flags);
+	if (ok)
+		*owner = m;
+	return ok;
+}
+
+void au68_codec_put(struct module *owner)
+{
+	module_put(owner);
+}
 
 /* ---- /dev/nvt_audev ---- */
 
@@ -154,8 +197,8 @@ static int info_show(struct seq_file *m, void *v)
 		   fl.st.inited ? "open" : "closed", fl.st.rec_ch, fl.st.pb_ch);
 	au68_vg_stats(&vs);
 	seq_printf(m, "reads %u writes %u failed %u\n", fl.reads, fl.writes, fl.failed);
-	seq_printf(m, "em jobs: grab %u render %u done %u failed %u\n", vs.grab, vs.render,
-		   vs.done, vs.failed);
+	seq_printf(m, "em jobs: grab %u render %u done %u failed %u (old version %u)\n", vs.grab,
+		   vs.render, vs.done, vs.failed, vs.dropped);
 	seq_puts(m, "codecs:");
 	for (t = AU_TYPE_PCM; t < AU_TYPE_MAX; t++)
 		if (codec_en & (1u << (t - 1)))

@@ -211,15 +211,21 @@ static int retire_version(struct vpd_version *v, int force)
  * (GS_OLD_VERSION_NOT_FINISH) a version that still has jobs, which is
  * then tried again at the next notification.
  */
-static void retire_work_fn(struct work_struct *w)
+int vpd_graph_retire(void)
 {
 	struct vpd_version *v, *n;
-	int i;
+	int i, left = 0;
 
-	mutex_lock(&vpd_lock);
 	for (i = 1; i <= VPD_MAX_GRAPH_ID; i++)
 		list_for_each_entry_safe(v, n, &slots[i].old, node)
-			retire_version(v, 0);
+			left += retire_version(v, 0) != 0;
+	return left;
+}
+
+static void retire_work_fn(struct work_struct *w)
+{
+	mutex_lock(&vpd_lock);
+	vpd_graph_retire();
 	mutex_unlock(&vpd_lock);
 }
 
@@ -273,6 +279,26 @@ static int util_graph_type(unsigned int type)
 #define SN_CHIP(sn)	(((sn) >> 20) & 0xf)
 #define SN_ENGINE(sn)	(((sn) >> 12) & 0xff)
 #define SN_MINOR(sn)	((sn) & 0xfff)
+#endif
+
+#ifdef CHIP_NA51068
+/*
+ * The em fd of an entity sn a graph has set up, 0 for none (nothing is
+ * allocated). NA51068's user ABI names entities by sn (an SDK em fd), and
+ * the em fds here are packed otherwise: the two agree only for engine 0.
+ */
+unsigned int vpd_sn_em_fd(unsigned int sn)
+{
+	unsigned int em_type = vpd_em_type(sn >> 24);
+	int s;
+
+	if (!em_type)
+		return 0;
+	s = vpd_fd_slot(em_type, SN_CHIP(sn), SN_ENGINE(sn), SN_MINOR(sn));
+	if (s < 0 || s >= VPD_FD_SLOTS)
+		return 0;
+	return READ_ONCE(fd_table[s]);
+}
 #endif
 
 static int setup_entity(struct vpd_slot *s, vpd_entity_t *e, struct vpd_epriv *p, int ver_no)

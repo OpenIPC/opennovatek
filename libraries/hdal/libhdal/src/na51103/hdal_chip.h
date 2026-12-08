@@ -33,4 +33,12 @@
 #define LCD300_OTYPE_TO_CHIP(o)		((int)(o))
 #define LCD300_OTYPE_FROM_CHIP(o)	(o)
 
+/* an audio device's em entity fd (engine, minor): the kflow_audioio device as the engine */
+#define AU_EM_ENGINE(tx, dev)		(dev)
+#define AU_EM_MINOR(tx, dev)		0
+
+/* the minor of an audio dataout (audioenc output n) and datain (audiodec path n): 0x100 + n, 0xc0 + n */
+#define AU_DOUT_MINOR(n)		(0x100 + (n))
+#define AU_DIN_MINOR(n)			(0xc0 + (n))
+
 #endif

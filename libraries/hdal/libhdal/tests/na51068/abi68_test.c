@@ -77,6 +77,15 @@ void *hd_sys_mmap(size_t len, int fd, uint64_t off)
 	return NULL;
 }
 
+int hd_sys_ioctl_val(int fd, unsigned long cmd, unsigned long val)
+{
+	(void)fd;
+	(void)cmd;
+	(void)val;
+	errno = ENOTTY;
+	return -1;
+}
+
 int hd_sys_munmap(void *p, size_t len)
 {
 	return 0;
@@ -230,6 +239,58 @@ static size_t put_entity(unsigned char *b, size_t o, unsigned int type, unsigned
 	for (k = 0; k < data_size; k += 4)
 		wr(b, o + 8 + sizeof(e) + k, first + k / 4);
 	return o + 8 + sizeof(e) + data_size;
+}
+
+/* the OSG trigger's result finds its own frame, whatever the user data and order */
+static uint32_t osg_trig(uint32_t pa, uint32_t user)
+{
+	usr_trigger_osg_t t;
+
+	memset(&t, 0, sizeof(t));
+	t.fd = 0x50000001;
+	t.in.addr_pa = pa;
+	t.queue_handle = 9;
+	t.p_user_data = user;
+	if (hd_chip_ioctl(3, USR_PROC_TRIGGER_OSG, &t, 0) < 0)
+		return 0;
+	CHECK(rd(last, 108) == 9 && rd(last, 4 + 4) == pa);	/* queue, in.addr_pa */
+	return rd(last, 112);					/* the cookie sent as user data */
+}
+
+static void osg_recv(uint32_t cookie, uint32_t pa, uint32_t user)
+{
+	usr_recv_osg_t r;
+
+	memset(&r, 0, sizeof(r));
+	r.queue_handle = 9;
+	memset(answer, 0, 24);
+	wr(answer, 0, 9);
+	wr(answer, 8, 0x50000001);
+	wr(answer, 12, 1);
+	wr(answer, 16, cookie);
+	answer_len = 24;
+	CHECK(hd_chip_ioctl(3, USR_PROC_RECV_DATA_OSG, &r, 0) == 0);
+	CHECK(r.addr_pa == pa && r.p_user_data == user && r.status == 1);
+}
+
+static void test_osg(void)
+{
+	uint32_t c[40];
+	unsigned int i;
+
+	c[0] = osg_trig(0x14000000, 0);
+	c[1] = osg_trig(0x14100000, 0);
+	CHECK(c[0] && c[1] && c[0] != c[1]);
+	osg_recv(c[0], 0x14000000, 0);
+	c[2] = osg_trig(0x14200000, 0);		/* in the slot frame 0 left */
+	osg_recv(c[1], 0x14100000, 0);		/* not frame 2 */
+	osg_recv(c[2], 0x14200000, 0);
+	/* the caller's user data comes back; at most 32 in flight, the next refused */
+	for (i = 0; i < 32; i++)
+		CHECK((c[i] = osg_trig(0x15000000 + i * 0x1000, 0x100 + i)) != 0);
+	CHECK(osg_trig(0x16000000, 0) == 0 && errno == ENOSPC);
+	for (i = 32; i-- > 0;)
+		osg_recv(c[i], 0x15000000 + i * 0x1000, 0x100 + i);
 }
 
 static void test_graph(void)
@@ -495,6 +556,7 @@ int main(void)
 {
 #if !KAPI_LP64
 	test_triggers();
+	test_osg();
 	test_graph();
 	test_platform();
 	test_renumbered();
