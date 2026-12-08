@@ -120,8 +120,11 @@ HD_RESULT hd_chip_au_drv_config(int tx, const void *cfg)
 	if (!tx) {
 		const HD_AUDIOCAP_SSP_CONFIG *c = &((const HD_AUDIOCAP_DRV_CONFIG *)cfg)->ssp_config;
 
+		/* every field it sets: one non-zero is a configuration of the caller's */
 		for (i = 0; i < K68_AU_SLOTS; i++)
-			any |= c->ssp_num[i] | c->enable[i] | c->ssp_chan[i];
+			any |= c->ssp_num[i] | c->enable[i] | c->ssp_chan[i] | c->sample_size[i] |
+			       c->sample_rate[i] | c->ssp_clock[i] | c->bit_clock[i] |
+			       c->ssp_master[i] | c->live_sound_ch[i];
 		for (i = 0; any && i < K68_AU_SLOTS; i++) {
 			au68.prm.ssp_num[i] = c->ssp_num[i];
 			au68.prm.in_enable[i] = c->enable[i];
@@ -137,7 +140,7 @@ HD_RESULT hd_chip_au_drv_config(int tx, const void *cfg)
 		const HD_AUDIOOUT_SSP_CONFIG *c = &((const HD_AUDIOOUT_DRV_CONFIG *)cfg)->ssp_config;
 
 		for (i = 0; i < K68_AU_SLOTS; i++)
-			any |= c->enable[i] | c->resample_ratio[i];
+			any |= c->enable[i] | c->resample_ratio[i] | c->playback_chmap[i];
 		for (i = 0; any && i < K68_AU_SLOTS; i++) {
 			au68.prm.out_enable[i] = c->enable[i];
 			au68.prm.resample_ratio[i] = c->resample_ratio[i];
