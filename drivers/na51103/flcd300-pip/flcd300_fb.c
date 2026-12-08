@@ -645,6 +645,8 @@ struct pip_fb {
 	int n;
 	u32 pseudo[16];
 	void *map;		/* memremap of HDAL memory */
+	phys_addr_t map_pa;	/* what map covers */
+	size_t map_len;
 };
 
 static void set_bitfields(struct fb_var_screeninfo *v, int infmt)
@@ -872,19 +874,31 @@ void pip_fb_update(struct pip *p, int n)
 	if (!info)
 		return;
 	f = info->par;
-	if (f->map) {
+	/*
+	 * the HDAL's buffer stays mapped while it is the same: a mode, format
+	 * or scale change does not move it, and mapping plane 0's (37 MB on
+	 * the NBD80N32RA-KL-V3) again took 40-90 ms of the App's start-up each
+	 * time (SET_INDIM_OTYPE, SET_DISPDEV, SET_INFMT, SET_CHSCALE)
+	 */
+	if (f->map && (pl->own || f->map_pa != pl->pa || f->map_len != pl->len)) {
 		memunmap(f->map);
 		f->map = NULL;
 	}
 	l3_infmt(pl->infmt, &bpp);
 	info->fix.smem_start = pl->pa;
 	info->fix.smem_len = pl->len;
-	if (pl->own)
+	if (pl->own) {
 		info->screen_base = pl->va;
-	else if (pl->pa && pl->len)
-		info->screen_base = f->map = memremap(pl->pa, pl->len, MEMREMAP_WC);
-	else
+	} else if (pl->pa && pl->len) {
+		if (!f->map) {
+			f->map = memremap(pl->pa, pl->len, MEMREMAP_WC);
+			f->map_pa = pl->pa;
+			f->map_len = pl->len;
+		}
+		info->screen_base = f->map;
+	} else {
 		info->screen_base = NULL;
+	}
 	info->screen_size = pl->len;
 	set_bitfields(&info->var, pl->infmt);
 	info->var.xres = info->var.xres_virtual = pl->src_w ? pl->src_w : 64;
