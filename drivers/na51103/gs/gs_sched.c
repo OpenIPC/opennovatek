@@ -38,8 +38,28 @@
 
 #define BIT64(i)	(1ULL << (i))
 
-static int need_service;
+/* when gs_service() should run next (ms from now), 0: not needed */
+static unsigned int service_ms;
 static unsigned int rb_frees;	/* counts rb_free() calls */
+
+static void kick(int all);
+
+static void want_service(unsigned long long ms)
+{
+	if (!ms)
+		ms = 1;
+	if (ms > GS_RETRY_MS * 100)
+		ms = GS_RETRY_MS * 100;
+	if (!service_ms || ms < service_ms)
+		service_ms = (unsigned int)ms;
+}
+
+/* a version became notify_pending: wake the notification work */
+static void notify_soon(struct gs_ver *v)
+{
+	v->notify_pending = 1;
+	gs.notify_wanted = 1;
+}
 
 /* ---- actions ---- */
 
@@ -69,6 +89,14 @@ void gs_queue_action_locked(int type, ENTITY_FD fd, struct gs_job *job, struct g
 	gs_list_add_tail(&a->link, &gs.actions);
 }
 
+/* a simulated clock's period (ms) */
+static unsigned int clk_period(struct gs_clk *c)
+{
+	unsigned int p = c->fps > 0 ? 1000 / c->fps : 10;
+
+	return p ? p : 1;
+}
+
 static void run_action(struct gs_action *a)
 {
 	unsigned long flags;
@@ -92,7 +120,7 @@ static void run_action(struct gs_action *a)
 				j->em.status = JOB_STATUS_FAIL;
 				job_done_locked(j);
 			}
-			need_service = 1;
+			want_service(GS_RETRY_MS);
 			gsp_unlock(flags);
 		}
 		break;
@@ -104,15 +132,18 @@ static void run_action(struct gs_action *a)
 		r = em_register_clock((int)a->fd, a->clk);
 		if (a->clk && r < 0) {
 			gsp_lock(&flags);
-			if (a->clk->used && a->clk->fd == a->fd && a->clk->fps > 0) {
-				/* the entity has no clock: tick it ourselves (the vendor's sim clock) */
+			if (a->clk->used && a->clk->fd == a->fd) {
+				/*
+				 * the entity has no clock: tick it ourselves at its fps
+				 * (the vendor's sim clock; 100 without an fps, as its)
+				 */
 				a->clk->sim = 1;
-				a->clk->next_ms = gsp_now_ms() + 1000 / a->clk->fps;
-				need_service = 1;
+				a->clk->next_ms = gsp_now_ms() + clk_period(a->clk);
+				want_service(clk_period(a->clk));
 			}
 			gsp_unlock(flags);
-			gsp_log(1, "clock of fd %x: em_register_clock %d, %s\n", a->fd, r,
-				a->clk->fps > 0 ? "simulated" : "none");
+			gsp_log(1, "clock of fd %x: em_register_clock %d, simulated at %d fps\n", a->fd,
+				r, a->clk->fps > 0 ? a->clk->fps : 100);
 		} else if (a->clk) {
 			a->clk->registered = 1;
 		}
@@ -163,6 +194,8 @@ static void rb_link(struct gs_rb *rb, struct gs_bnode *b)
 	rb->state = RB_OUT_WAIT;
 	gs_list_add_tail(&rb->link, &b->rbs);
 	b->nrb++;
+	if (!rb->dup_of)
+		b->nbuf++;
 	b->ver->rbs++;
 	gs.rbs_live++;
 }
@@ -193,6 +226,8 @@ static void rb_free(struct gs_rb *rb)
 	gs_list_del(&rb->link);
 	if (rb->bn) {
 		rb->bn->nrb--;
+		if (!parent)
+			rb->bn->nbuf--;
 		rb->ver->rbs--;
 	}
 	gs.rbs_live--;
@@ -277,7 +312,12 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	rb = rb_join(e);
 	if (rb)
 		return rb;
-	if (b->nrb >= bn_limit(b))
+	/*
+	 * the node's count is of buffers: an on-site node's copy (osg on a
+	 * display's input) is the same buffer and does not take one more, as
+	 * the vendor counts the pool's buffers (ms_get_fixed_buf_nr)
+	 */
+	if (b->nbuf >= bn_limit(b))
 		return NULL;
 	rb = GS_ZALLOC(sizeof(*rb));
 	if (!rb) {
@@ -602,10 +642,13 @@ static void grp_settle(void)
 		gs_queue_action_locked(ACT_PUTJOB, g->root->em.fd, g->root, NULL);
 		grp_free(g);
 	}
-	gs_for_each(gl, &gs.vers) {
-		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
+	/* turns are only taken in the graphs this run scheduled */
+	gs_for_each(gl, &gs.graphs) {
+		struct gs_graph *gr = gs_entry(gl, struct gs_graph, link);
 
-		gs_for_each(l, &v->enodes)
+		if (!gr->curr || !(gr->dirty || gs.sched_all))
+			continue;
+		gs_for_each(l, &gr->curr->enodes)
 			gs_entry(l, struct gs_enode, link)->grp_turn = 0;
 	}
 }
@@ -713,6 +756,13 @@ static void job_done_locked(struct gs_job *j)
 	if (j->out) {
 		struct gs_rb *rb = j->out;
 
+		if (!ok && rb->bn) {
+			int i;
+
+			/* the tick nodes it feeds stop waiting for a first frame (vendor: fail bit) */
+			for (i = 0; i < rb->bn->ndst; i++)
+				rb->bn->dst[i]->ts_ready = 1;
+		}
 		if (ok && v->state == VS_RUNNING) {
 			em_va_t hdrs[EM_MAX_BUF_COUNT];
 			int i;
@@ -776,11 +826,11 @@ int gs_job_callback(void *p)
 			break;
 		}
 		n = root->next_job;
+		j->en->ver->graph->dirty = 1;
 		job_done_locked(j);
 	}
 	gsp_unlock(flags);
-	gs_kick();
-	gsp_wake_notify();
+	kick(0);		/* also wakes the notifications when a version finished */
 	gsp_module_hold(0);
 	return 0;
 }
@@ -820,7 +870,14 @@ static int take(struct gs_enode *e, struct gs_rb *rb)
 				consume(rb, e);
 				return 0;
 			}
-			e->blocked = 1;
+			/*
+			 * a full buffer node gets a frame back through a job
+			 * callback or a pass, which both schedule again: only
+			 * ms running dry needs the retry (and a tick node's
+			 * tick stays due meanwhile)
+			 */
+			if (nobuf || !(e->flags & EN_FLOW_BY_TICK))
+				e->blocked = 1;
 			if (nobuf)
 				e->cnt.nobuf++;
 			return -1;
@@ -876,7 +933,75 @@ static void sched_head(struct gs_enode *e, int ticked)
 	}
 }
 
-static void sched_consumer(struct gs_enode *e, int ticked)
+/*
+ * A flow-by-tick node's tick: its newest input frame, older ones dropped,
+ * or its last frame again (the vendor's BUF_REPEAT), so that every window
+ * of a display is drawn into every display frame. 1: done (a job, nothing
+ * to show yet, or the tick dropped); 0: not now, the tick stays due.
+ * - Its previous job still out: the tick is dropped, as the vendor's
+ *   time-sync skips a source whose run buffer before is not done
+ *   (check_run_buffer). A display's windows go to em as one chain, so all
+ *   of them skip that tick alike; on a busy CPU (the 32-bit NBD App's one
+ *   core) the display then gives way to the decoders, as the vendor's.
+ * - No output frame free (the display holds them all; its callback for
+ *   the frame it let go at this frame end comes after the clock report):
+ *   the tick stays due and the frame coming back schedules again, so it
+ *   is served late rather than lost (the vendor ticks right after its
+ *   callbacks have freed the frame).
+ */
+static int sched_tick(struct gs_enode *e)
+{
+	unsigned long long bit = BIT64(e->dst_idx);
+	struct gs_rb *newest = NULL, *out = NULL;
+	struct gs_list *l, *nx;
+	struct gs_job *j;
+	int nobuf = 1;		/* rb_dup (on-site) failing: an allocation, retried by the service */
+
+	if (e->jobs) {
+		e->cnt.tick_drop++;
+		return 1;
+	}
+	gs_for_each_safe(l, nx, &e->in->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state != RB_READY || !(rb->pending & bit))
+			continue;
+		if (newest) {
+			/* an older frame nobody showed: dropped for this node */
+			e->cnt.skip++;
+			consume(newest, e);
+		}
+		newest = rb;
+	}
+	if (newest)
+		return take(e, newest) == 0 ? 1 : (e->cnt.tick_wait++, 0);
+	if (!e->keep)
+		return 1;
+	if (e->out) {
+		out = (e->flags & EN_ONSITE) ? rb_dup(e, e->keep) : rb_alloc(e, &nobuf);
+		if (!out) {
+			if (nobuf)
+				e->blocked = 1;
+			goto wait;
+		}
+	}
+	j = job_new(e, e->keep, out);
+	if (!j) {
+		if (out)
+			rb_unclaim(out, e);
+		e->blocked = 1;
+		goto wait;
+	}
+	j->repeat = 1;
+	e->cnt.repeat++;
+	add_chain(j);
+	return 1;
+wait:
+	e->cnt.tick_wait++;
+	return 0;
+}
+
+static void sched_consumer(struct gs_enode *e)
 {
 	struct gs_bnode *b = e->in;
 	unsigned long long bit;
@@ -885,45 +1010,6 @@ static void sched_consumer(struct gs_enode *e, int ticked)
 	if (e->dst_idx < 0)
 		return;
 	bit = BIT64(e->dst_idx);
-	if (ticked) {
-		struct gs_rb *newest = NULL;
-
-		gs_for_each_safe(l, nx, &b->rbs) {
-			struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
-
-			if (rb->state != RB_READY || !(rb->pending & bit))
-				continue;
-			if (newest) {
-				/* an older frame nobody showed: dropped for this node */
-				e->cnt.skip++;
-				consume(newest, e);
-			}
-			newest = rb;
-		}
-		if (newest) {
-			take(e, newest);
-		} else if (e->keep && !e->jobs && !(e->flags & EN_NEED_INBUF)) {
-			struct gs_rb *out = NULL;
-			struct gs_job *j;
-			int nobuf;
-
-			if (e->out) {
-				out = (e->flags & EN_ONSITE) ? rb_dup(e, e->keep) : rb_alloc(e, &nobuf);
-				if (!out)
-					return;
-			}
-			j = job_new(e, e->keep, out);
-			if (!j) {
-				if (out)
-					rb_unclaim(out, e);
-				return;
-			}
-			j->repeat = 1;
-			e->cnt.repeat++;
-			add_chain(j);
-		}
-		return;
-	}
 	gs_for_each_safe(l, nx, &b->rbs) {
 		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
 
@@ -939,28 +1025,142 @@ static void sched_consumer(struct gs_enode *e, int ticked)
 	}
 }
 
+/* e (a tick node) has a frame waiting for it, or has shown one */
+static int ts_has_input(struct gs_enode *e)
+{
+	struct gs_list *l;
+
+	if (e->ts_ready || e->keep)
+		return 1;
+	if (!e->in || e->dst_idx < 0)
+		return 0;
+	gs_for_each(l, &e->in->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state == RB_READY && (rb->pending & BIT64(e->dst_idx)))
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * MODE_NEED_INBUF (the vendor's TICK_WAIT): the tick sources of a buffer
+ * node put nothing on a tick until every one of them with this mode (and
+ * jobs) has had its first input frame, or a failed one; then each takes
+ * its newest frame or repeats its last, on every tick. A source still
+ * without one GS_TICK_WAIT_MS after the first tick counts as failed (the
+ * vendor's "display waits buffer for 2 sec" and "Set ... failed and
+ * start"): a window without a camera does not hold the others back.
+ * 1: e may go.
+ */
+static int tick_gate_open(struct gs_enode *e)
+{
+	struct gs_bnode *b = e->out;
+	unsigned long long now;
+	int i, open = 1, late;
+
+	if (!b)
+		return 1;
+	for (i = 0; i < b->nsrc; i++) {
+		struct gs_enode *m = b->src[i];
+
+		if ((m->flags & (EN_FLOW_BY_TICK | EN_NEED_INBUF)) !=
+		    (EN_FLOW_BY_TICK | EN_NEED_INBUF) || m->status == ENODE_NO_PJ || !m->in)
+			continue;
+		if (ts_has_input(m))
+			m->ts_ready = 1;
+		else
+			open = 0;
+	}
+	if (open) {
+		b->tick_wait_ms = 0;
+		return 1;
+	}
+	now = gsp_now_ms();
+	if (!b->tick_wait_ms) {
+		b->tick_wait_ms = now;
+		b->tick_waits++;
+		return 0;
+	}
+	late = now - b->tick_wait_ms > GS_TICK_WAIT_MS;
+	if (!late)
+		return 0;
+	gsp_log(1, "%s: its tick sources waited %llu ms for a first input frame\n", b->name,
+		now - b->tick_wait_ms);
+	for (i = 0; i < b->nsrc; i++) {
+		struct gs_enode *m = b->src[i];
+
+		if ((m->flags & EN_FLOW_BY_TICK) && !m->ts_ready) {
+			gsp_log(1, "  %s: set failed and start\n", m->name);
+			m->ts_ready = 1;
+		}
+	}
+	b->tick_wait_ms = 0;
+	b->tick_timeouts++;
+	return 1;
+}
+
+/*
+ * A tick while the gate waits: e's older input frames are dropped, the
+ * newest kept for its first job (the vendor's return_inbuf_for_timesync on
+ * every tick, before the TICK_WAIT check), so its producer (a decoder) and
+ * the datain before it keep going instead of filling up.
+ */
+static void ts_drop_stale(struct gs_enode *e)
+{
+	struct gs_rb *newest = NULL;
+	struct gs_list *l, *nx;
+	unsigned long long bit;
+
+	if (!e->in || e->dst_idx < 0)
+		return;
+	bit = BIT64(e->dst_idx);
+	gs_for_each_safe(l, nx, &e->in->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state != RB_READY || !(rb->pending & bit))
+			continue;
+		if (newest) {
+			e->cnt.skip++;
+			consume(newest, e);
+		}
+		newest = rb;
+	}
+}
+
 static void sched_enode(struct gs_enode *e)
 {
-	int ticked = 0;
+	int tick = (e->flags & EN_FLOW_BY_TICK) && e->clk;
 
 	e->blocked = 0;
-	/* a group member's turn: its tick, or any pass without a clock (or it cannot put) */
-	if (!(e->flags & EN_FLOW_BY_TICK) || !e->clk || e->tick_due || e->pj_error)
+	/*
+	 * a group member's turn: any pass without a clock (or when it cannot
+	 * put); with one, its tick once done (below), not while it waits
+	 */
+	if (!tick || e->pj_error)
 		e->grp_turn = 1;
 	if (e->status == ENODE_NO_PJ || e->pj_error)
 		return;
-	if ((e->flags & EN_FLOW_BY_TICK) && e->clk) {
-		if (!e->tick_due)
-			return;
-		e->tick_due = 0;
-		if ((e->flags & EN_TICK_ONE_JOB) && e->jobs)
-			return;
-		ticked = 1;
+	if (!tick) {
+		if (!e->in)
+			sched_head(e, 0);
+		else
+			sched_consumer(e);
+		return;
 	}
-	if (!e->in)
-		sched_head(e, ticked);
-	else
-		sched_consumer(e, ticked);
+	if (!e->tick_due)
+		return;
+	if (!tick_gate_open(e)) {
+		ts_drop_stale(e);
+	} else if (!e->in) {
+		if (!((e->flags & EN_TICK_ONE_JOB) && e->jobs))
+			sched_head(e, 1);	/* MODE_TICK_ONE_JOB: none while one is out */
+	} else if (e->dst_idx >= 0 && !sched_tick(e)) {
+		return;		/* still due */
+	}
+	e->tick_due = 0;
+	e->grp_turn = 1;
+	e->cnt.tick++;
 }
 
 static int clk_active(struct gs_clk *c)
@@ -968,28 +1168,48 @@ static int clk_active(struct gs_clk *c)
 	return c->used && c->magic == GS_CLK_MAGIC;
 }
 
+/*
+ * When the service has to run next: the group timeout, the next tick of a
+ * simulated clock, a version stopping, a node waiting for a buffer or
+ * after a refused job. Only as often as that: a clock alone does not
+ * wake it every GS_RETRY_MS.
+ */
 static void update_need_service(void)
 {
+	unsigned long long now = gsp_now_ms();
 	struct gs_list *gl, *l;
 	int i;
 
-	if (!gs_list_empty(&gs.groups))
-		need_service = 1;	/* the group timeout */
-	for (i = 0; i < GS_MAX_CLOCKS; i++)
-		if (clk_active(&gs.clk[i]) && gs.clk[i].sim)
-			need_service = 1;
+	gs_for_each(l, &gs.groups) {
+		struct gs_grp *g = gs_entry(l, struct gs_grp, link);
+		unsigned long long due = g->first_ms + GS_GROUP_TIMEOUT_MS;
+
+		want_service(due > now ? due - now : 1);
+	}
+	for (i = 0; i < GS_MAX_CLOCKS; i++) {
+		struct gs_clk *c = &gs.clk[i];
+
+		if (clk_active(c) && c->sim)
+			want_service(c->next_ms > now ? c->next_ms - now : 1);
+	}
 	gs_for_each(gl, &gs.vers) {
 		struct gs_ver *v = gs_entry(gl, struct gs_ver, all);
 
 		if (v->state == VS_STOPPING)
-			need_service = 1;
-		if (v->state != VS_RUNNING)
+			want_service(GS_RETRY_MS);
+		/*
+		 * a node that waits (a buffer from ms, a refused job) is in a
+		 * graph this run scheduled; others asked for the service before
+		 */
+		if (v->state != VS_RUNNING || !(v->graph->dirty || gs.sched_all))
 			continue;
 		gs_for_each(l, &v->enodes) {
 			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
 
-			if (e->blocked || e->pj_error)
-				need_service = 1;
+			if (e->blocked || e->pj_error) {
+				want_service(GS_RETRY_MS);
+				break;
+			}
 		}
 	}
 }
@@ -1002,8 +1222,9 @@ static void sched_pass(void)
 		struct gs_graph *g = gs_entry(gl, struct gs_graph, link);
 		struct gs_ver *v = g->curr;
 
-		if (!v || v->state != VS_RUNNING)
+		if (!v || v->state != VS_RUNNING || !(g->dirty || gs.sched_all))
 			continue;
+		g->runs++;
 		/* high priority nodes first */
 		gs_for_each(l, &v->enodes) {
 			struct gs_enode *e = gs_entry(l, struct gs_enode, link);
@@ -1022,9 +1243,17 @@ static void sched_pass(void)
 	flush_chains();
 }
 
+/*
+ * A scheduling run over the graphs marked dirty (a job of theirs came
+ * back, their clock ticked), or all of them (gs.sched_all: an apply, the
+ * service). A graph's frames, jobs and ticks only change through its own
+ * callbacks and clock, or the service (retries for ms buffers, timeouts):
+ * the 64-bit NBD App's audio jobs (~170/s) need not walk its video graph.
+ */
 void gs_sched_locked(void)
 {
 	unsigned int before;
+	struct gs_list *gl;
 	int pass = 0;
 
 	/* a buffer freed late in a pass (a node skipped a frame) can feed a head earlier in it */
@@ -1034,23 +1263,55 @@ void gs_sched_locked(void)
 	} while (rb_frees != before && ++pass < 4);
 	grp_settle();
 	update_need_service();
+	gs.sched_all = 0;
+	gs_for_each(gl, &gs.graphs)
+		gs_entry(gl, struct gs_graph, link)->dirty = 0;
 }
 
-void gs_kick(void)
+/*
+ * Schedule and run what it decided. One CPU at a time: a kick while
+ * another runs (a callback on another CPU, or from inside em_putjob) only
+ * asks it to go round once more, instead of spinning on the lock for a
+ * scheduling run of its own.
+ */
+static void kick(int all)
 {
 	unsigned long flags;
-	int svc;
+	unsigned int svc;
+	int wake;
 
 	gsp_lock(&flags);
-	gs_sched_locked();
-	gsp_unlock(flags);
-	gs_drain();
-	gsp_lock(&flags);
-	svc = need_service;
-	need_service = 0;
+	if (all)
+		gs.sched_all = 1;
+	if (gs.kicking) {
+		gs.kick_again = 1;
+		gsp_unlock(flags);
+		return;
+	}
+	gs.kicking = 1;
+	do {
+		gs.kick_again = 0;
+		gs_sched_locked();
+		gsp_unlock(flags);
+		gs_drain();
+		gsp_lock(&flags);
+	} while (gs.kick_again);
+	gs.kicking = 0;
+	svc = service_ms;
+	service_ms = 0;
+	wake = gs.notify_wanted;
+	gs.notify_wanted = 0;
 	gsp_unlock(flags);
 	if (svc)
-		gsp_service_later();
+		gsp_service_later(svc);
+	if (wake)
+		gsp_wake_notify();
+}
+
+/* a scheduling run over every graph (an apply, the service) */
+void gs_kick(void)
+{
+	kick(1);
 }
 
 /* ---- reference clocks ---- */
@@ -1091,12 +1352,52 @@ static void tick_locked(struct gs_clk *c)
 	c->ticks++;
 	if (!c->ver || c->ver->state != VS_RUNNING)
 		return;
+	c->ver->graph->dirty = 1;
 	gs_for_each(l, &c->ver->enodes) {
 		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
 
 		if ((e->flags & EN_FLOW_BY_TICK) && e->clk == c)
 			e->tick_due = 1;
 	}
+}
+
+/*
+ * An entity's report of its time (ms, e.g. at every display frame): a gs
+ * tick once 1000 / fps ms of it have passed, as the vendor's
+ * fn_entity_clock_tick (a display at 60 Hz drives a 25 fps clock). The
+ * first report only sets the start. Without an fps every report ticks.
+ * A report ticks once; a second period passed by the same report (a
+ * display rate equal to the fps, whole-ms reports: 33 + 33 + 34 ms at 30)
+ * is owed to the next report, one at most. A long pause gives one tick
+ * and starts over.
+ */
+static int ent_report_locked(struct gs_clk *c, unsigned int now)
+{
+	unsigned int diff;
+	int pause;
+
+	c->ent_calls++;
+	if (c->fps <= 0)
+		return 1;
+	if (!c->ent_seen) {
+		c->ent_seen = 1;
+		c->ent_last = now;
+		return 0;
+	}
+	diff = now - c->ent_last;
+	c->ent_last = now;
+	pause = diff > 1000;
+	if (pause)
+		diff = 1000;		/* a long pause: one tick, not a burst */
+	c->ent_acc += diff * (unsigned int)c->fps;
+	if (c->ent_acc < 1000)
+		return 0;
+	c->ent_acc -= 1000;
+	if (pause)
+		c->ent_acc = 0;		/* after a pause: start over */
+	else if (c->ent_acc >= 2000)
+		c->ent_acc = 1000 + c->ent_acc % 1000;	/* one tick owed at most */
+	return 1;
 }
 
 /* em's entity_clock_tick: an entity (display) reports its frame clock */
@@ -1106,17 +1407,18 @@ int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job)
 	unsigned long flags;
 	int i, ok = 0;
 
-	(void)last_jiffies;
 	(void)last_job;
 	gsp_lock(&flags);
 	for (i = 0; i < GS_MAX_CLOCKS; i++)
 		if (c == &gs.clk[i] && clk_active(c))
 			ok = 1;
 	if (ok)
+		ok = ent_report_locked(c, last_jiffies);
+	if (ok)
 		tick_locked(c);
 	gsp_unlock(flags);
 	if (ok)
-		gs_kick();
+		kick(0);
 	return 0;
 }
 
@@ -1125,6 +1427,26 @@ int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job)
 static int in_ver(struct gs_ver *v, ENTITY_FD fd)
 {
 	return v && gs_find_enode(v, fd) != NULL;
+}
+
+#define GS_CLK_DEPTH	8	/* nodes searched downstream for a reference clock */
+
+/* the reference clock of the first node with one downstream of e (e included) */
+static struct gs_clk *clk_downstream(struct gs_enode *e, int depth)
+{
+	int i;
+
+	if ((e->flags & EN_REF_CLOCK) && e->clk)
+		return e->clk;
+	if (!depth || !e->out)
+		return NULL;
+	for (i = 0; i < e->out->ndst; i++) {
+		struct gs_clk *c = clk_downstream(e->out->dst[i], depth - 1);
+
+		if (c)
+			return c;
+	}
+	return NULL;
 }
 
 void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
@@ -1162,12 +1484,18 @@ void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
 			}
 		}
 	}
-	/* flow-by-tick nodes without a clock of their own follow the version's first clock */
+	/*
+	 * flow-by-tick nodes without a clock of their own follow the clock of
+	 * the display (reference clock) they feed, else the version's first
+	 */
 	gs_for_each(l, &nv->enodes) {
 		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
 
-		if ((e->flags & EN_FLOW_BY_TICK) && !e->clk)
-			e->clk = first;
+		if ((e->flags & EN_FLOW_BY_TICK) && !e->clk) {
+			e->clk = clk_downstream(e, GS_CLK_DEPTH);
+			if (!e->clk)
+				e->clk = first;
+		}
 	}
 	if (!old)
 		return;
@@ -1242,6 +1570,8 @@ void gs_ver_check_finished_locked(struct gs_ver *v)
 				continue;
 			gs_list_del(&rb->link);
 			b->nrb--;
+			if (!rb->dup_of)
+				b->nbuf--;
 			v->rbs--;
 			rb->bn = NULL;
 			rb->ver = NULL;
@@ -1257,7 +1587,7 @@ void gs_ver_check_finished_locked(struct gs_ver *v)
 	if (v->rbs)
 		return;
 	v->state = VS_FINISHED;
-	v->notify_pending = 1;
+	notify_soon(v);
 	gsp_log(1, "graph %s ver %d finished\n", v->name, v->ver_no);
 }
 
@@ -1338,11 +1668,9 @@ void gs_service(void)
 		struct gs_clk *c = &gs.clk[i];
 		unsigned long long period;
 
-		if (!clk_active(c) || !c->sim || c->fps <= 0)
+		if (!clk_active(c) || !c->sim)
 			continue;
-		period = 1000 / c->fps;
-		if (!period)
-			period = 1;
+		period = clk_period(c);
 		if (now >= c->next_ms) {
 			tick_locked(c);
 			c->next_ms += period;
@@ -1362,7 +1690,7 @@ void gs_service(void)
 			gsp_log(0, "graph %s ver %d: %d job(s), %d buffer(s) still out after %d ms\n",
 				v->name, v->ver_no, v->jobs, v->rbs, gs.apply_timeout_ms);
 			v->state = VS_FINISHED;
-			v->notify_pending = 1;
+			notify_soon(v);
 			gs.forced++;
 			notify = 1;
 		}

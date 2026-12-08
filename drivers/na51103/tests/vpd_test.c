@@ -500,6 +500,25 @@ static void test_features(void)
 	CHECK_EQ(vpd_feature_modes(0x7ffff, m), 14);
 	CHECK_EQ(vpd_feature_modes(0, m), 0);
 
+	/* the reference clock's fps: a display's or a dataout's src_frame_rate */
+	{
+		static unsigned char eb[sizeof(vpd_entity_t) + 64] __attribute__((aligned(8)));
+		vpd_entity_t *e = (vpd_entity_t *)eb;
+
+		memset(eb, 0, sizeof(eb));
+		e->type = VPD_DISP_ENTITY_TYPE;
+		((vpd_disp_entity_t *)vpd_entity_data(e))->src_frame_rate = 25;
+		CHECK_EQ(vpd_reference_clock_fps(e), 25);
+		CHECK_EQ(*(unsigned int *)((char *)vpd_entity_data(e) + 48), 25);
+		memset(eb, 0, sizeof(eb));
+		e->type = VPD_DOUT_ENTITY_TYPE;
+		((vpd_dout_entity_t *)vpd_entity_data(e))->src_frame_rate = 30;
+		CHECK_EQ(*(unsigned int *)((char *)vpd_entity_data(e) + 12), 30);
+		CHECK_EQ(vpd_reference_clock_fps(e), 30);
+		e->type = VPD_VPE_1_ENTITY_TYPE;
+		CHECK_EQ(vpd_reference_clock_fps(e), 0);
+	}
+
 	CHECK(vpd_feature_on_link(VPD_CAP_ENTITY_TYPE, 0));
 	CHECK(!vpd_feature_on_link(VPD_DISP_ENTITY_TYPE, 0));
 	CHECK(!vpd_feature_on_link(VPD_VPE_N_ENTITY_TYPE, 0));

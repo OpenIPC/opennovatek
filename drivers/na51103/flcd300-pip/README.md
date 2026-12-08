@@ -18,7 +18,10 @@ LCD310 #0 as user space sees it. Load after `open_flcd300-drv.ko`, with
   while `/dev/fb0` exists, and waits for it after the mode. The App sets
   LCD310 up first, so they are fb0..fb2 and LCD210's fb3..fb5.
 - the em display entity `lcd0vg` (type 0x60, one chip/engine/minor): the
-  HDAL's video frames on plane 0.
+  HDAL's video frames on plane 0, and the display's frame clock for gs
+  (`register_clock`; each frame end goes to it with `video_process_tick`
+  once the frames the screen let go are handed back, as the vendor's
+  `lcdvg_process_job`; `/proc/flcd300/pip` shows `clock on|off ticks N`).
 - the outputs: the HDMI and VGA codecs through `open_lcd_codec`.
 
 ABI: [`include/videoout/lcd300.h`](../include/videoout/lcd300.h) (numbers and
@@ -124,4 +127,7 @@ Mode, outputs, each plane's state and memory, the entity's counters.
   on plane 0, the ioctls; the frame read back through the write-back
   (pixel checks of the HD picture, 2x up and 1/2 down). `tests/wb_selftest`:
   one buffer (4:2:2 with a margin, 4:2:0) and the ring mirrored on LCD210,
-  pixel checks and a CVBS screendump (`cvbswb`).
+  pixel checks and a CVBS screendump (`cvbswb`). On the host
+  (`tests/flcd300_vg_test.c`): lcd0vg's frames (`vg_queue.h`: queue, frame
+  ends, stops, a stop while a frame end sets plane 0 up) and a three-thread
+  stress run in the driver's locking.

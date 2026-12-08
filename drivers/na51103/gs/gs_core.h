@@ -98,6 +98,7 @@ static inline void gs_list_del(struct gs_list *l)
 #define GS_RETRY_MS		10	/* service period while something waits */
 #define GS_MAX_CLOCKS		8	/* the vendor's MAX_REF_CLOCK_CNT */
 #define GS_MAX_NO_STOP		64
+#define GS_TICK_WAIT_MS		2000	/* fn_clock_tick_handler: then missing tick inputs count as failed */
 #define GS_GROUP_TIMEOUT_MS	1000	/* fn_group_job_checker: a group put with whoever came */
 
 #define GS_GRAPH_MAGIC		0x9A8F91E5	/* the vendor's values */
@@ -229,10 +230,19 @@ struct gs_clk {				/* a reference clock (gs_set_reference_clock) */
 	unsigned long long time_ms;	/* tick time */
 	unsigned long long next_ms;	/* sim: next tick */
 	unsigned int ticks;
+	/*
+	 * entity clock (video_process_tick, e.g. every display frame): gs
+	 * ticks at fps of it, as the vendor's fn_entity_clock_tick
+	 */
+	int ent_seen;			/* ent_last is set */
+	unsigned int ent_last;		/* the entity's time of its last report (ms) */
+	unsigned int ent_acc;		/* ms * fps since the last gs tick */
+	unsigned int ent_calls;
 };
 
 struct gs_counters {
 	unsigned int putjob, cb_succ, cb_fail, dircb, skip, repeat, nobuf, pj_fail;
+	unsigned int tick, tick_wait, tick_drop;	/* ticks done; passes a due tick waited; dropped */
 };
 
 struct gs_enode {
@@ -253,10 +263,11 @@ struct gs_enode {
 	int jobs;			/* put to the entity, not called back */
 	int blocked;			/* waits for a buffer */
 	int pj_error;			/* em refused a job: wait for the service tick */
-	int tick_due;			/* a tick arrived for this node */
+	int tick_due;			/* a tick arrived for this node, not done yet */
 	int grp_turn;			/* group member: had its turn in this scheduling run */
 	unsigned int oldest_jiffies;
 	struct gs_rb *keep;		/* flow-by-tick: last frame, repeated */
+	int ts_ready;			/* flow-by-tick: had an input frame (or a failed one) */
 	struct gs_counters cnt;
 };
 
@@ -274,7 +285,11 @@ struct gs_bnode {
 	unsigned long long onsite_mask;	/* dst indices of on-site entity nodes */
 	struct gs_list rbs;		/* alive run buffers, in production order */
 	int nrb;
+	int nbuf;			/* those with a buffer of their own (not on-site copies) */
 	unsigned int seq;
+	/* its tick sources wait for MODE_NEED_INBUF ones without a first frame */
+	unsigned long long tick_wait_ms;
+	unsigned int tick_waits, tick_timeouts;
 };
 
 struct gs_ver {
@@ -304,6 +319,8 @@ struct gs_graph {
 	void *priv;
 	struct gs_list vers;
 	struct gs_ver *curr, *prev;
+	int dirty;			/* a job of it came back or its clock ticked: schedule it */
+	unsigned int runs;		/* scheduling passes over it */
 };
 
 /*
@@ -359,6 +376,9 @@ struct gs_state {
 	int next_ver_id;
 	unsigned int next_job_id, next_rb_id, apply_id;
 	int draining;
+	int kicking, kick_again;	/* gs_kick() running on some CPU; go round once more */
+	int sched_all;			/* the next scheduling run takes every graph */
+	int notify_wanted;		/* a version became notify_pending */
 	struct gs_clk clk[GS_MAX_CLOCKS];
 	struct {
 		ENTITY_FD fd;
@@ -384,7 +404,7 @@ void gsp_api_unlock(void);
 unsigned int gsp_jiffies(void);			/* ms-based tick count */
 unsigned long long gsp_now_ms(void);
 void gsp_wake_notify(void);			/* deliver graph notifications soon */
-void gsp_service_later(void);			/* call gs_service() in GS_RETRY_MS */
+void gsp_service_later(unsigned int ms);	/* call gs_service() in ms (or sooner) */
 void gsp_module_hold(int get);			/* a module reference: jobs at entities */
 void gsp_log(int level, const char *fmt, ...);	/* 0 errors, 1 flow, 2 detail */
 

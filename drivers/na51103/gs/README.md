@@ -116,17 +116,43 @@ Per running version:
   are skipped); without an output buffer available it waits (or, with
   `MODE_ENTITY_NON_BLOCKING`, skips the frame);
 - `MODE_FLOW_BY_TICK` nodes take the newest ready frame per tick of the
-  version's reference clock (`gs_set_reference_clock`: `em_register_clock(fd,
-  clk)`; the entity calls `video_process_tick`, em calls gs's
-  `entity_clock_tick`; if the entity has no clock, gs ticks at the given
-  fps), and repeat the last frame when nothing new came;
+  reference clock of the display they feed (the first node downstream
+  with one; else the version's first clock), and repeat the last frame when nothing new
+  came: every tick, so a display's video windows are all drawn again on
+  each display tick (the vendor's time-sync jobs). The clock
+  (`gs_set_reference_clock(ver, fd, fps)`; vpd sets it on the display at
+  its `src_frame_rate`): `em_register_clock(fd, clk)`, then the entity
+  reports its time with `video_process_tick` (em calls gs's
+  `entity_clock_tick`, e.g. every display frame) and gs ticks once
+  1000 / fps ms of it have passed (`fn_entity_clock_tick`; one tick a
+  report, a second period passed in the same report owed to the next
+  one, a pause of over 1 s one tick and a fresh start); an entity
+  without a clock is simulated at fps (100 without one). A tick finding
+  no output frame free (a display holds the one shown, the one latched
+  for the next frame and one queued; the one it lets go at a frame end
+  comes back through its callback, after its clock report) stays due and
+  is served by the next scheduling run that can (the callback's), rather
+  than lost: lost ticks halved the 64-bit NBD App's display rate. A tick
+  while the node's previous job is still out is dropped, as the vendor's
+  time-sync skips a source whose run buffer before is not done
+  (`check_run_buffer`); a display's windows are one chain, so they skip
+  it together (`ticks`, `waited` and `dropped` per node in `gs/stat`);
 - `MODE_ENODE_STATUS`: `ENODE_NO_PJ` puts nothing, `ENODE_DIRECT_CB` and
   `ENODE_DIRECT_CB_WITH_BUF` take frames without a job;
   `MODE_DO_NOT_CARE_CALLBACK_FAIL` passes failed output on;
   `MODE_JOB_FLOW_PRIORITY` PRIO_HIGH: scheduled first, `PRIORITY_HIGH` jobs;
   `MODE_DIR_STOP_WHEN_APPLY`: em_stopjob at the next apply even if kept;
-  `MODE_TICK_ONE_JOB`: no tick job while one is out; `MODE_NEED_INBUF`:
-  no repeat;
+  `MODE_TICK_ONE_JOB`: no tick job while one is out (a head's tick is
+  dropped then; any other tick node waits anyway, above); `MODE_NEED_INBUF`:
+  the tick sources of a buffer node put nothing until every one of them
+  with this mode had a first input frame (or a failed one), as the
+  vendor's `TICK_WAIT`; one still without a frame 2 s after the first
+  tick counts as failed (a window without a camera), as the vendor's
+  ("display waits buffer for 2 sec", "Set ... failed and start"); while
+  it waits, each tick drops the sources' older input frames and keeps
+  the newest (`return_inbuf_for_timesync`), so decoders and datains
+  upstream do not fill up
+  (`tick_waits` and `timeouts` in `/proc/videograph/graph`);
 - nodes of one group (`gs_set_entity_group_action`, same id, same entity
   type) that take the same frame in one pass go to em as one chain
   (`next_job`), the higher group priority first;
@@ -156,7 +182,11 @@ old version is reported idle when its jobs are back (or after 3.5 s,
 Locking: a mutex for the graph-building API (process context), a
 spinlock (interrupts off) for the run state; `em_putjob`, `em_stopjob`
 and `em_register_clock` are called with neither held, in the order the
-scheduler decided them. Notifications run from a work item.
+scheduler decided them. The scheduler runs on one CPU at a time: a
+callback or tick while it runs only asks it for another round.
+Notifications run from a work item, woken when a version finished; the
+service work (retries, simulated clocks, group and apply timeouts) runs
+when the next of those is due.
 
 ## em buffer operations
 
@@ -291,7 +321,8 @@ not in the SDK).
   head with 7 jobs over a fake ms that keeps one incomplete buffer per
   slot) and their completion, version switch with
   stops, no-em-stop, notifications, tagged frames, apply timeout, ticks
-  (simulated and entity clocks, newest frame, repeat), groups as chains,
+  (simulated and entity clocks, newest frame, repeat, a tick waiting for
+  a free display frame, dropped while the windows' chain is out), groups as chains,
   group frames (shared output frame, member turns, the timeout, a version
   switch with jobs held),
   direct callback, non-blocking, on-site nodes, refused jobs, the `sch_*`

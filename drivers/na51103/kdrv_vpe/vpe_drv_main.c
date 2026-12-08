@@ -4,11 +4,14 @@
  * the scaler of the HDAL video graph, for open_kflow_vpe.
  *
  * Jobs come in groups (struct vpe_drv_job_head, vpe_drv_ctl_put_job()).
- * Each job is turned into a link list of register writes in DMA-coherent
- * memory and fired on its own (CTRL bit 31); the list end interrupt
- * completes it and the interrupt thread fires the next one, then calls
- * the group's callback once all its jobs are done. A job the engine does
- * not finish within VPE_JOB_TIMEOUT fails and the engine moves on.
+ * Each job is turned into link list commands in DMA-coherent memory; the
+ * jobs of a group go in one list, up to VPE_BATCH of them, each job's end
+ * a NEXT to the following one (the engine runs a job at each NEXT and at
+ * the END), as the vendor chains the windows of a display frame. The list
+ * is fired (CTRL bit 31); its end interrupt completes its jobs and the
+ * interrupt thread fires the next list, then calls the group's callback
+ * once all its jobs are done. A list the engine does not finish within
+ * VPE_JOB_TIMEOUT fails and the engine moves on.
  *
  * Device node /dev/kdrv_vpe (no commands, as the vendor's), /proc/kdrv_vpe
  * (cmd, utilization, gating_en). Register map: docs/vpe.md.
@@ -57,7 +60,13 @@ MODULE_PARM_DESC(dbg, "1: log every job");
 } while (0)
 
 #define VPE_JOB_TIMEOUT		msecs_to_jiffies(1000)
-#define VPE_LL_BUF_SIZE		(VPE_LL_ENTRIES * 8)
+/*
+ * Jobs per list: a display frame's windows (the 64-bit NBD App: 6) in one
+ * list, one interrupt and one thread wakeup instead of one per window
+ */
+#define VPE_BATCH		8
+#define VPE_LL_TOTAL		(2 * VPE_LL_ENTRIES)	/* the first job always fits */
+#define VPE_LL_BUF_SIZE		(VPE_LL_TOTAL * 8)
 #define VPE_LOG_NUM		256
 
 struct vpe_log_ent {
@@ -72,13 +81,14 @@ struct vpe_eng {
 	int irq;
 	struct clk *clk;
 
-	unsigned int *ll_va;			/* the job's list */
+	unsigned int *ll_va;			/* the list of the jobs in the engine */
 	dma_addr_t ll_pa;
 
 	spinlock_t lock;			/* everything below */
 	struct vpe_drv_job_head *q_head, *q_tail;	/* q_head: the one in progress */
 	int q_num;
 	bool busy;				/* a list is in the engine */
+	unsigned int batch;			/* q_head's jobs in that list, from drv_cur */
 	bool done_pending;			/* hard IRQ saw the list end */
 	u32 last_sts;
 	unsigned int job_id;			/* 4-bit id in the list end */
@@ -136,40 +146,58 @@ EXPORT_SYMBOL(vpe_drv_ctl_log);
 
 /* ---- engine and queue (e->lock held) ---- */
 
-/* fires job q_head->job[drv_cur]; returns false if the job was refused */
+/*
+ * Fires q_head's jobs from drv_cur, as many as fit one list (VPE_BATCH;
+ * each job's list ends in a NEXT to the next one's, the last in the END).
+ * Returns false if job drv_cur itself was refused; a later job that is
+ * refused ends the list before it and fails on its own turn.
+ */
 static bool vpe_fire(struct vpe_eng *e)
 {
 	struct vpe_drv_job_head *h = e->q_head;
-	struct vpe_drv_job_cfg *c = &h->job[h->drv_cur];
+	unsigned int at = 0, last = 0, k, id;
 	char msg[96];
 	int n;
 
-	if (vpe_job_check_plan(c, &e->plan, msg, sizeof(msg))) {
-		vpe_err("head %#x job %u: %s\n", h->id, h->drv_cur, msg);
-		return false;
-	}
-	if (vpe_job_program(c, &e->plan, &e->prog, prandom_u32()) < 0) {
-		vpe_err("head %#x job %u: too many register writes\n", h->id, h->drv_cur);
-		return false;
-	}
-	e->job_id = (e->job_id + 1) & 0xf;
-	n = vpe_ll_build(&e->prog, e->job_id, e->ll_va, VPE_LL_ENTRIES, e->ll_pa);
-	if (n < 0) {
-		vpe_err("head %#x job %u: list too long\n", h->id, h->drv_cur);
-		return false;
+	e->batch = 0;
+	for (k = h->drv_cur; k < h->num && e->batch < VPE_BATCH; k++) {
+		struct vpe_drv_job_cfg *c = &h->job[k];
+		const char *why = NULL;
+
+		if (vpe_job_check_plan(c, &e->plan, msg, sizeof(msg)))
+			why = msg;
+		else if (vpe_job_program(c, &e->plan, &e->prog, prandom_u32()) < 0)
+			why = "too many register writes";
+		id = (e->job_id + 1) & 0xf;
+		n = why ? 0 : vpe_ll_build(&e->prog, id, e->ll_va + 2 * at, VPE_LL_TOTAL - at,
+					   e->ll_pa + 8ull * at);
+		if (!why && n < 0)
+			why = "list too long";
+		if (why) {
+			if (e->batch)
+				break;		/* the list so far goes; this one on its turn */
+			vpe_err("head %#x job %u: %s\n", h->id, k, why);
+			return false;
+		}
+		if (e->batch)	/* the previous job's END: on to this one */
+			vpe_ll_next(&e->ll_va[2 * last], e->ll_pa + 8ull * at, e->job_id);
+		e->job_id = id;
+		c->sts = VPE_DRV_STS_PROC;
+		last = at + n - 1;
+		at = (at + n + 1) & ~1u;	/* the next list 16-byte aligned */
+		e->batch++;
 	}
 	wmb();	/* the list is in memory before the engine reads it */
-	c->sts = VPE_DRV_STS_PROC;
 	vpe_wr32(e, VPE_INT_STS, 0x1f);
 	vpe_wr32(e, VPE_INT_EN, VPE_INT_LL_END);
 	vpe_wr32(e, VPE_DMA_LL, (u32)e->ll_pa);
 	vpe_wr32(e, VPE_DMA_LL_HI, 0);
 	e->busy = true;
 	e->fire_ns = ktime_get_ns();
-	vpe_dbg("head %#x job %u: %d columns, %d commands at %pad\n", h->id, h->drv_cur,
-		e->plan.n, n, &e->ll_pa);
+	vpe_dbg("head %#x jobs %u..%u: %d columns (last), %u commands at %pad\n", h->id,
+		h->drv_cur, h->drv_cur + e->batch - 1, e->plan.n, last + 1, &e->ll_pa);
 	vpe_wr32(e, VPE_CTRL, (vpe_rd32(e, VPE_CTRL) & ~(VPE_CTRL_START | 1u)) | VPE_CTRL_LL_FIRE);
-	vpe_drv_ctl_log(KDRV_VPE, 1, h->drv_cur, 0, h->id, n);
+	vpe_drv_ctl_log(KDRV_VPE, 1, h->drv_cur, e->batch, h->id, last + 1);
 	schedule_delayed_work(&e->timeout, VPE_JOB_TIMEOUT);
 	return true;
 }
@@ -248,6 +276,7 @@ static void vpe_finish_current(struct vpe_eng *e, enum vpe_drv_sts sts)
 {
 	struct vpe_drv_job_head *done = NULL, *h;
 	unsigned long flags;
+	unsigned int i;
 
 	spin_lock_irqsave(&e->lock, flags);
 	if (!e->busy || !e->q_head) {
@@ -256,15 +285,20 @@ static void vpe_finish_current(struct vpe_eng *e, enum vpe_drv_sts sts)
 	}
 	e->busy = false;
 	e->busy_ns += ktime_get_ns() - e->fire_ns;
-	if (sts == VPE_DRV_STS_DONE)
-		e->done_cnt++;
-	else
-		e->err_cnt++;
-	h = vpe_job_end(e, sts);
-	if (h) {
-		h->drv_next = done;
-		done = h;
+	/* every job of the list (all of q_head; the last may complete it) */
+	for (i = 0; i < e->batch && e->q_head; i++) {
+		if (sts == VPE_DRV_STS_DONE)
+			e->done_cnt++;
+		else
+			e->err_cnt++;
+		h = vpe_job_end(e, sts);
+		if (h) {
+			h->drv_next = done;
+			done = h;
+			break;
+		}
 	}
+	e->batch = 0;
 	vpe_kick(e, &done);
 	spin_unlock_irqrestore(&e->lock, flags);
 	vpe_run_callbacks(e, done);
@@ -465,6 +499,7 @@ static void vpe_flush(struct vpe_eng *e)
 		vpe_wr32(e, VPE_CTRL, vpe_rd32(e, VPE_CTRL) & ~(VPE_CTRL_LL_FIRE | VPE_CTRL_START));
 		e->busy = false;
 	}
+	e->batch = 0;
 	while (e->q_head) {
 		h = vpe_job_end(e, VPE_DRV_STS_FLUSH);
 		if (h) {

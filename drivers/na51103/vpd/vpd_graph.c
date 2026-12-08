@@ -334,11 +334,20 @@ static void apply_features(int ver_id, vpd_entity_t *e, struct vpd_epriv *p)
 	if ((f & VPD_FLAG_GROUP) && e->group_id != (int)VPLIB_NULL_VALUE)
 		gs_set_entity_group_action(ver_id, p->fd, e->group_id, vpd_group_priority(e));
 	/*
-	 * Not done: VPD_FLAG_REFERENCE_CLOCK (the vendor takes the fps from the
-	 * platform's display info) and VPD_FLAG_SYNC_TUNING (capture info).
+	 * the clock the flow-by-tick nodes follow (a display: vpe windows
+	 * drawn on each of its ticks), at the entity's src_frame_rate
 	 */
-	if (f & (VPD_FLAG_REFERENCE_CLOCK | VPD_FLAG_SYNC_TUNING))
-		vpd_dbg("fd %#x: reference clock / sync tuning not set (not implemented)\n", p->fd);
+	if (f & VPD_FLAG_REFERENCE_CLOCK) {
+		int fps = vpd_reference_clock_fps(e);
+
+		if (gs_set_reference_clock(ver_id, p->fd, fps) < 0)
+			vpd_err("fd %#x: gs_set_reference_clock(%d) failed\n", p->fd, fps);
+		else
+			vpd_dbg("fd %#x: reference clock %d fps\n", p->fd, fps);
+	}
+	/* Not done: VPD_FLAG_SYNC_TUNING (capture info) */
+	if (f & VPD_FLAG_SYNC_TUNING)
+		vpd_dbg("fd %#x: sync tuning not set (not implemented)\n", p->fd);
 }
 
 static void entity_binfo(vpd_entity_t *e, struct vpd_epriv *p, struct video_bufinfo_t *b)

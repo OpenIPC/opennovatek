@@ -87,6 +87,9 @@ static void show_ver(struct gs_out *o, struct gs_ver *v, int mode)
 		gs_printf(o, " dst");
 		for (i = 0; i < b->ndst; i++)
 			gs_printf(o, " %s(%x)", b->dst[i]->name, b->dst[i]->fd);
+		if (b->tick_waits)
+			gs_printf(o, " tick_waits %u timeouts %u%s", b->tick_waits, b->tick_timeouts,
+				  b->tick_wait_ms ? " (waiting)" : "");
 		gs_printf(o, "\n");
 	}
 	gs_for_each(l, &v->enodes) {
@@ -108,6 +111,9 @@ static void show_ver(struct gs_out *o, struct gs_ver *v, int mode)
 				  e->jobs, e->cnt.putjob, e->cnt.cb_succ, e->cnt.cb_fail,
 				  e->cnt.dircb, e->cnt.skip, e->cnt.repeat, e->cnt.nobuf,
 				  e->cnt.pj_fail, e->blocked ? " (waits for a buffer)" : "");
+		if ((mode == MODE_PERF || mode == MODE_STAT) && (e->flags & EN_FLOW_BY_TICK))
+			gs_printf(o, "    ticks %u waited %u dropped %u%s\n", e->cnt.tick,
+				  e->cnt.tick_wait, e->cnt.tick_drop, e->tick_due ? " (tick due)" : "");
 	}
 }
 
@@ -118,8 +124,8 @@ void gs_show_graph(struct gs_out *o, int mode)
 	gs_for_each(gl, &gs.graphs) {
 		struct gs_graph *g = gs_entry(gl, struct gs_graph, link);
 
-		gs_printf(o, "graph %s (current ver %d)\n", g->name[0] ? g->name : "-",
-			  g->curr ? g->curr->ver_no : -1);
+		gs_printf(o, "graph %s (current ver %d) runs %u\n", g->name[0] ? g->name : "-",
+			  g->curr ? g->curr->ver_no : -1, g->runs);
 		gs_for_each(l, &g->vers) {
 			struct gs_ver *v = gs_entry(l, struct gs_ver, link);
 
@@ -162,9 +168,10 @@ void gs_show_sch(struct gs_out *o)
 		struct gs_clk *c = &gs.clk[i];
 
 		if (c->used)
-			gs_printf(o, "clock %d fd %x fps %d %s ticks %u time %llu\n", i, c->fd, c->fps,
+			gs_printf(o, "clock %d fd %x fps %d %s ticks %u time %llu reports %u\n", i,
+				  c->fd, c->fps,
 				  c->sim ? "simulated" : c->registered ? "entity" : "pending",
-				  c->ticks, c->time_ms);
+				  c->ticks, c->time_ms, c->ent_calls);
 	}
 	gs_for_each(l, &gs.jobs) {
 		struct gs_job *j = gs_entry(l, struct gs_job, link);

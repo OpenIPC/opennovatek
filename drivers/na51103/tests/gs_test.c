@@ -87,9 +87,12 @@ void gsp_module_hold(int get)
 	CHECK(module_refs >= 0);
 }
 
-void gsp_service_later(void)
+static unsigned int service_last_ms;
+
+void gsp_service_later(unsigned int ms)
 {
 	service_requests++;
+	service_last_ms = ms;
 }
 
 void gsp_log(int level, const char *fmt, ...)
@@ -879,6 +882,44 @@ static void test_ratio_count(void)
 	complete_all();
 }
 
+/*
+ * A job coming back schedules its own graph only (the NBD Apps' audio
+ * graphs call back ~170 times a second; their video graph need not be
+ * walked for each); an apply and the service take them all.
+ */
+static void test_graph_scope(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct gs_graph *ga, *gb;
+	GRAPH_HDL g, g2;
+	unsigned int runs;
+	int ms, id, id2;
+
+	reset_world();
+	id = build_cap_enc(&g, &ms, 1);
+	pools[0] = make_pool("p2", POOL_FIXED_SIZE, NULL);
+	g2 = gs_create_graph(on_notify, NULL, "other");
+	id2 = gs_new_graph_version(g2, 1);
+	CHECK_EQ(gs_add_link(id2, CAP2_FD, VPE2_FD, pools, &tmpl, "c2", NULL), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	CHECK_EQ(apply_one(id2), GS_OK);
+	ga = g;
+	gb = g2;
+	runs = gb->runs;
+	CHECK(runs > 0);
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK_EQ(count_jobs(ENC_FD), 1);		/* its own graph ran */
+	CHECK_EQ(gb->runs, runs);			/* the other did not */
+	CHECK(ga->runs > 0);
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	CHECK(gb->runs > runs);
+	CHECK_EQ(count_jobs(VPE2_FD), 1);
+	runs = gb->runs;
+	gs_service();
+	CHECK(gb->runs > runs);
+	complete_all();
+}
+
 static void test_exhaust(void)
 {
 	GRAPH_HDL g;
@@ -1351,6 +1392,58 @@ static void test_tick(void)
 		complete_fd(DISP_FD, JOB_STATUS_FINISH);
 	}
 	CHECK_EQ(gs_clock_tick((void *)&ms, 0, NULL), 0);	/* unknown clock: ignored */
+	/* the service runs at the simulated clock's next tick, not every GS_RETRY_MS */
+	complete_all();
+	gs_kick();
+	CHECK(service_last_ms > GS_RETRY_MS && service_last_ms <= 40);
+	/*
+	 * an entity reporting every display frame (60 Hz, its own ms): gs ticks
+	 * at the clock's 25 fps (fn_entity_clock_tick); the first report only
+	 * sets the start
+	 */
+	{
+		struct gs_clk *c = &gs.clk[0];
+		unsigned int t0 = c->ticks, at = 5000;
+
+		c->ent_seen = 0;
+		c->ent_acc = 0;
+		for (i = 0; i <= 60; i++) {
+			CHECK_EQ(gs_clock_tick(c, at + (unsigned int)(i * 1000 / 60), NULL), 0);
+			complete_all();
+		}
+		CHECK_EQ(c->ticks - t0, 25);
+		/* a long pause gives one tick, not a burst */
+		t0 = c->ticks;
+		CHECK_EQ(gs_clock_tick(c, at + 60000, NULL), 0);
+		CHECK_EQ(c->ticks - t0, 1);
+		CHECK_EQ(gs_clock_tick(c, at + 60001, NULL), 0);
+		CHECK_EQ(c->ticks - t0, 1);
+		complete_all();
+		/*
+		 * a display at the clock's own rate, 30 Hz with whole-ms reports
+		 * (33, 33, 34): every report from the second period on ticks
+		 * (a tick owed by a report that passed two periods goes to the
+		 * next one; it used to be dropped, 2 ticks for 3 frames)
+		 */
+		c->fps = 30;
+		c->ent_seen = 0;
+		c->ent_acc = 0;
+		at = 70000;
+		CHECK_EQ(gs_clock_tick(c, at, NULL), 0);
+		t0 = c->ticks;
+		for (i = 1; i <= 90; i++) {
+			CHECK_EQ(gs_clock_tick(c, at + (unsigned int)(i * 100 / 3), NULL), 0);
+			complete_all();
+		}
+		CHECK_EQ(c->ticks - t0, 89);
+		/* a long pause still gives one tick and starts over */
+		t0 = c->ticks;
+		CHECK_EQ(gs_clock_tick(c, at + 90000, NULL), 0);
+		CHECK_EQ(gs_clock_tick(c, at + 90001, NULL), 0);
+		CHECK_EQ(c->ticks - t0, 1);
+		c->fps = 25;
+		complete_all();
+	}
 	/* stop: the clock is cleared at the display */
 	nclocks = 0;
 	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
@@ -1444,6 +1537,14 @@ static struct gs_clk *clk_of(ENTITY_FD fd)
 	return NULL;
 }
 
+/* 40 ms of an entity clock's own time (one period at 25 fps): one gs tick */
+static void etick(struct gs_clk *c)
+{
+	if (!c->ent_seen)
+		CHECK_EQ(gs_clock_tick(c, 0, NULL), 0);	/* the first report sets the start */
+	CHECK_EQ(gs_clock_tick(c, c->ent_last + 40, NULL), 0);
+}
+
 static int chain_len(struct video_entity_job_t *r)
 {
 	int n = 0;
@@ -1457,8 +1558,9 @@ static int chain_len(struct video_entity_job_t *r)
  * A display's video windows (the vendor's liveview: one vpe per camera,
  * all writing the display's input frame "d", one group): the vpes write
  * the same frame, their jobs go to em as one chain once every member had
- * its turn, a member without a new frame (MODE_NEED_INBUF) does not hold
- * the others back, one whose turn has not come is waited for up to
+ * its turn; ticks put nothing until every MODE_NEED_INBUF member had a
+ * first frame; on each tick a member without a new frame repeats its last
+ * one; one whose turn has not come is waited for up to
  * GS_GROUP_TIMEOUT_MS, and the frame is the display's when all are done.
  */
 static void test_group_frame(void)
@@ -1498,10 +1600,16 @@ static void test_group_frame(void)
 	cd = clk_of(DISP_FD);
 	CHECK(cd != NULL);
 
+	/* two cameras have a frame: the tick waits for the third (vendor TICK_WAIT) */
+	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
+	CHECK_EQ(complete_fd(cap[1], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+	CHECK_EQ(gs_find_running_enode(VPE_FD)->out->tick_waits, 1);
+	CHECK_EQ(gs.grp_put, 0);
 	/* every camera has a frame; one tick: one chain, one frame for all three */
-	for (i = 0; i < 3; i++)
-		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
-	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	CHECK_EQ(complete_fd(cap[2], JOB_STATUS_FINISH), 0);
+	etick(cd);
 	CHECK_EQ(count_jobs(VPE2_FD), 1);		/* the higher group priority first */
 	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE3_FD), 0);
 	r = find_job(VPE2_FD);
@@ -1512,19 +1620,34 @@ static void test_group_frame(void)
 	CHECK_EQ(gs.grp_put, 1);
 	pa = r->out_buf.buf[0].addr_pa;
 	complete(r, JOB_STATUS_FINISH);
-	/* the frame is the display's at its next tick */
-	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	/*
+	 * the frame is the display's at its next tick; on the same tick every
+	 * window without a new frame is drawn again (its last one) into the
+	 * next frame (the vendor's VPE runs on every tick, not per frame)
+	 */
+	etick(cd);
 	CHECK_EQ(count_jobs(DISP_FD), 1);
 	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, pa);
-	complete_fd(DISP_FD, JOB_STATUS_FINISH);
-
-	/* only camera 1 has a new frame: the others have their turn without a job */
-	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
-	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
 	r = find_job(VPE2_FD);
 	CHECK(r != NULL);
-	CHECK_EQ(chain_len(r), 1);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK(r->out_buf.buf[0].addr_pa != pa);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(gs_find_running_enode(vpe[i])->cnt.repeat, 1);
 	CHECK_EQ(gs.grp_put, 2);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* only camera 2 has a new frame: the others repeat their last one */
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	etick(cd);
+	r = find_job(VPE2_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(gs_find_running_enode(VPE_FD)->cnt.repeat, 2);
+	CHECK_EQ(gs_find_running_enode(VPE2_FD)->cnt.repeat, 1);	/* its new frame */
+	CHECK_EQ(gs_find_running_enode(VPE3_FD)->cnt.repeat, 2);
+	CHECK_EQ(gs.grp_put, 3);
 	CHECK_EQ(gs.grp_timeout, 0);
 	complete(r, JOB_STATUS_FINISH);
 	complete_all();
@@ -1556,9 +1679,9 @@ static void test_group_frame(void)
 	CHECK(cd != NULL && c3 != NULL && cd != c3);
 	for (i = 0; i < 3; i++)
 		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
-	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	etick(cd);
 	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD), 0);	/* held for vpe 3 */
-	CHECK_EQ(gs_clock_tick(c3, 0, NULL), 0);
+	etick(c3);
 	r = find_job(VPE_FD);
 	CHECK(r != NULL);
 	CHECK_EQ(chain_len(r), 3);
@@ -1567,7 +1690,7 @@ static void test_group_frame(void)
 	/* vpe 3's turn does not come: the others go after the timeout */
 	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
 	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
-	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	etick(cd);
 	CHECK_EQ(count_jobs(VPE_FD), 0);
 	now_ms += GS_GROUP_TIMEOUT_MS - 1;
 	gs_service();
@@ -1581,7 +1704,7 @@ static void test_group_frame(void)
 	complete(r, JOB_STATUS_FINISH);
 	/* a version switch fails the jobs still held and frees their frame */
 	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
-	CHECK_EQ(gs_clock_tick(cd, 0, NULL), 0);
+	etick(cd);
 	CHECK_EQ(count_jobs(VPE_FD), 0);
 	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
 	CHECK(gs_list_empty(&gs.groups));
@@ -1590,6 +1713,278 @@ static void test_group_frame(void)
 	CHECK_EQ(gs.rbs_live, 0);
 	CHECK_EQ(bufs_used(msd), 0);
 	CHECK_EQ(bufs_used(msc), 0);
+}
+
+/* the queued job of fd whose input frame is at pa */
+static struct video_entity_job_t *find_job_in(ENTITY_FD fd, unsigned int pa)
+{
+	int i;
+
+	for (i = 0; i < nputq; i++)
+		if ((ENTITY_FD)putq[i]->fd == fd && putq[i]->in_buf.buf[0].addr_pa == pa)
+			return putq[i];
+	return NULL;
+}
+
+/*
+ * The display holds every frame of its input (3: the one shown, the one
+ * latched for the next frame, a queued one) when a tick comes: the tick is
+ * not lost. The windows are drawn into the frame the display gives back,
+ * as soon as it does (its callback comes after its frame-end report), not
+ * a whole tick later. A tick while the windows' previous chain is still
+ * out is dropped by all of them (the vendor's time-sync skips a source
+ * whose run buffer before is not done); the next takes camera 0's newest
+ * frame.
+ */
+static void test_tick_waits(void)
+{
+	BUFFER_POOL_HDL pc[4] = { 0 }, pd[4] = { 0 };
+	static const ENTITY_FD vpe[3] = { VPE_FD, VPE2_FD, VPE3_FD };
+	static const ENTITY_FD cap[3] = { CAP_FD, CAP2_FD, CAP3_FD };
+	struct video_entity_job_t *r, *x;
+	unsigned int pa[3], kpa = 0;
+	struct gs_enode *e1;
+	struct gs_clk *cd;
+	GRAPH_HDL g;
+	int msc, msd, id, i;
+
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		/* the modes vpd gives the NBD Apps' liveview vpes */
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_TICK_ONE_JOB, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2040000, 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_buffer_count(id, "d", 3, MAX_BUF_COUNT), GS_OK);
+	/* the display's clock; the display itself takes frames as they come */
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	CHECK(cd != NULL);
+	e1 = gs_find_running_enode(VPE_FD);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(complete_fd(cap[i], JOB_STATUS_FINISH), 0);
+
+	/* three ticks: three frames, all of them at the display, which keeps them */
+	for (i = 0; i < 3; i++) {
+		etick(cd);
+		r = find_job(VPE_FD);
+		CHECK(r != NULL);
+		CHECK_EQ(chain_len(r), 3);
+		pa[i] = r->out_buf.buf[0].addr_pa;
+		complete(r, JOB_STATUS_FINISH);
+		CHECK(find_job_in(DISP_FD, pa[i]) != NULL);
+	}
+	CHECK_EQ(bufs_used(msd), 3);
+	CHECK_EQ(e1->cnt.tick, 3);
+	/* a tick with no frame free: no job, the tick is due still */
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK_EQ(e1->cnt.tick, 3);
+	CHECK(e1->tick_due && e1->cnt.tick_wait >= 1);
+	/* the display lets the oldest go: the windows are drawn into it at once */
+	complete(find_job_in(DISP_FD, pa[0]), JOB_STATUS_FINISH);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(r->out_buf.buf[0].addr_pa, pa[0]);
+	CHECK_EQ(e1->cnt.tick, 4);
+	CHECK(!e1->tick_due);
+	CHECK_EQ(gs.grp_timeout, 0);
+
+	/*
+	 * a tick while that chain is still out is dropped by every window (the
+	 * vendor skips a source whose run buffer before is not done), even
+	 * camera 0 with a new frame: no second chain, nothing left due
+	 */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	CHECK(e1->keep != NULL);
+	kpa = e1->keep->info.buf[0].addr_pa;
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD), 1);
+	CHECK(!e1->tick_due);
+	CHECK_EQ(e1->cnt.tick_drop, 1);
+	CHECK_EQ(gs_find_running_enode(VPE3_FD)->cnt.tick_drop, 1);
+	/* the chain comes back: its frame goes to the display, which now holds 3 again */
+	complete(r, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK(find_job_in(DISP_FD, pa[0]) != NULL);
+	/* the next tick waits for a frame; the display lets one go: camera 0's new frame, the others again */
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	CHECK(e1->tick_due);
+	complete(find_job_in(DISP_FD, pa[1]), JOB_STATUS_FINISH);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(r->out_buf.buf[0].addr_pa, pa[1]);
+	for (x = r; x; x = x->next_job)
+		if ((ENTITY_FD)x->fd == VPE_FD)
+			CHECK(x->in_buf.buf[0].addr_pa != kpa);
+	CHECK_EQ(e1->cnt.repeat, 3);			/* ticks 2, 3, 4 */
+	CHECK_EQ(gs_find_running_enode(VPE2_FD)->cnt.repeat, 4);
+	CHECK_EQ(e1->cnt.tick, 6);			/* the dropped one counted */
+	CHECK_EQ(gs.grp_timeout, 0);
+	complete(r, JOB_STATUS_FINISH);
+	complete_all();
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(msd), 0);
+}
+
+/*
+ * One camera on a many-window layout (the 32-bit NBD App's 25/36 split
+ * with one camera, the 64-bit App's 1+5 with one): the windows without a
+ * camera never get a frame. The ticks wait GS_TICK_WAIT_MS for them (the
+ * vendor's TICK_WAIT), then count them as failed and the camera's window
+ * is drawn on every tick; the empty ones do not hold its frames back.
+ */
+static void test_one_of_n_windows(void)
+{
+	BUFFER_POOL_HDL pc[4] = { 0 }, pd[4] = { 0 };
+	static const ENTITY_FD vpe[3] = { VPE_FD, VPE2_FD, VPE3_FD };
+	static const ENTITY_FD cap[3] = { CAP_FD, CAP2_FD, CAP3_FD };
+	struct video_entity_job_t *r;
+	struct gs_bnode *b;
+	struct gs_clk *cd;
+	unsigned long long t0;
+	GRAPH_HDL g;
+	int msc, msd, id, i, n;
+
+	reset_world();
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "lv32");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_TICK_ONE_JOB, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2010000, 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_buffer_count(id, "d", 3, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	CHECK(cd != NULL);
+	b = gs_find_running_enode(VPE_FD)->out;
+
+	/*
+	 * only camera 0 sends; the empty windows' captures never finish. While
+	 * the ticks wait, camera 0's older frames are dropped on each tick, so
+	 * it keeps producing (a datain does not fill up and refuse pushes)
+	 */
+	CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+	t0 = now_ms;
+	for (n = 0; now_ms - t0 <= GS_TICK_WAIT_MS; n++) {
+		CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+		now_ms += 40;
+		etick(cd);
+		CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+		CHECK(count_jobs(CAP_FD) >= 1);
+	}
+	CHECK(gs_find_running_enode(VPE_FD)->cnt.skip >= (unsigned int)n);
+	CHECK_EQ(b->tick_waits, 1);
+	CHECK_EQ(b->tick_timeouts, 0);
+	/* past GS_TICK_WAIT_MS: the empty windows count as failed, camera 0 is drawn */
+	now_ms += 40;
+	etick(cd);
+	CHECK_EQ(b->tick_timeouts, 1);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	CHECK_EQ(count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+	CHECK_EQ(gs.grp_timeout, 0);
+	complete(r, JOB_STATUS_FINISH);
+	/* from now on every tick: its new frame or its last one again */
+	for (i = 0; i < 5; i++) {
+		if (i == 2)
+			CHECK_EQ(complete_fd(CAP_FD, JOB_STATUS_FINISH), 0);
+		now_ms += 40;
+		etick(cd);
+		r = find_job(VPE_FD);
+		CHECK(r != NULL);
+		CHECK_EQ(chain_len(r), 1);
+		complete(r, JOB_STATUS_FINISH);
+		complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	}
+	CHECK(gs_find_running_enode(VPE_FD)->cnt.repeat >= 3);
+	CHECK_EQ(b->tick_waits, 1);
+	CHECK_EQ(gs.grp_timeout, 0);
+	/* a second camera that starts later is drawn too, without waiting */
+	CHECK_EQ(complete_fd(CAP2_FD, JOB_STATUS_FINISH), 0);
+	now_ms += 40;
+	etick(cd);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	complete(r, JOB_STATUS_FINISH);
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(msd), 0);
+}
+
+#define DISP1_FD	EM_FD(TYPE_DISPLAY1, 0, 0, 0)
+
+/*
+ * two displays in one version, each with its reference clock: a window
+ * (flow-by-tick, no clock of its own) follows the clock of the display it
+ * feeds, through an on-site osg too, not the version's first clock
+ */
+static void test_two_displays(void)
+{
+	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct gs_clk *c0, *c1;
+	GRAPH_HDL g;
+	int ms, id;
+
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "2disp");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	CHECK_EQ(gs_add_link(id, CAP_FD, VPE_FD, pools, &tmpl, "c0", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, VPE_FD, DISP_FD, pools, &tmpl, "d0", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, CAP2_FD, VPE2_FD, pools, &tmpl, "c1", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, VPE2_FD, OSG_FD, pools, &tmpl, "d1", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, OSG_FD, DISP1_FD, pools, &tmpl, "d1", NULL), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, VPE_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, VPE2_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP1_FD, 30), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	c0 = clk_of(DISP_FD);
+	c1 = clk_of(DISP1_FD);
+	CHECK(c0 != NULL && c1 != NULL && c0 != c1);
+	CHECK(gs_find_running_enode(VPE_FD)->clk == c0);
+	CHECK(gs_find_running_enode(VPE2_FD)->clk == c1);
+	complete_all();
 }
 
 static void test_onsite(void)
@@ -1620,6 +2015,32 @@ static void test_onsite(void)
 	CHECK_EQ(count_jobs(OSG_FD), 0);		/* the osg does not take its own output */
 	complete(e, JOB_STATUS_FINISH);
 	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT - 1 + 1);
+	complete_all();
+	CHECK_EQ(ms_free_errors, 0);
+
+	/*
+	 * the osg's copy is the same buffer: it does not count against the
+	 * node's buffers (the 64-bit NBD App's display input, 3 buffers with
+	 * an osg on it, showed at most 2 frames at a time)
+	 */
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "osg");
+	id = gs_new_graph_version(g, 1);
+	CHECK_EQ(gs_add_link(id, CAP_FD, OSG_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, OSG_FD, ENC_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	complete_fd(OSG_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	complete_fd(OSG_FD, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT - 2);
+	complete(e, JOB_STATUS_FINISH);		/* one buffer free: the capture gets it */
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT - 1);
+	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT);
 	complete_all();
 	CHECK_EQ(ms_free_errors, 0);
 }
@@ -1704,6 +2125,7 @@ int main(int argc, char **argv)
 	test_flow();
 	test_ratio_count();
 	test_exhaust();
+	test_graph_scope();
 	test_reserve();
 	test_varlen();
 	test_varlen_fragments();
@@ -1713,6 +2135,9 @@ int main(int argc, char **argv)
 	test_tick();
 	test_group_modes();
 	test_group_frame();
+	test_tick_waits();
+	test_one_of_n_windows();
+	test_two_displays();
 	test_onsite();
 	test_putjob_fail_and_reset();
 	test_show();

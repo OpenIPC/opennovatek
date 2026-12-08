@@ -11,17 +11,27 @@
  *    earlier has been latched in its place);
  *  - the newest queued job is programmed; older queued ones finish
  *    without being shown (frame drop).
- * Stopping finishes everything and takes plane 0 off. A job of a format
- * plane 0 cannot show fails (JOB_STATUS_FAIL).
+ * Stopping finishes everything and takes plane 0 off; a job a frame end
+ * is putting on plane 0 at that moment (its lock dropped) is finished by
+ * that frame end, which then takes the plane off (vg_queue.h). A job of a
+ * format plane 0 cannot show fails (JOB_STATUS_FAIL).
+ *
+ * The display's frame clock: gs registers its reference clock with the
+ * entity (em_register_clock -> register_clock), and each frame end reports
+ * the time with video_process_tick(), as the vendor's lcdvg_process_job,
+ * after the frames the screen let go are handed back and the next one is
+ * on plane 0. gs ticks the display's windows at the graph's fps of it, so
+ * a display frame is drawn when the screen has just let one go. Without
+ * this clock gs simulates one at the fps, at any phase of the frames.
  */
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/seq_file.h>
 #include <linux/spinlock.h>
 #include <kflow_common/em.h>
 #include "flcd300_pip.h"
-
-#define VG_QUEUE	8
+#include "vg_queue.h"
 
 /* the input properties the graph sets on a display job */
 #define VG_ID_DST_XY	0x600
@@ -38,13 +48,10 @@ static struct video_entity_t vg_entity = {
 };
 
 static DEFINE_SPINLOCK(vg_lock);
-static struct video_entity_job_t *vg_q[VG_QUEUE];
-static unsigned int vg_head, vg_count;
-static struct video_entity_job_t *vg_pending, *vg_shown;
+static struct vg_queue vgq;	/* the frames, under vg_lock (vg_queue.h) */
 static int vg_registered;
-static struct {
-	unsigned int put, shown, dropped, failed, stopped;
-} vg_stat;
+static void *vg_clk;		/* gs's reference clock, told of every frame end */
+static unsigned int vg_ticks;
 
 static void vg_finish(struct video_entity_job_t *job, int status)
 {
@@ -55,51 +62,76 @@ static void vg_finish(struct video_entity_job_t *job, int status)
 
 static int vg_putjob(void *data)
 {
-	struct video_entity_job_t *job = data, *old = NULL;
+	struct video_entity_job_t *old;
 	unsigned long flags;
 
 	spin_lock_irqsave(&vg_lock, flags);
-	vg_stat.put++;
-	if (vg_count == VG_QUEUE) {
-		old = vg_q[vg_head];
-		vg_head = (vg_head + 1) % VG_QUEUE;
-		vg_count--;
-		vg_stat.dropped++;
-	}
-	vg_q[(vg_head + vg_count) % VG_QUEUE] = job;
-	vg_count++;
+	old = vg_q_put(&vgq, data);
 	spin_unlock_irqrestore(&vg_lock, flags);
 	if (old)
 		vg_finish(old, JOB_STATUS_FINISH);
 	return 0;
 }
 
-static int vg_stop(unsigned int fd)
+/* plane 0 off: the frames go back to the graph */
+static void vg_plane_off(void)
 {
-	struct video_entity_job_t *jobs[VG_QUEUE + 2];
 	struct l3_plane off = { 0 };
-	unsigned long flags;
-	int n = 0, i;
 
-	spin_lock_irqsave(&vg_lock, flags);
-	if (vg_shown)
-		jobs[n++] = vg_shown;
-	if (vg_pending)
-		jobs[n++] = vg_pending;
-	vg_shown = vg_pending = NULL;
-	for (; vg_count; vg_count--) {
-		jobs[n++] = vg_q[vg_head];
-		vg_head = (vg_head + 1) % VG_QUEUE;
-	}
-	vg_stat.stopped += n;
-	spin_unlock_irqrestore(&vg_lock, flags);
-	/* the frames go back to the graph: off the screen first */
 	if (pip0.vg_active && pip0.lcd)
 		lcd310_set_plane(pip0.lcd, 0, &off);
 	pip0.vg_active = 0;	/* plane 0 back to its fb settings at the next change */
+}
+
+/*
+ * em's stop (its lock held, interrupts off): every frame held finishes,
+ * off the screen first. A frame end programming a job right now (in
+ * flight, its lock dropped) is left to take the plane off and finish that
+ * job itself when it is done: turning the plane off here could come
+ * before its plane set-up, which would then show a frame of a stopped
+ * graph and keep it after the stop. The frames shown and pending, still
+ * on the plane until then, are finished by that frame end too.
+ */
+static int vg_stop(unsigned int fd)
+{
+	void *jobs[VG_QUEUE + 2];
+	unsigned long flags;
+	int n, i, programming;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	n = vg_q_stop(&vgq, jobs, &programming);
+	spin_unlock_irqrestore(&vg_lock, flags);
+	if (!programming)
+		vg_plane_off();
 	for (i = 0; i < n; i++)
 		vg_finish(jobs[i], JOB_STATUS_FINISH);
 	return 0;
+}
+
+/* em_register_clock: gs's clock for this display (NULL: none any more) */
+static int vg_register_clock(void *clk)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	vg_clk = clk;
+	spin_unlock_irqrestore(&vg_lock, flags);
+	return 0;
+}
+
+/* a frame end to the display's clock (gs only takes the time) */
+static void vg_tick(void)
+{
+	unsigned long flags;
+	void *clk;
+
+	spin_lock_irqsave(&vg_lock, flags);
+	clk = vg_clk;
+	if (clk)
+		vg_ticks++;
+	spin_unlock_irqrestore(&vg_lock, flags);
+	if (clk)
+		video_process_tick(clk, (unsigned int)ktime_to_ms(ktime_get()), NULL);
 }
 
 /* plane 0 from a job's properties and buffer; 0 or -EINVAL */
@@ -161,37 +193,16 @@ static int vg_plane(struct pip *p, struct video_entity_job_t *job, struct l3_pla
 	return 0;
 }
 
-/* frame end, from the LCD's interrupt thread */
-void pip_vg_vsync(void *data)
+/* frame end: the frames the screen let go, the next one onto plane 0 */
+static void vg_frame_end(struct pip *p)
 {
-	struct pip *p = data;
-	struct video_entity_job_t *job = NULL, *done[VG_QUEUE + 1];
+	void *job, *done[VG_QUEUE + 1], *held[2];
 	struct l3_plane hw;
 	unsigned long flags;
-	int ndone = 0, i, ret;
+	int ndone, i, ret, pending, stopped, nheld;
 
-	pip_wb_vsync(p);		/* the write-back ring's next buffer */
-	if (!vg_registered)
-		return;
 	spin_lock_irqsave(&vg_lock, flags);
-	if (vg_pending) {
-		/* latched at this frame end: the one it replaced is free */
-		if (vg_shown)
-			done[ndone++] = vg_shown;
-		vg_shown = vg_pending;
-		vg_pending = NULL;
-	}
-	while (vg_count > 1) {
-		done[ndone++] = vg_q[vg_head];
-		vg_head = (vg_head + 1) % VG_QUEUE;
-		vg_count--;
-		vg_stat.dropped++;
-	}
-	if (vg_count) {
-		job = vg_q[vg_head];
-		vg_head = (vg_head + 1) % VG_QUEUE;
-		vg_count--;
-	}
+	ndone = vg_q_frame_end(&vgq, done, &job);
 	spin_unlock_irqrestore(&vg_lock, flags);
 
 	for (i = 0; i < ndone; i++)
@@ -206,24 +217,41 @@ void pip_vg_vsync(void *data)
 		ret = lcd310_set_plane(p->lcd, 0, &hw);
 	if (!ret)
 		p->vg_active = 1;
-	mutex_unlock(&p->lock);
+	/* before the job is pending: from then on a stop may finish (free) it */
 	video_postprocess(job, NULL);
-	if (ret) {
-		vg_stat.failed++;
-		vg_finish(job, JOB_STATUS_FAIL);
-		return;
-	}
 	spin_lock_irqsave(&vg_lock, flags);
-	vg_pending = job;
-	vg_stat.shown++;
+	pending = vg_q_programmed(&vgq, !ret, &stopped, held, &nheld);
 	spin_unlock_irqrestore(&vg_lock, flags);
+	if (stopped)
+		vg_plane_off();		/* the stop left it to us (vg_stop) */
+	mutex_unlock(&p->lock);
+	/* the frames that stop left: off the screen now */
+	for (i = 0; i < nheld; i++)
+		vg_finish(held[i], JOB_STATUS_FINISH);
+	if (!pending)
+		vg_finish(job, ret ? JOB_STATUS_FAIL : JOB_STATUS_FINISH);
+}
+
+/*
+ * frame end, from the LCD's interrupt thread; the clock is told last, once
+ * the next frame is on plane 0 and the ones let go are on their way back
+ */
+void pip_vg_vsync(void *data)
+{
+	struct pip *p = data;
+
+	pip_wb_vsync(p);		/* the write-back ring's next buffer */
+	if (!vg_registered)
+		return;
+	vg_frame_end(p);
+	vg_tick();
 }
 
 void pip_vg_proc(struct seq_file *m)
 {
-	seq_printf(m, "lcd0vg: put %u shown %u dropped %u failed %u flushed %u queued %u\n",
-		   vg_stat.put, vg_stat.shown, vg_stat.dropped, vg_stat.failed, vg_stat.stopped,
-		   vg_count);
+	seq_printf(m, "lcd0vg: put %u shown %u dropped %u failed %u flushed %u queued %u clock %s ticks %u\n",
+		   vgq.put, vgq.nshown, vgq.dropped, vgq.failed, vgq.stopped, vgq.count,
+		   vg_clk ? "on" : "off", vg_ticks);
 }
 
 int pip_vg_init(struct pip *p)
@@ -232,6 +260,7 @@ int pip_vg_init(struct pip *p)
 
 	vg_ops.putjob = vg_putjob;
 	vg_ops.stop = vg_stop;
+	vg_ops.register_clock = vg_register_clock;
 	/* frame ends: the write-back ring, and the entity's frames */
 	if (p->lcd)
 		lcd310_set_vsync_cb(p->lcd, pip_vg_vsync, p);
@@ -253,5 +282,6 @@ void pip_vg_exit(struct pip *p)
 		return;
 	vg_stop(0);
 	video_entity_deregister(&vg_entity);
+	vg_register_clock(NULL);
 	vg_registered = 0;
 }

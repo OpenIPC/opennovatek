@@ -61,7 +61,10 @@ Others return 0, as the vendor's.
 queues the frame (`in_buf.buf[0].addr_pa`, up to 16); at each frame done
 the newest goes to plane 0, frames it overtook and the one it replaces
 finish (JOB_STATUS_FINISH). `stop` finishes everything held and puts plane
-0's framebuffer back.
+0's framebuffer back. `register_clock` takes gs's reference clock; each
+frame end schedules a tasklet that reports the time to it
+(`video_process_tick`), out of the hard interrupt, since gs then puts the
+display's window jobs (`statistic`: `clock on|off, frame ends reported`).
 
 ## Outputs
 
