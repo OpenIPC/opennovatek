@@ -43,6 +43,31 @@ Load after `open_em.ko`, `open_log.ko` (for `/proc/videograph`) and
   integer multiples of each other (16 <-> 24 kHz, 32 <-> 48 kHz) are
   refused with `-EINVAL`.
 
+## Codecs (ours)
+
+The vendor's NA51103 module has no codec: whatever codec the HDAL graph
+names, it records and plays PCM. NA51068's kflow_audio codes in the
+kernel (codec modules registered with it); this module does the same,
+with drivers/common/audcodec (integer-only G.711 and AAC-LC) built in
+(`au_codec.c`, `au_codec_logic.h`):
+
+- **Record**: a record job's input properties name each channel's codec
+  (`ID_AU_TYPE_BUFLEN` 0xc0e: type in [3:0], record channel in [15:4];
+  1 PCM, 2 AAC, 3 ADPCM, 4 A-law, 5 mu-law, the NA51068 SDK's numbers).
+  A job with a G.711 or AAC channel is finished by an ordered work queue
+  after those channels are encoded in place and their `au_buf_length`
+  set to the bitstream's: G.711 one byte a sample; AAC-LC ADTS frames of
+  1024 samples (audcodec's default rate, at most 64 kbit/s a channel),
+  samples (and frames that do not fit yet) carried to the channel's next
+  job, so a job of fewer than 1024 samples may carry no frame (an empty
+  bitstream: open_vpd hands it out empty). 16-bit PCM only.
+- **Playback**: a job whose `ID_AU_DEC_TYPE` (0xc0f) is G.711 or AAC is
+  decoded, its `ID_BITSTREAM_SIZE` bytes (ADTS frames, or one raw access
+  unit at the device's rate), into a buffer of its own that the engine
+  plays (mono doubled for a stereo device, stereo averaged for a mono one;
+  volume applied there). The first AAC frame decodes to silence.
+- ADPCM is neither encoded nor decoded (PCM / played as it is).
+
 ## Exported symbols
 
 None (the vendor module exports none either).
@@ -104,6 +129,10 @@ truncated to 32 bits in AArch64).
   in both layouts, output properties, volume, live sound's channel copy,
   rate conversion (8 -> 48 kHz values, 48 -> 16 kHz, refusals) and
   stereo channel extraction.
+- `tests/kflow_audio_codec_test.c` (host): the codec types in a job's
+  properties, G.711 in place (equal to out of place) and decoded to two
+  channels, AAC across jobs of 320, 512, 1024 and 4096 samples (whole
+  ADTS frames in every job, decoded back: the tone above 30 dB).
 - `tools/kflow_audioio`: `open` / `close` / `status` / `basic` take
   `rx|tx|lb|tx2 N` (N the DAI); `test` opens record and playback devices,
   checks the ring is queued, basic/one/init parameters, volume, live
