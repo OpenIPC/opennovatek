@@ -45,15 +45,25 @@ SONAME		:= libhdal.so.$(VERSION_MAJOR)
 
 all: $(O)/libhdal.so $(O)/libhdal.a
 
-$(O)/%.o: %.c $(HDRS) $(wildcard src/*.h src/*/*.h)
+# The build's configuration (chip, compilers, flags), rewritten only when it
+# changes: everything in $(O) depends on it, so building another chip or
+# with another toolchain in the same directory rebuilds it all.
+CONFIG		:= $(CHIPARCH) | $(CC) | $(CFLAGS) | $(HOSTCC)
+$(O)/.config: FORCE
+	@mkdir -p $(O)
+	@echo '$(CONFIG)' | cmp -s - $@ || echo '$(CONFIG)' > $@
+
+$(O)/%.o: %.c $(HDRS) $(wildcard src/*.h src/*/*.h) $(O)/.config
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# made afresh: ar would keep members of an earlier configuration
 $(O)/libhdal.a: $(OBJS)
+	rm -f $@
 	$(AR) rcs $@ $^
 
-$(O)/libhdal.so: $(OBJS)
-	$(CC) -shared -Wl,-soname,$(SONAME) -Wl,--no-undefined $(LDFLAGS) -o $@ $^ $(LDLIBS)
+$(O)/libhdal.so: $(OBJS) $(O)/.config
+	$(CC) -shared -Wl,-soname,$(SONAME) -Wl,--no-undefined $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
 # Host unit tests: the logic that needs no hardware (graph and pool encoding,
 # frame size maths, id parsing), against a fake ioctl layer. Native compiler.
@@ -68,12 +78,12 @@ else
 TESTS		:= $(patsubst tests/$(CHIPARCH)/%.c,$(O)/host/%,$(wildcard tests/$(CHIPARCH)/*_test.c))
 endif
 
-$(O)/host/%: tests/%.c tests/fake_sys.c $(SRCS) $(HDRS) $(wildcard tests/*.h src/*.h src/*/*.h)
+$(O)/host/%: tests/%.c tests/fake_sys.c $(SRCS) $(HDRS) $(wildcard tests/*.h src/*.h src/*/*.h) $(O)/.config
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(TEST_CFLAGS) -o $@ $< $(filter-out src/hd_sys.c,$(SRCS)) tests/fake_sys.c -pthread
 
 # a chip's own tests bring their own system calls
-$(O)/host/%: tests/$(CHIPARCH)/%.c $(SRCS) $(HDRS) $(wildcard tests/*.h tests/$(CHIPARCH)/*.h src/*.h src/*/*.h)
+$(O)/host/%: tests/$(CHIPARCH)/%.c $(SRCS) $(HDRS) $(wildcard tests/*.h tests/$(CHIPARCH)/*.h src/*.h src/*/*.h) $(O)/.config
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(TEST_CFLAGS) -o $@ $< $(filter-out src/hd_sys.c,$(SRCS)) -pthread
 
@@ -84,7 +94,7 @@ test: $(TESTS)
 # Test programs (public API only), statically linked against libhdal.a.
 tools: $(O)/hdal-play $(O)/hdal-enc $(O)/hdal-cap $(O)/hdal-vout $(O)/hdal-audio $(O)/hdal-gfx $(O)/hdal-osg $(O)/hdal-common
 
-$(O)/hdal-%: tools/hdal-%.c tools/hdal-base.h $(O)/libhdal.a $(HDRS)
+$(O)/hdal-%: tools/hdal-%.c tools/hdal-base.h $(O)/libhdal.a $(HDRS) $(O)/.config
 	$(CC) -std=gnu99 -O2 $(WARN) -Iinclude -DHD_CHIP=$(HD_CHIP) -o $@ $< $(O)/libhdal.a -static -pthread -lm
 
 install: all
@@ -99,4 +109,6 @@ install: all
 clean:
 	rm -rf $(O)
 
-.PHONY: all test tools install clean
+FORCE:
+
+.PHONY: all test tools install clean FORCE
