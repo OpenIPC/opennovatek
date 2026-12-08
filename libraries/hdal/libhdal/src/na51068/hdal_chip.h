@@ -37,4 +37,12 @@
 #define LCD300_OTYPE_TO_CHIP(o)		((o) <= 1 ? (int)(o) : (o) == 2 || (o) > 34 ? -1 : (int)(o) - 1)
 #define LCD300_OTYPE_FROM_CHIP(o)	((o) <= 1 ? (o) : (o) + 1)
 
+/* an audio device's em entity fd, as the SDK's library opens them: record device n engine 0 minor n, playback engine 1 minor n */
+#define AU_EM_ENGINE(tx, dev)		((tx) ? 1 : 0)
+#define AU_EM_MINOR(tx, dev)		(dev)
+
+/* the minor of an audio dataout (audioenc output n) and datain (audiodec path n), as the SDK's library: 0x80 + n */
+#define AU_DOUT_MINOR(n)		(0x80 + (n))
+#define AU_DIN_MINOR(n)			(0x80 + (n))
+
 #endif

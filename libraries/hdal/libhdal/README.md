@@ -587,6 +587,20 @@ What differs underneath (`abi68.c`, `kapi68.h`, `hdal_chip.h`):
   (`yuv_width_threshold`), the scaler's `sub_ratio_thld` 0, decoder
   frames without NA51103's side info, as the SDK's.
 - capture: vcap316 structures version 0x203, INIT_HOST of 16 VIs.
+- audio (`src/na51068/audio.c`): `/dev/nvt_audev` sets the engine up
+  (AU_DEV_INIT_DSP with the four SSP slots: the audiocap and audioout
+  DRV_CONFIG; an SSP part that is all zero takes the kernel's settings,
+  GET_DRV_CONFIG; a running set-up is taken down first, as the SDK's;
+  then GET_HW_SPEC_INFO and the platform information again). The devices
+  are the platform information's NA51068 audio entries (84 bytes):
+  audiocap device n is record group n (its outputs the group's channels),
+  audioout device n playback entry n; em fds as the SDK's (record engine
+  0 minor n, playback engine 1 minor n); audio dataout and datain minors
+  0x80 + n; live sound by SET_PLAYBACK_CH, SET_LVSND_OUT_CH and
+  SET_RUNMODE; volume by SET_PLAYBACK_VOLUME; IN / OUT sample settings
+  take no kernel call (the SDK's neither). The triggers (96 bytes) are
+  converted. Unlike the SDK's library (no device until a DRV_CONFIG), the
+  first use of a device sets the engine up with the kernel's settings.
 - encoder: JPEG takes YUV420_MB pictures and its fps from a
   RATE_CONTROL (set by OUT_RATE_CONTROL; the tools set one); the SDK
   has no OUT_RATE_CONTROL2 (the tools use OUT_RATE_CONTROL there).
@@ -609,7 +623,7 @@ the open modules and the boards' vendor modules:
 | encode | H.264 and JPEG bound, H.264 and JPEG by push, H.265; H.264 bitstreams byte for byte the SDK library's (open and vendor modules) |
 | capture | live view of 4 channels (the SDK's graph word for word), recording H.264 (MH, open modules). Not working: pulls of a bound capture's channels 1..3 (-15), user-trigger capture pulls; the vendor modules' capture not run |
 | OSG | display stamps and masks (`hdal-play -S`: stamp, solid and hollow mask, mosaic, gone after stop); virtual displays (`hdal-osg -d 2`: the stamp, masks and mosaic drawn into the pushed frame match the host reference; open modules). Not: encoder stamps not run, the SDK's library on a virtual display not compared |
-| audio | not done: NA51068 has `/dev/nvt_audev`, not kflow_audioio (`hd_audio*_init` answers -11) |
+| audio | AHB80N04R-MH, open modules (`hdal-audio`, the model's SSP tx files checked by script): push to audioout 0 (SSP1, 1000 Hz) and 1 (HDMI, 1500 Hz), bitstream playback audiodec -> audioout (700 Hz), live sound (record channel 0 on SSP1), recording audiocap -> audioenc of two TDM channels (pull, and poll_list / recv_list: 250 / 500 Hz), audiocap pull (an addition, as on NA51103); the SDK's library the same sounds on the same SSPs (after `open_kflow_audio` 8cb2908). Not: the vendor modules (the NBD stack has no record device, the MH vendor stack not run with audio), codecs other than PCM (no codec module) |
 | gfx | not done: NA51068 has the gm2d engine, not `/dev/kflow_gfx` (`hd_gfx_init` answers -11) |
 
 Known differences from the SDK's library: the encoder's `line_idx` (it

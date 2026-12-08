@@ -1357,7 +1357,7 @@ static unsigned int add_au_grab(struct desc *d, const struct hd_line_member *m, 
 	unsigned int tracks = c->in.mode == HD_AUDIO_SOUND_MODE_STEREO ? 2 : 1;
 	unsigned int bytes = c->in.sample_bit / 8, chans = c->hw.tdm ? c->hw.chnum : 1;
 	unsigned int ch_size = c->in.frame_sample * tracks * bytes, o, k;
-	int sn = EM_FD(0x81, c->hw.chip, c->hw.dev, 0);
+	int sn = EM_FD(0x81, c->hw.chip, AU_EM_ENGINE(0, c->hw.dev), AU_EM_MINOR(0, c->hw.dev));
 	vpd_au_grab_entity_t *g;
 
 	o = ent_find(d, VPD_AU_GRAB_ENTITY, sn);
@@ -1405,10 +1405,10 @@ static unsigned int add_au_grab(struct desc *d, const struct hd_line_member *m, 
 	return o;
 }
 
-/* the dataout of an audioenc output (sn 0x71000100 + output) */
+/* the dataout of an audioenc output (sn 0x71000000 | AU_DOUT_MINOR(output)) */
 static unsigned int add_au_dout(struct desc *d, const struct hd_line_member *src, const struct hd_line_member *m)
 {
-	int sn = 0x71000000 | (0x100 + m->out);
+	int sn = 0x71000000 | AU_DOUT_MINOR(m->out);
 	unsigned int o;
 	uint32_t *w;
 
@@ -1424,13 +1424,13 @@ static unsigned int add_au_dout(struct desc *d, const struct hd_line_member *src
 	return o;
 }
 
-/* the datain of an audiodec path (sn 0x700000c0 + output); its channel the audioout's kflow device */
+/* the datain of an audiodec path (sn 0x70000000 | AU_DIN_MINOR(output)); its channel the audioout's kflow device */
 static unsigned int add_au_din(struct desc *d, const struct hd_line_member *m, const struct hd_line_member *end)
 {
 	struct hd_adec_cfg *c = hd_adec_cfg(m->out);
 	unsigned int vch = hd_aout_cfg(end->dev)->hw.dev;
 	const HD_AUDIODEC_POOL *dp = &c->path.data_pool[0];
-	int sn = 0x70000000 | (0xc0 + m->out);
+	int sn = 0x70000000 | AU_DIN_MINOR(m->out);
 	vpd_din_entity_t *din;
 	unsigned int o;
 
@@ -1455,7 +1455,7 @@ static unsigned int add_au_render(struct desc *d, const struct hd_line_member *s
 {
 	struct hd_aout_cfg *c = hd_aout_cfg(m->dev);
 	struct hd_adec_cfg *dc = hd_adec_cfg(src->out);
-	int sn = EM_FD(0x80, c->hw.chip, c->hw.dev, 0);
+	int sn = EM_FD(0x80, c->hw.chip, AU_EM_ENGINE(1, c->hw.dev), AU_EM_MINOR(1, c->hw.dev));
 	vpd_au_render_entity_t *r;
 	unsigned int o;
 

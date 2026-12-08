@@ -241,6 +241,7 @@ struct hd_au_hw {
 	unsigned int rate, bits, channels;	/* channels: 1 mono, 2 stereo */
 	unsigned int chnum;		/* TDM channels (record) */
 	int tdm;			/* a multi-channel record device */
+	unsigned int base;		/* NA51068: the device's first record channel */
 };
 
 /* an audiocap device: its kernel device and settings */
@@ -525,6 +526,8 @@ HD_RESULT hd_chip_au_get_basic(int tx, const struct hd_au_hw *hw, UINT32 *rate, 
 HD_RESULT hd_chip_au_set_basic(int tx, const struct hd_au_hw *hw, UINT32 rate, UINT32 bits, UINT32 mode,
 			       UINT32 minor, UINT32 target_rate);
 HD_RESULT hd_chip_au_volume(const struct hd_au_hw *hw, UINT32 volume);
+/* DRV_CONFIG of the audio devices (tx: audioout's, else audiocap's): applied where the chip takes one */
+HD_RESULT hd_chip_au_drv_config(int tx, const void *cfg);
 HD_RESULT hd_chip_au_livesound(const struct hd_au_hw *rx, unsigned int rx_ch, const struct hd_au_hw *tx, int on);
 /* user triggers: one buffer played / recorded */
 HD_RESULT hd_chip_au_render(int fd, unsigned long queue, unsigned int dev, const HD_AUDIO_FRAME *f);

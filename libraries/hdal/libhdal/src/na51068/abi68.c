@@ -408,6 +408,11 @@ static void sys_from68(const unsigned char *s, vpd_sys_info_t *d)
 	memcpy(b + SYS103_TAIL_OFF, s + K68_SYS_INFO_TAIL_OFF, K68_SYS_INFO_TAIL);
 }
 
+const unsigned char *k68_sys_info(void)
+{
+	return sys68;
+}
+
 static int sys_info68(int fd, unsigned long cmd, vpd_sys_info_t *info)
 {
 	int r;
@@ -741,6 +746,34 @@ static int trig_cap68(int fd, const usr_trigger_cap_t *s)
 	d.queue_handle = (uint32_t)s->queue_handle;
 	d.p_user_data = (uint32_t)s->p_user_data;
 	return hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_CAPTURE, &d, 0);
+}
+
+/* audio: the 60-byte buffer description; the parameters NA51103's */
+static int trig_au_grab68(int fd, const usr_trigger_au_grab_t *s)
+{
+	k68_trig_au_grab_t d;
+
+	memset(&d, 0, sizeof(d));
+	d.fd = s->fd;
+	buf_to68(&s->out, &d.out);
+	memcpy(d.param, &s->param, sizeof(d.param));
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.p_user_data = (uint32_t)s->p_user_data;
+	return hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_AU_GRAB, &d, 0);
+}
+
+static int trig_au_render68(int fd, const usr_trigger_au_render_t *s)
+{
+	k68_trig_au_render_t d;
+
+	memset(&d, 0, sizeof(d));
+	d.fd = s->fd;
+	buf_to68(&s->in, &d.in);
+	memcpy(d.param, &s->param, sizeof(d.param));
+	d.queue_handle = (uint32_t)s->queue_handle;
+	d.p_user_data = (uint32_t)s->p_user_data;
+	d.is_cb_put_queue = s->is_cb_put_queue;
+	return hd_sys_ioctl(fd, K68_USR_PROC_TRIGGER_AU_RENDER, &d, 0);
 }
 
 /*
@@ -1189,6 +1222,10 @@ int hd_chip_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		return trig_lcd68(fd, arg);
 	case USR_PROC_TRIGGER_CAPTURE:
 		return trig_cap68(fd, arg);
+	case USR_PROC_TRIGGER_AU_GRAB:
+		return trig_au_grab68(fd, arg);
+	case USR_PROC_TRIGGER_AU_RENDER:
+		return trig_au_render68(fd, arg);
 	case USR_PROC_TRIGGER_OSG:
 		return trig_osg68(fd, arg);
 	case USR_PROC_RECV_DATA_OSG:

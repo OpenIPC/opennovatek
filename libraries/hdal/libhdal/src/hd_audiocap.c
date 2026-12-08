@@ -302,9 +302,9 @@ HD_RESULT hd_audiocap_set(HD_PATH_ID path_id, HD_AUDIOCAP_PARAM_ID id, VOID *p)
 		return HD_OK;
 	}
 	case HD_AUDIOCAP_PARAM_DRV_CONFIG:
-		/* NA51103's audio ports come from the device tree: kept only */
+		/* NA51103's audio ports come from the device tree: kept only; NA51068 sets the engine up */
 		memcpy(&c->drv, p, sizeof(c->drv));
-		return HD_OK;
+		return hd_chip_au_drv_config(0, p);
 	case HD_AUDIOCAP_PARAM_IN: {
 		const HD_AUDIOCAP_IN *i = p;
 		UINT32 rate, bits, mode;
