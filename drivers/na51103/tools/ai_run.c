@@ -14,7 +14,10 @@
  * picture's Y and UV planes. Each run prints its wall time; DUMP=1 prints
  * the output layers' (those without next layers) out0 tensors as hex
  * ("AIOUT layer addr bytes" then 32 bytes a line), for a host-side
- * reference to compare.
+ * reference to compare. Only CNN output layers are decoded (their
+ * output registers); another engine's output layer is named
+ * ("AIOUT layer: engine N, not decoded"). Models with CPU / DSP layers
+ * are refused: ai_run has no worker thread for them (WAI_CPU / SIG_CPU).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -83,6 +86,7 @@ int main(int argc, char **argv)
 	uint8_t in[VENDOR_AIS_FLOW_PROC_INPUT_SIZE];
 	uint8_t *model, *pic, *mem;
 	size_t mlen, plen, total;
+	uint64_t pic_size, end;
 	uint32_t phys, w, h, runs, n, i, k, parm_size, model_size, buf_size, idl;
 	uint32_t o_parm, o_kerl, o_model, o_buf, o_pic, v;
 	int fd, mfd, dump, fails = 0;
@@ -96,15 +100,31 @@ int main(int argc, char **argv)
 	runs = argc > 5 ? strtoul(argv[5], NULL, 0) : 1;
 	phys = argc > 6 ? strtoul(argv[6], NULL, 0) : 0x09600000;
 	dump = argc > 7 ? atoi(argv[7]) : 0;
+	if (w < 2 || h < 2 || w > 8192 || h > 8192 || (w & 1) || (h & 1)) {
+		fprintf(stderr, "picture size %ux%u: 2..8192, even\n", w, h);
+		return 2;
+	}
+	pic_size = (uint64_t)w * h * 3 / 2;
 	model = load(argv[1], &mlen);
 	pic = load(argv[2], &plen);
-	if (!model || !pic || plen < w * h * 3 / 2) {
+	if (!model || !pic || plen < pic_size) {
 		fprintf(stderr, "cannot read the model or the picture\n");
+		return 1;
+	}
+	/* the file: head, mode-control entries, ..., then model_size bytes of weights */
+	if (mlen < 44 || mlen > 0x10000000) {
+		fprintf(stderr, "%s: not a model (%zu bytes)\n", argv[1], mlen);
 		return 1;
 	}
 	n = r32(model + 8);
 	model_size = r32(model + 16);
 	buf_size = r32(model + 24);
+	if (!n || n > 4096 || model_size > mlen - 44 || buf_size > 0x10000000 ||
+	    44 + 92 * (uint64_t)n > mlen - model_size) {
+		fprintf(stderr, "%s: head not understood (%u layers, weights %u, buffer %u, file %zu)\n",
+			argv[1], n, model_size, buf_size, mlen);
+		return 1;
+	}
 	parm_size = mlen - model_size;
 	idl = 44 + 92 * n;
 	o_parm = 0;
@@ -112,7 +132,21 @@ int main(int argc, char **argv)
 	o_model = ALIGN(o_kerl + parm_size);
 	o_buf = ALIGN(o_model + model_size);
 	o_pic = ALIGN(o_buf + buf_size);
-	total = ALIGN(o_pic + w * h * 3 / 2);
+	end = ALIGN(o_pic + pic_size);
+	if (end > 0x40000000 || phys + end > 0x100000000ull) {
+		fprintf(stderr, "%llu bytes at 0x%x: past 4 GiB\n", (unsigned long long)end, phys);
+		return 1;
+	}
+	total = end;
+	for (i = 0; i < n; i++) {
+		uint32_t eng = r32(model + 44 + 92 * i + 4);
+
+		if (eng == 3 || eng == 4) {
+			fprintf(stderr, "layer %u runs on the %s: ai_run has no worker for it\n", i,
+				eng == 3 ? "CPU" : "DSP");
+			return 1;
+		}
+	}
 	printf("model: %u layers, parameters %u, weights %u, I/O buffer %u; %zu bytes at 0x%x\n",
 	       n, parm_size, model_size, buf_size, total, phys);
 	mfd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -124,7 +158,7 @@ int main(int argc, char **argv)
 	memcpy(mem + o_parm, model, parm_size);
 	memcpy(mem + o_model, model + parm_size, model_size);
 	memset(mem + o_buf, 0, buf_size);
-	memcpy(mem + o_pic, pic, w * h * 3 / 2);
+	memcpy(mem + o_pic, pic, pic_size);
 
 	fd = open("/dev/kflow_ai_net", O_RDWR);
 	if (fd < 0) {
@@ -162,6 +196,11 @@ int main(int argc, char **argv)
 		const uint8_t *m = mem + o_parm + 44 + 92 * i;
 		uint32_t eng = r32(m + 4), nnext = r32(m + 72), next = r32(m + 76);
 
+		/* the next-layer list: 32-bit layer numbers at idl + next */
+		if (nnext > n || (uint64_t)idl + next + 4ull * nnext > parm_size) {
+			fprintf(stderr, "layer %u: next-layer list past the parameters\n", i);
+			return 1;
+		}
 		memset(&job, 0, sizeof(job));
 		job.job_id = i;
 		job.info = (uint32_t)(uintptr_t)m;
@@ -206,16 +245,26 @@ int main(int argc, char **argv)
 	/* the output layers' out0: the address in their (patched) program's third command */
 	for (i = 0; dump && i < n; i++) {
 		const uint8_t *m = mem + o_kerl + 44 + 92 * i;
-		uint32_t head, prog, a, c, hgt, lofs, cofs, wdt, bytes, x;
+		uint32_t head, prog, psize, a, c, hgt, lofs, cofs, wdt, bytes, x;
 		uint64_t cmd;
 
 		if (r32(m + 72) || r32(m + 0) != 1)
 			continue;
+		/* the output registers decoded below are the CNN's (gen engine CNN / CNN2) */
+		if (r32(m + 4) != 1 && r32(m + 4) != 5) {
+			printf("AIOUT %u: engine %u, not decoded\n", i, r32(m + 4));
+			continue;
+		}
 		head = r32(m + 20);
+		if ((uint64_t)head + 16 > parm_size)
+			continue;
 		prog = r32(mem + o_kerl + head + 4);
+		psize = r32(mem + o_kerl + head + 8);
+		if ((uint64_t)prog + psize > parm_size)
+			continue;
 		a = 0;
 		lofs = cofs = wdt = hgt = c = 0;
-		for (x = 0; x < r32(mem + o_kerl + head + 8) / 8; x++) {
+		for (x = 0; x < psize / 8; x++) {
 			cmd = r64(mem + o_kerl + prog + 8 * x);
 			if (cmd >> 60 != 8)
 				continue;
@@ -229,9 +278,12 @@ int main(int argc, char **argv)
 		}
 		if (!a || a < phys + o_buf || a >= phys + o_buf + buf_size)
 			continue;
-		bytes = c ? (c - 1) * cofs + (hgt - 1) * lofs + lofs : 0;
-		if (!bytes || a - phys + bytes > total)
+		if (!c || !hgt)
 			continue;
+		end = (uint64_t)(c - 1) * cofs + (uint64_t)(hgt - 1) * lofs + lofs;
+		if (!end || a - phys + end > total)
+			continue;
+		bytes = end;
 		printf("AIOUT %u 0x%x %u w %u h %u c %u lofs %u cofs %u\n", i, a - (phys + o_buf),
 		       bytes, wdt, hgt, c, lofs, cofs);
 		for (x = 0; x < bytes; x++)
