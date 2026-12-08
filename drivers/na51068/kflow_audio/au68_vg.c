@@ -11,7 +11,8 @@
  *   (equal planes) without offsets; the output properties say where (the
  *   NA51103 layout helpers, ../../na51103/kflow_audio/kflow_logic.h).
  * - "aout68", TYPE_AU_RENDER: a playback job's input buffer, 16-bit mono
- *   at the record rate, goes to playback device d; the job finishes once
+ *   at the record rate, goes to playback device d (the fd's minor: the
+ *   SDK's library opens device n as engine 1 minor n); the job finishes once
  *   all of it is queued (au_bs_length 0x700 = its size).
  *
  * The data moves through open_nvt_audio's kdrv_audioio_trigger() without
@@ -98,10 +99,19 @@ static void vg_finish(struct vg_job *j, bool ok)
 	kfree(j);
 }
 
+/*
+ * The device of an entity fd. The SDK's library opens a playback device n
+ * as engine 1 minor n (audioout_init_p(): pif_alloc_user_fd_for_hdal(0x80,
+ * 0, 1, n); its graphs' render sns 0x80000100 + n) and a record device n
+ * as engine 0 minor n: a render's device is its minor. A record fd with
+ * an engine names that engine's device (as before).
+ */
 static unsigned int vg_dev(unsigned int fd)
 {
 	unsigned int e = EM_FD_ENGINE(fd), m = EM_FD_MINOR(fd);
 
+	if (EM_FD_TYPE(fd) == TYPE_AU_RENDER)
+		return m < VG_DEVS ? m : VG_DEVS;
 	return e ? e : m < VG_DEVS ? m : 0;
 }
 

@@ -15,8 +15,10 @@ layout helpers are NA51103's (`../../na51103/kflow_audio/kflow_logic.h`).
   `read()`/`write()`: PCM of the selected record channel / playback
   device, without waiting (as the vendor: O_NONBLOCK);
 - the em entities (`au68_vg.c`): `acap68` (TYPE_AU_GRAB) and `aout68`
-  (TYPE_AU_RENDER), device = the fd's engine (or its minor when the engine
-  is 0). A grab job takes `au_frame_samples` of each channel in
+  (TYPE_AU_RENDER): a record device is the fd's engine (or its minor when
+  the engine is 0), a playback device the fd's minor (the SDK's library
+  opens playback device n as engine 1 minor n, record device n as engine
+  0 minor n). A grab job takes `au_frame_samples` of each channel in
   `au_channel_bmp` at its `au_buf_offset` (open_usr_proc's layout) or in
   equal planes, and reports offsets and lengths; a render job's 16-bit
   mono PCM goes to the device and the job finishes once it is queued.
@@ -34,9 +36,7 @@ layout helpers are NA51103's (`../../na51103/kflow_audio/kflow_logic.h`).
 Not implemented: codec types other than PCM (no codec module ships), the
 vendor's job-level live sound (`JOB_STS_LIVE_RUN/STOP`, unreachable in its
 module; the engine's live sound is open_nvt_audio's) and resampling, its
-`property`/`job`/`debug`/`au_job` /proc files. Which em engine/minor the
-App's vpd uses for a device is not known from a running board: both are
-accepted.
+`property`/`job`/`debug`/`au_job` /proc files.
 
 Tested in qemu-bench (nt98323 AHB80N16T-LM-V2 and NBD80N32RA-KL, nt98321
 AHB80N04R-MH; `nvt-ftssp010`, TDM channel k hears 250 (k + 1) Hz):

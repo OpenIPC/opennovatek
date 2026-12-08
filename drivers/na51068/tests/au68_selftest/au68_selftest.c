@@ -173,7 +173,8 @@ static void test_render(void)
 		.channel_bmp = 1, .sample_rate = 8000, .bit_width = 16, .mode = 1,
 	};
 	usr_buffer_info_t b = { };
-	unsigned int fd = usr_alloc_fd(USR_ENTITY_TYPE_AUDIO_OUT, 0, play_dev, 0);
+	/* engine 1, minor = the device: as the SDK's library opens one */
+	unsigned int fd = usr_alloc_fd(USR_ENTITY_TYPE_AUDIO_OUT, 0, 1, play_dev);
 	short *buf = kmalloc(3200, GFP_KERNEL);	/* 200 ms at 8 kHz */
 	static const short sine8[8] = { 0, 5657, 8000, 5657, 0, -5657, -8000, -5657 };
 	int ret, i;
