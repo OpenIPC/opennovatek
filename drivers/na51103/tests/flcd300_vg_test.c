@@ -142,12 +142,23 @@ static int running = 1;
 #define RUNNING()	__atomic_load_n(&running, __ATOMIC_ACQUIRE)
 static int next_id = 1, bad_plane;
 
+/*
+ * every STRESS_STEP jobs the put thread waits for a stop to have come
+ * since its last wait (and gives the frame end its turns meanwhile), so
+ * the three interleave however the host schedules them (a loaded host
+ * running the AArch32 build under qemu-user had all 4096 put before the
+ * stop thread ran once)
+ */
+#define STRESS_STEP	128
+
 static void *t_put(void *a)
 {
+	int seen = 0;
+
 	(void)a;
 	while (RUNNING()) {
 		void *old;
-		int id;
+		int id, e;
 
 		pthread_mutex_lock(&lock);
 		if (next_id > NJOBS) {
@@ -161,6 +172,15 @@ static void *t_put(void *a)
 		if (old)
 			fin(old);
 		sched_yield();
+		if (id % STRESS_STEP)
+			continue;
+		do {
+			sched_yield();
+			pthread_mutex_lock(&lock);
+			e = epoch;
+			pthread_mutex_unlock(&lock);
+		} while (e == seen && RUNNING());
+		seen = e;
 	}
 	return NULL;
 }
@@ -274,7 +294,7 @@ static void test_stress(void)
 		}
 	CHECK(once);
 	CHECK_EQ(bad_plane, 0);
-	CHECK(epoch > 0);
+	CHECK(epoch >= NJOBS / STRESS_STEP);
 	printf("stress: %d jobs, %d stops, shown %u dropped %u flushed %u\n", NJOBS, epoch,
 	       sv.nshown, sv.dropped, sv.stopped);
 }
