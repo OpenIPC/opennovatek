@@ -420,6 +420,46 @@ out:
 	return r;
 }
 
+/* the SDK's libhdal (NT9832x v1.02.024): its 44-byte entries */
+static long set_mem_init_sdk(struct file *f, unsigned long arg)
+{
+	vpd68_sdk_mem_init_t *s;
+	vpd_mem_init_t *d;
+	long r = -ENOMEM;
+	int i;
+
+	s = vmalloc(sizeof(*s));
+	d = vzalloc(sizeof(*d));
+	if (!s || !d)
+		goto out;
+	r = -EFAULT;
+	if (copy_from_user(s, UARG(arg), sizeof(*s)))
+		goto out;
+	for (i = 0; i < VPD_MAX_POOL_NUM; i++)
+		vpd68_sdk_to_pool_info(&s->pool_info[i], &d->pool_info[i]);
+	r = kcall(f, VPD_SET_MEM_INIT, d);
+out:
+	vfree(d);
+	vfree(s);
+	return r;
+}
+
+static long pool_info_sdk(struct file *f, unsigned long arg)
+{
+	vpd68_sdk_pool_size_info_t s;
+	vpd_pool_size_info_t d;
+	long r;
+
+	if (copy_from_user(&s, UARG(arg), sizeof(s)))
+		return -EFAULT;
+	vpd68_sdk_to_pool_info(&s, &d);
+	r = kcall(f, VPD_GET_POOL_INFO, &d);
+	vpd68_sdk_from_pool_info(&d, &s);
+	if (copy_to_user(UARG(arg), &s, sizeof(s)))
+		return -EFAULT;
+	return r;
+}
+
 static long pool_info(struct file *f, unsigned long arg)
 {
 	vpd68_pool_size_info_t s;
@@ -664,6 +704,8 @@ long vpd68_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	case VPD_ENV_UPDATE:			return env_update(f, arg);
 	case VPD68_SET_MEM_INIT:		return set_mem_init68(f, arg);
 	case VPD68_GET_POOL_INFO:		return pool_info(f, arg);
+	case VPD68_SDK_SET_MEM_INIT:		return set_mem_init_sdk(f, arg);
+	case VPD68_SDK_GET_POOL_INFO:		return pool_info_sdk(f, arg);
 	case VPD68_CLEAR_ALL_BLK:		return vpd103_ioctl(f, VPD_CLEAR_ALL_BLK, arg);
 	case VPD_POLL:				return poll68(f, arg);
 	case VPD_GET_COPY_MULTI_DOUT:		return multi_dout(f, arg);

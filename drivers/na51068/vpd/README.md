@@ -39,7 +39,7 @@ NA51103 numbers keep working where they differ.
 | `VPD_CLEAR_WINDOW` | same number | | the channel last (NA51103: first) |
 | `VPD_GET/UPDATE_PLATFORM_INFO` | `0xB2105634` / `0x72105635`, 12816 bytes | 8328 | the capture and display part (6652 bytes) shared; the NA51068 tail (audio, codec, spec, buffer formats) kept as the App last set it, except the audio grab/render entries, built from `/proc/audio/au_info` at first use and on `VPD_ENV_UPDATE` as the vendor |
 | `VPD_GET_SYS_SPEC_INFO` | 120 | 280 | the JPEG table's first 20 entries |
-| `VPD_SET_MEM_INIT` / `VPD_GET_POOL_INFO` | 4096 / 32 per pool (one shared pool: the boards' Sofia; the SDK's headers say 5632 / 44) | 6784 / 52 | `attr` 0, shared pools 2..5 `VPD_END_POOL`, no DDR table |
+| `VPD_SET_MEM_INIT` / `VPD_GET_POOL_INFO` | 4096 / 32 per pool (one shared pool: the boards' Sofia); 5632 / 44 (`0x5600564A` / `0xC02C564C`, four shared pools: the NT9832x SDK's libhdal v1.02.024) | 6784 / 52 | `attr` 0, the shared pools past the caller's `VPD_END_POOL`, no DDR table |
 | `VPD_CLEAR_ALL_BLK` | `('V', 78, int)` | `('V', 85)` | renumbered |
 | `VPD_POLL` | same number | | poll objects 44 -> 56 (other order, no time stamp) |
 | `VPD_GET_COPY_MULTI_DOUT` | same number | | 448 -> 480 per entry; bitstream descriptions 160 <- 192; NA51103's `retval` in `priv[0]` |
