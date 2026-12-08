@@ -22,11 +22,16 @@ layout helpers are NA51103's (`../../na51103/kflow_audio/kflow_logic.h`).
   `au_channel_bmp` at its `au_buf_offset` (open_usr_proc's layout) or in
   equal planes, and reports offsets and lengths; a render job's 16-bit
   mono PCM goes to the device and the job finishes once it is queued.
-  Jobs move from a 10 ms work item; they fail before `INIT_DSP`;
+  Jobs move from a 10 ms work item; they fail before `INIT_DSP`. A
+  grab job of a replaced graph version (a path started or stopped) that
+  has no samples yet fails at once, so that the new version's jobs do not
+  wait behind it (the first bitstream of a second channel came 2.5 s
+  late with 1024-sample jobs);
 - exports `gm_codec_register`, `gm_codec_deregister` (a codec's `init()`
   gets the record channels and SSPs, as the vendor), `au_audio_vg_init`,
   `au_audio_vg_exit`; parameter `au_vg_dal_mode`;
-- `/proc/videograph/audio/info` (device state, em job counters, codecs),
+- `/proc/videograph/audio/info` (device state, em job counters (the
+  failed ones of replaced versions too), codecs),
   `dbglevel`;
 - `/proc/audio/au_info`, the vendor's table of record channels and
   playback devices (vch, chip, SSP, rate/size/channel/encoder bitmaps,

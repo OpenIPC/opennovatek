@@ -161,8 +161,8 @@ static int info_show(struct seq_file *m, void *v)
 		   fl.st.inited ? "open" : "closed", fl.st.rec_ch, fl.st.pb_ch);
 	au68_vg_stats(&vs);
 	seq_printf(m, "reads %u writes %u failed %u\n", fl.reads, fl.writes, fl.failed);
-	seq_printf(m, "em jobs: grab %u render %u done %u failed %u\n", vs.grab, vs.render,
-		   vs.done, vs.failed);
+	seq_printf(m, "em jobs: grab %u render %u done %u failed %u (old version %u)\n", vs.grab,
+		   vs.render, vs.done, vs.failed, vs.dropped);
 	seq_puts(m, "codecs:");
 	for (t = AU_TYPE_PCM; t < AU_TYPE_MAX; t++)
 		if (codec_en & (1u << (t - 1)))

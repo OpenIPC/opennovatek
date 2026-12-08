@@ -433,8 +433,11 @@ static void vg_reap(void)
 	codec_reap();
 }
 
-/* the first job of a queue, now the worker's (after the codec states of a stop before it went) */
-static struct vg_job *vg_take(struct list_head *q)
+/*
+ * the first job of a queue, now the worker's (after the codec states of a
+ * stop before it went); *newest: the graph version of the queue's last job
+ */
+static struct vg_job *vg_take(struct list_head *q, unsigned int *newest)
 {
 	struct vg_job *j;
 	unsigned long flags;
@@ -443,6 +446,8 @@ static struct vg_job *vg_take(struct list_head *q)
 	spin_lock_irqsave(&vg.lock, flags);
 	j = list_first_entry_or_null(q, struct vg_job, list);
 	vg.cur = j;
+	if (newest)
+		*newest = j ? list_last_entry(q, struct vg_job, list)->job->ver : 0;
 	spin_unlock_irqrestore(&vg.lock, flags);
 	return j;
 }
@@ -483,10 +488,23 @@ static void vg_work(struct work_struct *w)
 		/* record: the oldest job of each device */
 		for (;;) {
 			bool ok = true, full;
+			unsigned int newest;
 
-			j = vg_take(&vg.rx[d]);
+			j = vg_take(&vg.rx[d], &newest);
 			if (!j)
 				break;
+			/*
+			 * A job of a replaced graph version that has no samples
+			 * yet goes back at once (failed): the new version's jobs
+			 * (another channel set: a path started or stopped) wait
+			 * behind it, 20 of 128 ms each for 1024-sample jobs, and
+			 * gs does not pass the old version's output on.
+			 */
+			if (j->job->ver != newest && (!j->started || !j->fill.filled)) {
+				vg.st.dropped++;
+				vg_release(j, true, false);
+				continue;
+			}
 			if (!j->started)
 				ok = rx_begin(j, d, &first);
 			else if (nvt_audio68_rec_dev(d, &first) <= 0)
@@ -509,7 +527,7 @@ static void vg_work(struct work_struct *w)
 		for (;;) {
 			bool done, finished = true;
 
-			j = vg_take(&vg.tx[d]);
+			j = vg_take(&vg.tx[d], NULL);
 			if (!j)
 				break;
 			if ((int)d >= vg_param(AU68_PARM_MAXPB_CH)) {
