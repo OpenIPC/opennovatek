@@ -115,6 +115,19 @@ unsigned int vpd_graph_max_len(unsigned int type);
 
 /* vpd_main.c: the native handler (vpd_compat.c runs converted commands through it) */
 long vpd_native_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+/*
+ * A command vpd_compat.c converted from a 32-bit caller's, run through the
+ * native handler from kernel memory (its kcall). A 32-bit caller's own
+ * native-numbered command (the compat fallback) comes from user memory and
+ * is not one.
+ */
+#ifdef CONFIG_COMPAT
+#include <linux/compat.h>
+#include <linux/uaccess.h>
+#define vpd_converted_call()	(in_compat_syscall() && uaccess_kernel())
+#else
+#define vpd_converted_call()	false
+#endif
 
 /* vpd_compat.c: 32-bit callers on the AArch64 kernel (CONFIG_COMPAT) */
 long vpd_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg);

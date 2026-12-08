@@ -130,11 +130,12 @@ static long set_graph(void __user *arg)
 	if (copy_from_user(&h, arg, sizeof(h)))
 		return -EFAULT;
 	/*
-	 * a 32-bit caller's description was held to this limit at its own
-	 * size (vpd_compat.c); its native form here is a little longer
+	 * a converted 32-bit description was held to this limit at its own
+	 * size (vpd_compat.c); its native form here is a little longer. A
+	 * 32-bit caller's native-numbered VPD_SET_GRAPH is held to it here.
 	 */
 	if (h.len < (int)sizeof(h) ||
-	    (!in_compat_syscall() && (unsigned int)h.len >= vpd_graph_max_len(h.type))) {
+	    (!vpd_converted_call() && (unsigned int)h.len >= vpd_graph_max_len(h.type))) {
 		vpd_err("set_graph: size %d (max %u)\n", h.len, vpd_graph_max_len(h.type));
 		return -EINVAL;
 	}
