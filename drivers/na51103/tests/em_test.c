@@ -116,6 +116,9 @@ static const char *const usr_names[] = {
 	"src_dim", "src_dim2", "src_fmt", "src_frame_rate", "src_type", "src_xy", "src_xy2",
 	"sub_ratio_thld", "sub_yuv", "vpe_feature", "vps_buf_addr_pa", "vps_buf_size",
 	"yuv_width_threshold",
+#if NVT_ABI_64
+	"vpe_slice",	/* the aarch64 usr_proc's VPE triggers */
+#endif
 };
 
 static void test_names(void)
@@ -146,6 +149,9 @@ static void test_names(void)
 	CHECK_EQ(em_prop_id(H26X_ADDR_NAME), 0x810);
 #if NVT_ABI_64
 	CHECK_EQ(em_prop_id("h26x_param_addr_h"), 0x811);
+	CHECK_EQ(em_prop_id("vpe_slice"), 0x30e);	/* the aarch64 em.ko's */
+#else
+	CHECK_EQ(em_prop_id("vpe_slice"), 0);	/* not in the AArch32 em.ko */
 #endif
 	CHECK_EQ(em_prop_id("slice_offset0"), 0x820);
 	CHECK_EQ(em_prop_id("aq"), 0x905);

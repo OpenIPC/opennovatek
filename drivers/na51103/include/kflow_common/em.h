@@ -494,6 +494,7 @@ void em_function_cleanup(void);
 #define ID_CAS_SCL_RATIO	0x304
 #define ID_CAS_SCL_OFFSET	0x305
 #define ID_SUB_RATIO_THLD	0x306	/* numerator << 16 | denominator */
+#define ID_VPE_SLICE		0x30e	/* AArch64: 0x80000000 | slice, or none */
 #define ID_TIMESTAMP_H		0x409
 #define ID_TIMESTAMP_L		0x40a
 #define ID_FLOW_CONTROL		0x40b

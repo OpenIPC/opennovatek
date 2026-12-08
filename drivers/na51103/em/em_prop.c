@@ -99,6 +99,10 @@ static const struct prop_name names[] = {
 	{ 0x304, "cas_scl_ratio" }, { 0x305, "cas_scl_offset" }, { 0x306, "sub_ratio_thld" },
 	{ 0x307, "md_feature" }, { 0x30b, "md_region_va_high" }, { 0x30c, "md_region_va_low" },
 	{ 0x30d, "md_region_size" },
+#if NVT_ABI_64
+	/* the aarch64 build's (usr_proc v2.17 sends it with every VPE trigger) */
+	{ 0x30e, "vpe_slice" },
+#endif
 	{ 0x400, "frm_interlace" }, { 0x401, "fps_ratio" }, { 0x402, "flip_st" },
 	{ 0x403, "flip_rot" }, { 0x404, "buf_offset" }, { 0x405, "buf_sz" },
 	{ 0x406, "buf_clean" }, { 0x407, "repeat_st" }, { 0x408, "md_offset" },
