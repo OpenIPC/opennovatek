@@ -5,7 +5,11 @@
  * VPD_GET_VG_BUFFER: an em hook on the entity's next job keeps that job's
  * input or output buffer (reserved in ms and tagged in gs so the graph
  * does not reuse it) and hands its address and description back;
- * VPD_RELEASE_VG_BUFFER gives it back. At most VPD_VG_SLOTS fds wait at a
+ * VPD_RELEASE_VG_BUFFER gives it back. A display's input (post_handling
+ * 0) is the picture on the screen, its newest job's frame, taken at once
+ * (em_peek_putjob()): the display holds that job until the next picture,
+ * so a line that is paused still answers with what it shows, as the
+ * vendor's, whose display repeats the shown picture every tick. At most VPD_VG_SLOTS fds wait at a
  * time, one request per fd.
  *
  * VPD_PULL_OUT_BUFFER: the next bitstream of a dataout, by physical
@@ -250,7 +254,18 @@ static long get_vg_buffer(void __user *arg, int v2132)
 	spin_unlock_irqrestore(&vg_lock, flags);
 	if (!s)
 		return -1;
-	if (em_queue_postprocess(v.entity_fd, 0, s->post ? hook : hook_pre, s) < 0) {
+	/* a display's shown picture: its newest job, if one is at the display */
+	if (!s->post && EM_FD_TYPE(v.entity_fd) >= TYPE_DISPLAY0 &&
+	    EM_FD_TYPE(v.entity_fd) <= TYPE_DISPLAY3 &&
+	    em_peek_putjob(v.entity_fd, hook_pre, s) == 0) {
+		spin_lock_irqsave(&vg_lock, flags);
+		if (s->state != VG_GOT)
+			s->state = VG_WAIT;	/* not taken: wait for the next job instead */
+		spin_unlock_irqrestore(&vg_lock, flags);
+	}
+	if (READ_ONCE(s->state) == VG_GOT) {
+		/* the shown picture, taken at once: no hook to queue */
+	} else if (em_queue_postprocess(v.entity_fd, 0, s->post ? hook : hook_pre, s) < 0) {
 		spin_lock_irqsave(&vg_lock, flags);
 		s->used = 0;
 		spin_unlock_irqrestore(&vg_lock, flags);
