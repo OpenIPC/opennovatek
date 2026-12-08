@@ -25,6 +25,8 @@ struct kai_knet {
 	struct kai_graph g;
 	struct kai_job *jobs;
 	struct kdrv_ai_job *kjobs;
+	u32 inflight;			/* jobs on an engine: submitted, done() not over */
+	wait_queue_head_t idle_wq;	/* inflight back to 0 */
 	u32 *bind_from, *bind_to, *csr;
 	u32 ready[KAI_MAX_JOBS];
 	ktime_t run_t0;
@@ -32,8 +34,12 @@ struct kai_knet {
 	u32 result_ready, result_job;
 	int result_rv;
 	wait_queue_head_t pull_wq;
-	/* CPU / DSP layers */
-	u32 cpu_ready, cpu_job;
+	/*
+	 * CPU / DSP layers ready for user space's workers (WAI_CPU / WAI_DSP):
+	 * a queue each, max_jobs long (a job is queued once a run)
+	 */
+	u32 *swq[2];
+	u32 sw_head[2], sw_tail[2];
 	wait_queue_head_t cpu_wq;
 	u32 stop;			/* bumped: waiters leave */
 	/* statistics */
@@ -53,8 +59,12 @@ void kai_knet_free_list(struct kai_knet *k);
 kai_u32 kai_knet_layer_of(struct kai_knet *k, kai_u32 info);
 int kai_knet_push(struct kai_knet *k, kai_u32 job_id);
 int kai_knet_pull(struct kai_knet *k, VENDOR_AIS_FLOW_JOB_INFO *j);
-int kai_knet_cpu_wait(struct kai_knet *k, kai_u32 *job_id);
-void kai_knet_cpu_sig(struct kai_knet *k, kai_u32 job_id);
+/* KAI_SW_CPU / KAI_SW_DSP: WAI_CPU / SIG_CPU's queue, or WAI_DSP / SIG_DSP's */
+#define KAI_SW_CPU	0
+#define KAI_SW_DSP	1
+int kai_knet_cpu_wait(struct kai_knet *k, int dsp, u32 stop);
+int kai_knet_cpu_take(struct kai_knet *k, int dsp, kai_u32 *job_id);
+int kai_knet_cpu_sig(struct kai_knet *k, int dsp, kai_u32 job_id);
 void kai_knet_abort(struct kai_knet *k);
 void kai_knet_stop(struct kai_knet *k);
 

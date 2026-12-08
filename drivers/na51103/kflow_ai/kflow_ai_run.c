@@ -22,9 +22,17 @@
  *
  * Cache maintenance as a DMA user must: the copy is cleaned after every
  * patch, the I/O buffer cleaned and invalidated before a run and
- * invalidated after it (the engines write it; user space reads it).
+ * invalidated after it (the engines write it; user space reads it), and
+ * around a CPU / DSP layer: cleaned and invalidated when a worker takes
+ * it, cleaned when the worker says it ran (before the engines go on).
+ *
+ * Lifetime: a job submitted to an engine counts in inflight until its
+ * done() has returned; dropping a run (kai_knet_abort) ends the
+ * network's jobs on the engines (kdrv_ai_cancel) and waits for that
+ * before the job storage or the buffers go. Everything but the engines'
+ * done() runs under kai_lock (kflow_ai_main.c), PULL_JOB's and the
+ * workers' waits excepted.
  */
-#include <linux/delay.h>
 #include <linux/dma-direction.h>
 #include <linux/io.h>
 #include <linux/mm.h>
@@ -77,6 +85,7 @@ void kai_knet_init_all(void)
 		spin_lock_init(&k->lock);
 		init_waitqueue_head(&k->pull_wq);
 		init_waitqueue_head(&k->cpu_wq);
+		init_waitqueue_head(&k->idle_wq);
 	}
 }
 
@@ -199,10 +208,17 @@ int kai_knet_update(struct kai_knet *k, kai_u32 layer)
 
 int kai_knet_input(struct kai_knet *k, const u8 *imem, int set)
 {
-	int ret;
+	unsigned long flags;
+	int busy, ret;
 
 	if (!k->parsed)
 		return -EINVAL;
+	/* the first layer's program is the engines' while a run goes on */
+	spin_lock_irqsave(&k->lock, flags);
+	busy = k->g.running;
+	spin_unlock_irqrestore(&k->lock, flags);
+	if (busy)
+		return -EBUSY;
 	if (set) {
 		if (k->input_set)	/* a new input without uninit: the old one out first */
 			kai_net_input(k->parm, k->parm_size, k->imem, KAI_IMEM_MAX, -1);
@@ -235,28 +251,47 @@ int kai_knet_new_list(struct kai_knet *k, kai_u32 max_jobs, kai_u32 binds)
 	k->bind_from = kvcalloc(binds, sizeof(u32), GFP_KERNEL);
 	k->bind_to = kvcalloc(binds, sizeof(u32), GFP_KERNEL);
 	k->csr = kvcalloc(binds, sizeof(u32), GFP_KERNEL);
-	if (!k->jobs || !k->kjobs || !k->bind_from || !k->bind_to || !k->csr) {
+	k->swq[KAI_SW_CPU] = kvcalloc(2 * max_jobs, sizeof(u32), GFP_KERNEL);
+	k->swq[KAI_SW_DSP] = k->swq[KAI_SW_CPU] ? k->swq[KAI_SW_CPU] + max_jobs : NULL;
+	if (!k->jobs || !k->kjobs || !k->bind_from || !k->bind_to || !k->csr ||
+	    !k->swq[KAI_SW_CPU]) {
 		kai_knet_free_list(k);
 		return -ENOMEM;
 	}
 	kai_graph_init(&k->g, max_jobs, binds, k->jobs, k->bind_from, k->bind_to, k->csr);
+	k->sw_head[KAI_SW_CPU] = k->sw_tail[KAI_SW_CPU] = 0;
+	k->sw_head[KAI_SW_DSP] = k->sw_tail[KAI_SW_DSP] = 0;
 	k->has_list = 1;
 	return 0;
 }
 
 void kai_knet_free_list(struct kai_knet *k)
 {
+	void *jobs, *kjobs, *from, *to, *csr, *swq;
+	unsigned long flags;
+
 	kai_knet_abort(k);
-	kvfree(k->jobs);
-	kvfree(k->kjobs);
-	kvfree(k->bind_from);
-	kvfree(k->bind_to);
-	kvfree(k->csr);
+	/* detached under the run's lock, so that no done() sees half of it; then freed */
+	spin_lock_irqsave(&k->lock, flags);
+	jobs = k->jobs;
+	kjobs = k->kjobs;
+	from = k->bind_from;
+	to = k->bind_to;
+	csr = k->csr;
+	swq = k->swq[KAI_SW_CPU];
 	k->jobs = NULL;
 	k->kjobs = NULL;
 	k->bind_from = k->bind_to = k->csr = NULL;
+	k->swq[KAI_SW_CPU] = k->swq[KAI_SW_DSP] = NULL;
 	k->has_list = 0;
 	memset(&k->g, 0, sizeof(k->g));
+	spin_unlock_irqrestore(&k->lock, flags);
+	kvfree(jobs);
+	kvfree(kjobs);
+	kvfree(from);
+	kvfree(to);
+	kvfree(csr);
+	kvfree(swq);
 }
 
 /* SET_JOB's info: the user's address of the job's mode-control entry */
@@ -302,9 +337,16 @@ static void kai_finish(struct kai_knet *k)
 	wake_up_interruptible(&k->pull_wq);
 }
 
+/* the software jobs queued for a worker, not taken yet */
+static u32 kai_sw_pending(struct kai_knet *k, int q)
+{
+	return READ_ONCE(k->sw_tail[q]) - READ_ONCE(k->sw_head[q]);
+}
+
 /*
  * Start the ready jobs; k->lock held. A job that cannot start (no layer,
- * no engine) ends at once as failed.
+ * no engine) ends at once as failed; once the run has failed (or is
+ * over) the jobs still in ready[] are not started.
  */
 static void kai_start(struct kai_knet *k, u32 *ready, int n)
 {
@@ -315,11 +357,18 @@ static void kai_start(struct kai_knet *k, u32 *ready, int n)
 		struct kai_layer l;
 		int err = -EINVAL, over = 0, more;
 
+		if (!k->g.running || k->g.rv) {
+			j->state = KAI_JS_DONE;
+			continue;
+		}
 		if (j->engine_id == 8 || j->engine_id == 9) {
-			/* a CPU / DSP layer: user space runs it (WAI_CPU / SIG_CPU) */
+			/* a CPU / DSP layer: user space runs it (WAI_CPU / WAI_DSP, then SIG_) */
+			int q = j->engine_id == 9 ? KAI_SW_DSP : KAI_SW_CPU;
+
 			j->state = KAI_JS_RUN;
-			k->cpu_ready |= 1;
-			k->cpu_job = id;
+			j->sw = 1;
+			k->swq[q][k->sw_tail[q] % k->g.max_jobs] = id;
+			WRITE_ONCE(k->sw_tail[q], k->sw_tail[q] + 1);
 			wake_up_interruptible(&k->cpu_wq);
 			continue;
 		}
@@ -332,11 +381,13 @@ static void kai_start(struct kai_knet *k, u32 *ready, int n)
 			kj->done = kai_job_done;
 			kj->ctx = k;
 			j->state = KAI_JS_RUN;
+			k->inflight++;
 			err = kdrv_ai_submit(l.eng, kj);
 			if (!err) {
 				k->submitted++;
 				continue;
 			}
+			k->inflight--;
 		}
 		pr_err_ratelimited("kflow_ai: proc[%u] job %u (layer %d, engine %u) cannot run: %d\n",
 				   k->id, id, (int)j->layer, j->engine_id, err);
@@ -352,13 +403,15 @@ static void kai_job_done(struct kdrv_ai_job *kj, int status)
 {
 	struct kai_knet *k = kj->ctx;
 	unsigned long flags;
-	u32 id = kj - k->kjobs;
+	u32 id;
 	int n, over;
+	bool idle;
 
 	spin_lock_irqsave(&k->lock, flags);
+	id = k->kjobs ? kj - k->kjobs : 0;
 	if (!k->kjobs || id >= k->g.max_jobs) {
 		spin_unlock_irqrestore(&k->lock, flags);
-		return;
+		goto out;
 	}
 	k->engine_ns += kj->run_ns;
 	n = kai_run_done(&k->g, id, status, k->ready, KAI_MAX_JOBS, &over);
@@ -371,6 +424,13 @@ static void kai_job_done(struct kdrv_ai_job *kj, int status)
 		kai_start(k, k->ready, n);
 	spin_unlock_irqrestore(&k->lock, flags);
 	kai_finish(k);
+out:
+	/* the last touch of the job and the buffers: kai_knet_abort waits for it */
+	spin_lock_irqsave(&k->lock, flags);
+	idle = !--k->inflight;
+	spin_unlock_irqrestore(&k->lock, flags);
+	if (idle)
+		wake_up(&k->idle_wq);
 }
 
 int kai_knet_push(struct kai_knet *k, kai_u32 job_id)
@@ -380,7 +440,18 @@ int kai_knet_push(struct kai_knet *k, kai_u32 job_id)
 
 	if (!k->has_list || !k->parsed)
 		return -EINVAL;
-	spin_lock_irqsave(&k->lock, flags);
+	/*
+	 * A run that is over but not finished (its buffer read back, then
+	 * the result) is finished first: a push now must neither start DMA
+	 * before that read nor have the next pull take this run's result.
+	 */
+	for (;;) {
+		spin_lock_irqsave(&k->lock, flags);
+		if (!k->finish_pending)
+			break;
+		spin_unlock_irqrestore(&k->lock, flags);
+		kai_finish(k);
+	}
 	starting = !k->g.running;
 	if (starting && k->result_ready && job_id < k->g.max_jobs &&
 	    k->g.job[job_id].state == KAI_JS_DONE) {
@@ -392,16 +463,18 @@ int kai_knet_push(struct kai_knet *k, kai_u32 job_id)
 		spin_unlock_irqrestore(&k->lock, flags);
 		return 0;
 	}
-	if (starting && k->result_ready) {
-		/* the last run was never pulled: this push starts the next anyway */
-		k->result_ready = 0;
-	}
 	n = kai_run_push(&k->g, job_id, k->ready, KAI_MAX_JOBS);
 	if (n < 0) {
 		spin_unlock_irqrestore(&k->lock, flags);
 		return -EINVAL;
 	}
 	if (starting && k->g.running) {
+		/*
+		 * A new run. Its result replaces one never pulled. (A push of a
+		 * job with parents starts none, so a late push after a failed
+		 * run leaves that run's result for PULL_JOB.)
+		 */
+		k->result_ready = 0;
 		k->run_t0 = ktime_get();
 		/* the engines write the I/O buffer: nothing dirty may land on it later */
 		kai_sync(k->buf, k->map.user_buff.size, DMA_BIDIRECTIONAL);
@@ -446,78 +519,94 @@ int kai_knet_pull(struct kai_knet *k, VENDOR_AIS_FLOW_JOB_INFO *j)
 	return 0;
 }
 
-/* WAI_CPU: a CPU / DSP layer to run, or stopped */
-int kai_knet_cpu_wait(struct kai_knet *k, kai_u32 *job_id)
+/* WAI_CPU / WAI_DSP: wait (no lock) for a layer of that kind or a stop */
+int kai_knet_cpu_wait(struct kai_knet *k, int dsp, u32 stop)
+{
+	return wait_event_interruptible(k->cpu_wq, kai_sw_pending(k, dsp) ||
+					READ_ONCE(k->stop) != stop);
+}
+
+/*
+ * The next layer of that kind for the worker, kai_lock held (the buffer
+ * stays mapped); -EAGAIN when there is none. The engines' results so far
+ * made visible to the CPU (cleaned too: another worker's output may be
+ * in the cache).
+ */
+int kai_knet_cpu_take(struct kai_knet *k, int dsp, kai_u32 *job_id)
 {
 	unsigned long flags;
-	u32 stop = READ_ONCE(k->stop);
-	int ret;
+	u32 id;
 
-	ret = wait_event_interruptible(k->cpu_wq, READ_ONCE(k->cpu_ready) ||
-				       READ_ONCE(k->stop) != stop);
-	if (ret)
-		return ret;
 	spin_lock_irqsave(&k->lock, flags);
-	if (k->cpu_ready) {
-		k->cpu_ready = 0;
-		*job_id = k->cpu_job;
-	} else {
-		*job_id = KFLOW_AI_WAI_STOPPED;
+	if (!k->swq[dsp] || !kai_sw_pending(k, dsp)) {
+		spin_unlock_irqrestore(&k->lock, flags);
+		return -EAGAIN;
 	}
+	id = k->swq[dsp][k->sw_head[dsp] % k->g.max_jobs];
+	WRITE_ONCE(k->sw_head[dsp], k->sw_head[dsp] + 1);
+	k->g.job[id].sw = 2;
 	spin_unlock_irqrestore(&k->lock, flags);
+	kai_sync(k->buf, k->map.user_buff.size, DMA_BIDIRECTIONAL);
+	*job_id = id;
 	return 0;
 }
 
-/* SIG_CPU: the CPU layer job_id ran */
-void kai_knet_cpu_sig(struct kai_knet *k, kai_u32 job_id)
+/*
+ * SIG_CPU / SIG_DSP, kai_lock held: the layer a worker took ran. Only a
+ * job of the run going on, of that kind, handed to a worker and not
+ * signalled yet: a late or wrong reply ends nothing (-EINVAL).
+ */
+int kai_knet_cpu_sig(struct kai_knet *k, int dsp, kai_u32 job_id)
 {
 	unsigned long flags;
 	int n, over;
 
 	spin_lock_irqsave(&k->lock, flags);
-	if (k->kjobs && job_id < k->g.max_jobs) {
-		n = kai_run_done(&k->g, job_id, 0, k->ready, KAI_MAX_JOBS, &over);
-		if (over)
-			kai_run_over(k);
-		else
-			kai_start(k, k->ready, n);
+	if (!k->kjobs || !k->g.running || job_id >= k->g.max_jobs ||
+	    k->g.job[job_id].state != KAI_JS_RUN || k->g.job[job_id].sw != 2 ||
+	    k->g.job[job_id].engine_id != (dsp ? 9u : 8u)) {
+		spin_unlock_irqrestore(&k->lock, flags);
+		return -EINVAL;
 	}
+	k->g.job[job_id].sw = 0;
+	spin_unlock_irqrestore(&k->lock, flags);
+	/* what the worker wrote, out of the cache before the engines read it */
+	kai_sync(k->buf, k->map.user_buff.size, DMA_TO_DEVICE);
+	spin_lock_irqsave(&k->lock, flags);
+	n = kai_run_done(&k->g, job_id, 0, k->ready, KAI_MAX_JOBS, &over);
+	if (over)
+		kai_run_over(k);
+	else
+		kai_start(k, k->ready, n);
 	spin_unlock_irqrestore(&k->lock, flags);
 	kai_finish(k);
+	return 0;
 }
 
-/* drop a run: queued lists taken back, the running ones waited for */
+/*
+ * Drop a run (kai_lock held): the graph stopped, then the network's jobs
+ * on the engines ended (kdrv_ai_cancel: the running list stopped, the
+ * queued ones taken back, each one's done() called), and every done()
+ * waited for: after this nothing of the engines' touches the job storage
+ * or the buffers.
+ */
 void kai_knet_abort(struct kai_knet *k)
 {
 	unsigned long flags;
-	int i;
 
 	if (!k->kjobs)
 		return;
-	kdrv_ai_cancel(k);
-	/* lists already on an engine end by themselves (or time out) */
-	for (i = 0; i < 100; i++) {
-		bool busy = false;
-		u32 n;
-
-		spin_lock_irqsave(&k->lock, flags);
-		for (n = 0; n < k->g.max_jobs; n++)
-			if (k->g.job[n].state == KAI_JS_RUN && k->g.job[n].engine_id < 8)
-				busy = true;
-		if (!busy) {
-			kai_run_abort(&k->g);
-			k->result_ready = 0;
-			k->finish_pending = 0;
-			spin_unlock_irqrestore(&k->lock, flags);
-			return;
-		}
-		spin_unlock_irqrestore(&k->lock, flags);
-		msleep(100);
-	}
-	pr_err("kflow_ai: proc[%u] lists still running after 10 s, run dropped\n", k->id);
 	spin_lock_irqsave(&k->lock, flags);
 	kai_run_abort(&k->g);
+	k->result_ready = 0;
+	k->finish_pending = 0;
+	k->sw_head[KAI_SW_CPU] = k->sw_tail[KAI_SW_CPU] = 0;
+	k->sw_head[KAI_SW_DSP] = k->sw_tail[KAI_SW_DSP] = 0;
 	spin_unlock_irqrestore(&k->lock, flags);
+	if (READ_ONCE(k->inflight))
+		kdrv_ai_cancel(k);
+	/* a done() another CPU took from an engine before the cancel */
+	wait_event(k->idle_wq, !READ_ONCE(k->inflight));
 }
 
 void kai_knet_stop(struct kai_knet *k)

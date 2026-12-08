@@ -44,6 +44,7 @@ struct kai_job {
 	u16 wait;		/* parents still to end in this run */
 	u8 state;
 	u8 set;
+	u8 sw;			/* a CPU / DSP job: 1 waiting for a worker, 2 handed to one */
 	u32 child;		/* first of its children in the graph's csr */
 };
 

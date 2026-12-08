@@ -169,6 +169,7 @@ static void run_start(struct kai_graph *g)
 
 		j->wait = j->nparent;
 		j->state = j->set ? KAI_JS_WAIT : KAI_JS_IDLE;
+		j->sw = 0;
 	}
 	g->running = 1;
 	g->dest_left = g->ndest;
@@ -267,8 +268,10 @@ void kai_run_abort(struct kai_graph *g)
 {
 	u32 i;
 
-	for (i = 0; i < g->max_jobs; i++)
+	for (i = 0; i < g->max_jobs; i++) {
 		g->job[i].state = KAI_JS_IDLE;
+		g->job[i].sw = 0;
+	}
 	if (g->running)
 		g->failed_runs++;
 	g->running = 0;

@@ -86,19 +86,37 @@ static long kai_pull(void __user *argp)
 	return KAI_OUT(j);
 }
 
-static long kai_cpu_wait(void __user *argp)
+/*
+ * WAI_CPU / WAI_DSP: the next layer of that kind (a queue each, as the
+ * vendor's kflow_ai_cpu_wait / kflow_ai_dsp_wait), or 0xffffffff once
+ * the network is stopped. Waits without kai_lock, takes the job with it.
+ */
+static long kai_cpu_wait(void __user *argp, int dsp)
 {
 	VENDOR_AIS_FLOW_CPU_WAI w;
 	struct kai_knet *k;
+	u32 stop;
 	long ret;
 
 	KAI_IN(w);
 	k = kai_knet(w.proc_id);
 	if (!k)
 		return -EINVAL;
-	ret = kai_knet_cpu_wait(k, &w.job_id);
-	if (ret)
-		return ret;
+	stop = READ_ONCE(k->stop);
+	for (;;) {
+		ret = kai_knet_cpu_wait(k, dsp, stop);
+		if (ret)
+			return ret;
+		mutex_lock(&kai_lock);
+		ret = kai_knet_cpu_take(k, dsp, &w.job_id);
+		mutex_unlock(&kai_lock);
+		if (!ret)
+			break;
+		if (READ_ONCE(k->stop) != stop) {
+			w.job_id = KFLOW_AI_WAI_STOPPED;
+			break;
+		}
+	}
 	return KAI_OUT(w);
 }
 
@@ -242,18 +260,7 @@ static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return kai_cmd_wait(argp);
 	case VENDOR_AIS_FLOW_IOC_WAI_CPU:
 	case VENDOR_AIS_FLOW_IOC_WAI_DSP:
-		return kai_cpu_wait(argp);
-	case VENDOR_AIS_FLOW_IOC_SIG_CPU:
-	case VENDOR_AIS_FLOW_IOC_SIG_DSP: {
-		VENDOR_AIS_FLOW_CPU_WAI s;
-		struct kai_knet *k;
-
-		KAI_IN(s);
-		k = kai_knet(s.proc_id);
-		if (k)
-			kai_knet_cpu_sig(k, s.job_id);
-		return 0;
-	}
+		return kai_cpu_wait(argp, cmd == VENDOR_AIS_FLOW_IOC_WAI_DSP ? KAI_SW_DSP : KAI_SW_CPU);
 	case KFLOW_AI_IOC_CMD_OUT_SIG:
 		WRITE_ONCE(kai_cmd_sig, kai_cmd_sig + 1);
 		wake_up_interruptible(&kai_cmd_wq);
@@ -270,6 +277,23 @@ static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	mutex_lock(&kai_lock);
 	switch (cmd) {
+	case VENDOR_AIS_FLOW_IOC_SIG_CPU:
+	case VENDOR_AIS_FLOW_IOC_SIG_DSP: {
+		/* under kai_lock: not while the job list or the buffers change */
+		VENDOR_AIS_FLOW_CPU_WAI s;
+		struct kai_knet *k;
+		int dsp = cmd == VENDOR_AIS_FLOW_IOC_SIG_DSP;
+
+		if (copy_from_user(&s, argp, sizeof(s))) {
+			ret = -EFAULT;
+			break;
+		}
+		k = kai_knet(s.proc_id);
+		if (k && kai_knet_cpu_sig(k, dsp, s.job_id))
+			pr_err_ratelimited("kflow_ai: proc[%u] SIG_%s, invalid job_id=%u\n",
+					   s.proc_id, dsp ? "DSP" : "CPU", s.job_id);
+		break;
+	}
 	case VENDOR_AIS_FLOW_IOC_VERS: {
 		VENDOR_AIS_FLOW_VERS v;
 
