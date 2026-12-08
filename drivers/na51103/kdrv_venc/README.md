@@ -135,7 +135,15 @@ interface is in [docs/h26x-enc.md](../docs/h26x-enc.md).
   subs still hold those, and without this two mains never coded past
   their third picture (their set-up failed with every job).
   `VDOENC_SET_STOP` gives a channel's pool buffers back too
-  (`h26xenc_stop` → `h26xenc_release_all_reference_buffer`). `info`
+  (`h26xenc_stop` → `h26xenc_release_all_reference_buffer`). It comes
+  from em's stop, under em's ops spinlock with interrupts off, so it only
+  marks the channel and returns: a work item on the engine's queue (or
+  the worker, before the channel's next picture, if that comes first)
+  does the stop under the channel's lock, which the worker holds for a
+  whole picture. The worker also does other channels' pending stops
+  between pictures (the work item waits behind it), a reference buffer
+  set or release (ioctl) does them first, a set-up (`VDOENC_SET_INIT`)
+  does its channel's first, and a close or open drops one. `info`
   lists the buffers, which channel uses each and what for. A buffer in
   use stays as it is until its channel gives it back:
   releasing or replacing it is refused (-1, so EIO), and the release of

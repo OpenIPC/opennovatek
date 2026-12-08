@@ -141,10 +141,14 @@ than kflow's `yuv_width_thrd`.
   at most 64 chunks of at most `0x40000` bytes covering the access unit;
   `0x1030` is the sum of the lengths.
 - **Reference frame table** (`0x1024`): 16 entries of 5 words:
-  `{top POC, bottom POC, Y >> 3, UV >> 3, COL >> 3}`, bit 31 of the three
-  addresses set for a long-term reference; unused entries repeat the last
-  one. The meaning of the two POC words is **unverified** (the vendor
-  copies them from its own picture list).
+  `{number, top POC | bottom POC << 16, Y >> 3, UV >> 3, COL >> 3}`, bit 31
+  of the three addresses set for a long-term reference; unused entries
+  repeat the last one. As the vendor fills it (`H264DecModifyDPBFrmBuf`
+  packs words 0 and 1 of its picture list, `setup_rpic_register` copies
+  them and adds the addresses): word 0 is the picture's number (frame_num;
+  for a long-term reference its LongTermFrameIdx here) with a byte of the
+  vendor's picture list in bits 23:16 (its meaning **unverified**, 0 here),
+  word 1 the POCs, 16 bits each.
 - **Reference list block** (`0x1028`, `0x6c` bytes): three lists of 32
   byte entries (table indices, bit 7 a flag), then three words of the bit-7
   flags packed four bits per word of the list (the vendor's

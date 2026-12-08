@@ -123,6 +123,7 @@ struct h264d_ref {
 	s32 top_poc, bottom_poc;
 	u32 y, uv, col;
 	u8 long_term;
+	u16 frame_num;		/* entry word 0 (16 bits): frame_num, LongTermFrameIdx if long-term */
 };
 
 struct h264d_pic_cfg {

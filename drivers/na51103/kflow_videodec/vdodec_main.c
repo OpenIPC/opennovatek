@@ -844,6 +844,12 @@ static void __exit vdodec_exit(void)
 	for (i = 0; i < VDODEC_CHANNELS; i++)
 		if (vdodec_chns[i].kdrv_id)
 			kdrv_close(vdodec_chns[i].kdrv_id);
+	/*
+	 * open_h26xdec tears a closed channel down later, calling back for
+	 * the pictures it still held: wait for that before the items go
+	 * (the vendor's h26xdec does not know the id and closes at once).
+	 */
+	kdrv_videodec_h26x_set(0, H26XD_SET_FLUSH, NULL);
 	cancel_delayed_work_sync(&fail_work);
 	fail_work_fn(NULL);
 	destroy_workqueue(cb_wq);

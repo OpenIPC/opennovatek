@@ -47,6 +47,9 @@ typedef enum {
 	H265D_RELEASE_CABAC_BUF,
 	H26XD_GET_CHIP_INFO = 4,	/* get */
 	H265D_GET_CABAC_BUF_SIZE = 5,	/* get: param unsigned int * */
+	H26XD_SET_FLUSH = 0x100,	/* ours (open_h26xdec): process context; returns once the
+					 * pictures triggered and the channels closed before it
+					 * are done (their callbacks run) */
 } KDRV_VDODEC_H26X_PARAM_ID;
 
 /* engine argument of kdrv_videodec_h26x_open(); handle = chip << 24 | engine << 8 | slot */
