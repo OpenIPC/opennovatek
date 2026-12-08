@@ -45,6 +45,8 @@ MODULE_PARM_DESC(ir_repeat_delay, "ms from a repeat code to its record (110)");
 static int ir_first_delay = 110;
 module_param(ir_first_delay, int, 0644);
 MODULE_PARM_DESC(ir_first_delay, "ms the receiver stays off after a new key (110)");
+/* the delays as used: writable parameters, taken as 0..1000 ms */
+#define IR_DELAY_MS(v)	clamp_val(READ_ONCE(v), 0, 1000)
 static int ir_data_order;
 module_param(ir_data_order, int, 0444);
 MODULE_PARM_DESC(ir_data_order, "0 LSB first (the vendor build's), 1 MSB first");
@@ -243,7 +245,7 @@ static void ir_decode(struct work_struct *work)
 	if (ir->first) {
 		ir->first = false;
 		/* the vendor busy-waits (mdelay) here: the receiver stays off as long */
-		msleep(ir_first_delay);
+		msleep(IR_DELAY_MS(ir_first_delay));
 	}
 	ir_enable(ir, true);
 }
@@ -269,7 +271,7 @@ static irqreturn_t ir_isr(int irq, void *data)
 		ir->data_hi = ir_rd(ir, IR_DATA_HI);
 		ir_enable(ir, false);
 		mod_delayed_work(system_wq, &ir->work,
-				 msecs_to_jiffies(ir_repeat_delay));
+				 msecs_to_jiffies(IR_DELAY_MS(ir_repeat_delay)));
 	}
 	return IRQ_HANDLED;
 }
@@ -293,6 +295,9 @@ static int xm_ir_probe(struct platform_device *pdev)
 	}
 	ir->clk = devm_clk_get(dev, "remote_clk");
 	if (IS_ERR(ir->clk)) {
+		/* a clock provider not there yet: probe again later */
+		if (PTR_ERR(ir->clk) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
 		dev_warn(dev, "clk remote_clk not found\n");
 		ir->clk = NULL;
 	}
