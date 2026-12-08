@@ -274,6 +274,7 @@ struct gs_bnode {
 	unsigned long long onsite_mask;	/* dst indices of on-site entity nodes */
 	struct gs_list rbs;		/* alive run buffers, in production order */
 	int nrb;
+	int nbuf;			/* those with a buffer of their own (not on-site copies) */
 	unsigned int seq;
 };
 

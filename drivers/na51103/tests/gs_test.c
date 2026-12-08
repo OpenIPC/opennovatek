@@ -1622,6 +1622,32 @@ static void test_onsite(void)
 	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT - 1 + 1);
 	complete_all();
 	CHECK_EQ(ms_free_errors, 0);
+
+	/*
+	 * the osg's copy is the same buffer: it does not count against the
+	 * node's buffers (the 64-bit NBD App's display input, 3 buffers with
+	 * an osg on it, showed at most 2 frames at a time)
+	 */
+	reset_world();
+	pools[0] = make_pool("p", POOL_FIXED_SIZE, &ms);
+	g = gs_create_graph(on_notify, NULL, "osg");
+	id = gs_new_graph_version(g, 1);
+	CHECK_EQ(gs_add_link(id, CAP_FD, OSG_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(gs_add_link(id, OSG_FD, ENC_FD, pools, &tmpl, "c", NULL), GS_OK);
+	CHECK_EQ(apply_one(id), GS_OK);
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	complete_fd(OSG_FD, JOB_STATUS_FINISH);
+	e = find_job(ENC_FD);
+	CHECK(e != NULL);
+	complete_fd(CAP_FD, JOB_STATUS_FINISH);
+	complete_fd(OSG_FD, JOB_STATUS_FINISH);
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT - 2);
+	complete(e, JOB_STATUS_FINISH);		/* one buffer free: the capture gets it */
+	CHECK_EQ(count_jobs(CAP_FD), GS_DEF_BUF_COUNT - 1);
+	CHECK_EQ(bufs_used(ms), GS_DEF_BUF_COUNT);
+	complete_all();
+	CHECK_EQ(ms_free_errors, 0);
 }
 
 static void test_putjob_fail_and_reset(void)

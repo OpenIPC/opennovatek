@@ -163,6 +163,8 @@ static void rb_link(struct gs_rb *rb, struct gs_bnode *b)
 	rb->state = RB_OUT_WAIT;
 	gs_list_add_tail(&rb->link, &b->rbs);
 	b->nrb++;
+	if (!rb->dup_of)
+		b->nbuf++;
 	b->ver->rbs++;
 	gs.rbs_live++;
 }
@@ -193,6 +195,8 @@ static void rb_free(struct gs_rb *rb)
 	gs_list_del(&rb->link);
 	if (rb->bn) {
 		rb->bn->nrb--;
+		if (!parent)
+			rb->bn->nbuf--;
 		rb->ver->rbs--;
 	}
 	gs.rbs_live--;
@@ -277,7 +281,12 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	rb = rb_join(e);
 	if (rb)
 		return rb;
-	if (b->nrb >= bn_limit(b))
+	/*
+	 * the node's count is of buffers: an on-site node's copy (osg on a
+	 * display's input) is the same buffer and does not take one more, as
+	 * the vendor counts the pool's buffers (ms_get_fixed_buf_nr)
+	 */
+	if (b->nbuf >= bn_limit(b))
 		return NULL;
 	rb = GS_ZALLOC(sizeof(*rb));
 	if (!rb) {
@@ -1242,6 +1251,8 @@ void gs_ver_check_finished_locked(struct gs_ver *v)
 				continue;
 			gs_list_del(&rb->link);
 			b->nrb--;
+			if (!rb->dup_of)
+				b->nbuf--;
 			v->rbs--;
 			rb->bn = NULL;
 			rb->ver = NULL;
