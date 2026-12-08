@@ -59,6 +59,7 @@
 #define CB_H265_BS		0x240	/* H265_BS_TABLE_SIZE */
 #define H26XD_LL_WORDS		256
 #define KDRV_BUFTYPE_YUV420_SP	4
+#define KDRV_BUFTYPE_YUV420_SCE	5
 #define KDRV_BUFTYPE_YUV420_16x2	7
 
 /* ---- module parameters (the vendor's names) ---- */
@@ -685,6 +686,22 @@ static u32 reorder_limit(const struct h26xd_chn *c, const struct h264_sps *sps)
 	return sps->max_num_ref_frames ? sps->max_num_ref_frames : 1;
 }
 
+/*
+ * The reduced copy compressed (SCE) or plain: compressed when kflow asks
+ * for it packed (sub_out_pack), as the vendor's H264Dec_SetExWrite and
+ * H265Dec_SetRecBufferAddr do, on a chip that has the compressed copy;
+ * the result's [15:8] buffer type says which to kflow_vpe.
+ */
+static int sub_compressed(const KDRV_VDODEC_H26X_PARAM *p)
+{
+	return H26XD_CHIP_SUB_SCE && p->sub_out_pack;
+}
+
+static u32 sub_type(int sce)
+{
+	return sce ? KDRV_BUFTYPE_YUV420_SCE : KDRV_BUFTYPE_YUV420_SP;
+}
+
 static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_head *done)
 {
 	KDRV_VDODEC_H26X_DATA *d = j->data;
@@ -704,6 +721,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	u32 w, h, cw, ch, bg_w, bg_h;
 	s32 top, bottom;
 	struct h26xd_ll ll;
+	int sub_sce = sub_compressed(p);
 
 	if (!bs || !len || !p->in_bs_buffer.addr_pa) {
 		pr_err_ratelimited(DRV_NAME ": job %u: no bitstream\n", p->frame_id);
@@ -884,16 +902,19 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	cfg.col = c->dpb.pic[cur].col;
 	if (p->sub_yuv_ratio && p->sub_out_frame_buffer.addr_pa && cw > p->yuv_width_thrd) {
 		u32 code, stride, sh_h;
+		struct h26xd_sub sub;
 
 		if (h264d_sub_layout(p->sub_yuv_ratio, 0, sps->pic_width_in_mbs + 1,
 				     sps->pic_height_in_map_units + 1, &code, &stride, &sh_h) &&
-		    stride * sh_h * 3 / 2 <= (u32)p->sub_out_frame_buffer.size) {
-			cfg.sub_ctrl = H264D_SUB_CTRL_WORD(code);
-			cfg.sub_y = p->sub_out_frame_buffer.addr_pa;
-			cfg.sub_uv = cfg.sub_y + stride * sh_h;
-			cfg.sub_stride = stride;
-			r->sub_bg_dim.w = stride;
-			r->sub_bg_dim.h = sh_h;
+		    h26xd_sub_cfg(H264D_SUB_CTRL_WORD(code), stride, sh_h, sub_sce,
+				  p->sub_out_frame_buffer.addr_pa,
+				  (u32)p->sub_out_frame_buffer.size, &sub)) {
+			cfg.sub_ctrl = sub.ctrl;
+			cfg.sub_y = sub.y;
+			cfg.sub_uv = sub.uv;
+			cfg.sub_stride = sub.stride;
+			r->sub_bg_dim.w = sub.bg_w;
+			r->sub_bg_dim.h = sub.bg_h;
 		}
 	}
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)p->in_bs_buffer.addr_va, ALIGN(len1, 64),
@@ -932,7 +953,7 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	r->out_dim.h = h;
 	r->out_bg_dim.w = bg_w;
 	r->out_bg_dim.h = bg_h;
-	r->dst_fmt = KDRV_BUFTYPE_YUV420_SP | (cfg.sub_ctrl ? KDRV_BUFTYPE_YUV420_SP << 8 : 0);
+	r->dst_fmt = KDRV_BUFTYPE_YUV420_SP | (cfg.sub_ctrl ? sub_type(sub_sce) << 8 : 0);
 	r->poc = min(top, bottom);
 	r->yuv_range = sps->full_range;
 	r->sub_yuv_ratio = cfg.sub_ctrl ? p->sub_yuv_ratio : 0;
@@ -1038,6 +1059,7 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	u32 w, h, bg_w, bg_h, x, cache, slice_pa;
 	struct h26xd_ll ll;
 	s32 poc;
+	int sub_sce = sub_compressed(p);
 
 	memset(&cfg, 0, sizeof(cfg));
 	if (!bs || !len || !p->in_bs_buffer.addr_pa) {
@@ -1243,17 +1265,19 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	cfg.temp1 = sh->slice_type == H265_SLICE_B ? temp1 : NULL;
 	if (p->sub_yuv_ratio && p->sub_out_frame_buffer.addr_pa && sps->width > p->yuv_width_thrd) {
 		u32 word, fmt, shh, stride;
+		struct h26xd_sub sub;
 
 		if (h265d_sub_layout(p->sub_yuv_ratio, sps->width, sps->height, 1u << sps->log2_ctb,
 				     &word, &fmt, &stride, &shh) &&
-		    stride * shh * 3 / 2 <= (u32)p->sub_out_frame_buffer.size) {
+		    h26xd_sub_cfg(word, stride, shh, sub_sce, p->sub_out_frame_buffer.addr_pa,
+				  (u32)p->sub_out_frame_buffer.size, &sub)) {
 			cfg.out_fmt = fmt;
-			cfg.sub_word = word;
-			cfg.sub_y = p->sub_out_frame_buffer.addr_pa;
-			cfg.sub_uv = cfg.sub_y + stride * shh;
-			cfg.sub_stride = stride;
-			r->sub_bg_dim.w = stride;
-			r->sub_bg_dim.h = shh;
+			cfg.sub_word = sub.ctrl;
+			cfg.sub_y = sub.y;
+			cfg.sub_uv = sub.uv;
+			cfg.sub_stride = sub.stride;
+			r->sub_bg_dim.w = sub.bg_w;
+			r->sub_bg_dim.h = sub.bg_h;
 		}
 	}
 	/* the FIFO flow's table covers the access unit from its start */
@@ -1307,7 +1331,7 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	r->out_dim.h = h;
 	r->out_bg_dim.w = bg_w;
 	r->out_bg_dim.h = bg_h;
-	r->dst_fmt = KDRV_BUFTYPE_YUV420_16x2 | (cfg.sub_word ? KDRV_BUFTYPE_YUV420_SP << 8 : 0);
+	r->dst_fmt = KDRV_BUFTYPE_YUV420_16x2 | (cfg.sub_word ? sub_type(sub_sce) << 8 : 0);
 	r->poc = poc;
 	r->yuv_range = sps->full_range;
 	r->sub_yuv_ratio = cfg.sub_word ? p->sub_yuv_ratio : 0;

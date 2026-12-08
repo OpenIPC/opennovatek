@@ -190,6 +190,30 @@ u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const int *l0, int 
 	return (blk[0] & 0xf) | (blk[8] & 0xf) << 4 | (blk[16] & 0xf) << 8 | (blk[16] & 0xf00) << 4;
 }
 
+void h26xd_sub_sce(u32 plain_stride, u32 *bg_w, u32 *stride)
+{
+	*bg_w = (plain_stride + 31) & ~31u;
+	*stride = (*bg_w * 3 / 4 + 15) & ~15u;
+}
+
+int h26xd_sub_cfg(u32 ctrl, u32 plain_stride, u32 height, int sce, u32 pa, u32 size,
+		  struct h26xd_sub *s)
+{
+	u32 bg_w = plain_stride, stride = plain_stride;
+
+	if (sce)
+		h26xd_sub_sce(plain_stride, &bg_w, &stride);
+	if ((u64)stride * height * 3 / 2 > size)
+		return 0;
+	s->ctrl = ctrl | (sce ? H26XD_CHIP_SUB_SCE : 0);
+	s->y = pa;
+	s->uv = pa + stride * height;
+	s->stride = stride;
+	s->bg_w = bg_w;
+	s->bg_h = height;
+	return 1;
+}
+
 #if !H26XD_CHIP_OWN_LL
 int h264d_sub_layout(u32 ratio, int compress, u32 mbs_w, u32 mbs_h,
 		     u32 *code, u32 *stride, u32 *height)
@@ -269,7 +293,8 @@ void h264d_build_ll(struct h26xd_ll *ll, const struct h264d_pic_cfg *c)
 	h26xd_ll_write(ll, H264D_SUB_CTRL, c->sub_ctrl);
 	h26xd_ll_write(ll, H264D_SUB_Y, c->sub_y);
 	h26xd_ll_write(ll, H264D_SUB_UV, c->sub_uv);
-	h26xd_ll_write(ll, H264D_SUB_STRIDE, c->sub_stride);
+	/* the Y and the UV line offsets, as the vendor writes them (0x01e001e0 for 480) */
+	h26xd_ll_write(ll, H264D_SUB_STRIDE, (c->sub_stride & 0xffff) | c->sub_stride << 16);
 	h26xd_ll_write(ll, H264D_BIN_CTRL, 1);
 	h26xd_ll_poll_clear(ll, H264D_BIN_CTRL, 1);
 	h26xd_ll_write(ll, H264D_CTRL, 1);

@@ -533,6 +533,34 @@ static void test_hevc_hw(void)
 	CHECK_EQ(img[0x0cc / 4], 0x31531);
 	CHECK_EQ(img[0x104 / 4], 0x33000000);
 	CHECK_EQ(img[0x10c / 4], 1 | 1 << 16);
+	{
+		u32 word, fmt, stride, shh;
+		struct h26xd_sub sub;
+
+		/* a 1280x720 stream's half copy (64-sample CTBs: 384 lines), packed and plain: the image's 0x1d0..0x1dc */
+		CHECK(h265d_sub_layout(2, 1280, 720, 64, &word, &fmt, &stride, &shh));
+		CHECK(stride == 640 && shh == 384 && word);
+		CHECK(h26xd_sub_cfg(word, stride, shh, 1, 0x36000000, 640 * 384 * 3 / 2, &sub));
+		c.sub_word = sub.ctrl;
+		c.sub_y = sub.y;
+		c.sub_uv = sub.uv;
+		c.sub_stride = sub.stride;
+		h265_build_image(img, &c, 1);
+		CHECK_EQ(img[0x1d0 / 4], word | H26XD_CHIP_SUB_SCE);
+		CHECK(img[0x1d0 / 4] & 1u << 12);
+		CHECK_EQ(img[0x1d4 / 4], 0x36000000);
+		CHECK_EQ(img[0x1d8 / 4], 0x36000000 + 480 * 384);
+		CHECK_EQ(img[0x1dc / 4], 480 | 480 << 16);
+		CHECK(h26xd_sub_cfg(word, stride, shh, 0, 0x36000000, 640 * 384 * 3 / 2, &sub));
+		c.sub_word = sub.ctrl;
+		c.sub_uv = sub.uv;
+		c.sub_stride = sub.stride;
+		h265_build_image(img, &c, 1);
+		CHECK_EQ(img[0x1d0 / 4], word);
+		CHECK_EQ(img[0x1d8 / 4], 0x36000000 + 640 * 384);
+		CHECK_EQ(img[0x1dc / 4], 640 | 640 << 16);
+		c.sub_word = c.sub_y = c.sub_uv = c.sub_stride = 0;
+	}
 	CHECK_EQ(h265_build_rpic(rpic, mc, rl, &c) & 0xf, 1);
 	CHECK_EQ(((u32 *)rpic)[2], 0x31000000);
 	CHECK_EQ(((u32 *)rpic)[4 * 5 + 2], 0x34000000);	/* unused entries: the current picture */
@@ -551,6 +579,17 @@ static void test_hevc_hw(void)
 	CHECK_EQ(n_sp, 2);
 	CHECK_EQ(ll_buf[ll.n - 4] & 0x7ffff, 0x2800);
 	CHECK_EQ(ll_buf[ll.n - 3], 6);
+}
+
+/* the value a register write in a list gives reg (the last), 0xdeadbeef if none */
+static u32 ll_reg(const u32 *buf, u32 n, u32 reg)
+{
+	u32 i, v = 0xdeadbeef;
+
+	for (i = 0; i + 1 < n; i += 2)
+		if ((buf[i] & 0x7ffff) == reg && !(buf[i] >> 28))
+			v = buf[i + 1];
+	return v;
 }
 
 static void test_hw(void)
@@ -600,6 +639,68 @@ static void test_hw(void)
 	CHECK(h264d_sub_layout(2, 0, 120, 68, &code, &stride, &height));
 	CHECK(code == 1 && stride == 960 && height == 544);
 	CHECK(!h264d_sub_layout(8, 0, 120, 68, &code, &stride, &height));
+	{
+		u32 sub_w, sce;
+
+		/*
+		 * the NBD80N36RA-KL-V3's 1280x720 cameras: a half copy, 640x360;
+		 * compressed (the stock App's) as the vendor programs it: width
+		 * 640, line offset 480, UV at Y + 480 * 360, 0x1894 = 0x1101
+		 */
+		CHECK(h264d_sub_layout(2, 0, 80, 45, &code, &stride, &height));
+		CHECK(stride == 640 && height == 360);
+		h26xd_sub_sce(stride, &sub_w, &sce);
+		CHECK_EQ(sub_w, 640);
+		CHECK_EQ(sce, 480);
+		CHECK_EQ(H264D_SUB_CTRL_WORD(code) | H26XD_CHIP_SUB_SCE, 0x1101);
+		CHECK_EQ(H264D_SUB_CTRL_WORD(code), 0x101);
+		/* HDAL's SCE line offsets: 240 for 320, 272 for 352 (not 32-aligned) */
+		h26xd_sub_sce(320, &sub_w, &sce);
+		CHECK(sub_w == 320 && sce == 240);
+		h26xd_sub_sce(352, &sub_w, &sce);
+		CHECK(sub_w == 352 && sce == 272);
+		h26xd_sub_sce(336, &sub_w, &sce);
+		CHECK(sub_w == 352 && sce == 272);
+	}
+	{
+		struct h264d_pic_cfg sc = { 0 };
+		struct h26xd_sub sub;
+
+		/*
+		 * the words the list writes for the 1280x720 cameras' half copy:
+		 * packed, as the stock App asks (and the vendor programs it), and
+		 * plain; one that does not fit is refused
+		 */
+		CHECK(h264d_sub_layout(2, 0, 80, 45, &code, &stride, &height));
+		CHECK(!h26xd_sub_cfg(H264D_SUB_CTRL_WORD(code), stride, height, 1, 0x20000000,
+				     480 * 360 * 3 / 2 - 1, &sub));
+		CHECK(h26xd_sub_cfg(H264D_SUB_CTRL_WORD(code), stride, height, 1, 0x20000000,
+				    480 * 360 * 3 / 2, &sub));
+		CHECK(sub.bg_w == 640 && sub.bg_h == 360);
+		sc.sub_ctrl = sub.ctrl;
+		sc.sub_y = sub.y;
+		sc.sub_uv = sub.uv;
+		sc.sub_stride = sub.stride;
+		h26xd_ll_init(&ll, buf, 0x01000000, 256, 0);
+		h264d_build_ll(&ll, &sc);
+		CHECK(!ll.overflow);
+		CHECK_EQ(ll_reg(buf, ll.n, H264D_SUB_CTRL), 0x1101);
+		CHECK_EQ(ll_reg(buf, ll.n, H264D_SUB_Y), 0x20000000);
+		CHECK_EQ(ll_reg(buf, ll.n, H264D_SUB_UV), 0x20000000 + 0x2a300);
+		CHECK_EQ(ll_reg(buf, ll.n, H264D_SUB_STRIDE), 0x01e001e0);
+		CHECK(h26xd_sub_cfg(H264D_SUB_CTRL_WORD(code), stride, height, 0, 0x20000000,
+				    640 * 360 * 3 / 2, &sub));
+		CHECK(sub.bg_w == 640 && sub.bg_h == 360);
+		sc.sub_ctrl = sub.ctrl;
+		sc.sub_y = sub.y;
+		sc.sub_uv = sub.uv;
+		sc.sub_stride = sub.stride;
+		h26xd_ll_init(&ll, buf, 0x01000000, 256, 0);
+		h264d_build_ll(&ll, &sc);
+		CHECK_EQ(ll_reg(buf, ll.n, H264D_SUB_CTRL), 0x101);
+		CHECK_EQ(ll_reg(buf, ll.n, H264D_SUB_UV), 0x20000000 + 640 * 360);
+		CHECK_EQ(ll_reg(buf, ll.n, H264D_SUB_STRIDE), 640 | 640 << 16);
+	}
 
 	h26xd_ll_init(&ll, buf, 0x01000000, 256, 0);
 	cfg.y = 0x12345678;

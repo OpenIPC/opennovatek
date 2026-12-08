@@ -39,5 +39,12 @@
 #define H26XD_CHIP_H265_TILE_ROWS	22
 /* 0x1894 from the h264d_sub_layout() code */
 #define H264D_SUB_CTRL_WORD(code)	(1 | (code) << 8)
+/*
+ * 0x1894's and H.265's 0x1d0's bit 12: the reduced copy compressed (SCE,
+ * HDAL's YUV420 SCE: lines of ((w + 31) & ~31) * 3 / 4 bytes, 16-aligned).
+ * The vendor sets it from KDRV_VDODEC_H26X_PARAM.sub_out_pack
+ * (H264Dec_SetExWrite, H265Dec_SetRecBufferAddr); 0: the chip has none.
+ */
+#define H26XD_CHIP_SUB_SCE	(1u << 12)
 
 #endif
