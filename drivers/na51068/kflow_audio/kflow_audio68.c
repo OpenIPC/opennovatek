@@ -67,6 +67,13 @@ void gm_codec_deregister(int type)
 }
 EXPORT_SYMBOL(gm_codec_deregister);
 
+const struct au68_codec_funs *au68_codec_get(int type)
+{
+	if (type <= AU_TYPE_NONE || type >= AU_TYPE_MAX || !(codec_en & 1u << (type - 1)))
+		return NULL;
+	return &codecs[type];
+}
+
 /* ---- /dev/nvt_audev ---- */
 
 static long nvt_audev_ioctl(struct file *f, unsigned int cmd, unsigned long arg)

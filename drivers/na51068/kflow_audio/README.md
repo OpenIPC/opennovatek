@@ -33,8 +33,18 @@ layout helpers are NA51103's (`../../na51103/kflow_audio/kflow_logic.h`).
   description) that open_vpd builds the platform info's audio entries
   from; libhdal's audio capture counts its ports there.
 
-Not implemented: codec types other than PCM (no codec module ships), the
-vendor's job-level live sound (`JOB_STS_LIVE_RUN/STOP`, unreachable in its
+Codecs: a record job's channel whose type (`ID_AU_TYPE_BUFLEN` [3:0]) is
+not PCM is encoded in place by the registered codec's `encode()` with the
+vendor's setting (`au68_codec.h`), its reported length (`ID_AU_BUF_LENGTH`)
+the bitstream's; a playback job of another type than PCM
+(`ID_AU_DEC_TYPE`) is decoded by `decode()` into a buffer of its own that
+is played instead; `enc_destory` / `dec_destory` are called when the
+device stops. A coded job whose codec is not registered fails (the
+vendor's "no support encode function"). `open_audcodec68` registers AAC
+and G.711 (`../audcodec68`).
+
+Not implemented: ADPCM (no codec registers it), the vendor's job-level
+live sound (`JOB_STS_LIVE_RUN/STOP`, unreachable in its
 module; the engine's live sound is open_nvt_audio's) and resampling, its
 `property`/`job`/`debug`/`au_job` /proc files.
 

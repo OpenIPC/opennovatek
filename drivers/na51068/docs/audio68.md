@@ -280,13 +280,36 @@ and `au_audio_vg_init/exit`, and has `/proc/videograph/audio/{property,
 job, debug, au_job, dbglevel}`. `/dev/ssp`, which the App also names, is
 not created by any NA51068 module.
 
+How the vendor's flow codes a job (kflow_audio.ko 1.00.08, its
+`audio_in_handler` / `audio_out_handler`): the codec table holds five
+functions per type (encode, decode, init, enc_destory, dec_destory). A
+record job codes each channel of its bitmap whose type (the low half of
+the channel's property word) is not PCM: `encode(setting, in_len, in,
+out, &out_len)` from the channel's input offset to its output offset in
+the job buffer, the next channel's output placed after this one's
+(`panic` if they pass twice the buffer size); a non-zero return fails the
+job ("Audio Type(%d) Encode Error!"). The setting is one static block per
+direction, written per call: codec type − 2 at 0x08, the channel at
+0x14; AAC: sample rate 0x18, the job's sample size field 0x1c, the
+channel's bit rate 0x20, channels (1) 0x24; ADPCM: rate 0x28, block 256
+at 0x2c; G.711: the law at 0x34 (encode 1 A-law, 3 µ-law; decode 2, 4),
+1 at 0x38. A playback job is decoded per device into a fixed 32 KiB
+buffer and that is played. The record stop calls each coded channel's
+`enc_destory(ch)`, the playback stop each device's `dec_destory(dev)`.
+`struct au68_codec_setting` (include/audioio/au68_codec.h) lays these
+out.
+
 ## The open modules
 
 `open_nvt_audio` and `open_kflow_audio` implement the configuration, the
 interfaces above with the vendor's numbers and semantics, and the engine:
 record and playback through `/dev/gm_audev`, `/dev/nvt_audev` and
 `kdrv_audioio_trigger()`, live sound, and the em entities the HDAL's
-audio jobs run on (au grab / au render through open_usr_proc).
+audio jobs run on (au grab / au render through open_usr_proc), coding a
+job's channels through the registry as the vendor's flow does (in place
+for a record channel; a decoded buffer of the job's own for playback;
+the 32 KiB buffer is not kept). `open_audcodec68` (ours) registers AAC-LC
+and G.711 over drivers/common/audcodec.
 
 Tests: `tests/audio68_test.c` (host: command numbers against both vendor
 handlers, sizes, the boards' configuration laid out, the register values
