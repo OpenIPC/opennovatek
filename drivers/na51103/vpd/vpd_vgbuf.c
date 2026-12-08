@@ -405,12 +405,17 @@ static long pull_out_buffer(void __user *arg, int v2132)
 		p->bs_pa = bs.bs_pa;
 		p->bs_len = bs.bs_len;
 #if NVT_ABI_64
-		/* v2.136 has no second part here: only the first is described */
-		if (bs.bs2_len)
+		/*
+		 * v2.136 has no second part here: only the first is described.
+		 * A 32-bit caller's layout has one: its converted call keeps it
+		 * in bs's kernel-only words, for vpd_compat_pull_out().
+		 */
+		if (bs.bs2_len && !vpd_converted_call()) {
 			printm("VP", "pull out buffer: %u wrapped bytes not described (graph %#x line %d)\n",
 			       bs.bs2_len, p->channel_fd.id, p->channel_fd.line_idx);
+			bs.bs2_len = bs.bs2_pa = 0;
+		}
 		bs.bs_pa |= bs.ddr_id & 0xf;	/* as v2.136 hands it out */
-		bs.bs2_len = bs.bs2_pa = 0;
 #else
 		p->bs2_pa = bs.bs2_pa;
 		p->bs2_len = bs.bs2_len;

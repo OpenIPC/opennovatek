@@ -641,8 +641,9 @@ void vpd_compat_pull_out(const vpd_pull_t *n, void *p32)
 	c_wr32(p + 232, n->ddr_id);
 	c_wr32(p + 236, (unsigned int)n->bs_pa);
 	c_wr32(p + 240, n->bs_len);
-	c_wr32(p + 244, 0);	/* the AArch64 core describes no wrapped part */
-	c_wr32(p + 248, 0);
+	/* a wrapped bitstream's rest: the native pull keeps it in bs for a converted call */
+	c_wr32(p + 244, bs.bs2_pa);
+	c_wr32(p + 248, bs.bs2_len);
 	c_wr32(p + 252, (unsigned int)n->timeout_ms);
 	vpd_seg_out(vpd_seg_dout, &n->dout, p + 264);
 }

@@ -1839,6 +1839,17 @@ static void test_compat(void)
 	CHECK_EQ(get32c(p32, 48 + 180), 5);	/* bs.motion_ratio */
 	CHECK_EQ(get32c(p32, 236), 0x3000000);
 	CHECK_EQ(get32c(p32, 240), 1234);
+	CHECK_EQ(get32c(p32, 244), 0);
+	CHECK_EQ(get32c(p32, 248), 0);
+	/* a wrapped one: its rest in bs and in the head's bs2_pa / bs2_len */
+	bs.bs2_pa = 0x3100000;
+	bs.bs2_len = 66;
+	memcpy(pl.bs, &bs, sizeof(pl.bs));
+	vpd_compat_pull_out(&pl, p32);
+	CHECK_EQ(get32c(p32, 48 + 28), 0x3100000);	/* bs.bs2_pa */
+	CHECK_EQ(get32c(p32, 48 + 32), 66);		/* bs.bs2_len */
+	CHECK_EQ(get32c(p32, 244), 0x3100000);
+	CHECK_EQ(get32c(p32, 248), 66);
 }
 
 /* 32-bit callers of the v2.132 build (vendor_build=v2.132) through their v2.133 images */
