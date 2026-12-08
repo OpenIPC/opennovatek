@@ -464,6 +464,8 @@ int em_queue_preprocess(int fd, int high_priority, em_process_fn func, void *pri
 int em_queue_postprocess(int fd, int high_priority, em_process_fn func, void *priv_param);
 int em_dequeue_preprocess(int fd, em_process_fn func);
 int em_dequeue_postprocess(int fd, em_process_fn func);
+/* ours: fn on the newest job of fd at its entity (under a spinlock); -1 if none */
+int em_peek_putjob(int fd, em_process_fn fn, void *priv_param);
 
 /* registration by gs and vpd */
 int em_register_buffer_ops(struct buffer_operations *ops);
