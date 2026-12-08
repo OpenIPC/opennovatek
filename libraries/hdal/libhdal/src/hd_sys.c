@@ -113,13 +113,16 @@ int hd_sys_ioctl(int fd, unsigned long cmd, void *arg, size_t dump_len)
 		pthread_mutex_unlock(&trace_lock);
 	}
 	/*
-	 * Interrupted calls are made again, but for usr_proc ('U') and
-	 * kflow_gfx ('G'): kflow_gfx answers a failed job with -4, which reads
-	 * as EINTR.
+	 * Interrupted calls are made again, but for vpd ('V'), usr_proc ('U')
+	 * and kflow_gfx ('G'): vpd answers a VPD_PULL_OUT_BUFFER / VPD_POLL
+	 * that timed out with -4 and kflow_gfx a failed job, which read as
+	 * EINTR (made again, a pull that never gets a bitstream never
+	 * returned).
 	 */
 	do {
 		ret = ioctl(fd, cmd, arg);
-	} while (ret < 0 && errno == EINTR && (cmd & 0xff00) != ('U' << 8) && (cmd & 0xff00) != ('G' << 8));
+	} while (ret < 0 && errno == EINTR && (cmd & 0xff00) != ('V' << 8) &&
+		 (cmd & 0xff00) != ('U' << 8) && (cmd & 0xff00) != ('G' << 8));
 	err = errno;
 	if (trace) {
 		pthread_mutex_lock(&trace_lock);
