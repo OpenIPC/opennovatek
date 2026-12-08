@@ -18,7 +18,10 @@ LCD310 #0 as user space sees it. Load after `open_flcd300-drv.ko`, with
   while `/dev/fb0` exists, and waits for it after the mode. The App sets
   LCD310 up first, so they are fb0..fb2 and LCD210's fb3..fb5.
 - the em display entity `lcd0vg` (type 0x60, one chip/engine/minor): the
-  HDAL's video frames on plane 0.
+  HDAL's video frames on plane 0, and the display's frame clock for gs
+  (`register_clock`; each frame end goes to it with `video_process_tick`
+  once the frames the screen let go are handed back, as the vendor's
+  `lcdvg_process_job`; `/proc/flcd300/pip` shows `clock on|off ticks N`).
 - the outputs: the HDMI and VGA codecs through `open_lcd_codec`.
 
 ABI: [`include/videoout/lcd300.h`](../include/videoout/lcd300.h) (numbers and
