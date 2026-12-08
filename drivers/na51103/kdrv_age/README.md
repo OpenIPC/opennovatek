@@ -50,9 +50,11 @@ source 1, UYVY output, dithering, gradients) are refused here too.
 
 Not covered: values of the blending option bytes other than 0 and 1
 (only those were recorded), colour keys (they changed nothing in the
-recorded lists), source 2's colour conversion between classes (only
-same-class jobs were recorded; the permutation is written). qemu-bench
-does no AGE pixel work, so output pixels could not be checked.
+recorded lists), source 2's colour conversion between classes other
+than a YUV picture under an RGB source 1 (that one, a blended
+`hd_gfx_copy` of ARGB onto a YUV frame, converts YUV -> RGB as the
+vendor's: its list recorded with the nvt-engine trace; the other
+cross-class jobs were not recorded and write the permutation).
 
 ## Differences from the vendor module
 
