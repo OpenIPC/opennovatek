@@ -201,6 +201,14 @@ static long get_h26x_param(void __user *arg, unsigned int size, bool compat)
 	r = h26x_param_get(p);
 	if (r)
 		goto out;
+	/*
+	 * a 32-bit caller's layout holds 32-bit addresses: one above 4 GiB
+	 * (set by a native caller) is refused, not cut down
+	 */
+	if (compat && p->param_id == VDOENC_USR_QP_CONFIG && p->usr_qp.qp_map_addr > U32_MAX) {
+		r = -EOVERFLOW;
+		goto out;
+	}
 	if (compat && p->param_id == VDOENC_USR_QP_CONFIG) {
 		VG_H26XENC_USR_QP32 q = {
 			.enable = p->usr_qp.enable,
@@ -381,6 +389,9 @@ static long videoenc_compat_ioctl(struct file *file, unsigned int cmd, unsigned 
 			return -EFAULT;
 		osg_win_from32(&w32, &w);
 		r = venc_h26x_osg_win(set, &w);
+		/* 32-bit addresses in this layout: one above 4 GiB is refused, not cut down */
+		if (!r && !set && w.st_osg_win.st_grap.pa_addr > U32_MAX)
+			r = -EOVERFLOW;
 		if (!r && !set) {
 			osg_win_to32(&w, &w32);
 			if (copy_to_user(arg, &w32, sizeof(w32)))
@@ -403,6 +414,8 @@ static long videoenc_compat_ioctl(struct file *file, unsigned int cmd, unsigned 
 		b.size = b32.size;
 		b.ddr_no = b32.ddr_no;
 		r = ref_buffer_do(cmd, &b);
+		if (!r && _IOC_DIR(cmd) != _IOC_WRITE && b.addr_pa > U32_MAX)
+			r = -EOVERFLOW;		/* not cut down to 32 bits */
 		if (!r && _IOC_DIR(cmd) != _IOC_WRITE) {
 			b32.buf_id = b.buf_id;
 			b32.chip_id = b.chip_id;
