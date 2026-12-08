@@ -196,6 +196,24 @@ void h26xd_sub_sce(u32 plain_stride, u32 *bg_w, u32 *stride)
 	*stride = (*bg_w * 3 / 4 + 15) & ~15u;
 }
 
+int h26xd_sub_cfg(u32 ctrl, u32 plain_stride, u32 height, int sce, u32 pa, u32 size,
+		  struct h26xd_sub *s)
+{
+	u32 bg_w = plain_stride, stride = plain_stride;
+
+	if (sce)
+		h26xd_sub_sce(plain_stride, &bg_w, &stride);
+	if ((u64)stride * height * 3 / 2 > size)
+		return 0;
+	s->ctrl = ctrl | (sce ? H26XD_CHIP_SUB_SCE : 0);
+	s->y = pa;
+	s->uv = pa + stride * height;
+	s->stride = stride;
+	s->bg_w = bg_w;
+	s->bg_h = height;
+	return 1;
+}
+
 #if !H26XD_CHIP_OWN_LL
 int h264d_sub_layout(u32 ratio, int compress, u32 mbs_w, u32 mbs_h,
 		     u32 *code, u32 *stride, u32 *height)

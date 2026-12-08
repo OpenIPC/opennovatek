@@ -901,22 +901,20 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	cfg.uv = c->dpb.pic[cur].uv;
 	cfg.col = c->dpb.pic[cur].col;
 	if (p->sub_yuv_ratio && p->sub_out_frame_buffer.addr_pa && cw > p->yuv_width_thrd) {
-		u32 code, stride, sh_h, sub_w;
+		u32 code, stride, sh_h;
+		struct h26xd_sub sub;
 
 		if (h264d_sub_layout(p->sub_yuv_ratio, 0, sps->pic_width_in_mbs + 1,
-				     sps->pic_height_in_map_units + 1, &code, &stride, &sh_h)) {
-			sub_w = stride;
-			if (sub_sce)
-				h26xd_sub_sce(stride, &sub_w, &stride);
-			if (stride * sh_h * 3 / 2 <= (u32)p->sub_out_frame_buffer.size) {
-				cfg.sub_ctrl = H264D_SUB_CTRL_WORD(code) |
-					       (sub_sce ? H26XD_CHIP_SUB_SCE : 0);
-				cfg.sub_y = p->sub_out_frame_buffer.addr_pa;
-				cfg.sub_uv = cfg.sub_y + stride * sh_h;
-				cfg.sub_stride = stride;
-				r->sub_bg_dim.w = sub_w;
-				r->sub_bg_dim.h = sh_h;
-			}
+				     sps->pic_height_in_map_units + 1, &code, &stride, &sh_h) &&
+		    h26xd_sub_cfg(H264D_SUB_CTRL_WORD(code), stride, sh_h, sub_sce,
+				  p->sub_out_frame_buffer.addr_pa,
+				  (u32)p->sub_out_frame_buffer.size, &sub)) {
+			cfg.sub_ctrl = sub.ctrl;
+			cfg.sub_y = sub.y;
+			cfg.sub_uv = sub.uv;
+			cfg.sub_stride = sub.stride;
+			r->sub_bg_dim.w = sub.bg_w;
+			r->sub_bg_dim.h = sub.bg_h;
 		}
 	}
 	vos_cpu_dcache_sync((VOS_ADDR)(uintptr_t)p->in_bs_buffer.addr_va, ALIGN(len1, 64),
@@ -1266,22 +1264,20 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	cfg.temp0 = temp0;
 	cfg.temp1 = sh->slice_type == H265_SLICE_B ? temp1 : NULL;
 	if (p->sub_yuv_ratio && p->sub_out_frame_buffer.addr_pa && sps->width > p->yuv_width_thrd) {
-		u32 word, fmt, shh, stride, sub_w;
+		u32 word, fmt, shh, stride;
+		struct h26xd_sub sub;
 
 		if (h265d_sub_layout(p->sub_yuv_ratio, sps->width, sps->height, 1u << sps->log2_ctb,
-				     &word, &fmt, &stride, &shh)) {
-			sub_w = stride;
-			if (sub_sce)
-				h26xd_sub_sce(stride, &sub_w, &stride);
-			if (stride * shh * 3 / 2 <= (u32)p->sub_out_frame_buffer.size) {
-				cfg.out_fmt = fmt;
-				cfg.sub_word = word | (sub_sce ? H26XD_CHIP_SUB_SCE : 0);
-				cfg.sub_y = p->sub_out_frame_buffer.addr_pa;
-				cfg.sub_uv = cfg.sub_y + stride * shh;
-				cfg.sub_stride = stride;
-				r->sub_bg_dim.w = sub_w;
-				r->sub_bg_dim.h = shh;
-			}
+				     &word, &fmt, &stride, &shh) &&
+		    h26xd_sub_cfg(word, stride, shh, sub_sce, p->sub_out_frame_buffer.addr_pa,
+				  (u32)p->sub_out_frame_buffer.size, &sub)) {
+			cfg.out_fmt = fmt;
+			cfg.sub_word = sub.ctrl;
+			cfg.sub_y = sub.y;
+			cfg.sub_uv = sub.uv;
+			cfg.sub_stride = sub.stride;
+			r->sub_bg_dim.w = sub.bg_w;
+			r->sub_bg_dim.h = sub.bg_h;
 		}
 	}
 	/* the FIFO flow's table covers the access unit from its start */

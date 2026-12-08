@@ -173,6 +173,19 @@ u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const int *l0, int 
  * 16-aligned (the line offset; UV after lines * that)
  */
 void h26xd_sub_sce(u32 plain_stride, u32 *bg_w, u32 *stride);
+/* the reduced copy's register values and the size the decoder reports */
+struct h26xd_sub {
+	u32 ctrl;		/* H.264 0x1894 / H.265 0x1d0 */
+	u32 y, uv, stride;	/* stride: both halves of 0x18a0 / 0x1dc */
+	u32 bg_w, bg_h;		/* sub_bg_dim */
+};
+/*
+ * The copy of a plain layout (plain_stride x height, control word ctrl) at
+ * pa, compressed when sce (ctrl | H26XD_CHIP_SUB_SCE, h26xd_sub_sce()'s
+ * line offset); 0 when it does not fit size bytes
+ */
+int h26xd_sub_cfg(u32 ctrl, u32 plain_stride, u32 height, int sce, u32 pa, u32 size,
+		  struct h26xd_sub *s);
 /* sub-copy parameters for a ratio (2, 4, 32, 64); 0 when unsupported */
 int h264d_sub_layout(u32 ratio, int compress, u32 mbs_w, u32 mbs_h,
 		     u32 *code, u32 *stride, u32 *height);
