@@ -210,15 +210,20 @@ static int putjob(struct video_user_work_t *w, const char *what)
 	return 0;
 }
 
-/* submit one job; without a callback, wait for it and free it */
+/*
+ * submit one job; without a callback, wait for it and free it. With one,
+ * the job may be done and w freed (done_*) before putjob() returns: w is
+ * not read after.
+ */
 static int submit(struct video_user_work_t *w, const usr_callback_func_t *cb, void *priv,
 		  int (*done)(int status, void *user_work), const char *what)
 {
+	unsigned int fd = w->fd;
 	int ret;
 
 	set_callback(w, cb, priv, done);
 	ret = putjob(w, what);
-	usr_flow("tri_%s,fd(%#x) ret(%d) p_work(%p)\n", what, w->fd, ret, w);
+	usr_flow("tri_%s,fd(%#x) ret(%d) p_work(%p)\n", what, fd, ret, w);
 	if (!cb)
 		usr_work_free(w);
 	return ret;
@@ -313,12 +318,14 @@ err:
 	return NULL;
 }
 
+/* async: done_vpe may free the group before putjob() returns (see submit()) */
 static int vpe_submit(struct video_user_work_t *head, bool async)
 {
 	struct video_user_work_t *w;
+	unsigned int fd = head->fd;
 	int ret = putjob(head, "em_user_putjob");
 
-	usr_flow("tri_vpe fd(%#x) ret(%d) p_work(%p)\n", head->fd, ret, head);
+	usr_flow("tri_vpe fd(%#x) ret(%d) p_work(%p)\n", fd, ret, head);
 	if (!async) {
 		while (head) {
 			w = head->next;
