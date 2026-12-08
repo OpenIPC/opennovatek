@@ -290,6 +290,52 @@ static void test_net(void)
 	CHECK_EQ(kai_net_input(parm, M_PARM, imem, KAI_IMEM_MAX + 1, 1), -EINVAL);
 }
 
+/* models that would make the patching or the input write where they should not */
+static void test_net_hostile(void)
+{
+	u8 imem[KAI_IMEM_MAX * KAI_NN_DATA_SIZE];
+	const char *why;
+	u64 c0;
+
+	/*
+	 * Layer 1's program is one null command lying on layer 2's input
+	 * table words (IMEM, IMEM_CNT): no table before the patch, 32
+	 * entries far outside the parameters once its address is physical.
+	 */
+	build_model();
+	kai_wr32(parm + KAI_HEAD_SIZE + 2 * KAI_MCTRL_SIZE + 4 * KAI_M_LAYER, 5);
+	put_head(0x410, 1, KAI_HEAD_SIZE + 2 * KAI_MCTRL_SIZE + 4 * KAI_M_IMEM, 8,
+		 KDRV_AI_ENG_CNN);
+	kai_wr64(parm + KAI_HEAD_SIZE + 2 * KAI_MCTRL_SIZE + 4 * KAI_M_IMEM, (u64)0x00100000 << 8);
+	CHECK_EQ(kai_net_check(parm, M_PARM, &why), 0);
+	CHECK_EQ(kai_net_patch(parm, M_PARM, &mem), -EINVAL);
+	CHECK_EQ(kai_net_check(parm, 0x80000000u, &why), -EINVAL);
+
+	/* two inputs, the second command not an update: refused, nothing changed */
+	build_model();
+	CHECK_EQ(kai_net_patch(parm, M_PARM, &mem), 0);
+	memset(imem, 0, sizeof(imem));
+	kai_wr32(imem + 0, 0x30000000);
+	kai_wr32(imem + 8, 64);
+	kai_wr32(imem + 16, 0x30001000);
+	kai_wr32(imem + 24, 32);
+	c0 = cmd(0x500, 0);
+	kai_wr64(parm + 0x508, 0);
+	CHECK_EQ(kai_net_input(parm, M_PARM, imem, KAI_IMEM_MAX, 1), -EINVAL);
+	CHECK_EQ(cmd(0x500, 0), c0);
+	CHECK_EQ(kai_rd32(parm + 0x200), 0);
+
+	/* a NUE2 program of one command at the parameters' end: the second input is past it */
+	build_model();
+	put_head(0x400, 9, 0x500, 8, KDRV_AI_ENG_NUE2);
+	CHECK_EQ(kai_net_input(parm, 0x508, imem, KAI_IMEM_MAX, 1), -EINVAL);
+	CHECK_EQ(cmd(0x500, 0), 0x8000f00800000000ull);
+	/* with one input it fits */
+	memset(imem + 16, 0, 16);
+	CHECK_EQ(kai_net_input(parm, 0x508, imem, KAI_IMEM_MAX, 1), 0);
+	CHECK_EQ(cmd(0x500, 0), 0x8000f00830000000ull);
+}
+
 /*
  * Parameters as libvendor_ai 02.05 hands them in: table pointers and
  * program addresses its virtual addresses, tagged addresses physical,
@@ -526,6 +572,7 @@ int main(void)
 	test_state();
 	test_ll();
 	test_net();
+	test_net_hostile();
 	test_user_mapped();
 	test_models();
 	test_graph();

@@ -35,12 +35,22 @@ static int in_area(u32 size, u32 off, u32 len)
 	return off <= size && len <= size - off;
 }
 
+/* a mode-control entry's I/O tables inside the parameters */
+static int io_ok(const u8 *parm, u32 size, u32 i)
+{
+	u32 io = kai_mctrl(parm, i, KAI_M_IMEM), ic = kai_mctrl(parm, i, KAI_M_IMEM_CNT);
+	u32 oo = kai_mctrl(parm, i, KAI_M_OMEM), oc = kai_mctrl(parm, i, KAI_M_OMEM_CNT);
+
+	return ic <= 64 && oc <= 64 && (!ic || in_area(size, io, ic * KAI_NN_DATA_SIZE)) &&
+	       (!oc || in_area(size, oo, oc * KAI_NN_DATA_SIZE));
+}
+
 int kai_net_check(const u8 *parm, u32 size, const char **why)
 {
 	u32 n, i;
 
-	*why = "too small for a model head";
-	if (size < KAI_HEAD_SIZE)
+	*why = "too small for a model head, or 2 GiB or more";
+	if (size < KAI_HEAD_SIZE || size >= 0x80000000u)	/* offsets + strides stay in u32 */
 		return -EINVAL;
 	n = kai_head(parm, KAI_H_MCTRL_NUM);
 	*why = "no layers, or the mode-control table past the parameters";
@@ -48,13 +58,10 @@ int kai_net_check(const u8 *parm, u32 size, const char **why)
 		return -EINVAL;
 	for (i = 0; i < n; i++) {
 		u32 trig = kai_mctrl(parm, i, KAI_M_TRIG);
-		u32 io = kai_mctrl(parm, i, KAI_M_IMEM), ic = kai_mctrl(parm, i, KAI_M_IMEM_CNT);
-		u32 oo = kai_mctrl(parm, i, KAI_M_OMEM), oc = kai_mctrl(parm, i, KAI_M_OMEM_CNT);
 		struct kai_layer l;
 
 		*why = "an I/O table past the parameters";
-		if (ic > 64 || oc > 64 || (ic && !in_area(size, io, ic * KAI_NN_DATA_SIZE)) ||
-		    (oc && !in_area(size, oo, oc * KAI_NN_DATA_SIZE)))
+		if (!io_ok(parm, size, i))
 			return -EINVAL;
 		if (trig != KAI_TRIG_LL)
 			continue;
@@ -165,6 +172,14 @@ int kai_net_patch(u8 *parm, u32 size, const struct kai_net_mem *mem)
 		u32 layer = kai_mctrl(parm, i, KAI_M_LAYER);
 		struct kai_layer l;
 
+		/*
+		 * The tables and programs are patched in place, and a model
+		 * whose areas overlap the mode-control table could change the
+		 * entries still to come: each entry's tables are checked again
+		 * as they are used (kai_net_layer() checks the program).
+		 */
+		if (!io_ok(parm, size, i))
+			return -EINVAL;
 		/* the I/O tables: a layer's stripes share them */
 		if (layer != last_layer) {
 			u32 io = kai_mctrl(parm, i, KAI_M_IMEM), ic = kai_mctrl(parm, i, KAI_M_IMEM_CNT);
@@ -258,21 +273,32 @@ int kai_net_input(u8 *parm, u32 size, const u8 *imem, unsigned int n, int sign)
 {
 	u32 tbl, cnt, k;
 	struct kai_layer l;
+	int pass;
 
-	if (n > KAI_IMEM_MAX || kai_net_layer(parm, size, 0, &l))
+	if (n > KAI_IMEM_MAX || kai_net_layer(parm, size, 0, &l) || !io_ok(parm, size, 0))
 		return -EINVAL;
-	/* the program's address updates: SAI0 (CNN), SAI0..2 (NUE2) */
-	for (k = 0; k < input_cmds(&l) && k < n; k++) {
-		const u8 *d = imem + k * KAI_NN_DATA_SIZE;
-		u32 off = l.ll_off + 8 * k, pa = kai_rd32(d);
-		u64 c = kai_rd64(parm + off);
+	/*
+	 * The program's address updates: SAI0 (CNN), SAI0..2 (NUE2). Every
+	 * input's command is checked (inside the program, an update) before
+	 * any is changed: a refused input leaves the program as it was.
+	 */
+	for (pass = 0; pass < 2; pass++) {
+		for (k = 0; k < input_cmds(&l) && k < n; k++) {
+			const u8 *d = imem + k * KAI_NN_DATA_SIZE;
+			u32 off = l.ll_off + 8 * k, pa = kai_rd32(d);
+			u64 c;
 
-		if (!kai_rd32(d + 8) || !pa)	/* size, pa: an input there */
-			continue;
-		if (kai_ll_type(c) != KAI_LL_UPD || off + 8 > l.ll_off + l.ll_size)
-			return -EINVAL;
-		kai_wr64(parm + off, (c & 0xFFFFFFFF00000000ull) |
-			 (u32)(kai_ll_val(c) + (sign > 0 ? pa : 0u - pa)));
+			if (!kai_rd32(d + 8) || !pa)	/* size, pa: an input there */
+				continue;
+			if (8 * (k + 1) > l.ll_size)
+				return -EINVAL;
+			c = kai_rd64(parm + off);
+			if (kai_ll_type(c) != KAI_LL_UPD)
+				return -EINVAL;
+			if (pass)
+				kai_wr64(parm + off, (c & 0xFFFFFFFF00000000ull) |
+					 (u32)(kai_ll_val(c) + (sign > 0 ? pa : 0u - pa)));
+		}
 	}
 	/* and the first layer's input table */
 	tbl = kai_mctrl(parm, 0, KAI_M_IMEM);
