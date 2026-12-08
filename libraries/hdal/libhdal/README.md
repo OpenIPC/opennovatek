@@ -633,17 +633,18 @@ the open modules and the boards' vendor modules:
 | capture | live view of 4 channels (the SDK's graph word for word), recording H.264 (MH, open modules); pulls of a bound capture on every channel (with `open_vpd` b5d9b88: the pulled pictures checked, the SDK's library the same) and user-trigger pulls on every channel (open modules and the MH vendor modules). The vendor modules' bound capture gives zero pictures in qemu with either library (live view black), not this library's. qemu-bench: `ahd-cameras=0xf,ahd-xcap=0x03020100` puts a camera on each of the four BT.656 pads (the board feeds two) |
 | OSG | display stamps and masks (`hdal-play -S`: stamp, solid and hollow mask, mosaic, gone after stop); virtual displays (`hdal-osg -d 2`: the stamp, masks and mosaic drawn into the pushed frame match the host reference, and are the SDK's library's frames byte for byte, every call's result the same; open modules; the SDK's pull_out_buf gives no address, this library the pushed frame's). Not: encoder stamps not run |
 | audio | AHB80N04R-MH, open modules (`hdal-audio`, the model's SSP tx files checked by script): push to audioout 0 (SSP1, 1000 Hz) and 1 (HDMI, 1500 Hz), bitstream playback audiodec -> audioout (700 Hz), live sound (record channel 0 on SSP1), recording audiocap -> audioenc of two TDM channels (pull, and poll_list / recv_list: 250 / 500 Hz), audiocap pull (an addition, as on NA51103); the SDK's library the same sounds on the same SSPs (after `open_kflow_audio` 0a7b304). Codecs: G.711 A-law / mu-law and AAC-LC by the kernel as NA51068's vendor flow does it (`open_kflow_audio` codes through the codec registry, `open_audcodec68` registers AAC and G.711): recordings decoded by host ffmpeg (AAC 250 Hz 85.5 dB / 500 Hz 33.5 dB SNR on two TDM channels, A-law and mu-law 250 / 500 Hz), bitstream playback of ffmpeg's files = ffmpeg's decode (AAC within 1 LSB, G.711 exact), on SSP1 and HDMI. The SDK's library refuses every codec but PCM (audioenc OUT, audiodec IN: "codec_type is an invalid value"), and no codec module ships on the boards, so with the vendor's software NA51068 records and plays PCM only. Not: the vendor modules (the NBD stack has no record device, the MH vendor stack not run with audio), ADPCM |
-| gfx | through `/dev/gm2d` (`src/na51068/gfx.c`: the GM2D's and the SSCA's command lists, as the SDK's library over libgm2d writes them): scale (Y8, UYVY, ARGB8888, ARGB1555; the SSCA lists byte for byte the SDK's), copy ARGB8888 / ARGB1555 (also blended, colour key), rotate 90 / 180 / 270 / MIRRORX / MIRRORY (ARGB), rectangles and straight lines (ARGB), slanted ARGB1555 lines (the CPU), arithmetic, memset, memcpy; `hdal-gfx` on the open modules: the same results as the SDK's library for every call, the same destination bytes for scale, copy, blend, key, solid rectangles and the ARGB1555 line. Not: 4:2:0 / Y8 in the GM2D and 4:2:0 scaling (refused, as the SDK's), pictures wider than 1024 for the SSCA (the SDK's cuts stripes), slanted ARGB8888 lines (the SDK's draws them) |
+| gfx | through `/dev/gm2d` (`src/na51068/gfx.c`: the GM2D's and the SSCA's command lists, as the SDK's library over libgm2d writes them): scale (Y8, UYVY, ARGB8888, ARGB1555; the SSCA lists byte for byte the SDK's), copy ARGB8888 / ARGB1555 (also blended, colour key), rotate 90 / 180 / 270 / MIRRORX / MIRRORY (ARGB), rectangles and lines (ARGB, slanted too), arithmetic, memset, memcpy; `hdal-gfx -i` on the open modules (qemu-bench qb-gn): every GM2D list the SDK's list word for word, every call's result the same, every destination picture the same bytes as the SDK's library's (checked against pictures computed from the recorded lists). Not: 4:2:0 / Y8 in the GM2D and 4:2:0 scaling (refused, as the SDK's), pictures wider than 1024 for the SSCA (the SDK's cuts stripes) |
 
-gfx differs from the SDK's library on purpose where the SDK's ignores the
-API: a rotation uses the source region (the SDK's rotates the whole
-source picture), hollow rectangles and lines keep the thickness and
-NA51103's geometry (four bars; the SDK's draws a two-pixel outline and a
-one-pixel line). The fill colour goes to the GM2D as the SDK's library
-writes it (ARGB8888 turned to RGBA; for ARGB1555 the colour's low 16
-bits as a pixel); qemu-bench's nvt-gm2d reads that register as ARGB, so
-in qemu both libraries' rectangles come out in other colours than the
-API's (the model's reading, not checked on silicon).
+gfx draws as the SDK's library does, also where that ignores the API
+(its recorded lists): a rotation turns the whole source picture (the
+region is checked, not used), source pixel (0, 0) placed from the
+destination position by the rotated picture's size; a hollow rectangle
+is a two-pixel outline whatever the thickness (eight one-pixel lines);
+a line is one pixel wide; a solid rectangle is copied when its colour is
+opaque and blended over the destination by one minus its alpha
+otherwise, a line multiplied by the source alpha when opaque; the fill
+colour is ARGB8888 turned to RGBA, for ARGB1555 the colour's low 16
+bits read as a pixel.
 
 Known differences from the SDK's library: the encoder's `line_idx` (it
 sends 128, we 0), unused rate-control words (it fills 0xfefefefe, we

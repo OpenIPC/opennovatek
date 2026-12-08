@@ -45,4 +45,7 @@
 #define AU_DOUT_MINOR(n)		(0x80 + (n))
 #define AU_DIN_MINOR(n)			(0x80 + (n))
 
+/* rotations, rectangles and lines as the SDK's library draws them (na51068/gfx.c, hd_chip_gfx_draw) */
+#define HDAL_GFX_CHIP_DRAW	1
+
 #endif

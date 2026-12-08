@@ -571,6 +571,25 @@ void hd_chip_gfx_close(void);
 int hd_chip_gfx_fmt_ok(int age, HD_VIDEO_PXLFMT f);
 HD_RESULT hd_chip_gfx_scale(const struct hd_gfx_win *in, const struct hd_gfx_win *out, unsigned int n);
 HD_RESULT hd_chip_gfx_age(enum hd_gfx_age_op op, const struct hd_gfx_age_job *j, unsigned int n);
+/*
+ * A chip whose vendor library draws rotations, rectangles and lines its own
+ * way (NA51068: hdal_chip.h defines HDAL_GFX_CHIP_DRAW) gets them whole:
+ * the pictures (whole) and the request's geometry, after the API's checks.
+ */
+enum hd_gfx_draw_op { HD_GFX_DOP_ROTATE, HD_GFX_DOP_RECT, HD_GFX_DOP_LINE, HD_GFX_DOP_COPY };
+struct hd_gfx_draw {
+	enum hd_gfx_draw_op op;
+	struct hd_gfx_win src, dst;	/* whole pictures (src: rotate; copy: the source region) */
+	INT32 x0, y0, x1, y1;		/* rotate, copy: x0, y0 the destination position; line: the ends */
+	UINT32 w, h;			/* rect */
+	UINT32 color;			/* copy: the colour key (0: none) */
+	int hollow;			/* rect */
+	int blend;			/* copy: alpha 1 */
+	unsigned int rot_mode;		/* rotate: as hd_gfx_age_job's */
+};
+/* HD_OK, or the vendor's result for a request the chip's engine has not */
+HD_RESULT hd_chip_gfx_draw_check(const struct hd_gfx_draw *d);
+HD_RESULT hd_chip_gfx_draw(const struct hd_gfx_draw *d);
 
 /* ---- on-screen graphics (hd_osg.c; na51103: /dev/kflow_osg) ---- */
 /* a path of a stamp or mask port (its input or output byte past the unit's ports) */

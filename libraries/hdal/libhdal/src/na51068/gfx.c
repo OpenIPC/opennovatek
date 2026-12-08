@@ -180,7 +180,7 @@ static HD_RESULT cl_run(int ssca)
 #define NOP		0x080u
 #define SSCA(r)		(0x1000u + (r))
 
-/* the target: a window of the picture, its own top-left the origin */
+/* the target: the whole destination picture (as the SDK's library) */
 static void target(const struct hd_gfx_win *d)
 {
 	put(WAIT_GM2D | NOP, 0);
@@ -207,90 +207,144 @@ static uint32_t rgba(HD_VIDEO_PXLFMT f, UINT32 c)
 	return r << 24 | g5 << 16 | b << 8 | a;
 }
 
-static void fill(const struct hd_gfx_age_job *j)
-{
-	put(0x2c, rgba(j->d.fmt, j->color));
-	put(0x04, 0x00060002);			/* source one, destination one minus source alpha */
-	put(0x24, 0);
-	put(0x28, (j->d.h - 1) << 16 | (j->d.w - 1));
-	put(WAIT_GM2D | 0x20, 2);
-}
-
-/* where source pixel (0, 0) lands in the w x h destination, and the GM2D's rotation */
-static int rotation(unsigned int mode, UINT32 w, UINT32 h, uint32_t *xy, uint32_t *rot)
-{
-	switch (mode) {
-	case 0: *rot = 0; *xy = 0; return 0;
-	case 1: *rot = 3; *xy = w - 1; return 0;				/* 90 */
-	case 2: *rot = 2; *xy = (h - 1) << 16 | (w - 1); return 0;	/* 180 */
-	case 3: *rot = 1; *xy = (h - 1) << 16; return 0;			/* 270 */
-	case 4: *rot = 5; *xy = (h - 1) << 16; return 0;			/* MIRRORY: upside down */
-	case 6: *rot = 4; *xy = w - 1; return 0;				/* MIRRORX: left-right */
-	}
-	return -1;
-}
-
-static int blit(const struct hd_gfx_age_job *j, unsigned int mode, UINT32 key, int keyed)
-{
-	uint32_t xy, rot, c = 0x80000000u | (uint32_t)gm2d_fmt(j->s1.fmt);
-
-	if (rotation(mode, j->d.w, j->d.h, &xy, &rot) < 0)
-		return -1;
-	if (keyed) {
-		put(0x40, key & 0xffffff);
-		c |= 0x08000000u;
-	}
-	put(0x3c, j->s1.lofs[0]);
-	put(0x144, 0);
-	put(0x04, 0x00060005);			/* source alpha, one minus source alpha */
-	put(0x34, (uint32_t)j->s1.addr[0]);
-	put(0x38, j->s1.h << 16 | j->s1.w);
-	put(0x48, xy);
-	if (!mode) {
-		put(0x4c, j->d.h << 16 | j->d.w);
-		put(0x54, 0x4000);
-		put(0x50, 0x4000);
-	}
-	put(WAIT_GM2D | 0x30, c | rot << 20);
-	return 0;
-}
-
+/* copies, rotations, rectangles and lines all come as whole drawings (hd_chip_gfx_draw) */
 HD_RESULT hd_chip_gfx_age(enum hd_gfx_age_op op, const struct hd_gfx_age_job *j, unsigned int n)
 {
-	unsigned int i;
-	HD_RESULT r = HD_OK;
+	(void)op;
+	(void)j;
+	(void)n;
+	return HD_ERR_NOT_SUPPORT;
+}
+
+/* ---- copies, rotations, rectangles and lines, as the SDK's library draws them ---- */
+
+/*
+ * The SDK's library (over libgm2d) draws these on the whole destination
+ * picture, its lists recorded with open_gm2d's dump (SP/hdal3/n68/re/
+ * sdk-gm2d-lists-gn.txt, run g5 on qemu-bench qb-gn):
+ *  - a rotation blits the whole source picture (the region is not used),
+ *    source alpha over the destination, source pixel (0, 0) at the corner
+ *    the rotation takes it to from the destination position;
+ *  - a solid rectangle: one fill, copied when the colour is opaque (blend
+ *    ZERO / ONE), else one minus source alpha over the destination;
+ *  - a hollow rectangle: a two-pixel outline whatever the thickness, the
+ *    eight one-pixel lines left, bottom, top, right of the rectangle then
+ *    of the one inside it, copied;
+ *  - a copy: one blit of the source region to the destination position,
+ *    source alpha over the destination (always), a non-zero colour key the
+ *    engine's source key, the target described twice when alpha is 1;
+ *  - a line: one one-pixel line from end to end, the thickness not used,
+ *    the destination times the source's alpha when the colour is opaque
+ *    (blend 5 / 2), else one minus it (6 / 2).
+ */
+static int opaque(HD_VIDEO_PXLFMT f, UINT32 c)
+{
+	return f == HD_VIDEO_PXLFMT_ARGB8888 ? (c >> 24) == 0xff : (c & 0x8000) != 0;
+}
+
+static uint32_t yx(INT32 x, INT32 y)
+{
+	return (uint32_t)(y & 0xffff) << 16 | (uint32_t)(x & 0xffff);
+}
+
+static void line(INT32 x0, INT32 y0, INT32 x1, INT32 y1)
+{
+	put(0x24, yx(x0, y0));
+	put(0x28, yx(x1, y1));
+	put(WAIT_GM2D | 0x20, 1);
+}
+
+HD_RESULT hd_chip_gfx_draw_check(const struct hd_gfx_draw *d)
+{
+	if (d->op != HD_GFX_DOP_ROTATE)
+		return HD_OK;	/* the formats: the API's checks (-10, as the SDK's) */
+	/* the SDK's: HD_ERR_ABORT for a rotation its engine has not */
+	if (gm2d_fmt(d->src.fmt) < 0 || gm2d_fmt(d->dst.fmt) < 0 || d->rot_mode == 0 || d->rot_mode == 5 ||
+	    d->rot_mode == 7)
+		return HD_ERR_ABORT;
+	return HD_OK;
+}
+
+HD_RESULT hd_chip_gfx_draw(const struct hd_gfx_draw *d)
+{
+	const struct hd_gfx_win *t = &d->dst;
+	INT32 x = d->x0, y = d->y0, x1, y1;
+	uint32_t xy, rot;
+	int k;
 
 	if (!g.map)
 		return HD_ERR_INIT;
-	for (i = 0; i < n && r == HD_OK; i++) {
-		const struct hd_gfx_age_job *x = &j[i];
+	if (gm2d_fmt(t->fmt) < 0)
+		return HD_ERR_NG;
+	cl_begin();
+	target(t);
+	switch (d->op) {
+	case HD_GFX_DOP_COPY:
+		/* the SDK's: with alpha 1 the target is described twice; a key enables the source key */
+		if (d->blend)
+			target(t);
+		if (d->color)
+			put(0x40, d->color & 0xffffff);
+		put(0x3c, d->src.lofs[0]);
+		put(0x144, 0);
+		put(0x04, 0x00060005);
+		put(0x34, (uint32_t)d->src.addr[0]);
+		put(0x38, d->src.h << 16 | d->src.w);
+		put(0x48, yx(x, y));
+		put(0x4c, d->src.h << 16 | d->src.w);
+		put(0x54, 0x4000);
+		put(0x50, 0x4000);
+		put(WAIT_GM2D | 0x30, 0x80000000u | (uint32_t)gm2d_fmt(d->src.fmt) | (d->color ? 0x08000000u : 0));
+		break;
+	case HD_GFX_DOP_ROTATE: {
+		INT32 sw = (INT32)d->src.w, sh = (INT32)d->src.h;
 
-		if (gm2d_fmt(x->d.fmt) < 0 || (x->src1 && gm2d_fmt(x->s1.fmt) < 0) || !x->d.w || !x->d.h)
-			return HD_ERR_NG;
-		if (op == HD_GFX_AGE_ROTATE) {
-			uint32_t xy, rot;
-
-			if (rotation(x->rot_mode, x->d.w, x->d.h, &xy, &rot) < 0)
-				return HD_ERR_NOT_SUPPORT;
+		switch (d->rot_mode) {
+		case 1: rot = 3; xy = yx(x + sh - 1, y); break;			/* 90 */
+		case 2: rot = 2; xy = yx(x + sw - 1, y + sh - 1); break;	/* 180 */
+		case 3: rot = 1; xy = yx(x, y + sw - 1); break;			/* 270 */
+		case 4: rot = 5; xy = yx(x, y + sh - 1); break;			/* MIRRORY */
+		case 6: rot = 4; xy = yx(x + sw - 1, y); break;			/* MIRRORX */
+		default:
+			gioctl(K68_GM2D_REL_LIB_LOCK, K68_GM2D_LOCK_FIRE);
+			return HD_ERR_ABORT;
 		}
-		cl_begin();
-		target(&x->d);
-		switch (op) {
-		case HD_GFX_AGE_COPY:
-			blit(x, 0, 0, 0);
-			break;
-		case HD_GFX_AGE_ROTATE:
-			blit(x, x->rot_mode, 0, 0);
-			break;
-		case HD_GFX_AGE_RECT:
-		case HD_GFX_AGE_LINE:
-			fill(x);
-			break;
-		}
-		put(WAIT_GM2D | WAIT_SSCA | NOP, 0);
-		r = cl_run(0);
+		put(0x3c, d->src.lofs[0]);
+		put(0x144, 0);
+		put(0x04, 0x00060005);
+		put(0x34, (uint32_t)d->src.addr[0]);
+		put(0x38, d->src.h << 16 | d->src.w);
+		put(0x48, xy);
+		put(WAIT_GM2D | 0x30, 0x80000000u | (uint32_t)gm2d_fmt(d->src.fmt) | rot << 20);
+		break;
 	}
-	return r;
+	case HD_GFX_DOP_RECT:
+		x1 = x + (INT32)d->w - 1;
+		y1 = y + (INT32)d->h - 1;
+		put(0x2c, rgba(t->fmt, d->color));
+		if (!d->hollow) {
+			put(0x04, opaque(t->fmt, d->color) ? 0x00010002 : 0x00060002);
+			put(0x24, yx(x, y));
+			put(0x28, yx(x1, y1));
+			put(WAIT_GM2D | 0x20, 2);
+			break;
+		}
+		put(0x04, 0x00010002);
+		for (k = 0; k < 2; k++) {
+			line(x + k, y + k, x + k, y1 - k);		/* left */
+			line(x + k, y1 - k, x1 - k, y1 - k);		/* bottom */
+			line(x + k, y + k, x1 - k, y + k);		/* top */
+			line(x1 - k, y + k, x1 - k, y1 - k);		/* right */
+		}
+		break;
+	case HD_GFX_DOP_LINE:
+		put(0x2c, rgba(t->fmt, d->color));
+		put(0x04, opaque(t->fmt, d->color) ? 0x00050002 : 0x00060002);
+		line(x, y, d->x1, d->y1);
+		break;
+	}
+	put(WAIT_GM2D | WAIT_SSCA | NOP, 0);
+	return cl_run(0);
 }
 
 /* ---- the SSCA ---- */

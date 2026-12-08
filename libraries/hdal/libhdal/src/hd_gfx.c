@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <hdal_chip.h>
 #include "hdal_int.h"
 
 #define GFX_MAX_JOBS	256	/* per kernel request */
@@ -113,7 +114,7 @@ static int is_yuv_2p(HD_VIDEO_PXLFMT f)
 
 /* ---- a plan: the jobs of a call or a list, in order ---- */
 
-enum step_kind { ST_SCALE, ST_AGE, ST_SLANT, ST_ARITH, ST_MEMSET };
+enum step_kind { ST_SCALE, ST_AGE, ST_SLANT, ST_ARITH, ST_MEMSET, ST_CHIP };
 
 struct step {
 	enum step_kind kind;
@@ -123,6 +124,7 @@ struct step {
 	HD_GFX_DRAW_LINE line;		/* ST_SLANT (coordinates aligned) */
 	HD_GFX_ARITHMETIC arith;	/* ST_ARITH */
 	HD_GFX_DRAW_RECT rect;		/* ST_MEMSET */
+	struct hd_gfx_draw draw;	/* ST_CHIP */
 };
 
 struct plan {
@@ -170,6 +172,22 @@ static HD_RESULT add_age(struct plan *p, enum hd_gfx_age_op op, const struct hd_
 
 /* ---- the operations: checks, then steps ---- */
 
+#ifdef HDAL_GFX_CHIP_DRAW
+/* a drawing the chip does its own way (hdal_int.h, struct hd_gfx_draw) */
+static HD_RESULT add_chip(struct plan *p, const struct hd_gfx_draw *d)
+{
+	HD_RESULT r = hd_chip_gfx_draw_check(d);
+	struct step *s;
+
+	if (r != HD_OK)
+		return r;
+	if (!(s = plan_add(p, ST_CHIP)))
+		return HD_ERR_NOMEM;
+	s->draw = *d;
+	return HD_OK;
+}
+#endif
+
 static HD_RESULT plan_scale(struct plan *p, const HD_GFX_SCALE *a)
 {
 	const HD_IRECT *sr = &a->src_region, *dr = &a->dst_region;
@@ -192,7 +210,7 @@ static HD_RESULT plan_scale(struct plan *p, const HD_GFX_SCALE *a)
 }
 
 static HD_RESULT plan_copy(struct plan *p, const HD_GFX_IMG_BUF *src, const HD_IRECT *sr, const HD_GFX_IMG_BUF *dst,
-			   INT32 dx, INT32 dy, int blend)
+			   INT32 dx, INT32 dy, int blend, UINT32 key)
 {
 	struct hd_gfx_age_job j;
 
@@ -201,6 +219,23 @@ static HD_RESULT plan_copy(struct plan *p, const HD_GFX_IMG_BUF *src, const HD_I
 	if (!img_ok(dst, 1) || !img_ok(src, 1) || !inside(src, sr->x, sr->y, sr->w, sr->h) ||
 	    !inside(dst, dx, dy, sr->w, sr->h))
 		return HD_ERR_NG;
+#ifdef HDAL_GFX_CHIP_DRAW
+	{
+		struct hd_gfx_draw d;
+
+		memset(&d, 0, sizeof(d));
+		d.op = HD_GFX_DOP_COPY;
+		make_win(src, sr->x, sr->y, sr->w, sr->h, &d.src);
+		make_win(dst, 0, 0, dst->dim.w, dst->dim.h, &d.dst);
+		d.x0 = dx;
+		d.y0 = dy;
+		d.blend = blend;
+		d.color = key;
+		return add_chip(p, &d);
+	}
+#else
+	(void)key;
+#endif
 	memset(&j, 0, sizeof(j));
 	j.src1 = 1;
 	make_win(src, sr->x, sr->y, sr->w, sr->h, &j.s1);
@@ -239,6 +274,31 @@ static HD_RESULT plan_rotate(struct plan *p, const HD_GFX_ROTATE *a)
 
 	if (!img_addr_ok(&a->src_img) || !img_addr_ok(&a->dst_img))
 		return HD_ERR_PARAM;
+#ifdef HDAL_GFX_CHIP_DRAW
+	{
+		struct hd_gfx_draw d;
+		HD_RESULT r;
+
+		memset(&d, 0, sizeof(d));
+		d.op = HD_GFX_DOP_ROTATE;
+		d.rot_mode = mode;
+		d.src.fmt = a->src_img.format;
+		d.dst.fmt = a->dst_img.format;
+		if ((r = hd_chip_gfx_draw_check(&d)) != HD_OK)
+			return r;
+		/* the API's checks: the region in the source, the rotated region in the destination */
+		if (!img_ok(&a->dst_img, 1) || !img_ok(&a->src_img, 1) ||
+		    !inside(&a->src_img, sr->x, sr->y, sr->w, sr->h) ||
+		    !inside(&a->dst_img, a->dst_pos.x, a->dst_pos.y, mode & 1 ? sr->h : sr->w,
+			    mode & 1 ? sr->w : sr->h))
+			return HD_ERR_NG;
+		make_win(&a->src_img, 0, 0, a->src_img.dim.w, a->src_img.dim.h, &d.src);
+		make_win(&a->dst_img, 0, 0, a->dst_img.dim.w, a->dst_img.dim.h, &d.dst);
+		d.x0 = a->dst_pos.x;
+		d.y0 = a->dst_pos.y;
+		return add_chip(p, &d);
+	}
+#endif
 	if (!img_ok(&a->dst_img, 1) || !img_ok(&a->src_img, 1) || !inside(&a->src_img, sr->x, sr->y, sr->w, sr->h) ||
 	    !mode)
 		return HD_ERR_NG;
@@ -290,6 +350,22 @@ static HD_RESULT plan_rect(struct plan *p, const HD_GFX_DRAW_RECT *a)
 		return HD_ERR_NG;
 	if (!img_ok(&a->dst_img, 1) || !inside(&a->dst_img, x, y, w, h))
 		return HD_ERR_NG;
+#ifdef HDAL_GFX_CHIP_DRAW
+	if (a->type == HD_GFX_RECT_SOLID || ((INT64)t < w && (INT64)t < h)) {
+		struct hd_gfx_draw d;
+
+		memset(&d, 0, sizeof(d));
+		d.op = HD_GFX_DOP_RECT;
+		make_win(&a->dst_img, 0, 0, a->dst_img.dim.w, a->dst_img.dim.h, &d.dst);
+		d.x0 = x;
+		d.y0 = y;
+		d.w = (UINT32)w;
+		d.h = (UINT32)h;
+		d.color = a->color;
+		d.hollow = a->type == HD_GFX_RECT_HOLLOW;
+		return add_chip(p, &d);
+	}
+#endif
 	if (a->type == HD_GFX_RECT_SOLID)
 		return add_bar(p, HD_GFX_AGE_RECT, &a->dst_img, a->color, x, y, w, h);
 	if ((INT64)t >= w || (INT64)t >= h)
@@ -317,6 +393,21 @@ static HD_RESULT plan_line(struct plan *p, const HD_GFX_DRAW_LINE *a)
 	if (!img_ok(img, 1) || l.start.x > img->dim.w || l.end.x > img->dim.w || l.start.y > img->dim.h ||
 	    l.end.y > img->dim.h || l.thickness >= img->dim.w || l.thickness >= img->dim.h)
 		return HD_ERR_NG;
+#ifdef HDAL_GFX_CHIP_DRAW
+	{
+		struct hd_gfx_draw d;
+
+		memset(&d, 0, sizeof(d));
+		d.op = HD_GFX_DOP_LINE;
+		make_win(img, 0, 0, img->dim.w, img->dim.h, &d.dst);
+		d.x0 = (INT32)l.start.x;
+		d.y0 = (INT32)l.start.y;
+		d.x1 = (INT32)l.end.x;
+		d.y1 = (INT32)l.end.y;
+		d.color = l.color;
+		return add_chip(p, &d);
+	}
+#endif
 	if (l.start.x != l.end.x && l.start.y != l.end.y) {
 		/* slanted: the CPU (the vendor's two formats) */
 		if (img->format != HD_VIDEO_PXLFMT_YUV420 && img->format != HD_VIDEO_PXLFMT_ARGB1555)
@@ -643,6 +734,14 @@ static HD_RESULT run_plan(const struct plan *p)
 			r = cpu_memset(&s->rect);
 			i++;
 			break;
+		case ST_CHIP:
+#ifdef HDAL_GFX_CHIP_DRAW
+			r = hd_chip_gfx_draw(&s->draw);
+#else
+			r = HD_ERR_NOT_SUPPORT;
+#endif
+			i++;
+			break;
 		}
 	}
 	return r;
@@ -683,7 +782,8 @@ static HD_RESULT p_copy(struct plan *p, const void *v)
 	const HD_GFX_COPY *a = v;
 
 	/* alpha 1: blend by the source's alpha; the colour key is not used (as the vendor's) */
-	return plan_copy(p, &a->src_img, &a->src_region, &a->dst_img, a->dst_pos.x, a->dst_pos.y, a->alpha == 1);
+	return plan_copy(p, &a->src_img, &a->src_region, &a->dst_img, a->dst_pos.x, a->dst_pos.y, a->alpha == 1,
+			 a->colorkey);
 }
 
 static HD_RESULT p_transform(struct plan *p, const void *v)
@@ -692,7 +792,7 @@ static HD_RESULT p_transform(struct plan *p, const void *v)
 
 	if (a->src_img.dim.w != a->dst_img.dim.w || a->src_img.dim.h != a->dst_img.dim.h)
 		return HD_ERR_NG;
-	return plan_copy(p, &a->src_img, &a->src_region, &a->dst_img, 0, 0, 0);
+	return plan_copy(p, &a->src_img, &a->src_region, &a->dst_img, 0, 0, 0, 0);
 }
 
 /* ---- the API ---- */
