@@ -30,7 +30,15 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_abi.h>
 #include "dei_flow_logic.h"
+#include <nvt_compat.h>
+
+/* the vendor's numbers carry a pointer's size (the 64-bit App issues 0x..08..) */
+NVT_ABI_VALUE(DI_IOC_GET_GMM_ENABLE, 0xc0047864, 0xc0087864);
+NVT_ABI_VALUE(DI_IOC_SET_DIE_INFO, 0x40047868, 0x40087868);
+NVT_ABI_VALUE(DI_IOC_SET_INIT, 0x400478d9, 0x400878d9);
+NVT_ABI_VALUE(DI_IOC_GET_HW_SPEC_INFO, 0xc02c78db, 0xc02c78db);
 
 #define KFLOW_DEI_VERSION	"2.0.5.000"
 
@@ -727,10 +735,26 @@ static long dei_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 	return dei_set(cmd, &u) ? -EINVAL : 0;
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * AArch32 callers: the 'x' numbers encode a 4-byte pointer there, 8 here;
+ * the structures behind them are laid out alike (SET_UNINIT and
+ * GET_HW_SPEC_INFO are the same numbers in both widths).
+ */
+static long dei_compat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	if (_IOC_TYPE(cmd) == DI_IOC_MAGIC && _IOC_SIZE(cmd) == sizeof(compat_uptr_t))
+		cmd = (cmd & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) |
+		      (sizeof(void *) << _IOC_SIZESHIFT);
+	return dei_ioctl(f, cmd, (unsigned long)compat_ptr(arg));
+}
+static_assert(DI_IOC_SET_INIT == 0x400878d9);
+#endif
+
 static const struct file_operations dei_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = dei_ioctl,
-	.compat_ioctl = dei_ioctl,
+	NVT_COMPAT_IOCTL(dei_compat_ioctl)
 };
 
 static struct miscdevice dei_misc = {

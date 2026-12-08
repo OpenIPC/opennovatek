@@ -19,7 +19,8 @@ struct fb_info;
 struct pip_plane {
 	int state;			/* user's on/off (LCD300_IOC_SET_PLANE_STATE) */
 	int infmt;			/* LCD300_INFMT_* */
-	unsigned int pa, len;		/* memory: from SET_MP_INIT, or our own */
+	unsigned long pa;		/* memory: from SET_MP_INIT, or our own */
+	unsigned int len;
 	void *va;			/* our own memory only */
 	int own;
 	unsigned int src_w, src_h;	/* picture size (the fb's resolution) */
@@ -56,6 +57,7 @@ struct pip {
 	struct l3_wb wb_saved;
 	unsigned int wbj_queued, wbj_finished, wbj_dropped;
 	struct lcd300_mp mp;
+	struct lcd300_scaleout scaleout;	/* the last SET_SCALEOUT (not applied) */
 	int mp_init_done;
 	/* the encoders */
 	codec_setup_t hdmi_setup, vga_setup;
@@ -81,6 +83,7 @@ int pip_fb_init(struct pip *p);
 void pip_fb_exit(struct pip *p);
 void pip_fb_update(struct pip *p, int n);	/* the fb's var/fix from the plane */
 long pip_ioctl(struct pip *p, int plane, unsigned int cmd, unsigned long arg);
+long pip_compat_ioctl(struct pip *p, int plane, unsigned int cmd, unsigned long arg);
 
 /* flcd300_wb.c: the write-back */
 int pip_wb_set(struct pip *p, const struct lcd300_write_back_xm *x);

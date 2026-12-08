@@ -22,7 +22,29 @@
 #include <linux/wait.h>
 #include <comm/log.h>
 #include <kflow_common/ms.h>
+#include <nvt_abi.h>
+#include <nvt_compat.h>
 #include "gfx_logic.h"
+
+/*
+ * The user ABI in both widths: the vendor's AArch32 (v1.10) and AArch64
+ * (v1.13) gfx_flow_ioctl copy sizes and the element sizes of its
+ * gfx_transfer_* functions.
+ */
+NVT_ABI_SIZE(struct gfx_ssca_ioc, 12, 24);
+NVT_ABI_SIZE(struct gfx_age_ioc, 20, 40);
+NVT_ABI_SIZE(struct gfx_syscaps, 28, 28);
+NVT_ABI_SIZE(struct gfx_ssca_img, 0x1c, 0x28);
+NVT_ABI_SIZE(struct gfx_age_src1, 0x34, 0x48);
+NVT_ABI_SIZE(struct gfx_age_src2, 0x6c, 0x80);
+NVT_ABI_OFFSET(struct gfx_age_src2, data, 0x28, 0x38);
+NVT_ABI_SIZE(struct gfx_age_blend, 0x2c, 0x2c);
+NVT_ABI_SIZE(struct gfx_age_dst, 0x28, 0x38);
+NVT_ABI_OFFSET(struct gfx_age_dst, type, 0x1c, 0x28);
+NVT_ABI_VALUE(IOCTL_GFX_SCA, 0xC00C4701, 0xC0184701);
+NVT_ABI_VALUE(IOCTL_GFX_AGE_COPY, 0xC0144702, 0xC0284702);
+NVT_ABI_VALUE(IOCTL_GFX_AGE_ROTATE, 0xC0144705, 0xC0284705);
+NVT_ABI_VALUE(IOCTL_GFX_GET_SYSCAPS, 0xC01C4706, 0xC01C4706);
 
 #define GFX_VERSION		"v1.10"
 #define GFX_WAIT		(3 * HZ)	/* the vendor's 3000 ms */
@@ -214,7 +236,7 @@ static int gfx_run_job(struct gfx_info *info, struct gfx2d_job_head *head)
 }
 
 /* copy job_num elements of size from user space; NULL on failure (*err set) */
-static void *gfx_copy_array(u32 uptr, u32 n, size_t size, int *err)
+static void *gfx_copy_array(uintptr_t uptr, u32 n, size_t size, int *err)
 {
 	void *k;
 
@@ -227,7 +249,7 @@ static void *gfx_copy_array(u32 uptr, u32 n, size_t size, int *err)
 		*err = -5;
 		return NULL;
 	}
-	if (copy_from_user(k, (const void __user *)(uintptr_t)uptr, n * size)) {
+	if (copy_from_user(k, (const void __user *)uptr, n * size)) {
 		gfx_err("copy_from_user fail\n");
 		kfree(k);
 		*err = -2;
@@ -235,6 +257,49 @@ static void *gfx_copy_array(u32 uptr, u32 n, size_t size, int *err)
 	}
 	return k;
 }
+
+/*
+ * A 32-bit caller's array (AArch32 layout, size32 bytes an entry): copied
+ * and converted entry by entry into native ones (conv). Errors as above.
+ */
+static void *gfx_copy_array32(uintptr_t uptr, u32 n, size_t size32, size_t size,
+			      void (*conv)(void *d, const void *s), int *err)
+{
+	void *k32, *k;
+	u32 i;
+
+	k32 = gfx_copy_array(uptr, n, size32, err);
+	if (!k32)
+		return NULL;
+	k = kmalloc_array(n, size, GFP_KERNEL);
+	if (!k) {
+		kfree(k32);
+		*err = -5;
+		return NULL;
+	}
+	for (i = 0; i < n; i++)
+		conv(k + i * size, k32 + i * size32);
+	kfree(k32);
+	return k;
+}
+
+static void conv_ssca_img(void *d, const void *s) { gfx_ssca_img_from32(d, s); }
+static void conv_age_src1(void *d, const void *s) { gfx_age_src1_from32(d, s); }
+static void conv_age_src2(void *d, const void *s) { gfx_age_src2_from32(d, s); }
+static void conv_age_blend(void *d, const void *s) { memcpy(d, s, sizeof(struct gfx_age_blend)); }
+static void conv_age_dst(void *d, const void *s) { gfx_age_dst_from32(d, s); }
+
+/* a 32-bit caller's pointer (only such callers have them: CONFIG_COMPAT) */
+#if NVT_HAVE_COMPAT
+#define GFX_UPTR32(x)	((uintptr_t)compat_ptr(x))
+#else
+#define GFX_UPTR32(x)	((uintptr_t)(x))
+#endif
+
+/* an array of the caller's layout: native, or AArch32 (c32) converted */
+#define GFX_COPY(uptr, n, c32, type, type32, conv, err) \
+	((c32) ? gfx_copy_array32(uptr, n, sizeof(type32), sizeof(type), conv, err) \
+	       : gfx_copy_array(uptr, n, sizeof(type), err))
 
 /*
  * The jobs read and write physical addresses of the caller's choosing (as
@@ -249,10 +314,12 @@ static int gfx_may_dma(void)
 	return 0;
 }
 
-static int ioctl_ssca_do_scaling(unsigned long arg)
+/* uarg: the caller's argument; c32: a 32-bit caller (AArch32 layouts) */
+static int ioctl_ssca_do_scaling(void __user *uarg, bool c32)
 {
 	struct gfx_ssca_ioc ioc;
-	struct ssca_img *in = NULL, *out = NULL;
+	struct gfx_ssca_ioc32 ioc32;
+	struct gfx_ssca_img *in = NULL, *out = NULL;
 	struct gfx2d_job_head *head = NULL;
 	struct ssca_job_cfg *c;
 	int ret = 0, r;
@@ -260,15 +327,24 @@ static int ioctl_ssca_do_scaling(unsigned long arg)
 
 	if (!gfx_may_dma())
 		return -EPERM;
-	if (copy_from_user(&ioc, (void __user *)arg, sizeof(ioc)))
+	if (c32) {
+		if (copy_from_user(&ioc32, uarg, sizeof(ioc32)))
+			return -14;
+		ioc.job_num = ioc32.job_num;
+		ioc.p_in = GFX_UPTR32(ioc32.p_in);
+		ioc.p_out = GFX_UPTR32(ioc32.p_out);
+	} else if (copy_from_user(&ioc, uarg, sizeof(ioc))) {
 		return -14;
+	}
 	if (!ioc.job_num || ioc.job_num > GFX_MAX_JOB_NUM) {
 		gfx_err("check job_num=%u > max_nu=%d fail\n", ioc.job_num, GFX_MAX_JOB_NUM);
 		return -4;
 	}
-	in = gfx_copy_array(ioc.p_in, ioc.job_num, sizeof(*in), &ret);
+	in = GFX_COPY(ioc.p_in, ioc.job_num, c32, struct gfx_ssca_img, struct gfx_ssca_img32,
+		      conv_ssca_img, &ret);
 	if (in)
-		out = gfx_copy_array(ioc.p_out, ioc.job_num, sizeof(*out), &ret);
+		out = GFX_COPY(ioc.p_out, ioc.job_num, c32, struct gfx_ssca_img,
+			       struct gfx_ssca_img32, conv_ssca_img, &ret);
 	if (!out)
 		goto out;
 	head = gfx_new_head(&gfx_ssca, ioc.job_num, ssca_flow_ctl_done_cb);
@@ -304,8 +380,10 @@ out:
 	return ret;
 }
 
-static int ioctl_age_do(unsigned int cmd, unsigned long arg)
+/* cmd: the native command; uarg, c32 as for SSCA */
+static int ioctl_age_do(unsigned int cmd, void __user *uarg, bool c32)
 {
+	struct gfx_age_ioc32 ioc32;
 	unsigned int parts = gfx_age_parts(cmd);
 	struct gfx_age_src1 *s1 = NULL;
 	struct gfx_age_src2 *s2 = NULL;
@@ -319,19 +397,32 @@ static int ioctl_age_do(unsigned int cmd, unsigned long arg)
 
 	if (!gfx_may_dma())
 		return -EPERM;
-	if (copy_from_user(&ioc, (void __user *)arg, sizeof(ioc)))
+	if (c32) {
+		if (copy_from_user(&ioc32, uarg, sizeof(ioc32)))
+			return -14;
+		ioc.job_num = ioc32.job_num;
+		ioc.p_src1 = GFX_UPTR32(ioc32.p_src1);
+		ioc.p_src2 = GFX_UPTR32(ioc32.p_src2);
+		ioc.p_blend = GFX_UPTR32(ioc32.p_blend);
+		ioc.p_dst = GFX_UPTR32(ioc32.p_dst);
+	} else if (copy_from_user(&ioc, uarg, sizeof(ioc))) {
 		return -14;
+	}
 	if (!ioc.job_num || ioc.job_num > GFX_MAX_JOB_NUM) {
 		gfx_err("check job_num=%u > max_nu=%d fail\n", ioc.job_num, GFX_MAX_JOB_NUM);
 		return -4;
 	}
-	if ((parts & 1) && !(s1 = gfx_copy_array(ioc.p_src1, ioc.job_num, sizeof(*s1), &ret)))
+	if ((parts & 1) && !(s1 = GFX_COPY(ioc.p_src1, ioc.job_num, c32, struct gfx_age_src1,
+					   struct gfx_age_src1_32, conv_age_src1, &ret)))
 		goto out;
-	if ((parts & 2) && !(s2 = gfx_copy_array(ioc.p_src2, ioc.job_num, sizeof(*s2), &ret)))
+	if ((parts & 2) && !(s2 = GFX_COPY(ioc.p_src2, ioc.job_num, c32, struct gfx_age_src2,
+					   struct gfx_age_src2_32, conv_age_src2, &ret)))
 		goto out;
-	if ((parts & 4) && !(bl = gfx_copy_array(ioc.p_blend, ioc.job_num, sizeof(*bl), &ret)))
+	if ((parts & 4) && !(bl = GFX_COPY(ioc.p_blend, ioc.job_num, c32, struct gfx_age_blend,
+					   struct gfx_age_blend, conv_age_blend, &ret)))
 		goto out;
-	if (!(dst = gfx_copy_array(ioc.p_dst, ioc.job_num, sizeof(*dst), &ret)))
+	if (!(dst = GFX_COPY(ioc.p_dst, ioc.job_num, c32, struct gfx_age_dst,
+			     struct gfx_age_dst32, conv_age_dst, &ret)))
 		goto out;
 	head = gfx_new_head(&gfx_age, ioc.job_num, age_flow_ctl_done_cb);
 	if (!head) {
@@ -386,13 +477,13 @@ static long gfx_flow_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	mutex_lock(&gfx_mutex);
 	switch (cmd) {
 	case IOCTL_GFX_SCA:
-		ret = ioctl_ssca_do_scaling(arg);
+		ret = ioctl_ssca_do_scaling((void __user *)arg, false);
 		break;
 	case IOCTL_GFX_AGE_COPY:
 	case IOCTL_GFX_AGE_DRAW_RECT:
 	case IOCTL_GFX_AGE_DRAW_LINE:
 	case IOCTL_GFX_AGE_ROTATE:
-		ret = ioctl_age_do(cmd, arg);
+		ret = ioctl_age_do(cmd, (void __user *)arg, false);
 		break;
 	case IOCTL_GFX_GET_SYSCAPS:
 		ret = copy_to_user((void __user *)arg, &gfx_caps, sizeof(gfx_caps)) ? -14 : 0;
@@ -408,10 +499,52 @@ static long gfx_flow_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	return ret;
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: the AArch32 numbers; the argument's array pointers and
+ * the entries' physical addresses are 32 bits, the arrays are converted
+ * entry by entry (gfx_*_from32); SYSCAPS is laid out alike.
+ */
+NVT_COMPAT_SIZE(struct gfx_ssca_ioc32, 12);
+NVT_COMPAT_SIZE(struct gfx_age_ioc32, 20);
+NVT_COMPAT_SIZE(struct gfx_ssca_img32, 0x1c);
+NVT_COMPAT_SIZE(struct gfx_age_src1_32, 0x34);
+NVT_COMPAT_SIZE(struct gfx_age_src2_32, 0x6c);
+NVT_COMPAT_SIZE(struct gfx_age_dst32, 0x28);
+
+static long gfx_flow_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	long ret;
+
+	switch (cmd) {
+	case IOCTL_GFX_SCA32:
+		mutex_lock(&gfx_mutex);
+		ret = ioctl_ssca_do_scaling(uarg, true);
+		mutex_unlock(&gfx_mutex);
+		return ret;
+	case IOCTL_GFX_AGE_COPY32:
+	case IOCTL_GFX_AGE_DRAW_RECT32:
+	case IOCTL_GFX_AGE_DRAW_LINE32:
+	case IOCTL_GFX_AGE_ROTATE32:
+		/* the native command of the same number */
+		cmd = _IOWR(GFX_IOC_MAGIC, _IOC_NR(cmd), struct gfx_age_ioc);
+		mutex_lock(&gfx_mutex);
+		ret = ioctl_age_do(cmd, uarg, true);
+		mutex_unlock(&gfx_mutex);
+		return ret;
+	case IOCTL_GFX_GET_SYSCAPS:
+		return gfx_flow_ioctl(file, cmd, (unsigned long)uarg);
+	}
+	gfx_err("gfx_flow_ioctl not support cmd 0x%x\n", cmd);
+	return -14;
+}
+#endif
+
 static const struct file_operations gfx_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = gfx_flow_ioctl,
-	.compat_ioctl = gfx_flow_ioctl,
+	NVT_COMPAT_IOCTL(gfx_flow_compat_ioctl)
 };
 
 static struct miscdevice gfx_misc_dev = {
@@ -515,18 +648,6 @@ static void gfx_caches_destroy(void)
 static int __init kflow_gfx_init(void)
 {
 	int ret;
-
-	BUILD_BUG_ON(sizeof(struct gfx_ssca_ioc) != 12);
-	BUILD_BUG_ON(sizeof(struct gfx_age_ioc) != 20);
-	BUILD_BUG_ON(sizeof(struct gfx_syscaps) != 28);
-	BUILD_BUG_ON(sizeof(struct gfx_age_src1) != 0x34);
-	BUILD_BUG_ON(sizeof(struct gfx_age_src2) != 0x6c);
-	BUILD_BUG_ON(sizeof(struct gfx_age_blend) != 0x2c);
-	BUILD_BUG_ON(sizeof(struct gfx_age_dst) != 0x28);
-	BUILD_BUG_ON(IOCTL_GFX_SCA != 0xC00C4701);
-	BUILD_BUG_ON(IOCTL_GFX_AGE_COPY != 0xC0144702);
-	BUILD_BUG_ON(IOCTL_GFX_AGE_ROTATE != 0xC0144705);
-	BUILD_BUG_ON(IOCTL_GFX_GET_SYSCAPS != 0xC01C4706);
 
 	pr_info("gfx flow %s (open)\n", GFX_VERSION);
 	gfx_info_init(&gfx_ssca);

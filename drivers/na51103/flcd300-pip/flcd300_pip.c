@@ -34,6 +34,40 @@
 #include <kflow_common/em.h>
 #include <videoout/vg_lcdinfo.h>
 #include "flcd300_pip.h"
+#include <nvt_abi.h>
+#include <nvt_compat.h>
+
+/*
+ * The user ABI in both widths: the sizes the vendor's AArch32 (2.1.27)
+ * and AArch64 (2.1.31) flcd300-pip copy, from their handlers.
+ */
+NVT_ABI_SIZE(struct lcd300_mp, 0xd0, 0x110);
+NVT_ABI_OFFSET(struct lcd300_mp, plane[0].buf_paddr, 0x1c, 0x20);
+NVT_ABI_OFFSET(struct lcd300_mp, plane[0].rle_buf_paddr, 0x24, 0x30);
+NVT_ABI_OFFSET(struct lcd300_mp, plane[1].buf_paddr, 0x58, 0x70);
+NVT_ABI_OFFSET(struct lcd300_mp, reserved, 0xbc, 0xf8);
+NVT_ABI_SIZE(struct lcd300_fhd_wb, 0x20, 0x28);
+NVT_ABI_SIZE(struct lcd300_write_back_xm, 0x34, 0x38);
+NVT_ABI_SIZE(struct lcd300_wb_job, 0x2c, 0x30);
+NVT_ABI_OFFSET(struct lcd300_wb_job, wb_lx, 0x1c, 0x20);
+NVT_ABI_SIZE(struct lcd300_wbaddr_ex, 0x40, 0x60);
+NVT_ABI_OFFSET(struct lcd300_wbaddr_ex, piece_buffer_sz, 0x30, 0x48);
+NVT_ABI_OFFSET(struct lcd300_wbaddr_ex, share_mem_ba, 0x38, 0x50);
+NVT_ABI_OFFSET(struct lcd300_wbaddr_ex, share_mem_sz, 0x3c, 0x58);
+NVT_ABI_SIZE(struct lcd300_fb_cursor, 72, 104);
+NVT_ABI_OFFSET(struct lcd300_fb_cursor, image.data, 44, 56);
+NVT_ABI_OFFSET(struct lcd300_fb_cursor, image.cmap.red, 56, 72);
+NVT_ABI_VALUE(LCD300_IOC_SET_MP_INIT, 0x40d06723, 0x41106723);
+NVT_ABI_VALUE(LCD300_IOC_GET_MP, 0x80d06725, 0x81106725);
+NVT_ABI_VALUE(LCD300_IOC_SET_WRITEBACK, 0x40346716, 0x40386716);
+NVT_ABI_VALUE(LCD300_IOC_GET_FHD_WB, 0x8020672a, 0x8028672a);
+NVT_ABI_VALUE(LCD300_IOC_SET_FHD_WB, 0x4020672b, 0x4028672b);
+NVT_ABI_VALUE(LCD300_IOC_SET_WBADDR_EX, 0x40406732, 0x40606732);
+NVT_ABI_VALUE(LCD300_IOC_GET_WBADDR_EX, 0x80406733, 0x80606733);
+NVT_ABI_VALUE(LCD300_IOC_WB_52, 0x402c6734, 0x40306734);
+NVT_ABI_VALUE(LCD300_IOC_WB_53, 0x402c6735, 0x40306735);
+NVT_ABI_VALUE(LCD300_IOC_SET_SCALEOUT, 0x4014673d, 0x4014673d);
+NVT_ABI_VALUE(LCD300_IOC_GET_DEVICE_CAPABILITY, 0x94086731, 0x94086731);
 
 int suspend_state = 1;
 module_param(suspend_state, int, 0444);
@@ -205,8 +239,8 @@ int pip_plane_apply(struct pip *p, int n)
 	hw.enable = pl->state && pl->pa && pl->src_w && pl->src_h;
 	/* the scanout (from the pan offset on) stays inside the plane's buffer */
 	ext = ((u64)pl->yoffset + pl->src_h) * pl->src_w * bpp / 8;
-	if (hw.enable && (ext > pl->len || pl->pa + ext > 0x100000000ull)) {
-		pr_err_ratelimited("flcd300: plane %d: %ux%u (y offset %u) past its buffer 0x%x+%u: off\n",
+	if (hw.enable && (ext > pl->len || !nvt_pa32_ok(pl->pa, ext))) {
+		pr_err_ratelimited("flcd300: plane %d: %ux%u (y offset %u) past its buffer 0x%lx+%u: off\n",
 				   n, pl->src_w, pl->src_h, pl->yoffset, pl->pa, pl->len);
 		hw.enable = 0;
 	}
@@ -216,7 +250,7 @@ int pip_plane_apply(struct pip *p, int n)
 	hw.bg_h = pl->src_h;
 	hw.w = pl->src_w;
 	hw.h = pl->src_h;
-	hw.pa = pl->pa + pl->yoffset * (pl->src_w * bpp / 8);
+	hw.pa = (u32)(pl->pa + pl->yoffset * (pl->src_w * bpp / 8));	/* below 4 GiB: checked */
 	hw.dst_x = pl->dst_x;
 	hw.dst_y = pl->dst_y;
 	hw.dst_w = pl->dst_w ? pl->dst_w : (n == 2 ? pl->src_w : dw);
@@ -337,6 +371,25 @@ int pip_get_device_capability(struct edid_info *info)
 
 /* ---- /dev/hdal_lcd300_0 ---- */
 
+/* LCD300_IOC_SET_MP_INIT with the argument copied in */
+static long hdal_mp_init(struct pip *p, const struct lcd300_mp *mp)
+{
+	int ret;
+
+	mutex_lock(&p->lock);
+	p->mp_init_done = 0;
+	ret = pip_mp_init(p, mp);
+	mutex_unlock(&p->lock);
+	if (ret)
+		return -EFAULT;		/* the vendor's error for any failure */
+	suspend_state = 1;
+	/* outside p->lock: registering may call set_par */
+	ret = pip_fb_init(p);
+	if (ret)
+		pr_warn("flcd300-pip: framebuffers: %d\n", ret);
+	return 0;
+}
+
 static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct pip *p = &pip0;
@@ -353,19 +406,9 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			kfree(mp);
 			return -EFAULT;
 		}
-		mutex_lock(&p->lock);
-		p->mp_init_done = 0;
-		ret = pip_mp_init(p, mp);
-		mutex_unlock(&p->lock);
+		ret = hdal_mp_init(p, mp);
 		kfree(mp);
-		if (ret)
-			return -EFAULT;		/* the vendor's error for any failure */
-		suspend_state = 1;
-		/* outside p->lock: registering may call set_par */
-		ret = pip_fb_init(p);
-		if (ret)
-			pr_warn("flcd300-pip: framebuffers: %d\n", ret);
-		return 0;
+		return ret;
 	case LCD300_IOC_SET_MP_UNINIT:
 		mutex_lock(&p->lock);
 		pip_mp_uninit(p);
@@ -389,10 +432,108 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: struct lcd300_mp is 208 bytes there (32-bit buffer
+ * addresses), converted both ways; the other commands take ints.
+ */
+NVT_COMPAT_SIZE(struct lcd300_mp32, 0xd0);
+NVT_COMPAT_OFFSET(struct lcd300_mp32, plane[1].buf_paddr, 0x58);
+NVT_COMPAT_OFFSET(struct lcd300_mp32, reserved, 0xbc);
+
+static void mp_from32(struct lcd300_mp *m, const struct lcd300_mp32 *c)
+{
+	int i, j;
+
+	memset(m, 0, sizeof(*m));
+	m->indim = c->indim;
+	m->otype = c->otype;
+	for (i = 0; i < LCD300_PLANES; i++) {
+		m->plane[i].max_w = c->plane[i].max_w;
+		m->plane[i].max_h = c->plane[i].max_h;
+		m->plane[i].max_bpp = c->plane[i].max_bpp;
+		m->plane[i].gui_rld_enable = c->plane[i].gui_rld_enable;
+		m->plane[i].gui_pan_display = c->plane[i].gui_pan_display;
+		m->plane[i].buf_paddr = c->plane[i].buf_paddr;
+		m->plane[i].buf_len = c->plane[i].buf_len;
+		m->plane[i].rle_buf_paddr = c->plane[i].rle_buf_paddr;
+		m->plane[i].rle_buf_len = c->plane[i].rle_buf_len;
+		m->plane[i].rle_buf_ratio = c->plane[i].rle_buf_ratio;
+		m->plane[i].src_width = c->plane[i].src_width;
+		m->plane[i].src_height = c->plane[i].src_height;
+		for (j = 0; j < 3; j++)
+			m->plane[i].reserved[j] = c->plane[i].reserved[j];
+	}
+	for (j = 0; j < 5; j++)
+		m->reserved[j] = c->reserved[j];
+}
+
+static void mp_to32(struct lcd300_mp32 *c, const struct lcd300_mp *m)
+{
+	int i, j;
+
+	memset(c, 0, sizeof(*c));
+	c->indim = m->indim;
+	c->otype = m->otype;
+	for (i = 0; i < LCD300_PLANES; i++) {
+		c->plane[i].max_w = m->plane[i].max_w;
+		c->plane[i].max_h = m->plane[i].max_h;
+		c->plane[i].max_bpp = m->plane[i].max_bpp;
+		c->plane[i].gui_rld_enable = m->plane[i].gui_rld_enable;
+		c->plane[i].gui_pan_display = m->plane[i].gui_pan_display;
+		c->plane[i].buf_paddr = m->plane[i].buf_paddr;	/* a 32-bit caller's own */
+		c->plane[i].buf_len = m->plane[i].buf_len;
+		c->plane[i].rle_buf_paddr = m->plane[i].rle_buf_paddr;
+		c->plane[i].rle_buf_len = m->plane[i].rle_buf_len;
+		c->plane[i].rle_buf_ratio = m->plane[i].rle_buf_ratio;
+		c->plane[i].src_width = m->plane[i].src_width;
+		c->plane[i].src_height = m->plane[i].src_height;
+		for (j = 0; j < 3; j++)
+			c->plane[i].reserved[j] = m->plane[i].reserved[j];
+	}
+	for (j = 0; j < 5; j++)
+		c->reserved[j] = m->reserved[j];
+}
+
+static long hdal_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct pip *p = &pip0;
+	void __user *up = compat_ptr(arg);
+	struct lcd300_mp32 *c;
+	struct lcd300_mp *mp;
+	long ret;
+
+	switch (cmd) {
+	case LCD300_IOC_SET_MP_INIT32:
+	case LCD300_IOC_GET_MP32:
+		c = kmalloc(sizeof(*c), GFP_KERNEL);
+		mp = kmalloc(sizeof(*mp), GFP_KERNEL);
+		if (!c || !mp) {
+			ret = -ENOMEM;
+		} else if (cmd == LCD300_IOC_GET_MP32) {
+			mutex_lock(&p->lock);
+			mp_to32(c, &p->mp);
+			mutex_unlock(&p->lock);
+			ret = copy_to_user(up, c, sizeof(*c)) ? -EFAULT : 0;
+		} else if (copy_from_user(c, up, sizeof(*c))) {
+			ret = -EFAULT;
+		} else {
+			mp_from32(mp, c);
+			ret = hdal_mp_init(p, mp);
+		}
+		kfree(mp);
+		kfree(c);
+		return ret;
+	}
+	/* UNINIT, INIT_DONE, the clock: ints */
+	return hdal_ioctl(file, cmd, (unsigned long)up);
+}
+#endif
+
 static const struct file_operations hdal_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= hdal_ioctl,
-	.compat_ioctl	= hdal_ioctl,
+	NVT_COMPAT_IOCTL(hdal_compat_ioctl)
 };
 
 static struct miscdevice hdal_misc = {
@@ -415,7 +556,7 @@ static int pip_proc_show(struct seq_file *m, void *v)
 	for (n = 0; n < LCD300_PLANES; n++) {
 		const struct pip_plane *pl = &p->plane[n];
 
-		seq_printf(m, "fb%d: state %d infmt %d %ux%u mem 0x%08x+0x%x%s layer %d blend %d\n",
+		seq_printf(m, "fb%d: state %d infmt %d %ux%u mem 0x%08lx+0x%x%s layer %d blend %d\n",
 			   n, pl->state, pl->infmt, pl->src_w, pl->src_h, pl->pa, pl->len,
 			   pl->own ? " (own)" : "", p->layer[n], p->blend[n]);
 	}

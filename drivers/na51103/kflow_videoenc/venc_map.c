@@ -15,6 +15,7 @@
 #endif
 
 #include "venc_map.h"
+#include <nvt_abi.h>
 
 #ifdef HOST_TEST
 #define VENC_ASSERT(c, m)	_Static_assert(c, m)
@@ -22,9 +23,8 @@
 #define VENC_ASSERT(c, m)	static_assert(c, m)
 #endif
 
-VENC_ASSERT(sizeof(h26x_param_set) == 468, "h26x_param_set is 468 bytes");
+/* kflow_videoenc_h26x.h pins the set's size and offsets for both widths */
 VENC_ASSERT(offsetof(h26x_param_set, rate_control) == 92, "rate control at 92");
-VENC_ASSERT(offsetof(h26x_param_set, param_ver) == 464, "param_ver at 464");
 VENC_ASSERT(sizeof(struct venc_rc_cbr) <= sizeof(((VG_H26XENC_RATE_CONTROL *)0)->rc_param),
 	    "CBR fits");
 VENC_ASSERT(sizeof(struct venc_rc_evbr) == 76, "EVBR fills the 76 bytes");
@@ -38,10 +38,10 @@ void venc_h26x_parse_props(struct venc_h26x_cfg *cfg, const struct video_propert
 			   unsigned int max)
 {
 	struct venc_h26x_in *in = &cfg->in;
+	unsigned int hi_lo[2] = { 0, 0 };	/* [0] low, [1] high */
 	unsigned int i;
 
 	in->force_idr = 0;
-	in->param_addr = 0;
 
 	for (i = 0; p && i < max && p[i].id; i++) {
 		unsigned int v = p[i].value;
@@ -68,13 +68,26 @@ void venc_h26x_parse_props(struct venc_h26x_cfg *cfg, const struct video_propert
 			in->fps_ratio = v;
 			break;
 		case VENC_PROP_H26X_PARAM:
-			in->param_addr = v;
+			hi_lo[0] = v;
+			break;
+		case VENC_PROP_H26X_PARAM_HI:
+			hi_lo[1] = v;
 			break;
 		case VENC_PROP_SLICE_TYPE:
 			in->force_idr = v == 2;
 			break;
 		}
 	}
+	/*
+	 * The aarch64 vendor module (0x01001900) takes the set's address
+	 * from 0x810 and 0x811 as low and high words; em's property values
+	 * are 32 bits in both builds. In AArch64 a kernel address never has
+	 * a zero high word: without 0x811 the set is taken as not given
+	 * (the job fails, or the last set is kept) rather than followed.
+	 */
+	if (NVT_ABI_64 && !hi_lo[1])
+		hi_lo[0] = 0;
+	in->param_addr = (uintptr_t)(((unsigned long long)hi_lo[1] << 32) | hi_lo[0]);
 }
 
 /* 0, or -1 with *why saying what is wrong */

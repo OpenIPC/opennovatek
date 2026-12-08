@@ -28,6 +28,8 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <kwrap/mem.h>
+#include <nvt_abi.h>
+#include <nvt_compat.h>
 #include "osg_flow_logic.h"
 
 #define OSG_VERSION_STR		"3.0.3.000-open"
@@ -707,33 +709,44 @@ EXPORT_SYMBOL(osg_module_get);
 
 /* ---- /dev/kflow_osg ---- */
 
-static long osg_ioctl_windows(unsigned int cmd, void __user *uarg, bool mask)
+/*
+ * SET/GET multi window / mask with the list header read: num entries at
+ * uentries (the caller's), fd for messages. c32: a 32-bit caller, whose
+ * graphic windows are struct osg_window_info32_t (mask windows are alike).
+ */
+static long osg_ioctl_entries(bool set, bool mask, bool c32, unsigned int fd, int num,
+			      void __user *uentries)
 {
-	struct multi_osg_window_info_t gi;
-	struct multi_osg_mask_mosaic_win_info_t mi;
-	void __user *uentries;
-	void *entries;
+	struct multi_osg_window_info_t gi = { .fd = fd, .num_osg_window = num };
+	struct multi_osg_mask_mosaic_win_info_t mi = { .fd = fd, .num_osg_mask_mosaic = num };
 	size_t esz = mask ? sizeof(struct osg_mask_mosaic_win_t) :
 			    sizeof(struct osg_window_info_t);
-	bool set = _IOC_NR(cmd) < 100;
-	int num, ret;
+	size_t usz = mask || !c32 ? esz : sizeof(struct osg_window_info32_t);
+	struct osg_window_info32_t *w32 = NULL;
+	void *entries;
+	int i, ret;
 
-	if (copy_from_user(mask ? (void *)&mi : (void *)&gi, uarg, 12))
-		return -EFAULT;
-	num = mask ? mi.num_osg_mask_mosaic : gi.num_osg_window;
-	uentries = mask ? (void __user *)mi.st_mask_mosaic_win :
-			  (void __user *)gi.osg_window_info;
 	if (num <= 0 || num > osg_max_win || !uentries) {
-		flow_err("fd 0x%x: %d windows (max_win %u)\n", mask ? mi.fd : gi.fd, num,
-			 osg_max_win);
+		flow_err("fd 0x%x: %d windows (max_win %u)\n", fd, num, osg_max_win);
 		return -EFAULT;
 	}
 	entries = kcalloc(num, esz, GFP_KERNEL);
 	if (!entries)
 		return -ENOMEM;
-	if (set && copy_from_user(entries, uentries, num * esz)) {
-		ret = -EFAULT;
-		goto out;
+	if (usz != esz) {
+		w32 = kcalloc(num, usz, GFP_KERNEL);
+		if (!w32) {
+			ret = -ENOMEM;
+			goto out;
+		}
+	}
+	if (set) {
+		if (copy_from_user(w32 ? (void *)w32 : entries, uentries, num * usz)) {
+			ret = -EFAULT;
+			goto out;
+		}
+		for (i = 0; w32 && i < num; i++)
+			osg_window_from32((struct osg_window_info_t *)entries + i, &w32[i]);
 	}
 	if (mask)
 		mi.st_mask_mosaic_win = entries;
@@ -743,13 +756,36 @@ static long osg_ioctl_windows(unsigned int cmd, void __user *uarg, bool mask)
 		ret = mask ? osg_set_masks(&mi) : osg_set_windows(&gi);
 	else
 		ret = mask ? osg_get_masks(&mi) : osg_get_windows(&gi);
-	if (ret < 0)
+	if (ret < 0) {
 		ret = -EFAULT;
-	else if (!set && copy_to_user(uentries, entries, num * esz))
-		ret = -EFAULT;
+	} else if (!set) {
+		for (i = 0; w32 && i < num; i++)
+			osg_window_to32(&w32[i], (struct osg_window_info_t *)entries + i);
+		if (copy_to_user(uentries, w32 ? (void *)w32 : entries, num * usz))
+			ret = -EFAULT;
+	}
 out:
+	kfree(w32);
 	kfree(entries);
 	return ret;
+}
+
+static long osg_ioctl_windows(unsigned int cmd, void __user *uarg, bool mask)
+{
+	struct multi_osg_window_info_t gi;
+	struct multi_osg_mask_mosaic_win_info_t mi;
+	bool set = _IOC_NR(cmd) < 100;
+
+	if (mask) {
+		if (copy_from_user(&mi, uarg, sizeof(mi)))
+			return -EFAULT;
+		return osg_ioctl_entries(set, true, false, mi.fd, mi.num_osg_mask_mosaic,
+					 (void __user *)mi.st_mask_mosaic_win);
+	}
+	if (copy_from_user(&gi, uarg, sizeof(gi)))
+		return -EFAULT;
+	return osg_ioctl_entries(set, false, false, gi.fd, gi.num_osg_window,
+				 (void __user *)gi.osg_window_info);
 }
 
 static long osg_ioctl_buf(unsigned int cmd, void __user *uarg, bool set)
@@ -810,10 +846,53 @@ static long osg_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 #ifndef OSG_IOCTL_ENTRY		/* NA51068: its init command in front */
 #define OSG_IOCTL_ENTRY osg_ioctl
 #endif
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: the window list headers (12 bytes, a 32-bit pointer)
+ * and the graphic windows (56 bytes, a 32-bit address) are converted;
+ * init's argument points to the same 16 bytes; the rest is laid out alike.
+ */
+NVT_COMPAT_SIZE(struct osg_window_info32_t, 56);
+NVT_COMPAT_OFFSET(struct osg_window_info32_t, st_grap.pa_addr, 20);
+NVT_COMPAT_OFFSET(struct osg_window_info32_t, colorkey.pal_sel, 52);
+NVT_COMPAT_SIZE(struct multi_osg_window_info32_t, 12);
+NVT_COMPAT_SIZE(struct multi_osg_mask_mosaic_win_info32_t, 12);
+
+static long osg_compat_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	struct multi_osg_window_info32_t gi;
+	struct multi_osg_mask_mosaic_win_info32_t mi;
+
+	switch (cmd) {
+	case IOCTL_OSG_INIT32:
+		cmd = IOCTL_OSG_INIT;	/* the same 16-byte parameters */
+		break;
+	case IOCTL_OSG_SET_MULTI_WINDOW32:
+	case IOCTL_OSG_GET_MULTI_WINDOW32:
+		if (!osg_inited)
+			return -EFAULT;
+		if (copy_from_user(&gi, uarg, sizeof(gi)))
+			return -EFAULT;
+		return osg_ioctl_entries(_IOC_NR(cmd) < 100, false, true, gi.fd,
+					 gi.num_osg_window, compat_ptr(gi.osg_window_info));
+	case IOCTL_OSG_SET_MULTI_MASK32:
+	case IOCTL_OSG_GET_MULTI_MASK32:
+		if (!osg_inited)
+			return -EFAULT;
+		if (copy_from_user(&mi, uarg, sizeof(mi)))
+			return -EFAULT;
+		return osg_ioctl_entries(_IOC_NR(cmd) < 100, true, true, mi.fd,
+					 mi.num_osg_mask_mosaic, compat_ptr(mi.st_mask_mosaic_win));
+	}
+	return OSG_IOCTL_ENTRY(f, cmd, (unsigned long)uarg);
+}
+#endif
+
 static const struct file_operations osg_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = OSG_IOCTL_ENTRY,
-	.compat_ioctl = OSG_IOCTL_ENTRY,
+	NVT_COMPAT_IOCTL(osg_compat_ioctl)
 };
 
 static struct miscdevice osg_misc = {
@@ -893,25 +972,31 @@ static void osg_proc_init(void)
 	proc_create("dbg_level", 0644, osg_proc_dir, &osg_dbg_ops);
 }
 
-/* layout of the ABI structures (include/kflow_videoosg/osg_ioctl.h) */
-static_assert(sizeof(struct osg_window_info_t) == 56);
-static_assert(offsetof(struct osg_window_info_t, st_grap.pa_addr) == 20);
-static_assert(offsetof(struct osg_window_info_t, st_disp.align_type) == 40);
-static_assert(offsetof(struct osg_window_info_t, colorkey.pal_sel) == 52);
-static_assert(sizeof(struct osg_mask_mosaic_win_t) == 56);
-static_assert(offsetof(struct osg_mask_mosaic_win_t, align_type) == 40);
-static_assert(offsetof(struct osg_mask_mosaic_win_t, mosaic_blk_sz) == 51);
-static_assert(sizeof(struct multi_osg_window_info_t) == 12);
-static_assert(sizeof(struct multi_osg_mask_mosaic_win_info_t) == 12);
-static_assert(sizeof(KFLOW_OSG_HW_SPEC_INFO) == 60);
-static_assert(sizeof(KFLOW_OSG_HW_SPEC_ROT) == 12);
-static_assert(sizeof(struct osg_graph_palette_table_t) == 256);
-static_assert(sizeof(struct osg_init_param_t) == 16);
-static_assert(IOCTL_OSG_SET_MULTI_WINDOW == 0xc00c4b02);
-static_assert(IOCTL_OSG_GET_HW_SPEC_INFO == 0xc03c4bc9);
-static_assert(IOCTL_OSG_SET_MASK_PALETTE_TABLE == 0xc1004b06);
-static_assert(IOCTL_OSG_INIT == 0x40044bcb);
-static_assert(IOCTL_OSG_UNINIT == 0x4bcc);
+/*
+ * layout of the ABI structures (include/kflow_videoosg/osg_ioctl.h), the
+ * vendor's AArch32 (3.0.3) / AArch64 (3.0.5) kflow_osg's
+ */
+NVT_ABI_SIZE(struct osg_window_info_t, 56, 72);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_grap.width, 12, 12);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_grap.pa_addr, 20, 24);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_disp.align_type, 40, 52);
+NVT_ABI_OFFSET(struct osg_window_info_t, colorkey.enable, 44, 56);
+NVT_ABI_OFFSET(struct osg_window_info_t, colorkey.pal_sel, 52, 64);
+NVT_ABI_SIZE(struct osg_mask_mosaic_win_t, 56, 56);
+NVT_ABI_OFFSET(struct osg_mask_mosaic_win_t, align_type, 40, 40);
+NVT_ABI_OFFSET(struct osg_mask_mosaic_win_t, mosaic_blk_sz, 51, 51);
+NVT_ABI_SIZE(struct multi_osg_window_info_t, 12, 16);
+NVT_ABI_SIZE(struct multi_osg_mask_mosaic_win_info_t, 12, 16);
+NVT_ABI_SIZE(KFLOW_OSG_HW_SPEC_INFO, 60, 60);
+NVT_ABI_SIZE(KFLOW_OSG_HW_SPEC_ROT, 12, 12);
+NVT_ABI_SIZE(struct osg_graph_palette_table_t, 256, 256);
+NVT_ABI_SIZE(struct osg_init_param_t, 16, 16);
+NVT_ABI_VALUE(IOCTL_OSG_SET_MULTI_WINDOW, 0xc00c4b02, 0xc0104b02);
+NVT_ABI_VALUE(IOCTL_OSG_GET_MULTI_MASK, 0xc00c4b67, 0xc0104b67);
+NVT_ABI_VALUE(IOCTL_OSG_GET_HW_SPEC_INFO, 0xc03c4bc9, 0xc03c4bc9);
+NVT_ABI_VALUE(IOCTL_OSG_SET_MASK_PALETTE_TABLE, 0xc1004b06, 0xc1004b06);
+NVT_ABI_VALUE(IOCTL_OSG_INIT, 0x40044bcb, 0x40084bcb);
+NVT_ABI_VALUE(IOCTL_OSG_UNINIT, 0x4bcc, 0x4bcc);
 
 static int __init osg_init(void)
 {

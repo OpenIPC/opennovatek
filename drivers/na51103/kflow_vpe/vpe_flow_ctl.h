@@ -43,6 +43,16 @@ static inline unsigned int vpe_ioc_size(unsigned int nr)
 	}
 }
 
+/*
+ * A buffer the engine is given by physical address: its DMA address
+ * registers are 32 bits wide, so it has to end below 4 GiB (the AArch64
+ * build's addresses are 8 bytes; nothing is truncated).
+ */
+static inline bool vpe_pa_ok(unsigned long long pa, unsigned long long size)
+{
+	return nvt_pa32_ok(pa, size);
+}
+
 struct vpe_flow_ctx {
 	struct vpe_fd_state *fd;	/* chips * engines * minors */
 	unsigned int chips, engines, minors;
@@ -115,6 +125,8 @@ static inline int vpe_flow_ctl(struct vpe_flow_ctx *x, unsigned int cmd, void *a
 			*p = x->g.pat_img[i];
 			p->index = i;
 		} else {
+			if (!vpe_pa_ok(p->buf_addr, p->buf_size))
+				return -EINVAL;
 			x->g.pat_img[p->index] = *p;
 		}
 		return 0;
@@ -202,6 +214,8 @@ static inline int vpe_flow_ctl(struct vpe_flow_ctx *x, unsigned int cmd, void *a
 			*p = s->tmnr_buf;
 			p->fd = fd;
 		} else {
+			if (!vpe_pa_ok(p->pbuf_addr, p->pbuf_size))
+				return -EINVAL;
 			s->tmnr_buf = *p;
 			if (!p->pbuf_size)
 				memset(&s->tmnr_buf, 0, sizeof(s->tmnr_buf));
@@ -227,6 +241,8 @@ static inline int vpe_flow_ctl(struct vpe_flow_ctx *x, unsigned int cmd, void *a
 			*p = s->wk_buf;
 			p->fd = fd;
 		} else {
+			if (!vpe_pa_ok(p->pbuf_addr, p->pbuf_size))
+				return -EINVAL;
 			s->wk_buf = *p;
 		}
 		return 0;

@@ -237,7 +237,7 @@ static void work_head(struct video_user_work_t *w, unsigned int type, unsigned i
 	w->next = NULL;
 }
 
-#define ALIGN32(v)	(((v) + 31) & ~31u)
+#define ALIGN32(v)	(((v) + 31) & ~31ul)
 
 static void set_in(struct video_user_work_t *w, const usr_buffer_info_t *b, int align)
 {
@@ -324,6 +324,10 @@ unsigned int usr_build_vpe(struct video_user_work_t *w, unsigned int fd, usr_par
 	usr_props_add(&b, "sub_ratio_thld", didn);
 	usr_props_add(&b, "side_info_ofs", p->side_info_ofs);
 	usr_props_add(&b, "side_info_size", p->side_info_size);
+#if NVT_ABI_64
+	/* the aarch64 build (usr_proc v2.17) sends this one more */
+	usr_props_add(&b, "vpe_slice", p->vpe_slice);
+#endif
 	usr_props_end(&b);
 
 	work_head(w, USR_FD_TYPE(fd), fd);
@@ -393,7 +397,13 @@ void usr_build_h26x_enc(struct video_user_work_t *w, h26x_param_set *set, unsign
 	if (slice_type_known(p->slice_type))
 		usr_props_add(&b, "slice_type", (unsigned int)p->slice_type);
 	/* the parameter set follows the properties as extra data */
+#if NVT_ABI_64
+	/* a kernel address in two halves (em fills them, as the vendor aarch64 builds) */
+	usr_props_add(&b, "h26x_param_addr_l", 0);
+	usr_props_add(&b, "h26x_param_addr_h", 0);
+#else
 	usr_props_add(&b, "h26x_param_addr", 0);
+#endif
 	if (ref->addr_pa && ref->addr_va) {
 		usr_props_add(&b, "ref_frame_addr_pa", ref->addr_pa);
 		usr_props_add(&b, "ref_frame_addr_va", ref->addr_va);

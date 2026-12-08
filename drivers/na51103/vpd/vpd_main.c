@@ -31,6 +31,8 @@
 #include <comm/util/info.h>
 #include <kwrap/cpu.h>
 #include <nvt_drv_sys.h>
+#include <nvt_compat.h>
+#include "vpd_compat_lib.h"
 #include "vpd_int.h"
 
 /* ---- module parameters (names, types and defaults of the vendor's) ---- */
@@ -106,7 +108,7 @@ MODULE_PARM_DESC(check_vpe_push_in_buf, "check_vpe_push_in_buf");
 static char *vendor_build = "v2.133";
 module_param(vendor_build, charp, 0444);
 MODULE_PARM_DESC(vendor_build,
-		 "vendor vpd build whose user ABI to serve: v2.133 (Aug 2023, AHB80N04R-MH-V3, default) or v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3)");
+		 "vendor vpd build whose 32-bit user ABI to serve: v2.133 (Aug 2023, AHB80N04R-MH-V3, default) or v2.132 (Feb 2023, YK-NBD80N32RA-KL-V3); in AArch64 native callers always get v2.136 (NBD80N36RA-KL-V3)");
 
 #define VPD_GMLIB_MAJOR	1
 #define VPD_GMLIB_MINOR	14
@@ -463,7 +465,7 @@ static int sig_take(vpd_sig_info_t *out)
 	return got;
 }
 
-static int notify_hdal_proc(int arg)
+static int notify_hdal_proc(unsigned long arg)
 {
 	vpd_sig_info_t s;
 
@@ -474,7 +476,7 @@ static int notify_hdal_proc(int arg)
 	return vpd_send_sig(&s) < 0 ? 0 : 1;
 }
 
-static int notify_hdal_flow(int flow)
+static int notify_hdal_flow(unsigned long flow)
 {
 	vpd_sig_info_t s;
 
@@ -484,7 +486,7 @@ static int notify_hdal_flow(int flow)
 	return vpd_send_sig(&s) < 0 ? 0 : 1;
 }
 
-static int notify_gmlib_flow(int arg)
+static int notify_gmlib_flow(unsigned long arg)
 {
 	vpd_sig_info_t s;
 
@@ -589,7 +591,7 @@ static long usr_va_info(void __user *arg)
 	if (vma && vma->vm_start <= u.va)
 		u.cached = pgprot_val(vma->vm_page_prot) == pgprot_val(pgprot_noncached(vma->vm_page_prot)) ? 0 : 1;
 	mmap_read_unlock(current->mm);
-	if (u.pa == (unsigned int)-1) {
+	if (u.pa == VOS_ADDR_INVALID) {
 		u.pa = 0;
 		return copy_to_user(arg, &u, sizeof(u)) ? -EFAULT : -1;
 	}
@@ -605,55 +607,19 @@ static long flush(void __user *arg)
 		return -EFAULT;
 	dir = f.dir == VPD_FLUSH_DIR_DMA_TO_DEVICE ? VOS_DMA_TO_DEVICE :
 	      f.dir == VPD_FLUSH_DIR_DMA_FROM_DEVICE ? VOS_DMA_FROM_DEVICE : VOS_DMA_BIDIRECTIONAL;
-	vpd_dbg("flush va %#x size %u dir %d\n", f.addr_va, f.size, dir);
+	vpd_dbg("flush va %#lx size %u dir %d\n", f.addr_va, f.size, dir);
 	vos_cpu_dcache_sync(f.addr_va, f.size, dir);
 	return 0;
 }
 
-/*
- * The HDAL processes, as the vendor vpd answers VPD_GET_HDAL_MODULE_INFO
- * (words counted from cmd, word 0): word 2 bit 0 set while a pid is
- * registered, word 3 their count, words 4..11 the pids, word 12 the share
- * flag (VPD_HDAL_CMD_FLAG). A library reads words 2 and 12 to know that it
- * runs next to another process (hd_common_check_pid, get_checkvpd).
- */
-#define HDAL_INFO_REGISTERED	1	/* arg[] indices */
-#define HDAL_INFO_COUNT		2
-#define HDAL_INFO_PIDS		3
-#define HDAL_INFO_MAX_PIDS	8
-#define HDAL_INFO_FLAG		11
-
 static long hdal_module_info_set(void __user *arg)
 {
 	vpd_hdal_module_info_t m;
-	unsigned int *pids = &hdal_module_info.arg[HDAL_INFO_PIDS];
-	unsigned int *count = &hdal_module_info.arg[HDAL_INFO_COUNT];
-	unsigned int i;
 
 	if (copy_from_user(&m, arg, sizeof(m)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
-	if (m.cmd == VPD_HDAL_CMD_PID) {
-		if (m.arg[0]) {
-			if (*count < HDAL_INFO_MAX_PIDS)
-				pids[(*count)++] = m.arg[3];
-		} else {
-			for (i = 0; i < *count; i++)
-				if (pids[i] == m.arg[3])
-					break;
-			if (i < *count) {
-				for (; i + 1 < *count; i++)
-					pids[i] = pids[i + 1];
-				pids[--(*count)] = 0;
-			}
-		}
-		if (*count)
-			hdal_module_info.arg[HDAL_INFO_REGISTERED] |= 1;
-		else
-			hdal_module_info.arg[HDAL_INFO_REGISTERED] &= ~1u;
-	} else if (m.cmd == VPD_HDAL_CMD_FLAG) {
-		hdal_module_info.arg[HDAL_INFO_FLAG] = m.arg[0] ? 1 : 0;
-	}
+	vpd_hdal_info_set(&hdal_module_info, &m);
 	mutex_unlock(&vpd_lock);
 	return 0;
 }
@@ -704,7 +670,7 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 	void __user *arg = (void __user *)uarg;
 	vpd_gmlib_dbg_t dbg;
 	vpd_sig_info_t sig;
-	unsigned int ts[2];
+	unsigned long ts[2];	/* VPD_GET_TIMESTAMP2: two longs */
 	int v;
 
 	if (_IOC_TYPE(cmd) == USR_PROC_VOS_IOC_MAGIC)
@@ -833,11 +799,24 @@ static int vpd_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-/* one vpd_sig_info_t per read; 0 when there is none */
+/* one vpd_sig_info_t per read (a 32-bit caller's: 64 bytes); 0 when there is none */
 static ssize_t vpd_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
 {
 	vpd_sig_info_t s;
 
+#if NVT_HAVE_COMPAT
+	if (in_compat_syscall()) {
+		unsigned char s32[VPD32_SIG];
+
+		if (count < sizeof(s32))
+			return -EINVAL;
+		if (!sig_take(&s))
+			return 0;
+		memset(s32, 0, sizeof(s32));
+		vpd_seg_out(vpd_seg_sig, &s, s32);
+		return copy_to_user(buf, s32, sizeof(s32)) ? -ERESTARTSYS : sizeof(s32);
+	}
+#endif
 	if (count < sizeof(s))
 		return -EINVAL;
 	if (!sig_take(&s))
@@ -921,6 +900,11 @@ static int vpd_mmap(struct file *file, struct vm_area_struct *vma)
 			       vma->vm_page_prot);
 }
 
+long vpd_native_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return vpd_ioctl(file, cmd, arg);
+}
+
 /* another chip's user ABI can be put in front of vpd_ioctl() (NA51068) */
 #ifndef VPD_IOCTL_ENTRY
 #define VPD_IOCTL_ENTRY vpd_ioctl
@@ -934,6 +918,7 @@ static const struct file_operations vpd_fops = {
 	.poll = vpd_poll,
 	.mmap = vpd_mmap,
 	.unlocked_ioctl = VPD_IOCTL_ENTRY,
+	NVT_COMPAT_IOCTL(vpd_compat_ioctl)
 };
 
 static struct miscdevice vpd_dev = {
@@ -1061,6 +1046,10 @@ static int __init vpd_init(void)
 {
 	int ret;
 
+#if NVT_HAVE_COMPAT
+	if (vpd_compat_check())
+		return -EINVAL;
+#endif
 	if (vpd_set_vendor_build(vendor_build)) {
 		pr_err("open_vpd: vendor_build=%s: v2.133 or v2.132\n", vendor_build);
 		return -EINVAL;

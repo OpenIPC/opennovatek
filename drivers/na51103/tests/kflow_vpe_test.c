@@ -6,6 +6,7 @@
  */
 #include <errno.h>
 #include "host.h"
+#include <nvt_abi.h>
 #include "../kdrv_vpe/vpe_drv_logic.h"
 #include "../kflow_vpe/vpe_flow_ctl.h"
 
@@ -13,29 +14,39 @@
 
 static void test_abi(void)
 {
-	/* numbers seen in the NA51103 kflow_vpe handlers */
+	/*
+	 * numbers seen in the NA51103 kflow_vpe handlers: AArch32 boards'
+	 * and NBD80N36RA-KL-V3's AArch64 module (and its App)
+	 */
 	CHECK_EQ(VPE_IOC_GET_HW_SPEC_INFO, 0xc03076db);
-	CHECK_EQ(VPE_IOC_SET_INIT_PARAM, 0x400476d9);
+	CHECK_EQ(VPE_IOC_SET_INIT_PARAM, NVT_ABI(0x400476d9, 0x400876d9));
 	CHECK_EQ(VPE_IOC_SET_UNINIT, 0x76da);
-	CHECK_EQ(VPE_IOC_GET_SHARPEN_INFO, 0xc0047683);
-	CHECK_EQ(VPE_IOC_SET_SCA_WK_BUF, 0x400476b4);
-	CHECK_EQ(VPE_IOC_GET_SCA_UV_SWAP, 0xc00476b6);
-	CHECK_EQ(VPE_IOC_SET_MRNR_EDGE_MAP, 0x40047671);
-	CHECK_EQ(VPE_IOC_GET_PATTERN_SEL, 0xc00476d0);
-	CHECK_EQ(VPE_IOC_SET_MASK_REL_FD, 0x400476e1);
-	CHECK_EQ(VPE_IOC_SET_PIPE_MODE, 0x40047664);
+	CHECK_EQ(VPE_IOC_GET_SHARPEN_INFO, NVT_ABI(0xc0047683, 0xc0087683));
+	CHECK_EQ(VPE_IOC_SET_SCA_WK_BUF, NVT_ABI(0x400476b4, 0x400876b4));
+	CHECK_EQ(VPE_IOC_GET_SCA_UV_SWAP, NVT_ABI(0xc00476b6, 0xc00876b6));
+	CHECK_EQ(VPE_IOC_SET_MRNR_EDGE_MAP, NVT_ABI(0x40047671, 0x40087671));
+	CHECK_EQ(VPE_IOC_GET_PATTERN_SEL, NVT_ABI(0xc00476d0, 0xc00876d0));
+	CHECK_EQ(VPE_IOC_SET_MASK_REL_FD, NVT_ABI(0x400476e1, 0x400876e1));
+	CHECK_EQ(VPE_IOC_SET_PIPE_MODE, NVT_ABI(0x40047664, 0x40087664));
+	CHECK_EQ(VPE_IOC_GET_TMNR_MTN_BUF, NVT_ABI(0xc004767e, 0xc008767e));
 	/* sizes the handlers copy */
 	CHECK_EQ(sizeof(fd_tmnr_param_t), 0x140);
 	CHECK_EQ(sizeof(fd_mrnr_param_t), 100);
 	CHECK_EQ(sizeof(fd_sharpen_param_t), 0x20);
 	CHECK_EQ(sizeof(sca_info_set_t), 0x94);
-	CHECK_EQ(sizeof(fd_sca_buf_info_t), 0x10);
-	CHECK_EQ(sizeof(fd_tmnr_buf_info_t), 0x10);
+	CHECK_EQ(sizeof(fd_sca_buf_info_t), NVT_ABI(0x10, 0x18));
+	CHECK_EQ(offsetof(fd_sca_buf_info_t, pbuf_size), NVT_ABI(12, 16));
+	CHECK_EQ(sizeof(fd_tmnr_buf_info_t), NVT_ABI(0x10, 0x18));
+	CHECK_EQ(offsetof(fd_tmnr_buf_info_t, pbuf_addr), 8);
+	CHECK_EQ(offsetof(fd_tmnr_buf_info_t, pbuf_size), NVT_ABI(12, 16));
 	CHECK_EQ(sizeof(fd_tmnr_map_idx_t), 0xc);
 	CHECK_EQ(sizeof(mask_win_t), 0x30);
 	CHECK_EQ(sizeof(mask_param_t), 0x14);
 	CHECK_EQ(sizeof(mask_mosaic_block_t), 0xc);
-	CHECK_EQ(sizeof(pat_img_info_t), 0x18);
+	CHECK_EQ(sizeof(pat_img_info_t), NVT_ABI(0x18, 0x20));
+	CHECK_EQ(offsetof(pat_img_info_t, buf_addr), NVT_ABI(12, 16));
+	CHECK_EQ(offsetof(pat_img_info_t, buf_size), NVT_ABI(16, 24));
+	CHECK_EQ(offsetof(pat_img_info_t, width), NVT_ABI(20, 28));
 	CHECK_EQ(sizeof(pat_img_sel_info_t), 0x1c);
 	CHECK_EQ(sizeof(vpe_hw_info_t), 0x30);
 	CHECK_EQ(sizeof(init_info_t), 0x18);
@@ -164,10 +175,11 @@ static void test_job(void)
 	/* the decoder's reduced copy: half size, its format in src_fmt [15:8] */
 	props[0].value = 0x11 << 8 | 0x10;
 	n = add(n, VPE_PROP_SUB_YUV, 1);
-	n = add(n, VPE_PROP_SUB_YUV_FRAC, 2 << 16 | 1);
+	/* as kflow_videodec (and the vendor's) writes a 1/2 copy: 2 | 1 << 16 */
+	n = add(n, VPE_PROP_SUB_YUV_FRAC, 1 << 16 | 2);
 	in1.addr_pa = 0x09800000;
 	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), 0);
-	CHECK_EQ(j.sub_ratio, 512);
+	CHECK_EQ(j.sub_ratio, 128);
 	CHECK_EQ(vpe_flow_build(&j, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
 	CHECK_EQ(c.in.y_addr, 0x09800000);
 	CHECK_EQ(c.in.fmt, VPE_DRV_YUV420_SCE);
@@ -175,13 +187,38 @@ static void test_job(void)
 	CHECK_EQ(c.in.bg.h, 544);
 	CHECK_EQ(c.in.crop.w, 960);
 	CHECK_EQ(c.in.crop.h, 540);
-	/* the same fraction as open_kflow_videodec writes it (den << 16 | num) */
-	props[n - 1].value = 1 << 16 | 2;
-	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), 0);
-	CHECK_EQ(j.sub_ratio, 512);
-	CHECK_EQ(vpe_flow_build(&j, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
-	CHECK_EQ(c.in.crop.w, 960);
-	CHECK_EQ(c.in.crop.h, 540);
+	/*
+	 * The NBD80N36RA-KL-V3 1+5 split: a 1280x720 stream, its 640x360
+	 * reduced copy (sub_bg_dim given), the whole picture as the window:
+	 * the window goes into the copy as 640x360 (the vendor multiplies by
+	 * sub_ratio / 256; dividing made it 2560x1440, refused by kdrv_vpe).
+	 */
+	{
+		struct vpe_flow_job k = j;
+
+		k.src_bg_w = 1280;
+		k.src_bg_h = 720;
+		k.src_x = 0;
+		k.src_y = 0;
+		k.src_w = 1280;
+		k.src_h = 720;
+		k.sub_bg_w = 640;
+		k.sub_bg_h = 360;
+		CHECK_EQ(vpe_flow_build(&k, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
+		CHECK_EQ(c.in.bg.w, 640);
+		CHECK_EQ(c.in.bg.h, 360);
+		CHECK_EQ(c.in.crop.w, 640);
+		CHECK_EQ(c.in.crop.h, 360);
+		k.src_x = 320;			/* a window: (320,180 640x360) -> (160,90 320x180) */
+		k.src_y = 180;
+		k.src_w = 640;
+		k.src_h = 360;
+		CHECK_EQ(vpe_flow_build(&k, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
+		CHECK_EQ(c.in.crop.x, 160);
+		CHECK_EQ(c.in.crop.y, 90);
+		CHECK_EQ(c.in.crop.w, 320);
+		CHECK_EQ(c.in.crop.h, 180);
+	}
 	props[n - 1].value = 0;			/* den 0 */
 	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), -1);
 	props[n - 1].id = 0;
@@ -357,6 +394,38 @@ static void test_ctl(void)
 	a.pat.index = 5;
 	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), -EINVAL);
 
+	/* buffers the engine reads must end below 4 GiB (its 32-bit DMA registers) */
+	memset(&a, 0, sizeof(a));
+	a.pat.index = 1;
+	a.pat.buf_addr = 0xfff00000;
+	a.pat.buf_size = 0x100000;
+	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), 0);
+	a.pat.buf_size = 0x100001;
+	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), -EINVAL);
+	memset(&a, 0, sizeof(a));
+	a.pat.index = 1;
+	CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_PATTERN_IMAGE, &a), 0);	/* cleared again */
+	{
+		fd_tmnr_buf_info_t mb = { .fd = FD(2), .pbuf_addr = 0xfffff000, .pbuf_size = 0x2000 };
+		fd_sca_buf_info_t wb = { .fd = FD(2), .pbuf_addr = 0xfffff000, .pbuf_size = 0x2000 };
+
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_TMNR_MTN_BUF, &mb), -EINVAL);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_SCA_WK_BUF, &wb), -EINVAL);
+		mb.pbuf_size = wb.pbuf_size = 0x1000;
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_TMNR_MTN_BUF, &mb), 0);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_SCA_WK_BUF, &wb), 0);
+		memset(&mb, 0, sizeof(mb));
+		mb.fd = FD(2);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_GET_TMNR_MTN_BUF, &mb), 0);
+		CHECK_EQ(mb.pbuf_addr, 0xfffff000);
+		CHECK_EQ(mb.pbuf_size, 0x1000);
+		mb.pbuf_size = 0;
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_TMNR_MTN_BUF, &mb), 0);	/* clears */
+		memset(&wb, 0, sizeof(wb));
+		wb.fd = FD(2);
+		CHECK_EQ(vpe_flow_ctl(&x, VPE_IOC_SET_SCA_WK_BUF, &wb), 0);
+	}
+
 	/* hardware information */
 	memset(&a, 0, sizeof(a));
 	a.hw.src_fmt = 0x10;
@@ -431,7 +500,7 @@ static void test_mask_lines(void)
 	/* halved for the decoder's reduced copy */
 	w.point[3].x = 100; w.point[3].y = 200;
 	w.mask_area = VPE_MASK_OUTSIDE;
-	CHECK_EQ(vpe_mask_lines(&w, 512, l), 0);
+	CHECK_EQ(vpe_mask_lines(&w, 128, l), 0);	/* sub_ratio 128: a 1/2 copy */
 	CHECK_EQ(l[0].b, 150 - 50);
 	CHECK_EQ(l[0].outside, 1);
 }
@@ -575,8 +644,23 @@ static void test_iq_jobs(void)
 	CHECK_EQ(c.in.y_addr, 0x09600000);
 }
 
+/* the 4 GiB limit of the engines' 32-bit address registers, without a wrapping sum */
+static void test_pa_ok(void)
+{
+	CHECK(vpe_pa_ok(0, 0x100000000ull));
+	CHECK(vpe_pa_ok(0xfffff000ull, 0x1000));
+	CHECK(!vpe_pa_ok(0xfffff000ull, 0x1001));
+	CHECK(!vpe_pa_ok(0x100000000ull, 1));
+	CHECK(vpe_pa_ok(0x100000000ull, 0));
+	/* a full-width base whose end wraps to a small number */
+	CHECK(!vpe_pa_ok(0xfffffffffffff000ull, 0x2000));
+	CHECK(!vpe_pa_ok(0x1000, 0xffffffffffffff00ull));
+	CHECK(nvt_pa32_ok(0x20000000, 0x1000) && !nvt_pa32_ok(~0ull, 2));
+}
+
 int main(void)
 {
+	test_pa_ok();
 	test_mask_lines();
 	test_iq_jobs();
 	test_abi();

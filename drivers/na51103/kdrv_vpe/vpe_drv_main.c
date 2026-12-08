@@ -33,6 +33,7 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
 #include "vpe_drv_logic.h"
 
 #define VPE_DRV_VERSION		"1.00.02-open"
@@ -643,7 +644,7 @@ static long vpe_misc_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations vpe_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = vpe_misc_ioctl,
-	.compat_ioctl = vpe_misc_ioctl,
+	NVT_COMPAT_PTR_IOCTL	/* no commands: AArch32 callers alike */
 };
 
 static struct miscdevice vpe_misc = {

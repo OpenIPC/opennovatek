@@ -79,9 +79,9 @@ returns for most failures.
 | V80 | `VPD_SET_ENC_QP_RATIO` | 8 | codec 0 jpeg (100 entries), 1 h264, 2 h265 (20) |
 | V81 | `VPD_GET_USR_VA_INFO` | 12 | physical address and cache mode of a user address (App) |
 | V82 | `VPD_GET_MEM_INIT_STATE` | 4 | (App) |
-| V83, 84 | `VPD_SET/GET_HDAL_MODULE_INFO` | 80 | HDAL process list / flag (App: `VPD_SHM_*_HDAL_PID`) |
+| V83, 84 | `VPD_SET/GET_HDAL_MODULE_INFO` | 80 | HDAL process list / flag (App: `VPD_SHM_*_HDAL_PID`); GET: byte 8 bit 0 a pid registered, 0x30 the flag |
 | V85 | `VPD_CLEAR_ALL_BLK` | 4 | stop the fds holding buffers, `ms_clear_all_blk` (App) |
-| V86 | `VPD_CLEAR_BLK_BY_POOL` | 36 | same for one pool (App) |
+| V86 | `VPD_CLEAR_BLK_BY_POOL` | 36 | same for one pool (App); `{ ddr_id, name[32] }` |
 | V87 | `VPD_GET_HDAL_DDR_INFO` | 16 | implemented: the 8 x 16-byte DDR ranges of `VPD_SET_MEM_INIT` (128 bytes, as the vendor) (App: `pif_address_sanity_check`) |
 | V88, 89 | `VPD_SET/GET_CHK_TRI_BUF_INFO` | 12 | per-trigger-type buffer check switches (App) |
 | V90, 91 | `VPD_SET/GET_HDAL_MAX_FPS` | 8 | per display, default 30, at most 60 (App) |
@@ -144,6 +144,58 @@ bounds check. `VPD_RELEASE_VG_BUFFER` finds the held buffer by
 and the buffer only), by the buffer's address. `VPD_UPDATE_ENTITY_SETTING`
 reads the line index at +8 and the graph id at +12, where libhdal puts
 them.
+
+### AArch64 (vpd v2.136, NBD80N36RA-KL-V3)
+
+In the AArch64 build the ABI is the vendor's aarch64 vpd v2.136 (the
+only `vendor_build` there; its handlers' copy sizes and offsets, pinned
+in `vpd_abi.c` for both widths): pointers, queue handles, `p_user_data`
+and addresses are longs, `usr_buffer_info_t` 88 bytes, `vpd_channel_fd_t`
+24 (an 8-byte `entity_fd`), and so the numbers: U10/12 0xc1a8, U11
+0xc268, U14 0xc100, U15 0xc0b0, U16 0xc0e0, U17 0xc358, U18/19 0xc088,
+U30..37 0x38 0x28 0x68 0xa0 0x28 0x28 0x120 0x20, U7 0x30; V1 0x50, V3/4/5
+0x10, V6 0x248, V20 0x18, V22..25 0x118 (PULL_OUT copies 544), V40 0x58,
+V51 0x10, V52/53 8400, V55 0x50, V60 (timestamp2) 0x10, V71 0x10, V74
+0x1d00, V76 0x38, V78/81 0x18, V80 0x10, V87 0x20 (256 bytes written).
+Datain entries are the short (v2.132) layout with longs, 208 bytes;
+dataout entries 520, their bitstream head differs (bs_len at 24, the
+physical address with the DDR id in [3:0] at 48) and a pull describes
+no wrapped second part. v2.136 adds `vpe_slice` to the vpe trigger
+(sent on as the em property `vpe_slice`) and a word to the vpe entity
+(268 bytes, use unknown).
+
+### 32-bit callers on the AArch64 kernel
+
+With CONFIG_COMPAT the AArch64 module also serves the AArch32 libhdal:
+its numbers and layouts (the 32-bit pins above, v2.133 or, with
+`vendor_build=v2.132`, the v2.132 ones as the AArch32 build serves them;
+native callers always get v2.136). A v2.132 structure (60-byte buffers:
+U10, U11, U12, U14, U17, U18, U19, V22, V23; U15 and U16 under the
+v2.133 numbers, V4 entries, V24 and V25) is first made the v2.133 image
+(`vpd_usr_from_v2132`, `vpd_enc_from_v2132`, `vpd_dout_from_v2132`) and
+then converted like that one, and back the same way. `vpd_compat.c` converts every command whose layout differs
+into the native structure in a kernel buffer, runs it through the native
+handler with the address limit raised (as NA51068's front does) and
+converts the result back; the layouts are segment lists in
+`vpd_compat_lib.c` (both sizes checked at load and by the host test).
+Graph descriptions are rebuilt entity by entity (vpe data one word
+longer, the h26x parameter set 480 bytes, offsets remapped), accepting
+what the AArch32 build's check accepts (size limit at the caller's size,
+line links to entities off the chain too); poll,
+dataout and datain lists are converted entry by entry; vpe job chains
+(p_next, or vpe_num consecutive entries as libhdal sends them) become one
+kernel array; `read()` hands a 32-bit caller the 64-byte
+notification. Result queue handles are small numbers for every caller.
+A pulled bitstream describes no wrapped second part there. It relies on
+`set_fs()` and on no PAN (CONFIG_ARM64_PAN off; the NA51103 Cortex-A53
+has none), checked at build time.
+
+A refused 32-bit graph description or entity update logs the check that
+failed, with the caller's offset, the value and the limit. Only this
+module has `compat_dbg` (0): 1 also logs the other refusals and dumps the
+refused structure (first 512 bytes, as little-endian words), and a
+converted description the native check refuses in both forms; 2 also
+dumps what the caller sent with every failing command (timeouts aside).
 
 ### Graphs (what apply does)
 

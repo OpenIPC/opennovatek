@@ -56,7 +56,9 @@ static int request(int group, int num, const char *owner, unsigned int ctrl,
 
 static int cancel(unsigned int handle)
 {
-	return xioctl(XM_GPIO_CANCEL_REQUEST, &handle, "XM_GPIO_CANCEL_REQUEST");
+	unsigned long h = handle;	/* the argument is pointer-sized */
+
+	return xioctl(XM_GPIO_CANCEL_REQUEST, &h, "XM_GPIO_CANCEL_REQUEST");
 }
 
 static int value_op(unsigned long cmd, unsigned int handle, unsigned int in,
@@ -119,7 +121,11 @@ static int selftest(int group, int num)
 
 	EXPECT(xioctl(XM_GPIO_PRINT, &v, "XM_GPIO_PRINT") == 0);
 	EXPECT(cancel(h) == 0);
-	EXPECT(ioctl(fd, XM_GPIO_CANCEL_REQUEST, &h) < 0 && errno == ENOENT);
+	{
+		unsigned long stale = h;	/* the argument is pointer-sized */
+
+		EXPECT(ioctl(fd, XM_GPIO_CANCEL_REQUEST, &stale) < 0 && errno == ENOENT);
+	}
 	gv.handle = h;
 	EXPECT(ioctl(fd, XM_GPIO_READ, &gv) < 0 && errno == ENOENT);
 

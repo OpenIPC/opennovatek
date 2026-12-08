@@ -24,6 +24,17 @@
 #include <linux/seq_file.h>
 #include <comm/log.h>
 #include "gs_core.h"
+#include <nvt_abi.h>
+#include <nvt_compat.h>
+
+/* /dev/gs: vendor gs.ko v3.69 (AArch32) / v3.84 (AArch64) */
+NVT_ABI_SIZE(gs_left_frames_t, 24, 24);
+NVT_ABI_SIZE(gs_preset_frame_t, 40, 48);
+NVT_ABI_OFFSET(gs_preset_frame_t, format, 36, 44);
+NVT_ABI_SIZE(gs_status_t, 24, 24);
+NVT_ABI_VALUE(GS_IOC_GET_LEFT_FRAMES, 0xC0184701, 0xC0184701);
+NVT_ABI_VALUE(GS_IOC_USR_INIT_FRAME, 0xC0284704, 0xC0304704);
+NVT_ABI_VALUE(GS_IOC_GET_STATUS_LIST, 0xC0084706, 0xC0104706);
 
 #define GS_VERSION	"v3.69-open"
 #define GS_PROC_BUF	(32 * 1024)
@@ -316,7 +327,7 @@ static int init_frame_show(struct seq_file *m, void *v)
 		seq_puts(m, "PresetFrame: None\n");
 		return 0;
 	}
-	seq_printf(m, "PresetFrame: pa %#x va %#x size %#x ddr %u dim %ux%u bg %ux%u fmt %#x\n",
+	seq_printf(m, "PresetFrame: pa %#x va %#lx size %#x ddr %u dim %ux%u bg %ux%u fmt %#x\n",
 		   f.addr_pa, f.addr_va, f.size, f.ddr_id, f.dim.width, f.dim.height,
 		   f.bg_dim.width, f.bg_dim.height, f.format);
 	seq_printf(m, "params: delay %d size %dx%d\n", preset_frame_delay, preset_frame_width,
@@ -514,9 +525,54 @@ static int tick_clock_exists(ENTITY_FD fd)
 	return found;
 }
 
+/*
+ * cmd: the native number; c: a 32-bit caller (its USR_INIT_FRAME and
+ * GET_STATUS_LIST arguments are converted, the rest are laid out alike)
+ */
+static long gs_do_ioctl(unsigned int cmd, void __user *uarg, bool c);
+
 static long gs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	void __user *uarg = (void __user *)arg;
+	return gs_do_ioctl(cmd, (void __user *)arg, false);
+}
+
+#if NVT_HAVE_COMPAT
+struct gs_preset_frame32 {
+	u32 is_ready;
+	u32 addr_va;
+	u32 addr_pa;
+	u32 size;
+	u32 ddr_id;
+	u32 dim[2], bg_dim[2];
+	u32 format;
+};
+struct gs_status_list32 {
+	u32 nr;
+	compat_uptr_t list;
+};
+NVT_COMPAT_SIZE(struct gs_preset_frame32, 40);
+NVT_COMPAT_SIZE(struct gs_status_list32, 8);
+#define GS32_IOC_USR_INIT_FRAME		_IOWR(GS_IOC_MAGIC, 4, struct gs_preset_frame32)
+#define GS32_IOC_GET_STATUS_LIST	_IOWR(GS_IOC_MAGIC, 6, struct gs_status_list32)
+static_assert(GS32_IOC_USR_INIT_FRAME == 0xC0284704 && GS32_IOC_GET_STATUS_LIST == 0xC0084706,
+	      "the AArch32 numbers");
+
+static long gs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	switch (cmd) {
+	case GS32_IOC_USR_INIT_FRAME:
+		cmd = GS_IOC_USR_INIT_FRAME;
+		break;
+	case GS32_IOC_GET_STATUS_LIST:
+		cmd = GS_IOC_GET_STATUS_LIST;
+		break;
+	}
+	return gs_do_ioctl(cmd, compat_ptr(arg), true);
+}
+#endif
+
+static long gs_do_ioctl(unsigned int cmd, void __user *uarg, bool c)
+{
 	unsigned long flags;
 	int ret = 0;
 
@@ -559,12 +615,75 @@ static long gs_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case GS_IOC_USR_INIT_FRAME: {
 		gs_preset_frame_t pf;
 
+#if NVT_HAVE_COMPAT
+		if (c) {
+			struct gs_preset_frame32 f;
+
+			if (copy_from_user(&f, uarg, sizeof(f)))
+				return -EFAULT;
+			pf.is_ready = f.is_ready;
+			pf.addr_va = f.addr_va;
+			pf.addr_pa = f.addr_pa;
+			pf.size = f.size;
+			pf.ddr_id = f.ddr_id;
+			pf.dim.width = f.dim[0];
+			pf.dim.height = f.dim[1];
+			pf.bg_dim.width = f.bg_dim[0];
+			pf.bg_dim.height = f.bg_dim[1];
+			pf.format = f.format;
+		} else
+#endif
 		if (copy_from_user(&pf, uarg, sizeof(pf)))
 			return -EFAULT;
 		gsp_lock(&flags);
 		gs.preset = pf;
 		gsp_unlock(flags);
 		return 0;
+	}
+	case GS_IOC_GET_STATUS_LIST: {
+		gs_status_list_t sl;
+		gs_status_t *e;
+		size_t sz;
+		unsigned int i;
+
+#if NVT_HAVE_COMPAT
+		if (c) {
+			struct gs_status_list32 l;
+
+			/* the 24-byte entries are alike in both widths */
+			if (copy_from_user(&l, uarg, sizeof(l)))
+				return -EFAULT;
+			sl.nr = l.nr;
+			sl.list = (gs_status_t *)compat_ptr(l.list);
+		} else
+#endif
+		if (copy_from_user(&sl, uarg, sizeof(sl)))
+			return -EFAULT;
+		if (!sl.nr || !sl.list || sl.nr > GS_STATUS_LIST_MAX)
+			return -EFAULT;
+		sz = sl.nr * sizeof(*e);
+		e = kmalloc(sz, GFP_KERNEL);
+		if (!e)
+			return -ENOMEM;
+		if (copy_from_user(e, (void __user *)sl.list, sz)) {
+			kfree(e);
+			return -EFAULT;
+		}
+		/* as the vendor: every entry is queried, failures only logged */
+		for (i = 0; i < sl.nr; i++) {
+			int r1 = sch_get_left_frames_by_entity(e[i].entity_fd, &e[i].left_frames);
+			int r2 = sch_get_done_frames_by_entity(e[i].entity_fd, e[i].path_fd,
+								&e[i].done_frames);
+			int r3 = sch_get_no_call_em_stop(e[i].entity_fd, &e[i].no_call_em_stop);
+			int r4 = sch_get_head_buf_cnt_by_entity(e[i].entity_fd, &e[i].head_buf_cnt);
+
+			if (r1 || r2 || r3 || r4)
+				gsp_log(1, "ioctl(GS_IOC_GET_STATUS_LIST) fail, ret(%d,%d,%d,%d)\n",
+					r1, r2, r3, r4);
+		}
+		ret = copy_to_user((void __user *)sl.list, e, sz) ? -EFAULT : 0;
+		kfree(e);
+		return ret;
 	}
 	case GS_IOC_QUERY_TICK_TIME: {
 		gs_tick_time_t tt;
@@ -608,7 +727,7 @@ static const struct file_operations gs_fops = {
 	.open = gs_open,
 	.release = gs_release,
 	.unlocked_ioctl = GS_IOCTL_ENTRY,
-	.compat_ioctl = GS_IOCTL_ENTRY,
+	NVT_COMPAT_IOCTL(gs_compat_ioctl)
 };
 
 static struct miscdevice gs_dev = {

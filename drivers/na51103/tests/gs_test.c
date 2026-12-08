@@ -283,7 +283,7 @@ static struct fpool *fpool_of(void *p)
 	return i >= 0 && i < NPOOL && fp[i].used ? &fp[i] : NULL;
 }
 
-int ms_pool_create(int ptrs[], int n, ms_pool_attribute_t *attr, int flags[], unsigned int start_pa)
+int ms_pool_create(unsigned long ptrs[], int n, ms_pool_attribute_t *attr, int flags[], unsigned int start_pa)
 {
 	int i, k = 0;
 
@@ -392,7 +392,7 @@ unsigned int ms_get_buf_pa_idx(void *h, unsigned int index)
 	return index == 1 ? b->pa2 : b->pa;
 }
 
-unsigned int ms_get_buf_va_idx(void *h, unsigned int index)
+unsigned long ms_get_buf_va_idx(void *h, unsigned int index)
 {
 	unsigned int pa = ms_get_buf_pa_idx(h, index);
 
@@ -439,7 +439,7 @@ unsigned int ms_get_buf_pa(void *h)
 	return ((struct fbuf *)h)->pa;
 }
 
-unsigned int ms_get_buf_va(void *h)
+unsigned long ms_get_buf_va(void *h)
 {
 	return ((struct fbuf *)h)->pa | 0x80000000u;
 }

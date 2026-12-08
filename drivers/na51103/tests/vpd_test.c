@@ -8,6 +8,7 @@
 #include "host.h"
 #include "../vpd/vpd_lib.c"
 #include "../vpd/vpd_abi.c"
+#include "../vpd/vpd_compat_lib.c"
 
 #define NUL VPLIB_NULL_VALUE
 
@@ -364,7 +365,7 @@ static void test_em_others(void)
 	CHECK_EQ(vpd_build_em_data(ent(h_vpe), &d), -1);
 	CHECK_EQ(d.err, 2);
 
-	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + 117);
+	CHECK_EQ(vpd_build_em_data(ent(h_enc), &d), 24 + sizeof(h26x_param_set) / 4);
 	CHECK_EQ(d.w[0], 7);
 	CHECK_EQ(d.w[4], (1280u << 16) | 720);
 	CHECK_EQ(d.w[5], 0);			/* h264: bit 0 clear */
@@ -688,7 +689,7 @@ static void test_usr(void)
 	ci.out_addr_pa = 0x8000000;
 	ci.out_w = 704;
 	ci.out_fmt = 0x10;
-	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_CAP, &ci, 0xabc, &co), 48);
+	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_CAP, &ci, 0xabc, &co), NVT_ABI(48, 56));
 	CHECK_EQ(co.fd, 0x10000001);
 	CHECK_EQ(co.timestamp, 0x123456789ULL);
 	CHECK_EQ(co.addr_pa, 0x8000000);
@@ -720,7 +721,7 @@ static void test_usr(void)
 	memset(&gi, 0, sizeof(gi));
 	gi.timestamp = 5;
 	gi.ch[31].size = 99;
-	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_AU_GRAB, &gi, 1, &go), 280);
+	CHECK_EQ(vpd_usr_recv_fill(VPD_CB_AU_GRAB, &gi, 1, &go), NVT_ABI(280, 288));
 	CHECK_EQ(go.timestamp, 5);
 	CHECK_EQ(go.ch[31].size, 99);
 	CHECK_EQ(go.p_user_data, 1);
@@ -861,9 +862,9 @@ static void test_usr_codec(void)
 	CHECK_EQ(hp.force_keyframe, 1);
 	CHECK_EQ((int)hp.slice_type, -1);
 	CHECK_EQ(hp.in_frame_info.dim.w, 1920);
-	CHECK((char *)hp.params.p_enc_feature == (char *)&t + 300);
-	CHECK((char *)hp.params.p_rate_control == (char *)&t + 368);
-	CHECK((char *)hp.params.p_motion_aq == (char *)&t + 732);
+	CHECK((char *)hp.params.p_enc_feature == (char *)&t + NVT_ABI(300, 372));
+	CHECK((char *)hp.params.p_rate_control == (char *)&t + NVT_ABI(368, 440));
+	CHECK((char *)hp.params.p_motion_aq == (char *)&t + NVT_ABI(732, 816));
 	CHECK(hp.params.p_vui == NULL);
 	CHECK(hp.params.p_mask_win == NULL);
 	CHECK_EQ(hp.param_ver, 9);
@@ -1179,13 +1180,33 @@ static void din_write_back(unsigned char *arr, const vpd_multi_din_t *m, unsigne
 	}
 }
 
+#if !NVT_ABI_64
+static void din_test_v2133(vpd_multi_din_t *m);
+#endif
+
 static void test_din_builds(void)
 {
-	unsigned char arr[DIN_N * 176 + 64], ref[sizeof(arr)], arr2[DIN_N * 192];
+	unsigned char arr[DIN_N * sizeof(vpd_multi_din_v2132_t) + 64], ref[sizeof(arr)];
 	vpd_multi_din_v2132_t *u = (vpd_multi_din_v2132_t *)arr;
-	vpd_multi_din_t m[DIN_N], *a = (vpd_multi_din_t *)arr2;
+	vpd_multi_din_t m[DIN_N];
 	unsigned int i, k, of, ot;
 
+#if NVT_ABI_64
+	/* AArch64 (the LP64 host): v2.136, the short entry with longs, 208 bytes */
+	CHECK_EQ(vpd_build, VPD_BUILD_V2136);
+	CHECK_EQ(vpd_set_vendor_build("v2.134"), -1);
+	/* the name only picks what 32-bit callers get */
+	CHECK_EQ(vpd_set_vendor_build("v2.132"), 0);
+	CHECK_EQ(vpd_compat_din_v2132, 1);
+	CHECK_EQ(vpd_set_vendor_build("v2.136"), 0);
+	CHECK_EQ(vpd_compat_din_v2132, 0);
+	CHECK_EQ(vpd_build, VPD_BUILD_V2136);
+	CHECK(!strcmp(vpd_vendor_build_name(), "v2.136, 32-bit callers v2.133"));
+	CHECK_EQ(vpd_din_entry_size(), 208);
+	vpd_din_out_offsets(&of, &ot);
+	CHECK_EQ(of, 128);
+	CHECK_EQ(ot, 136);
+#else
 	CHECK_EQ(vpd_build, VPD_BUILD_V2133);
 	CHECK_EQ(vpd_set_vendor_build("v2.134"), -1);
 	CHECK_EQ(vpd_build, VPD_BUILD_V2133);
@@ -1195,6 +1216,7 @@ static void test_din_builds(void)
 	vpd_din_out_offsets(&of, &ot);
 	CHECK_EQ(of, 104);
 	CHECK_EQ(ot, 112);
+#endif
 
 	for (k = 0; k < sizeof(arr); k++)
 		arr[k] = (unsigned char)(k * 7 + 1);
@@ -1248,6 +1270,17 @@ static void test_din_builds(void)
 		u[i].din.din_buf.time_ofs = ((vpd_multi_din_v2132_t *)ref)[i].din.din_buf.time_ofs;
 	}
 	CHECK(!memcmp(arr, ref, sizeof(arr)));
+#if !NVT_ABI_64
+	din_test_v2133(m);
+#endif
+}
+
+#if !NVT_ABI_64
+static void din_test_v2133(vpd_multi_din_t *m)
+{
+	unsigned char arr2[DIN_N * 192];
+	vpd_multi_din_t *a = (vpd_multi_din_t *)arr2;
+	unsigned int i, of, ot;
 
 	/* v2.133: the entry as it is, the same tail copies, +120 and +128 */
 	CHECK_EQ(vpd_set_vendor_build(NULL), 0);
@@ -1274,8 +1307,10 @@ static void test_din_builds(void)
 	din_write_back(arr2, m, DIN_N);
 	CHECK_EQ(a[1].din.din_buf.fail_job_count, 7);
 }
+#endif
 
-/* the v2.132 trigger layouts (60-byte buffers) expanded and back */
+#if !NVT_ABI_64
+/* the AArch32 build: the v2.132 trigger layouts (60-byte buffers) expanded and back */
 static void test_usr_v2132(void)
 {
 	static const unsigned short bufs[] = {
@@ -1482,6 +1517,8 @@ static void test_enc_v2132(void)
 	CHECK_EQ(d2.priv, 5);
 }
 
+#endif
+
 /* clear window: a picture scaled into a rectangle of a 4:2:0 and a 4:2:2 frame */
 static void test_clrwin(void)
 {
@@ -1534,11 +1571,527 @@ static void test_clrwin(void)
 	test_clrwin_blocks();
 }
 
+#if NVT_ABI_64
+/* the AArch32 layouts for 32-bit callers (vpd_compat_lib.c), on this LP64 host */
+static void cput32(void *b, unsigned int off, unsigned int v)
+{
+	memcpy((char *)b + off, &v, 4);
+}
+
+static unsigned int get32c(const void *b, unsigned int off)
+{
+	unsigned int v;
+
+	memcpy(&v, (const char *)b + off, 4);
+	return v;
+}
+
+static void test_compat(void)
+{
+	unsigned int i, len64;
+	unsigned char c32[224], o32[224];
+	usr_proc_trigger_capture_t t;
+	unsigned char g32[4096], *g64;
+	vpd_multi_din_v2132_t d;
+	unsigned char e32[192];
+	vpd_pull_t pl;
+	unsigned char p32[VPD32_PULL];
+	vpd_dout_bs_t bs;
+
+	/* every converted command: both sizes against both numbers */
+	for (i = 0; i < vpd_compat_ncmds; i++) {
+		const struct vpd_compat_cmd *c = &vpd_compat_cmds[i];
+
+		CHECK_EQ(vpd_seg_size(c->seg, 0), c->size32);
+		CHECK_EQ(vpd_seg_size(c->seg, 1), _IOC_SIZE(c->cmd));
+		CHECK(vpd_compat_find(vpd_compat_cmd32(c)) == c);
+	}
+	CHECK_EQ(vpd_compat_cmd32(vpd_compat_find(0xc168550a)), 0xc168550a);	/* TRIGGER_VPE */
+	CHECK(vpd_compat_find(0xc2f85511) != NULL);				/* ADV_ENCODE */
+	CHECK(vpd_compat_find(0xc1005616) != NULL);				/* GET_VG_BUFFER */
+	CHECK_EQ(vpd_seg_size(vpd_seg_mdout, 0), 480);
+	CHECK_EQ(vpd_seg_size(vpd_seg_mdout, 1), sizeof(vpd_multi_dout_t));
+	CHECK_EQ(vpd_seg_size(vpd_seg_pollobj, 0), 56);
+	CHECK_EQ(vpd_seg_size(vpd_seg_pollobj, 1), sizeof(vpd_poll_obj_t));
+	CHECK_EQ(vpd_seg_size(vpd_seg_sig, 0), 64);
+	CHECK_EQ(vpd_seg_size(vpd_seg_sig, 1), sizeof(vpd_sig_info_t));
+	CHECK_EQ(vpd_seg_size(vpd_seg_h26x, 0), 468);
+	CHECK_EQ(vpd_seg_size(vpd_seg_h26x, 1), sizeof(h26x_param_set));
+
+	/* a capture trigger at its AArch32 offsets */
+	memset(c32, 0, sizeof(c32));
+	cput32(c32, 0, 0x10000003);		/* fd */
+	cput32(c32, 4, 1);			/* out buffer: ddr_id */
+	cput32(c32, 8, 0x1000000);		/* addr_pa */
+	cput32(c32, 16, 0x5000);			/* size */
+	cput32(c32, 24, 0x2000000);		/* addr_pa2 */
+	memcpy(c32 + 36, "pool", 5);		/* pool_name */
+	cput32(c32, 68, 0x10);			/* frame info type */
+	cput32(c32, 188, 2);			/* flip_mode */
+	cput32(c32, 212, 5);			/* queue_handle */
+	cput32(c32, 216, 0xbeef);		/* p_user_data */
+	memset(&t, 0xa5, sizeof(t));
+	memset(&t, 0, sizeof(t));
+	vpd_seg_in(vpd_compat_find(0xc0e0550e)->seg, c32, &t);
+	CHECK_EQ(t.fd, 0x10000003);
+	CHECK_EQ(t.out_frame_buffer.ddr_id, 1);
+	CHECK_EQ(t.out_frame_buffer.addr_pa, 0x1000000);
+	CHECK_EQ(t.out_frame_buffer.size, 0x5000);
+	CHECK_EQ(t.out_frame_buffer.addr_pa2, 0x2000000);
+	CHECK(!strcmp(t.out_frame_buffer.pool_name, "pool"));
+	CHECK_EQ(t.out_frame_info.type, 0x10);
+	CHECK_EQ(t.flip_mode, 2);
+	CHECK_EQ(t.queue_handle, 5);
+	CHECK_EQ(t.p_user_data, 0xbeef);
+	memcpy(o32, c32, sizeof(o32));
+	memset(c32, 0, sizeof(c32));
+	vpd_seg_out(vpd_compat_find(0xc0e0550e)->seg, &t, c32);
+	CHECK(!memcmp(c32, o32, sizeof(c32)));
+
+	/* an encode trigger: the parameter set's usr_qp and param_ver, the tail */
+	{
+		static unsigned char e32b[760];
+		static usr_proc_trigger_adv_encode_t te;
+
+		memset(e32b, 0, sizeof(e32b));
+		cput32(e32b, 276 + 172, 1);		/* h26x.usr_qp.enable */
+		cput32(e32b, 276 + 176, 0x7000000);	/* h26x.usr_qp.qp_map_addr */
+		cput32(e32b, 276 + 180, 2);		/* h26x.slice_split.enable */
+		cput32(e32b, 740, 9);			/* h26x.param_ver */
+		cput32(e32b, 744, 100);			/* out_bs_length */
+		cput32(e32b, 752, 6);			/* queue_handle */
+		memset(&te, 0, sizeof(te));
+		vpd_seg_in(vpd_compat_find(0xc2f85511)->seg, e32b, &te);
+		CHECK_EQ(te.h26x.usr_qp.enable, 1);
+		CHECK_EQ(te.h26x.usr_qp.qp_map_addr, 0x7000000);
+		CHECK_EQ(te.h26x.slice_split.enable, 2);
+		CHECK_EQ(te.h26x.param_ver, 9);
+		CHECK_EQ(te.out_bs_length, 100);
+		CHECK_EQ(te.queue_handle, 6);
+	}
+
+	/*
+	 * a graph: a capture and an h26x entity chained, a vpe off the chain,
+	 * one line with two links (capture -> h26x, capture -> vpe)
+	 */
+	memset(g32, 0, sizeof(g32));
+	/* the header's offsets as the segment list moves them */
+	cput32(g32, VPD32_GRAPH_ENTITY_OFFS, 0x1111);
+	cput32(g32, VPD32_GRAPH_LINE_OFFS, 0x2222);
+	cput32(g32, VPD32_GRAPH_LEN, 0x3333);
+	cput32(g32, VPD32_GRAPH_TYPE, 0x4444);
+	{
+		vpd_graph_t gh;
+
+		memset(&gh, 0, sizeof(gh));
+		vpd_seg_in(vpd_seg_graph, g32, &gh);
+		CHECK_EQ(gh.entity_offs, 0x1111);
+		CHECK_EQ(gh.line_offs, 0x2222);
+		CHECK_EQ(gh.len, 0x3333);
+		CHECK_EQ(gh.type, 0x4444);
+	}
+	memset(g32, 0, sizeof(g32));
+	cput32(g32, VPD32_GRAPH_TYPE, GRAPH_ENCODE);
+	{
+		unsigned int e1 = VPD32_GRAPH, e2 = e1 + 8 + VPD32_ENTITY + 128;
+		unsigned int e3 = e2 + 8 + VPD32_ENTITY + 732, l1 = e3 + 8 + VPD32_ENTITY + 264;
+		unsigned int len32 = l1 + 16 + 16, need;
+		unsigned int *o64 = malloc(VPD_COMPAT_GRAPH_SCRATCH(len32));
+		struct vpd_compat_err err;
+
+		CHECK(len32 <= sizeof(g32));
+		cput32(g32, e1, VPD_ENTITY_MAGIC_NUM);
+		cput32(g32, e1 + 4, e2);
+		cput32(g32, e1 + 8, VPD_CAP_ENTITY_TYPE);
+		cput32(g32, e1 + 8 + 508, 0x10000001);	/* sn */
+		cput32(g32, e2, VPD_ENTITY_MAGIC_NUM);
+		cput32(g32, e2 + 8, VPD_H26X_ENC_ENTITY_TYPE);
+		cput32(g32, e2 + 8 + 508, 0x31000002);
+		/* h26x data: param set ver and param_ver (AArch32 offset 464) */
+		cput32(g32, e2 + 8 + VPD32_ENTITY + 264, VIDEOENC_PARAM_H_VER);
+		cput32(g32, e2 + 8 + VPD32_ENTITY + 264 + 464, 77);
+		cput32(g32, e3, VPD_ENTITY_MAGIC_NUM);
+		cput32(g32, e3 + 8, VPD_VPE_1_ENTITY_TYPE);
+		cput32(g32, e3 + 8 + 508, 0x20000003);
+		cput32(g32, e3 + 8 + VPD32_ENTITY + 260, 55);	/* sub_ratio_thld */
+		cput32(g32, l1, VPD_LINE_MAGIC_NUM);
+		cput32(g32, l1 + 8, 0);
+		cput32(g32, l1 + 12, 2);
+		cput32(g32, l1 + 16, e1);
+		cput32(g32, l1 + 20, e2);
+		cput32(g32, l1 + 24, e1);
+		cput32(g32, l1 + 28, e3);
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, e1);
+		cput32(g32, VPD32_GRAPH_LINE_OFFS, l1);
+		cput32(g32, VPD32_GRAPH_LEN, len32);
+		/* measured, then converted */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), 0);
+		CHECK_EQ(need, sizeof(vpd_graph_t) + 3 * (8 + sizeof(vpd_entity_t)) +
+			 sizeof(vpd_cap_entity_t) + sizeof(vpd_h26x_enc_entity_t) +
+			 sizeof(vpd_vpe_1_entity_t) + 16 + 16);
+		g64 = calloc(1, need);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, g64, need, &len64, &err), 0);
+		CHECK_EQ(len64, need);
+		CHECK_EQ(vpd_graph_check(g64, len64, 16), 2);	/* the chain */
+		{
+			vpd_entity_t *a = vpd_graph_next_entity(g64, NULL);
+			vpd_entity_t *b = vpd_graph_next_entity(g64, a);
+			struct vpd_line ln;
+			vpd_h26x_enc_entity_t *h = vpd_entity_data(b);
+			vpd_vpe_1_entity_t *v;
+
+			CHECK_EQ(a->type, VPD_CAP_ENTITY_TYPE);
+			CHECK_EQ(a->sn, 0x10000001);
+			CHECK_EQ(b->type, VPD_H26X_ENC_ENTITY_TYPE);
+			CHECK(vpd_graph_next_entity(g64, b) == NULL);
+			CHECK_EQ(h->hdal_params.ver, VIDEOENC_PARAM_H_VER);
+			CHECK_EQ(h->hdal_params.param_ver, 77);
+			CHECK_EQ(vpd_graph_next_line(g64, &ln, 1), 1);
+			CHECK_EQ(ln.link_nr, 2);
+			CHECK(ln.in[0] == a && ln.out[0] == b && ln.in[1] == a);
+			CHECK_EQ(ln.out[1]->type, VPD_VPE_1_ENTITY_TYPE);
+			CHECK_EQ(ln.out[1]->sn, 0x20000003);
+			v = vpd_entity_data(ln.out[1]);
+			CHECK_EQ(v->sub_ratio_thld, 55);
+		}
+		/* too little room is refused, not overrun */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, g64, need - 8, &len64, &err), -1);
+		/* the refusals say which check failed, at the caller's offset */
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, e1 + 8);	/* no entity head there */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity magic"));
+		CHECK_EQ(err.at, e1 + 8);
+		CHECK_EQ(err.val, VPD_CAP_ENTITY_TYPE);
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, l1);	/* the line, at the end */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity offset outside the description"));
+		CHECK_EQ(err.at, VPD32_GRAPH_ENTITY_OFFS);
+		cput32(g32, VPD32_GRAPH_ENTITY_OFFS, e1);
+		cput32(g32, e1 + 4, e1);			/* a broken chain */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity chain does not move forward"));
+		CHECK_EQ(err.at, e1 + 4);
+		cput32(g32, e1 + 4, e2);
+		cput32(g32, l1 + 28, e3 + 4);			/* a link to no entity */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity magic"));
+		cput32(g32, l1 + 28, len32);			/* past the end */
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity offset outside the description"));
+		CHECK_EQ(err.at, l1 + 28);
+		cput32(g32, l1 + 28, e3);
+		cput32(g32, VPD32_GRAPH_LEN, len32 - 4);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "len is not the size copied"));
+		cput32(g32, VPD32_GRAPH_LEN, len32);
+		/* offsets near 4 GiB do not wrap past the checks */
+		cput32(g32, l1 + 28, 0xfffffe00);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "entity offset outside the description"));
+		cput32(g32, l1 + 28, e3);
+		cput32(g32, VPD32_GRAPH_LINE_OFFS, 0xfffffff8);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), -1);
+		CHECK(!strcmp(err.what, "line offset outside the description"));
+		cput32(g32, VPD32_GRAPH_LINE_OFFS, l1);
+		CHECK_EQ(vpd_compat_graph(g32, len32, o64, NULL, 0, &need, &err), 0);
+		((vpd_graph_t *)g64)->entity_offs = 0xfffffe00;
+		CHECK(vpd_graph_check(g64, len64, 16) < 0);
+		free(g64);
+		free(o64);
+	}
+
+	/* datain entries of both AArch32 builds */
+	memset(e32, 0, sizeof(e32));
+	cput32(e32, 52, 0x1001);		/* channel_fd.id */
+	cput32(e32, 68, 0x800);		/* bs_len */
+	cput32(e32, 72, 0x40000000);	/* bs_buf */
+	cput32(e32, 136, 0x11);		/* v2.132: reserved[0] */
+	vpd_compat_din_in(e32, 1, &d);
+	CHECK_EQ(d.din.channel_fd.id, 0x1001);
+	CHECK_EQ(d.din.bs_len, 0x800);
+	CHECK_EQ(d.din.bs_buf, 0x40000000);
+	CHECK_EQ(d.din.reserved[0], 0x11);
+	cput32(e32, 152, 0x22);		/* v2.133: reserved[0] */
+	vpd_compat_din_in(e32, 0, &d);
+	CHECK_EQ(d.din.reserved[0], 0x22);
+	d.din.din_buf.fail_job_count = 3;
+	d.din.din_buf.time_ofs = 4;
+	vpd_compat_din_out(&d, 1, e32);
+	CHECK_EQ(get32c(e32, 104), 3);
+	CHECK_EQ(get32c(e32, 112), 4);
+
+	/* a pulled bitstream: the AArch32 head */
+	memset(&pl, 0, sizeof(pl));
+	memset(&bs, 0, sizeof(bs));
+	bs.bs_len = 1234;
+	bs.new_bs = 8;
+	bs.checksum = 9;
+	bs.motion_ratio = 5;
+	memcpy(pl.bs, &bs, sizeof(pl.bs));
+	pl.ddr_id = 1;
+	pl.bs_pa = 0x3000000;
+	pl.bs_len = 1234;
+	memset(p32, 0, sizeof(p32));
+	vpd_compat_pull_out(&pl, p32);
+	CHECK_EQ(get32c(p32, 48 + 20), 1234);	/* bs.bs_len */
+	CHECK_EQ(get32c(p32, 48 + 36), 8);	/* bs.new_bs */
+	CHECK_EQ(get32c(p32, 48 + 56), 9);	/* bs.checksum */
+	CHECK_EQ(get32c(p32, 48 + 180), 5);	/* bs.motion_ratio */
+	CHECK_EQ(get32c(p32, 236), 0x3000000);
+	CHECK_EQ(get32c(p32, 240), 1234);
+	CHECK_EQ(get32c(p32, 244), 0);
+	CHECK_EQ(get32c(p32, 248), 0);
+	/* a wrapped one: its rest in bs and in the head's bs2_pa / bs2_len */
+	bs.bs2_pa = 0x3100000;
+	bs.bs2_len = 66;
+	memcpy(pl.bs, &bs, sizeof(pl.bs));
+	vpd_compat_pull_out(&pl, p32);
+	CHECK_EQ(get32c(p32, 48 + 28), 0x3100000);	/* bs.bs2_pa */
+	CHECK_EQ(get32c(p32, 48 + 32), 66);		/* bs.bs2_len */
+	CHECK_EQ(get32c(p32, 244), 0x3100000);
+	CHECK_EQ(get32c(p32, 248), 66);
+}
+
+/* 32-bit callers of the v2.132 build (vendor_build=v2.132) through their v2.133 images */
+static void test_compat_v2132(void)
+{
+	static unsigned int u[744 / 4];
+	static unsigned char b32[VPD32_ENC], raw[456], e[VPD32_MULTI_DOUT], o[456];
+	const struct vpd_compat_v2132 *x;
+	const struct vpd_compat_cmd *c;
+	usr_proc_trigger_decode_t dt;
+	usr_proc_trigger_adv_encode_t et;
+	vpd_vg_buffer_t vg;
+	vpd_get_copy_dout_t dout;
+	vpd_pull_t pl;
+	unsigned int i;
+
+	/* the table: v2.132 numbers, each expanding into its v2.133 command */
+	for (i = 0; i < vpd_compat_v2132_ncmds; i++) {
+		x = &vpd_compat_v2132_cmds[i];
+		c = vpd_compat_find_native(x->cmd);
+		CHECK(c != NULL);
+		CHECK(vpd_compat_find_v2132(vpd_compat_v2132_cmd32(x), 1) == x);
+		if (x->flags & VPD_CV_SAME) {
+			CHECK_EQ(x->size, c->size32);
+			CHECK(vpd_compat_find_v2132(vpd_compat_v2132_cmd32(x), 0) == NULL);
+		} else {
+			CHECK(x->size + x->nbuf * 4u + (x->flags & VPD_CV_ENC ? 4u : 0u) <= c->size32);
+			CHECK(vpd_compat_find(vpd_compat_v2132_cmd32(x)) == NULL);
+		}
+	}
+	/* the numbers the NBD (v2.132) libhdal issues */
+	CHECK(vpd_compat_find_v2132(0xc1b8550b, 0) != NULL);	/* TRIGGER_DECODE 440 */
+	CHECK(vpd_compat_find_v2132(0xc160550a, 0) != NULL);	/* TRIGGER_VPE 352 */
+	CHECK(vpd_compat_find_v2132(0xc160550c, 0) != NULL);	/* PUSH_LIST_VPE 352 */
+	CHECK(vpd_compat_find_v2132(0xc2e85511, 0) != NULL);	/* TRIGGER_ADV_ENCODE 744 */
+	CHECK(vpd_compat_find_v2132(0xc0f85616, 0) != NULL);	/* GET_VG_BUFFER 248 */
+	CHECK(vpd_compat_find_v2132(0xc0f85617, 0) != NULL);	/* RELEASE_VG_BUFFER 248 */
+	CHECK(vpd_compat_find_v2132(0xc0c05510, 1) != NULL);	/* TRIGGER_LCD, same number */
+	CHECK(vpd_compat_find_v2132(0xc0c05510, 0) == NULL);
+
+	/* a decode trigger: 440 bytes, six 60-byte buffers */
+	for (i = 0; i < 440 / 4; i++)
+		u[i] = 0x1000 + i;
+	x = vpd_compat_find_v2132(0xc1b8550b, 0);
+	c = vpd_compat_find_native(x->cmd);
+	memset(b32, 0, sizeof(b32));
+	vpd_usr_from_v2132(b32, c->size32, u, x->size, x->bufs, x->nbuf);
+	memset(&dt, 0, sizeof(dt));
+	vpd_seg_in(c->seg, b32, &dt);
+	CHECK_EQ(dt.fd, 0x1000u);
+	CHECK_EQ(dt.in_bs_buffer.addr_pa, 0x1002u);
+	CHECK_EQ(dt.in_bs_buffer.size, 0x1004);
+	CHECK_EQ(dt.in_bs_buffer.addr_pa2, 0x1005u);
+	CHECK_EQ((unsigned int)dt.out_frame_buffer.ddr_id, 0x1000u + 64 / 4);
+	CHECK_EQ(dt.out_frame_buffer.addr_pa, 0x1000u + 68 / 4);
+	CHECK_EQ(dt.queue_handle, 0x1000u + 428 / 4);
+	CHECK_EQ(dt.p_user_data, 0x1000u + 432 / 4);
+
+	/* the encoder trigger: 744 bytes, no force_keyframe; the result at 728 */
+	for (i = 0; i < 744 / 4; i++)
+		u[i] = 0x2000 + i;
+	x = vpd_compat_find_v2132(0xc2e85511, 0);
+	c = vpd_compat_find_native(x->cmd);
+	CHECK(x->flags & VPD_CV_ENC);
+	vpd_enc_from_v2132(b32, u);
+	memset(&et, 0, sizeof(et));
+	vpd_seg_in(c->seg, b32, &et);
+	CHECK_EQ(et.fd, 0x2000u);
+	CHECK_EQ(et.max_out_bs_buffer.addr_pa, 0x2000u + 68 / 4);
+	CHECK_EQ(et.enc_type, 0x2000u + 248 / 4);
+	CHECK_EQ(et.force_keyframe, 0u);
+	CHECK_EQ(et.h26x.ver, 0x2000u + 260 / 4);
+	CHECK_EQ(et.queue_handle, 0x2000u + 736 / 4);
+	CHECK_EQ(et.p_user_data, 0x2000u + 740 / 4);
+	et.out_bs_length = 4321;
+	vpd_seg_out(c->seg, &et, b32);
+	CHECK_EQ(get32c(b32, VPD32_ENC_OUT), 4321u);	/* what goes back to +728 */
+
+	/* a VG buffer: 248 bytes, the buffer at 12 */
+	memset(raw, 0, sizeof(raw));
+	cput32(raw, 4, 3);				/* line_idx */
+	cput32(raw, 16, 0x19000000);			/* addr_pa (ddr_id at 12) */
+	cput32(raw, 72, 0x10);				/* frame_info.type, 60 bytes on */
+	cput32(raw, 240, 1);				/* post_handling (v2.133: 244) */
+	x = vpd_compat_find_v2132(0xc0f85616, 0);
+	c = vpd_compat_find_native(x->cmd);
+	memset(b32, 0, sizeof(b32));
+	vpd_usr_from_v2132(b32, c->size32, raw, x->size, x->bufs, x->nbuf);
+	memset(&vg, 0, sizeof(vg));
+	vpd_seg_in(c->seg, b32, &vg);
+	CHECK_EQ(vg.buffer_info.addr_pa, 0x19000000u);
+	CHECK_EQ(vg.frame_info.type, 0x10u);
+	CHECK_EQ(vg.post_handling, 1u);
+	vg.buffer_info.size = 0xbf400;
+	vpd_seg_out(c->seg, &vg, b32);
+	memset(o, 0, sizeof(o));
+	vpd_usr_to_v2132(o, x->size, b32, c->size32, x->bufs, x->nbuf);
+	CHECK_EQ(get32c(o, 16), 0x19000000u);
+	CHECK_EQ(get32c(o, 24), 0xbf400u);		/* size: +12 into the buffer */
+	CHECK_EQ(get32c(o, 72), 0x10u);
+
+	/* a GET_COPY_MULTI_DOUT entry: 224 private bytes, the 232-byte dout */
+	memset(raw, 0, sizeof(raw));
+	cput32(raw, 224 + 0, 3);			/* channel_fd.line_idx */
+	cput32(raw, 224 + 4, 0x10002);			/* channel_fd.id */
+	cput32(raw, 224 + 188, 4096);			/* bs_buf_len */
+	cput32(raw, 224 + 192, 0x7e000000);		/* bs_buf */
+	memset(e, 0, sizeof(e));
+	vpd_dout_from_v2132(e + 224, raw + 224);
+	memset(&dout, 0, sizeof(dout));
+	vpd_seg_in(vpd_seg_dout, e + 224, &dout);
+	CHECK_EQ(dout.channel_fd.line_idx, 3);
+	CHECK_EQ(dout.channel_fd.id, 0x10002);
+	CHECK_EQ(dout.bs_buf_len, 4096u);
+	CHECK_EQ(dout.bs_buf, 0x7e000000u);
+	dout.bs.bs_len = 1000;
+	dout.bs.codec = 1;
+	dout.bs.timestamp = 0x123456789ull;
+	dout.bs.qp_value = 26;
+	dout.bs.motion_ratio = 7;
+	dout.retval = -2;
+	vpd_seg_out(vpd_seg_dout, &dout, e + 224);
+	memset(o, 0, sizeof(o));
+	vpd_dout_to_v2132(o + 224, e + 224);
+	CHECK_EQ(get32c(o, 224 + 4), 0x10002u);
+	CHECK_EQ(get32c(o, 224 + 20 + 12), 1000u);	/* k3: libhdal's +244 */
+	CHECK_EQ(get32c(o, 224 + 20 + 20), 1u);		/* codec */
+	CHECK_EQ(get32c(o, 224 + 20 + 40), 0x23456789u);	/* timestamp */
+	CHECK_EQ(get32c(o, 224 + 20 + 37 * 4), 26u);	/* qp_value */
+	CHECK_EQ(get32c(o, 224 + 20 + 39 * 4), 7u);	/* motion_ratio */
+	CHECK_EQ(get32c(o, 224 + 188), 4096u);
+	CHECK_EQ((int)get32c(o, 224 + 208), -2);	/* libhdal's +432 */
+
+	/* the pull: channel_fd and timeout_ms in; out as the AArch32 build's pull_to_v2132 */
+	memset(raw, 0, sizeof(raw));
+	cput32(raw, 0, 2);				/* line_idx */
+	cput32(raw, 4, 0x10001);			/* id */
+	cput32(raw, 220, 500);				/* timeout_ms */
+	memset(e, 0, sizeof(e));
+	vpd_compat_pull_from_v2132(raw, e);
+	vpd_compat_pull_in(e, &pl);
+	CHECK_EQ(pl.channel_fd.line_idx, 2);
+	CHECK_EQ(pl.channel_fd.id, 0x10001);
+	CHECK_EQ(pl.timeout_ms, 500);
+	memset(&dout.bs, 0, sizeof(dout.bs));
+	dout.bs.bs_len = 777;
+	dout.bs.codec = 2;
+	dout.bs.qp_value = 30;
+	memcpy(pl.bs, &dout.bs, sizeof(pl.bs));
+	pl.ddr_id = 1;
+	pl.bs_pa = 0x1a000000;
+	pl.bs_len = 777;
+	memset(&pl.dout, 0, sizeof(pl.dout));
+	pl.dout.channel_fd = pl.channel_fd;
+	pl.dout.bs = dout.bs;
+	vpd_compat_pull_out(&pl, e);
+	vpd_compat_pull_to_v2132(e, o);
+	CHECK_EQ(get32c(o, 4), 0x10001u);
+	CHECK_EQ(get32c(o, 48 + 12), 777u);		/* k3 */
+	CHECK_EQ(get32c(o, 48 + 20), 2u);		/* codec */
+	CHECK_EQ(get32c(o, 48 + 37 * 4), 30u);		/* qp_value */
+	CHECK_EQ(get32c(o, 208), 1u);			/* ddr_id */
+	CHECK_EQ(get32c(o, 212), 0x1a000000u);		/* bs_pa */
+	CHECK_EQ(get32c(o, 216), 777u);			/* bs_len */
+	CHECK_EQ(get32c(o, 220), 500u);			/* timeout_ms */
+	CHECK_EQ(get32c(o, 224 + 4), 0x10001u);		/* the dout to release it with */
+	CHECK_EQ(get32c(o, 224 + 20 + 12), 777u);
+}
+#endif
+
+/*
+ * VPD_SET/GET_HDAL_MODULE_INFO as libhdal uses it (both widths): SET cmd 1
+ * with arg[0] add/remove at byte 4 and the pid at byte 16; GET's bit 0 of
+ * byte 8 says a pid is registered, byte 0x30 is the share flag
+ */
+static unsigned int hget32(const unsigned char *b, unsigned int off)
+{
+	unsigned int v;
+
+	memcpy(&v, b + off, 4);
+	return v;
+}
+
+static void test_hdal_info(void)
+{
+	vpd_hdal_module_info_t rec, m;
+	unsigned char b[80];
+
+	memset(&rec, 0, sizeof(rec));
+	memset(b, 0, sizeof(b));
+	b[0] = VPD_HDAL_CMD_PID;
+	b[4] = 1;
+	b[16] = 0x34;
+	b[17] = 0x12;			/* pid 0x1234 */
+	memcpy(&m, b, sizeof(m));
+	vpd_hdal_info_set(&rec, &m);
+	memcpy(b, &rec, sizeof(b));
+	CHECK_EQ(b[8] & 1, 1);
+	CHECK_EQ(hget32(b, 12), 1);	/* count */
+	CHECK_EQ(hget32(b, 16), 0x1234);	/* slot 0 */
+	CHECK_EQ(hget32(b, 0x30), 0);
+	/* the share flag */
+	memset(&m, 0, sizeof(m));
+	m.cmd = VPD_HDAL_CMD_FLAG;
+	m.arg[0] = 7;
+	vpd_hdal_info_set(&rec, &m);
+	memcpy(b, &rec, sizeof(b));
+	CHECK_EQ(hget32(b, 0x30), 1);
+	CHECK_EQ(b[8] & 1, 1);
+	/* removing the pid clears the bit; the flag stays */
+	memset(&m, 0, sizeof(m));
+	m.cmd = VPD_HDAL_CMD_PID;
+	m.arg[3] = 0x1234;
+	vpd_hdal_info_set(&rec, &m);
+	memcpy(b, &rec, sizeof(b));
+	CHECK_EQ(b[8] & 1, 0);
+	CHECK_EQ(hget32(b, 12), 0);
+	CHECK_EQ(hget32(b, 16), 0);
+	CHECK_EQ(hget32(b, 0x30), 1);
+}
+
+/* VPD_CLEAR_BLK_BY_POOL as libhdal sends it: the DDR id, then the name */
+static void test_clear_pool_blk(void)
+{
+	unsigned char b[36];
+	vpd_clear_pool_blk_t c;
+
+	memset(b, 0, sizeof(b));
+	b[0] = 1;
+	memcpy(b + 4, "vpe_ddr1", 9);
+	memcpy(&c, b, sizeof(c));
+	CHECK_EQ(c.ddr_id, 1);
+	CHECK(!strcmp(c.pool_name, "vpe_ddr1"));
+}
+
 int main(void)
 {
 	test_clrwin();
+#if !NVT_ABI_64
 	test_usr_v2132();
 	test_enc_v2132();
+#endif
 	test_em_sizes();
 	test_dout();
 	test_usr_codec();
@@ -1555,5 +2108,11 @@ int main(void)
 	test_usr();
 	test_au_info();
 	test_din_builds();
+	test_hdal_info();
+	test_clear_pool_blk();
+#if NVT_ABI_64
+	test_compat();
+	test_compat_v2132();
+#endif
 	TEST_DONE();
 }

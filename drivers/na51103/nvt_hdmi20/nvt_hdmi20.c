@@ -34,6 +34,8 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
+#include <nvt_efuse.h>
 #include <videoout/hdmi20.h>
 #include <videoout/lcd_codec.h>
 #include "hdmi_edid.h"
@@ -484,7 +486,8 @@ static long hdmi_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 static const struct file_operations hdmi_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= hdmi_ioctl,
-	.compat_ioctl	= hdmi_ioctl,
+	/* laid out alike in both widths */
+	NVT_COMPAT_PTR_IOCTL
 };
 
 static struct miscdevice hdmi_misc = {
@@ -564,7 +567,7 @@ static int hdmi_probe(struct platform_device *pdev)
 		clk_put(h->clk);
 		h->clk = NULL;
 	}
-	h->have_trim = !efuse_readParamOps(EFUSE_HDMI_TRIM_DATA, h->trim);
+	h->have_trim = !nvt_efuse_read_param(EFUSE_HDMI_TRIM_DATA, h->trim);
 
 	h->irq = platform_get_irq(pdev, 0);
 	if (h->irq > 0 && devm_request_irq(&pdev->dev, h->irq, hdmi_irq, 0,

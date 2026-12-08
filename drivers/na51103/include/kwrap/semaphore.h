@@ -21,6 +21,9 @@ int vos_sem_wait_interruptible(ID semid);
 void vos_sem_sig(ID semid);
 char *vos_sem_get_name(ID semid);
 void vos_sem_dump(int (*dump)(const char *fmt, ...), int level);
+/* table size and semaphores in use (exported by the AArch64 vendor build) */
+int vos_sem_max_cnt(void);
+int vos_sem_used_cnt(void);
 
 #define vos_sem_isig	vos_sem_sig
 

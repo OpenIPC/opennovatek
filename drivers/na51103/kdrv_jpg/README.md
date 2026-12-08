@@ -66,13 +66,18 @@ All 18 of the vendor module:
 | `kdrv_videoenc_jpeg_set(id, parm, p)` | 0 freq, 1 info (accepted), 2 rate control `KDRV_VDOJPGE_RC`, 3 callback (`KDRV_CALLBACK_FUNC *`, all channels), 4 frame `KDRV_VDOJPGE_PARAM`; 5..7 OSG: -1 |
 | `kdrv_videoenc_jpeg_get(id, parm, p)` | 0 rate control, 4 frequency, 5 chip info, 6 counters `{put, done, fail, timeout}`; 1..3 OSG: -1 |
 | `kdrv_videoenc_jpeg_trigger(id, user_data)` | encode the channel's frame; 0 when queued, the callback gets `(KDRV_VDOJPGE_RESULT *, user_data)`; without a callback it waits (process context) |
-| `kdrv_videodec_jpeg_open/close/set/get` | decode channels; set 4 callback; get 1 shift offset (`KDRV_VDOJPGD_SHIFT`), 3 chip info |
+| `kdrv_videodec_jpeg_open/close/set/get` | decode channels; set 4 callback, 5 / 6 the 4:2:2 work buffer (`KDRV_VDOJPGD_WORKBUF`, the AArch64 vendor build's; recorded, shown in `/proc`, not used); get 1 shift offset (`KDRV_VDOJPGD_SHIFT`), 3 chip info |
 | `kdrv_videodec_jpeg_trigger(id, KDRV_VDOJPGD_PARAM *, user_data)` | decode on the engine or in software, see above; -1 for a picture neither can take |
 | `jpeg_register_func(JPEG_SW_DEC_FUNC *)`, `jpeg_deregister_func()` | the software decoder (deregister waits for a decode in progress) |
 | `jpeg_open/close(chip, engine, io_addr)` | 0 for this engine's register base, else -5 |
 | `jpeg_get_bssize(io_addr)` | bytes coded so far / of the last frame |
 | `jpeg_get_brcinfo(rho[7], io_addr)` | the rho counters |
-| `jpeg_set_config(id, v)`, `jpeg_get_config(id)` | 0 check DMA idle before reset, 1 frequency (MHz, recorded), 2 (open only) register base |
+| `jpeg_set_config(id, v)`, `jpeg_get_config(id)` | 0 check DMA idle before reset, 1 frequency (MHz, recorded), 2 (open only) register base (AArch32 only; 0 in AArch64) |
+
+`io_addr` and the kernel virtual addresses in `KDRV_VDOJPGE_PARAM`,
+`KDRV_VDOJPGD_PARAM` and `KDRV_VDOJPGD_SHIFT` are longs (pointer-sized in
+AArch64, as the vendor's 64-bit build has them); physical addresses stay
+32 bits.
 
 `KDRV_VDOJPGE_RESULT` is `{status (0 / 0xFFFF), job_id, bs_len, 0,
 bs_offset (always 0)}`.
@@ -87,7 +92,11 @@ the timeout completes the job), `timeout_check_framend_ok` (its counter),
 `retrigger_cnt` (0: retries of a job that timed out or failed).
 Accepted without effect: `timeout_damnit` (the vendor calls `damnit()`
 on a timeout), `sim_chip`, `jpeg_support_ep_bs` (PCIe endpoint
-bitstreams), `jpg_hal_debug_level`.
+bitstreams), `jpg_hal_debug_level`, and the AArch64 build's new ones:
+`hw_dec_yuv422` (1: its engine decodes 4:2:2 through the work buffer;
+4:2:2 always decodes in software here), `retrigger_cnt_dec`,
+`retrigger_cnt_enc`, `hw_not_idle_cnt` (statistics, 0 here),
+`stop_decode_trigger`, `stop_encode_trigger` (debug stops).
 
 ## /proc/kdrv_jpeg
 

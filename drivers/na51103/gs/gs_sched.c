@@ -328,7 +328,7 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 		vb->addr_pa = ms_get_buf_pa(hdr);
 		vb->addr_va = ms_get_buf_va(hdr);
 		vb->ddr_id = ms_get_ddr_id(hdr);
-		vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
+		vb->buf_header_addr = (em_va_t)(unsigned long)hdr;
 	}
 	rb->info.buf[0].buf_prop.max_p_num = GS_PROPS;
 	rb->info.buf[0].buf_prop.p = rb->prop;
@@ -714,7 +714,7 @@ static void job_done_locked(struct gs_job *j)
 		struct gs_rb *rb = j->out;
 
 		if (ok && v->state == VS_RUNNING) {
-			unsigned int hdrs[EM_MAX_BUF_COUNT];
+			em_va_t hdrs[EM_MAX_BUF_COUNT];
 			int i;
 
 			/* what the entity wrote back (sizes, dimensions); addresses are ours */
@@ -1578,7 +1578,7 @@ int gs_buf_realloc(void *binfo, int job_id)
 		vb->addr_pa = ms_get_buf_pa(hdr);
 		vb->addr_va = ms_get_buf_va(hdr);
 		vb->ddr_id = ms_get_ddr_id(hdr);
-		vb->buf_header_addr = (unsigned int)(unsigned long)hdr;
+		vb->buf_header_addr = (em_va_t)(unsigned long)hdr;
 		vb->need_realloc_val = realloc;
 		vb->size = win;
 		if (i == 0)
@@ -1615,7 +1615,7 @@ out:
  * into buf[1]) in this AHB build, handed to ms_varlen_buf_complete_sz()
  * (the older NBD build passed the used size itself).
  */
-int gs_buf_complete(void *binfo, int used)
+int gs_buf_complete(void *binfo, long used)
 {
 	struct video_bufinfo_t *bi = binfo;
 	struct gs_rb *rb;

@@ -266,7 +266,7 @@ LOG_TEXT_OPS(gmlib_err, gmlib_err_text, GMLIB_ERR_CAP, NULL);
 
 static ssize_t gmlib_flow_write(struct file *file, const char __user *ubuf, size_t count, loff_t *ppos)
 {
-	log_cb_t cb;
+	log_ucb_t cb;
 
 	if (count > sizeof(lg.gmlib_dbg_mode) - 1) {
 		pr_err("count %zd > max %zd\n", count, sizeof(lg.gmlib_dbg_mode) - 1);
@@ -277,7 +277,7 @@ static ssize_t gmlib_flow_write(struct file *file, const char __user *ubuf, size
 	lg.gmlib_dbg_mode[count] = '\0';
 	cb = READ_ONCE(lg.gmlib_flow_cb);
 	if (cb)
-		cb((int)(uintptr_t)lg.gmlib_dbg_mode);
+		cb((unsigned long)lg.gmlib_dbg_mode);
 	pr_info("gmlib flow debug enable=%c (Usage: echo [0/1] > flow)\n", lg.gmlib_dbg_mode[0]);
 	return count;
 }
@@ -287,11 +287,11 @@ LOG_TEXT_OPS(gmlib_flow, gmlib_flow_text, GMLIB_FLOW_CAP, gmlib_flow_write);
 
 static int hdal_setting_open(struct inode *inode, struct file *file)
 {
-	log_cb_t cb = READ_ONCE(lg.hdal_proc_cb);
+	log_ucb_t cb = READ_ONCE(lg.hdal_proc_cb);
 
 	if (cb) {
 		/* the library answers through the mmap area */
-		cb((int)(uintptr_t)lg.hdal_cmd);
+		cb((unsigned long)lg.hdal_cmd);
 		msleep(300);
 	}
 	return log_text_open(file, hdal_setting_text,
@@ -324,7 +324,7 @@ static ssize_t hdal_flow_write(struct file *file, const char __user *ubuf, size_
 {
 	char buf[256], *p = buf, *w, flags[256];
 	bool clear = false;
-	log_cb_t cb;
+	log_ucb_t cb;
 	size_t i;
 	int r;
 

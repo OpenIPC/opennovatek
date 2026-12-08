@@ -13,7 +13,9 @@
 #include <linux/uaccess.h>
 #include <linux/delay.h>
 #include <comm/log.h>
+#include <nvt_compat.h>
 #include "venc_int.h"
+#include "venc_compat.h"
 
 int kflow_venc_dbg_bs;
 module_param(kflow_venc_dbg_bs, int, 0644);
@@ -103,44 +105,60 @@ static const u32 venc_hw_spec[0x104 / 4] = {
 	[39] = 16, 16, 0xfff0, 0xfff0, 16, 8,
 	[49] = 2, 2, 2, 2, 4,
 };
+
+/*
+ * The AArch64 release's answer (0x120 bytes, kflow_videoenc.ko 0x01001900
+ * of the NBD80N36RA-KL-V3 firmware): the same limits with five more words
+ * in the H.26x block (34..38: 8, 2, 2, 2, 2) before the JPEG one, whose
+ * input types move to word 39, its sizes and alignment (16x2 there) to
+ * 44..49 followed by 32x8, and the trailing 2, 2, 2, 2, 4 to 56..60. All
+ * words are 32-bit; the size is the newer HDAL's, not the width's, so
+ * the answer is picked by the size the caller's command asks for.
+ */
+static const u32 venc_hw_spec_v2[0x120 / 4] = {
+	[0] = 208, 144, 4096, 4096, 16, 8, 32, 8,
+	[8] = 208, 144, 4096, 4096, 16, 8, 32, 8,
+	[16] = 0x30000,
+	[21] = 4, 8, 16, 10, 8, 8,
+	[28] = 2, 2, 2, 2, 4, 125, 8, 2, 2, 2, 2,
+	[39] = 0x30000,
+	[44] = 16, 16, 0xfff0, 0xfff0, 16, 2, 32, 8,
+	[56] = 2, 2, 2, 2, 4,
+};
 #endif
 
 static long get_hw_spec(void __user *arg, unsigned int size)
 {
+	const u32 *spec = venc_hw_spec;
+	size_t spec_size = sizeof(venc_hw_spec);
 	u8 *s;
 	long r = 0;
 
-	s = kzalloc(max_t(size_t, sizeof(venc_hw_spec), size), GFP_KERNEL);
+#ifndef CHIP_NA51068
+	if (size >= sizeof(venc_hw_spec_v2)) {
+		spec = venc_hw_spec_v2;
+		spec_size = sizeof(venc_hw_spec_v2);
+	}
+#endif
+	s = kzalloc(max_t(size_t, spec_size, size), GFP_KERNEL);
 	if (!s)
 		return -ENOMEM;
-	memcpy(s, venc_hw_spec, sizeof(venc_hw_spec));
+	memcpy(s, spec, spec_size);
 	if (copy_to_user(arg, s, size))
 		r = -EFAULT;
 	kfree(s);
 	return r;
 }
 
-static long get_h26x_param(void __user *arg, unsigned int size)
+/* the block p->param_id names of p->fd's parameter set in use, into p */
+static long h26x_param_get(KFLOW_VIDEOENC_H26X_PARAM *p)
 {
-	KFLOW_VIDEOENC_H26X_PARAM *p;
 	struct venc_chn *c;
 	const h26x_param_set *ps;
-	long r = 0;
 
-	if (size < offsetof(KFLOW_VIDEOENC_H26X_PARAM, param_union))
-		return -EINVAL;
-	p = kzalloc(max_t(size_t, sizeof(*p), size), GFP_KERNEL);
-	if (!p)
-		return -ENOMEM;
-	if (copy_from_user(p, arg, offsetof(KFLOW_VIDEOENC_H26X_PARAM, param_union))) {
-		r = -EFAULT;
-		goto out;
-	}
 	c = EM_FD_TYPE(p->fd) == TYPE_H26X_ENC ? venc_chn_of(&venc_h26x, p->fd) : NULL;
-	if (!c || !c->cfg.have_ps) {
-		r = -EINVAL;
-		goto out;
-	}
+	if (!c || !c->cfg.have_ps)
+		return -EINVAL;
 	ps = &c->cfg.ps;
 	switch (p->param_id) {
 	case VDOENC_ENC_PARAM:		p->enc_buf_param = ps->enc_buf_param; break;
@@ -160,8 +178,45 @@ static long get_h26x_param(void __user *arg, unsigned int size)
 	default:
 		pr_warn_ratelimited("kflow_videoenc: h26xenc_get_kdrv_h26xe_param, Doesn't implement for param_id(%#x).\n",
 				    p->param_id);
-		r = -EINVAL;
+		return -EINVAL;
+	}
+	return 0;
+}
+
+/* compat: an AArch32 caller's VG_H26XENC_USR_QP block (u32 address) */
+static long get_h26x_param(void __user *arg, unsigned int size, bool compat)
+{
+	KFLOW_VIDEOENC_H26X_PARAM *p;
+	long r;
+
+	if (size < offsetof(KFLOW_VIDEOENC_H26X_PARAM, param_union))
+		return -EINVAL;
+	p = kzalloc(max_t(size_t, sizeof(*p), size), GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+	if (copy_from_user(p, arg, offsetof(KFLOW_VIDEOENC_H26X_PARAM, param_union))) {
+		r = -EFAULT;
 		goto out;
+	}
+	r = h26x_param_get(p);
+	if (r)
+		goto out;
+	/*
+	 * a 32-bit caller's layout holds 32-bit addresses: one above 4 GiB
+	 * (set by a native caller) is refused, not cut down
+	 */
+	if (compat && p->param_id == VDOENC_USR_QP_CONFIG && p->usr_qp.qp_map_addr > U32_MAX) {
+		r = -EOVERFLOW;
+		goto out;
+	}
+	if (compat && p->param_id == VDOENC_USR_QP_CONFIG) {
+		VG_H26XENC_USR_QP32 q = {
+			.enable = p->usr_qp.enable,
+			.qp_map_addr = (uint32_t)p->usr_qp.qp_map_addr,
+		};
+
+		memset(&p->param_union, 0, sizeof(p->usr_qp));
+		memcpy(&p->param_union, &q, sizeof(q));
 	}
 	if (copy_to_user(arg, p, min_t(size_t, size, sizeof(*p))))
 		r = -EFAULT;
@@ -170,55 +225,70 @@ out:
 	return r;
 }
 
-static long ref_buffer(unsigned int cmd, void __user *arg)
+/* 140 / 141 on a structure in the kernel; a GET fills *b */
+static long ref_buffer_do(unsigned int cmd, H26XENC_REF_BUFFER_INFO *b)
 {
-	H26XENC_REF_BUFFER_INFO b;
 	KDRV_VDOENC_SET_PARAM_ID id;
 	int r;
 
-	BUILD_BUG_ON(sizeof(b) != sizeof(KDRV_VDOENC_REF_BUF_INFO));
-	if (copy_from_user(&b, arg, sizeof(b)))
-		return -EFAULT;
+	BUILD_BUG_ON(sizeof(*b) != sizeof(KDRV_VDOENC_REF_BUF_INFO));
 	if (_IOC_NR(cmd) == 141) {
 		id = VDOENC_SET_RELEASE_REF_BUF;
 	} else if (_IOC_DIR(cmd) == _IOC_WRITE) {
 		id = VDOENC_SET_REF_BUF;
 	} else {
-		r = kdrv_videoenc_get(0, VDOENC_GET_REF_BUF, &b);
-		if (r < 0)
-			return -EIO;
-		return copy_to_user(arg, &b, sizeof(b)) ? -EFAULT : 0;
+		r = kdrv_videoenc_get(0, VDOENC_GET_REF_BUF, b);
+		return r < 0 ? -EIO : 0;
 	}
-	r = kdrv_videoenc_set(0, id, &b);
+	r = kdrv_videoenc_set(0, id, b);
 	if (r < 0) {
 		pr_err_ratelimited("kflow_videoenc: reference buffer %u: kdrv refuses (%d)\n",
-				   b.buf_id, r);
+				   b->buf_id, r);
 		return -EIO;
 	}
 	return 0;
 }
 
-/* 150 with 12 bytes: the info buffer pool; 150 / 151 with 48: JPEG OSG */
+static long ref_buffer(unsigned int cmd, void __user *arg)
+{
+	H26XENC_REF_BUFFER_INFO b;
+	long r;
+
+	if (copy_from_user(&b, arg, sizeof(b)))
+		return -EFAULT;
+	r = ref_buffer_do(cmd, &b);
+	if (!r && _IOC_DIR(cmd) != _IOC_WRITE && copy_to_user(arg, &b, sizeof(b)))
+		r = -EFAULT;
+	return r;
+}
+
+static long info_buffer_do(const H26XENC_INFO_BUFFER_INFO *ib)
+{
+	KDRV_VDOENC_INFO_BUF_INFO k;
+	int r;
+
+	k.addr_pa = ib->addr_pa;
+	k.size = ib->size;
+	r = kdrv_videoenc_set(ib->chip_id, VDOENC_SET_INFO_BUF, &k);
+	if (r < 0) {
+		pr_err_ratelimited("kflow_videoenc: info buffer %#lx+%#x: kdrv refuses (%d)\n",
+				   ib->addr_pa, ib->size, r);
+		return -EIO;
+	}
+	return 0;
+}
+
+/* 150 with the info buffer's size: the info buffer pool; 150 / 151 with an OSG window's: JPEG OSG */
 static long ioctl_150_151(unsigned int cmd, void __user *arg)
 {
 	H26XENC_INFO_BUFFER_INFO ib;
-	KDRV_VDOENC_INFO_BUF_INFO k;
-	int r;
 
 	if (_IOC_NR(cmd) == 150 && _IOC_SIZE(cmd) == sizeof(ib)) {
 		if (copy_from_user(&ib, arg, sizeof(ib))) {
 			pr_err("kflow_videoenc: H26X_ENC_IOC_SET_INFO_BUFFER_INFO copy_from_user error\n");
 			return -EFAULT;
 		}
-		k.addr_pa = ib.addr_pa;
-		k.size = ib.size;
-		r = kdrv_videoenc_set(ib.chip_id, VDOENC_SET_INFO_BUF, &k);
-		if (r < 0) {
-			pr_err_ratelimited("kflow_videoenc: info buffer %#x+%#x: kdrv refuses (%d)\n",
-					   ib.addr_pa, ib.size, r);
-			return -EIO;
-		}
-		return 0;
+		return info_buffer_do(&ib);
 	}
 	pr_warn_ratelimited("kflow_videoenc: jpeg osg not support\n");
 	return -EINVAL;
@@ -239,7 +309,7 @@ static long videoenc_ioctl(struct file *file, unsigned int cmd, unsigned long a)
 	case 102:
 		return get_hw_spec(arg, _IOC_SIZE(cmd));
 	case 104:
-		return get_h26x_param(arg, _IOC_SIZE(cmd));
+		return get_h26x_param(arg, _IOC_SIZE(cmd), false);
 	case 140:
 	case 141:
 		return ref_buffer(cmd, arg);
@@ -255,6 +325,129 @@ unknown:
 	return -ENOTTY;
 }
 
+#if NVT_HAVE_COMPAT
+NVT_COMPAT_SIZE(FD_H26XENC_OSG_WIN32, 0x30);
+NVT_COMPAT_OFFSET(FD_H26XENC_OSG_WIN32, st_osg_win.st_grap.pa_addr, 0x14);
+NVT_COMPAT_OFFSET(FD_H26XENC_OSG_WIN32, st_osg_win.st_disp, 0x1c);
+NVT_COMPAT_SIZE(H26XENC_REF_BUFFER_INFO32, 0x14);
+NVT_COMPAT_SIZE(H26XENC_INFO_BUFFER_INFO32, 0x0c);
+static_assert(H26X_ENC_IOC_SET_OSG_WIN32 == 0x40306583);
+static_assert(H26X_ENC_IOC_SET_BUFFER_INFO32 == 0x4014658c);
+static_assert(H26X_ENC_IOC_SET_INFO_BUFFER_INFO32 == 0x400c6596);
+
+static void osg_win_from32(const FD_H26XENC_OSG_WIN32 *s, FD_H26XENC_OSG_WIN *d)
+{
+	memset(d, 0, sizeof(*d));
+	d->fd = s->fd;
+	d->st_osg_win.osg_idx = s->st_osg_win.osg_idx;
+	d->st_osg_win.enable = s->st_osg_win.enable;
+	d->st_osg_win.st_grap.type = s->st_osg_win.st_grap.type;
+	d->st_osg_win.st_grap.width = s->st_osg_win.st_grap.width;
+	d->st_osg_win.st_grap.height = s->st_osg_win.st_grap.height;
+	d->st_osg_win.st_grap.pa_addr = s->st_osg_win.st_grap.pa_addr;
+	d->st_osg_win.st_grap.line_offset = s->st_osg_win.st_grap.line_offset;
+	d->st_osg_win.st_disp = s->st_osg_win.st_disp;
+	d->st_osg_win.st_gcac = s->st_osg_win.st_gcac;
+}
+
+static void osg_win_to32(const FD_H26XENC_OSG_WIN *s, FD_H26XENC_OSG_WIN32 *d)
+{
+	memset(d, 0, sizeof(*d));
+	d->fd = s->fd;
+	d->st_osg_win.osg_idx = s->st_osg_win.osg_idx;
+	d->st_osg_win.enable = s->st_osg_win.enable;
+	d->st_osg_win.st_grap.type = s->st_osg_win.st_grap.type;
+	d->st_osg_win.st_grap.width = s->st_osg_win.st_grap.width;
+	d->st_osg_win.st_grap.height = s->st_osg_win.st_grap.height;
+	d->st_osg_win.st_grap.pa_addr = (uint32_t)s->st_osg_win.st_grap.pa_addr;
+	d->st_osg_win.st_grap.line_offset = s->st_osg_win.st_grap.line_offset;
+	d->st_osg_win.st_disp = s->st_osg_win.st_disp;
+	d->st_osg_win.st_gcac = s->st_osg_win.st_gcac;
+}
+
+/*
+ * AArch32 callers: the numbers and layouts of the AArch32 build. The OSG
+ * window, reference buffer and info buffer structures are converted, the
+ * parameter set's QP map block on the way out; everything else is laid
+ * out alike and goes to the native handler.
+ */
+static long videoenc_compat_ioctl(struct file *file, unsigned int cmd, unsigned long a)
+{
+	void __user *arg = compat_ptr(a);
+	long r;
+
+	if (_IOC_TYPE(cmd) != H26X_ENC_MAGIC)
+		return videoenc_ioctl(file, cmd, (unsigned long)arg);
+	switch (cmd) {
+	case H26X_ENC_IOC_SET_OSG_WIN32:
+	case H26X_ENC_IOC_GET_OSG_WIN32: {
+		FD_H26XENC_OSG_WIN32 w32;
+		FD_H26XENC_OSG_WIN w;
+		int set = _IOC_DIR(cmd) == _IOC_WRITE;
+
+		if (copy_from_user(&w32, arg, sizeof(w32)))
+			return -EFAULT;
+		osg_win_from32(&w32, &w);
+		r = venc_h26x_osg_win(set, &w);
+		/* 32-bit addresses in this layout: one above 4 GiB is refused, not cut down */
+		if (!r && !set && w.st_osg_win.st_grap.pa_addr > U32_MAX)
+			r = -EOVERFLOW;
+		if (!r && !set) {
+			osg_win_to32(&w, &w32);
+			if (copy_to_user(arg, &w32, sizeof(w32)))
+				r = -EFAULT;
+		}
+		return r;
+	}
+	case H26X_ENC_IOC_SET_BUFFER_INFO32:
+	case H26X_ENC_IOC_GET_BUFFER_INFO32:
+	case H26X_ENC_IOC_RELEASE_BUFFER32: {
+		H26XENC_REF_BUFFER_INFO32 b32;
+		H26XENC_REF_BUFFER_INFO b;
+
+		if (copy_from_user(&b32, arg, sizeof(b32)))
+			return -EFAULT;
+		memset(&b, 0, sizeof(b));
+		b.buf_id = b32.buf_id;
+		b.chip_id = b32.chip_id;
+		b.addr_pa = b32.addr_pa;
+		b.size = b32.size;
+		b.ddr_no = b32.ddr_no;
+		r = ref_buffer_do(cmd, &b);
+		if (!r && _IOC_DIR(cmd) != _IOC_WRITE && b.addr_pa > U32_MAX)
+			r = -EOVERFLOW;		/* not cut down to 32 bits */
+		if (!r && _IOC_DIR(cmd) != _IOC_WRITE) {
+			b32.buf_id = b.buf_id;
+			b32.chip_id = b.chip_id;
+			b32.addr_pa = (uint32_t)b.addr_pa;
+			b32.size = b.size;
+			b32.ddr_no = b.ddr_no;
+			if (copy_to_user(arg, &b32, sizeof(b32)))
+				r = -EFAULT;
+		}
+		return r;
+	}
+	case H26X_ENC_IOC_SET_INFO_BUFFER_INFO32: {
+		H26XENC_INFO_BUFFER_INFO32 ib32;
+		H26XENC_INFO_BUFFER_INFO ib;
+
+		if (copy_from_user(&ib32, arg, sizeof(ib32))) {
+			pr_err("kflow_videoenc: H26X_ENC_IOC_SET_INFO_BUFFER_INFO copy_from_user error\n");
+			return -EFAULT;
+		}
+		ib.chip_id = ib32.chip_id;
+		ib.addr_pa = ib32.addr_pa;
+		ib.size = ib32.size;
+		return info_buffer_do(&ib);
+	}
+	}
+	if (_IOC_NR(cmd) == 104)
+		return get_h26x_param(arg, _IOC_SIZE(cmd), true);
+	/* 150 / 151 with 0x30 (JPEG OSG) are refused by the native handler as they are */
+	return videoenc_ioctl(file, cmd, (unsigned long)arg);
+}
+#endif
+
 static int videoenc_open(struct inode *inode, struct file *file)
 {
 	return 0;
@@ -268,7 +461,7 @@ static int videoenc_release(struct inode *inode, struct file *file)
 static const struct file_operations videoenc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = videoenc_ioctl,
-	.compat_ioctl = videoenc_ioctl,
+	NVT_COMPAT_IOCTL(videoenc_compat_ioctl)
 	.open = videoenc_open,
 	.release = videoenc_release,
 };

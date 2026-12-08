@@ -674,7 +674,8 @@ GS_EXPORT(gs_add_link);
 int gs_create_hybrid_buffer_pool(mspool_info_t *mspool_info, int no, unsigned int start_pa)
 {
 	ms_pool_attribute_t attr[GS_MAX_HYBRID_NUM];
-	int ptr[GS_MAX_HYBRID_NUM], flag[GS_MAX_HYBRID_NUM];
+	unsigned long ptr[GS_MAX_HYBRID_NUM];
+	int flag[GS_MAX_HYBRID_NUM];
 	struct gs_pool *agent = NULL;
 	unsigned long flags;
 	int i, ret;
@@ -725,7 +726,7 @@ int gs_create_hybrid_buffer_pool(mspool_info_t *mspool_info, int no, unsigned in
 		p->ddr = m->ddr_vch;
 		p->option = m->option;
 		p->flag = m->flag;
-		p->ms_pool = (void *)(long)ptr[i];
+		p->ms_pool = (void *)ptr[i];
 		p->last_notify_ver = -1;
 		if (!agent)
 			agent = p;

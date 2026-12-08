@@ -58,7 +58,17 @@ integer-ratio converter; record jobs are not resampled), `kflow_audio_flow_time`
 `audioio_tx_checker_duration`, `audioio_rx_checker_duration` (no checker
 tasks), `kflow_audio_dbg_data`, `au_rx_show_delay_en`, `rx_buffer_size`,
 `audio_tx_run_buffer_size`, `au_ls_blk_counts`, `au_ls_blk_bits`,
-`au_ls_blk_track`, `au_ls_blk_samples`.
+`au_ls_blk_track`, `au_ls_blk_samples`. The AArch64 firmware's v1.0.46
+renames two of them, `show_delay` (`au_rx_show_delay_en`) and
+`tx_buffer_size` (`audio_tx_run_buffer_size`), and adds `user_multich`
+(multi-channel user buffers, not implemented): all three are accepted
+too, without effect. Its ioctls are the v1.0.32 set with the same
+numbers (fixed-width structures, unchanged in AArch64; the 64-bit App
+issues 0x01..0x03, 0x06, 0x14..0x1b).
+
+`struct kdrv_audio_buf` between open_nvt_audio and this module carries a
+kernel pointer in `addr_va`, so the field is pointer-sized (it was
+truncated to 32 bits in AArch64).
 
 ## Differences from the vendor module
 

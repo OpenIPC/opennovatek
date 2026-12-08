@@ -58,6 +58,12 @@ One engine-1 entity a type; an fd's chip and minor pick the channel
      `flip_rotate` (0x403), and the rate control ones (`bitrate` 0x907,
      `jpeg_vbr_mode` 0x908, `min/max_qp_value` 0x909/0x90a,
      `frame_rate_base/incr` 0x90b/0x90c) → `VDOJPGE_SET_JPEG_PARAM`.
+   - **AArch64**: em's property values are 32 bits, so the set's kernel
+     address comes as two: `h26x_param_addr` 0x810 the low word and 0x811
+     the high one, as the aarch64 kflow_videoenc.ko (0x01001900) combines
+     them. Without 0x811 the set is taken as not given (a kernel address
+     never has a zero high word there). The set itself is 480 bytes in
+     AArch64 (its QP map address is pointer-sized, see `h26x_param.h`).
    Then `video_preprocess()` (its `force_intra`, 0x80c = 1, also asks for
    an IDR) and `kdrv_videoenc_trigger(id, frame)` /
    `kdrv_videoenc_jpeg_trigger(id, item)`.
@@ -98,14 +104,26 @@ structures in [include/kflow_videoenc/kflow_videoenc_h26x.h](../include/kflow_vi
 |---|---|---|
 | 100 | `KFLOW_VIDEOENC_IOC_FD_OPEN` | open the kdrv channel of `h26x_fd` / `jpeg_fd` (0: none) |
 | 101 | `KFLOW_VIDEOENC_IOC_FD_CLOSE` | close them (waits up to 2 s for a running job) |
-| 102 | `KFLOW_VIDEOENC_IOC_GET_HW_SPEC_INFO` | the vendor's 0x104-byte answer word for word (sizes, alignments, the input buffer types the H.26x and JPEG engines take, window counts); copies the caller's size |
+| 102 | `KFLOW_VIDEOENC_IOC_GET_HW_SPEC_INFO` | the vendor's 0x104-byte answer word for word (sizes, alignments, the input buffer types the H.26x and JPEG engines take, window counts); a caller asking for 0x120 bytes (the AArch64 release's HDAL) gets that release's answer, five more H.26x words and the JPEG block after them; copies the caller's size |
 | 104 | `KFLOW_VIDEOENC_IOC_GET_H26X_PARAM` | one block of the parameter set in use |
 | 110, 111 | `H26X_ENC_IOC_SET/GET_TMNR_ENABLE`, `..._TMNR_PARAM` | kept a channel, passed to kdrv |
 | 120..122 | `..._MASK_WIN`, `..._MASK_PAL`, `..._MASK_MOSAIC_SIZE` | as above |
 | 130, 131 | `..._OSG_RGB2YUV`, `..._OSG_WIN` | as above; 8 windows, alpha 0..7 turned into 0..255 (steps 0,1,2,3,4,5,6,8 of 8; above 7 taken as 7, logged) as the vendor |
 | 140, 141 | `H26X_ENC_IOC_SET/GET_BUFFER_INFO`, `..._RELEASE_BUFFER` | reference buffers for kdrv (`VDOENC_SET_REF_BUF` / `GET_REF_BUF` / `SET_RELEASE_REF_BUF`, kdrv id 0) |
-| 150 (12 bytes) | `H26X_ENC_IOC_SET_INFO_BUFFER_INFO` | `{chip_id, addr_pa, size}`: the encoder's info buffer pool (`h26x_enc_set_info_pool`), to kdrv as `VDOENC_SET_INFO_BUF` with id = chip |
-| 150, 151 (48 bytes) | `JPEG_ENC_IOC_SET/GET_OSG_WIN` | refused, "jpeg osg not support" (the vendor converts the window, then refuses it) |
+| 150 (12 bytes; 24 in AArch64) | `H26X_ENC_IOC_SET_INFO_BUFFER_INFO` | `{chip_id, addr_pa, size}`: the encoder's info buffer pool (`h26x_enc_set_info_pool`), to kdrv as `VDOENC_SET_INFO_BUF` with id = chip |
+| 150, 151 (48 bytes; 72 in AArch64) | `JPEG_ENC_IOC_SET/GET_OSG_WIN` | refused, "jpeg osg not support" (the vendor converts the window, then refuses it) |
+
+In AArch64 the physical addresses in the OSG graphic (`pa_addr`), the
+reference buffers and the info buffer are unsigned long, as in the aarch64
+vendor module: OSG windows are 72 bytes (131: `0x40486583`), reference
+buffers 24 (140, 141: `0x4018658c`), the info buffer 24 (`0x40186596`);
+the other structures keep their sizes. The numbers of both widths are
+pinned in the header. AArch32 callers on the AArch64 kernel
+(`compat_ioctl`) use the AArch32 numbers and layouts: their OSG window,
+reference and info buffer structures are converted
+(`kflow_videoenc/venc_compat.h`), the parameter set's QP map block on the
+way out of GET_H26X_PARAM, and a 0x104-byte HW_SPEC_INFO gets the AArch32
+answer; everything else is laid out alike and goes straight through.
 
 Settings given while the channel's hardware is not open are kept and sent
 to kdrv after the channel's next `VDOENC_SET_INIT` (TMNR parameters before

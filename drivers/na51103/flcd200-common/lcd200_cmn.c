@@ -18,6 +18,7 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <nvt_compat.h>
 #include <videoout/lcd200_hw.h>
 #include <videoout/vg_lcdinfo.h>
 
@@ -299,6 +300,24 @@ static int ffb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 	return ret;
 }
 
+#if NVT_HAVE_COMPAT
+/* a 32-bit caller's: the fb core calls it without the fb lock, which the pip expects held */
+static int ffb_compat_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
+{
+	struct ffb200 *fb = info->par;
+	int ret;
+
+	if (!fb->cfg.compat_ioctl)
+		return -ENOIOCTLCMD;
+	lock_fb_info(info);
+	WRITE_ONCE(fb->in_ioctl, current);
+	ret = fb->cfg.compat_ioctl(fb, cmd, arg);
+	WRITE_ONCE(fb->in_ioctl, NULL);
+	unlock_fb_info(info);
+	return ret;
+}
+#endif
+
 static int ffb_mmap(struct fb_info *info, struct vm_area_struct *vma)
 {
 	struct ffb200 *fb = info->par;
@@ -333,6 +352,9 @@ static struct fb_ops ffb_ops = {
 	.fb_setcolreg	= ffb_setcolreg,
 	.fb_pan_display	= ffb_pan_display,
 	.fb_ioctl	= ffb_ioctl,
+#if NVT_HAVE_COMPAT
+	.fb_compat_ioctl = ffb_compat_ioctl,
+#endif
 	.fb_mmap	= ffb_mmap,
 	.fb_blank	= ffb_blank,
 	.fb_destroy	= ffb_destroy,

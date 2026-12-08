@@ -26,6 +26,7 @@
 #include <linux/uaccess.h>
 #endif
 
+#include <nvt_compat.h>
 #include "xm_rtc_regs.h"
 
 static int g_I2C;
@@ -301,6 +302,7 @@ static long xm_rtc_ioctl(struct file *file, unsigned int cmd,
 static const struct file_operations xm_rtc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = xm_rtc_ioctl,
+	NVT_COMPAT_PTR_IOCTL
 	.llseek = no_llseek,
 };
 

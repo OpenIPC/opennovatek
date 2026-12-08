@@ -36,14 +36,18 @@ static unsigned int single_vout;
 module_param(single_vout, uint, 0644);
 MODULE_PARM_DESC(single_vout, "0:off, 1:on");
 
-#ifndef LCD200_CLK_NAME		/* a sharing chip names its own */
-#define LCD200_CLK_NAME		"f0820000.lcd2"
-#endif
+/*
+ * The pixel clock is looked up by name, "<physical address>.lcd2" from the
+ * controller's resource: 2f0820000.lcd2 in the AArch64 map (the vendor's
+ * AArch64 flcd200-common names that), f0820000.lcd2 in AArch32. A sharing
+ * chip names its own.
+ */
 
 struct lcd200_dev {
 	struct device *dev;
 	void __iomem *base;
 	struct clk *clk;
+	char clk_name[24];
 	int irq;
 	spinlock_t lock;		/* registers, callback */
 	int otype;			/* -1: no mode yet */
@@ -653,9 +657,14 @@ static int lcd200_probe(struct platform_device *pdev)
 	l->base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
 	if (!l->base)
 		return -ENOMEM;
-	l->clk = clk_get(NULL, LCD200_CLK_NAME);
+#ifdef LCD200_CLK_NAME
+	strscpy(l->clk_name, LCD200_CLK_NAME, sizeof(l->clk_name));
+#else
+	snprintf(l->clk_name, sizeof(l->clk_name), "%llx.lcd2", (unsigned long long)res->start);
+#endif
+	l->clk = clk_get(NULL, l->clk_name);
 	if (IS_ERR(l->clk)) {
-		dev_warn(&pdev->dev, "no clock %s\n", LCD200_CLK_NAME);
+		dev_warn(&pdev->dev, "no clock %s\n", l->clk_name);
 		l->clk = NULL;
 	} else if (clk_prepare_enable(l->clk)) {
 		clk_put(l->clk);

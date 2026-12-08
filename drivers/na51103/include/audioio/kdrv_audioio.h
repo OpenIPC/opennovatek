@@ -73,11 +73,16 @@
  * (no plane per TDM slot) and it starts recording once two are queued.
  */
 
-/* one buffer (physical; the caller keeps the CPU cache coherent) */
+/*
+ * One buffer (physical; the caller keeps the CPU cache coherent). The
+ * DAI DMA takes 32-bit addresses (DRAM is below 4 GiB in both execution
+ * states). addr_va is pointer-sized: callers keep a kernel pointer there.
+ * Shared by open_nvt_audio and open_kflow_audio only (not a vendor ABI).
+ */
 struct kdrv_audio_buf {
 	unsigned int ddr_id;
 	unsigned int addr_pa;
-	unsigned int addr_va;	/* for the caller's bookkeeping only */
+	unsigned long addr_va;	/* for the caller's bookkeeping only */
 	unsigned int size;	/* bytes, multiple of 4 (of 4 * channels for TDM record) */
 };
 

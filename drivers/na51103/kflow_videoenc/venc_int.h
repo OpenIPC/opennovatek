@@ -128,6 +128,7 @@ void venc_chn_close(struct venc_chn *c);
 int venc_h26x_setup(void);
 int venc_jpeg_setup(void);
 long venc_h26x_ioctl(unsigned int cmd, void __user *arg);
+long venc_h26x_osg_win(int set, FD_H26XENC_OSG_WIN *o);
 
 /* venc_proc.c */
 int venc_proc_init(void);

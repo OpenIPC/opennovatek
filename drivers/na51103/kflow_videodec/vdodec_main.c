@@ -391,7 +391,7 @@ static void dump_bs(const struct vdodec_item *it)
 		printm("VD", "dump_curr_bs: invalid bs_start_va!\n");
 		return;
 	}
-	printm("VD", "chn(%u): dump_curr_bs va(0x%x) size(%d)\n", it->chn, b->addr_va, b->size);
+	printm("VD", "chn(%u): dump_curr_bs va(0x%lx) size(%d)\n", it->chn, b->addr_va, b->size);
 	if (n)
 		printm("VD", "%*ph\n", n, (const void *)(uintptr_t)b->addr_va);
 }
@@ -416,8 +416,8 @@ static int start_h26x(struct vdodec_item *it, struct vdodec_chn *c, struct video
 		vd_err("bitstream (%u) longer than its buffers (%u + %u)\n",
 		       prm->bs_size, job->in_buf.buf[0].size, job->in_buf.buf[1].size);
 	else if (ret == VDODEC_ERR_OUT_SIZE)
-		vd_err("output buffer 0x%x+%u too small for DST_BG_DIM %ux%u and its MB info\n",
-		       job->out_buf.buf[0].addr_pa, job->out_buf.buf[0].size,
+		vd_err("output buffer 0x%lx+%u too small for DST_BG_DIM %ux%u and its MB info\n",
+		       (unsigned long)job->out_buf.buf[0].addr_pa, job->out_buf.buf[0].size,
 		       prm->hdal_rec_bg_dim >> 16, prm->hdal_rec_bg_dim & 0xffff);
 	else if (ret)
 		vd_err("Error job property is null (id:%u)\n", job->id);
@@ -748,7 +748,7 @@ int kflow_videodec_jpeg_get(unsigned int fd, int param_id, void *param)
 	const struct vdodec_jpeg_ops *j;
 	KFLOW_VDODEC_JPEG_SHIFT *q = param;
 	struct vdodec_chn *c;
-	unsigned int buf[4];
+	KDRV_VDOJPGD_SHIFT s;
 	int ret;
 
 	if (EM_FD_ENGINE(fd)) {
@@ -774,12 +774,12 @@ int kflow_videodec_jpeg_get(unsigned int fd, int param_id, void *param)
 	j = vdodec_jpeg();
 	if (!j)
 		return 0;
-	buf[0] = q->in[0];
-	buf[1] = q->in[1];
-	buf[2] = q->in[2];
-	buf[3] = 0;
-	ret = j->get(c->kdrv_id, VDODEC_GET_MEM_SIZE, buf);
-	q->out = buf[3];
+	s.bs_addr_va = q->in[0];
+	s.bs_addr_pa = q->in[1];
+	s.bs_size = q->in[2];
+	s.offset = 0;
+	ret = j->get(c->kdrv_id, VDODEC_GET_JPEG_SHIFT_OFFSET, &s);
+	q->out = s.offset;
 	return ret;
 }
 EXPORT_SYMBOL(kflow_videodec_jpeg_get);

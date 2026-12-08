@@ -24,21 +24,33 @@
 #define XM_GPIOI2C_SPEED_STANDARD	0	/* any nonzero value selects fast timing */
 #define XM_GPIOI2C_SPEED_FAST		1
 
-/* XM_GPIOI2C_REQUEST argument and XmGpioI2cApi_request() request (0x48). */
+/*
+ * XM_GPIOI2C_REQUEST argument and XmGpioI2cApi_request() request
+ * (0x48 / 0x60). The handle is pointer-sized as in the vendor build (see
+ * xm_gpio.h); ours fit in 32 bits.
+ */
 struct xm_gpioi2c_request {
-	__u32 handle;			/* +0x00 out: nonzero bus handle */
-	__u32 speed;			/* +0x04 XM_GPIOI2C_SPEED_* */
-	struct xm_gpio_request scl;	/* +0x08 group/num/owner/demux_ctrl in, handle out */
-	struct xm_gpio_request sda;	/* +0x28 likewise */
+	unsigned long handle;		/* +0x00 out: nonzero bus handle */
+	__u32 speed;			/* +0x04 / +0x08 XM_GPIOI2C_SPEED_* */
+	struct xm_gpio_request scl;	/* +0x08 / +0x10 group/num/owner/demux_ctrl in, handle out */
+	struct xm_gpio_request sda;	/* +0x28 / +0x38 likewise */
 };
 
-_Static_assert(sizeof(struct xm_gpioi2c_request) == 0x48, "ABI");
+NVT_ABI_SIZE(struct xm_gpioi2c_request, 0x48, 0x60);
+NVT_ABI_OFFSET(struct xm_gpioi2c_request, speed, 0x04, 0x08);
+NVT_ABI_OFFSET(struct xm_gpioi2c_request, scl, 0x08, 0x10);
+NVT_ABI_OFFSET(struct xm_gpioi2c_request, sda, 0x28, 0x38);
 
 #define XM_GPIOI2C_MAGIC		'I'
-#define XM_GPIOI2C_REQUEST		_IOWR(XM_GPIOI2C_MAGIC, 1, struct xm_gpioi2c_request)	/* 0xc0484901 */
-#define XM_GPIOI2C_CANCEL_REQUEST	_IOW(XM_GPIOI2C_MAGIC, 2, __u32)			/* 0x40044902 */
-#define XM_GPIOI2C_READ			_IOWR(XM_GPIOI2C_MAGIC, 3, struct xm_i2c_rw)		/* 0xc00c4903 */
-#define XM_GPIOI2C_WRITE		_IOW(XM_GPIOI2C_MAGIC, 4, struct xm_i2c_rw)		/* 0x400c4904 */
+#define XM_GPIOI2C_REQUEST		_IOWR(XM_GPIOI2C_MAGIC, 1, struct xm_gpioi2c_request)	/* 0xc0484901 / 0xc0604901 */
+#define XM_GPIOI2C_CANCEL_REQUEST	_IOW(XM_GPIOI2C_MAGIC, 2, unsigned long)		/* 0x40044902 / 0x40084902 */
+#define XM_GPIOI2C_READ			_IOWR(XM_GPIOI2C_MAGIC, 3, struct xm_i2c_rw)		/* 0xc00c4903 / 0xc0184903 */
+#define XM_GPIOI2C_WRITE		_IOW(XM_GPIOI2C_MAGIC, 4, struct xm_i2c_rw)		/* 0x400c4904 / 0x40184904 */
+
+NVT_ABI_VALUE(XM_GPIOI2C_REQUEST, 0xc0484901, 0xc0604901);
+NVT_ABI_VALUE(XM_GPIOI2C_CANCEL_REQUEST, 0x40044902, 0x40084902);
+NVT_ABI_VALUE(XM_GPIOI2C_READ, 0xc00c4903, 0xc0184903);
+NVT_ABI_VALUE(XM_GPIOI2C_WRITE, 0x400c4904, 0x40184904);
 
 #ifdef __KERNEL__
 
@@ -64,7 +76,7 @@ int XmGpioI2cApi_request(struct xm_gpioi2c_request *req, int fixed);
  * progress. Returns 0, -ENOENT, or the first XmGpioApi_cancelRequest()
  * error (the bus is released regardless). Process context.
  */
-int XmGpioI2cApi_cancelRequest(u32 handle);
+int XmGpioI2cApi_cancelRequest(unsigned long handle);
 
 /*
  * Run rw->count messages (struct xm_i2c_msg, kernel pointers, data

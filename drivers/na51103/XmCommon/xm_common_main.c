@@ -15,6 +15,7 @@
 #include <linux/uaccess.h>
 
 #include <xm/xm_common.h>
+#include <xm/xm_compat.h>
 
 void XmComm_Time_delayUs(u32 us)
 {
@@ -63,6 +64,66 @@ static void xm_i2c_free_msgs(struct xm_i2c_msg *msgs, u32 count)
 	kfree(msgs);
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller's xm_i2c_rw and messages (the AArch32 layout, see
+ * xm_compat.h) as native ones: the message array is kmalloc'ed, its data
+ * pointers stay user pointers.
+ */
+static struct xm_i2c_msg *xm_i2c_copy_in32(void __user *arg,
+					   struct xm_i2c_rw *urw)
+{
+	struct xm_i2c_msg32 *m32;
+	struct xm_i2c_msg *m;
+	struct xm_i2c_rw32 rw32;
+	u32 i;
+
+	if (copy_from_user(&rw32, arg, sizeof(rw32)))
+		return ERR_PTR(-EFAULT);
+	if (!rw32.count || rw32.count > XM_I2C_MAX_MSGS || !rw32.msgs)
+		return ERR_PTR(-EINVAL);
+	urw->handle = rw32.handle;
+	urw->count = rw32.count;
+	urw->msgs = NULL;
+
+	m32 = memdup_user(compat_ptr(rw32.msgs), rw32.count * sizeof(*m32));
+	if (IS_ERR(m32))
+		return ERR_CAST(m32);
+	m = kcalloc(rw32.count, sizeof(*m), GFP_KERNEL);
+	if (!m) {
+		kfree(m32);
+		return ERR_PTR(-ENOMEM);
+	}
+	for (i = 0; i < rw32.count; i++) {
+		m[i].addr_bytes = m32[i].addr_bytes;
+		m[i].dev_addr = m32[i].dev_addr;
+		m[i].reg_addr_bytes = m32[i].reg_addr_bytes;
+		m[i].reg_addr = m32[i].reg_addr;
+		m[i].len = m32[i].len;
+		m[i].data = (__u8 __force *)compat_ptr(m32[i].data);
+		m[i].delay_us = m32[i].delay_us;
+	}
+	kfree(m32);
+	return m;
+}
+#endif
+
+/* the caller's xm_i2c_rw and messages; a compat task's in the AArch32 layout */
+static struct xm_i2c_msg *xm_i2c_copy_in(void __user *arg,
+					 struct xm_i2c_rw *urw)
+{
+#if NVT_HAVE_COMPAT
+	if (in_compat_syscall())
+		return xm_i2c_copy_in32(arg, urw);
+#endif
+	if (copy_from_user(urw, arg, sizeof(*urw)))
+		return ERR_PTR(-EFAULT);
+	if (!urw->count || urw->count > XM_I2C_MAX_MSGS || !urw->msgs)
+		return ERR_PTR(-EINVAL);
+	return memdup_user((const void __user *)urw->msgs,
+			   urw->count * sizeof(struct xm_i2c_msg));
+}
+
 int XmComm_I2C_processReadWrite(void __user *arg, xm_i2c_xfer_fn xfer,
 				int is_read)
 {
@@ -74,13 +135,7 @@ int XmComm_I2C_processReadWrite(void __user *arg, xm_i2c_xfer_fn xfer,
 
 	if (!xfer)
 		return -EINVAL;
-	if (copy_from_user(&urw, arg, sizeof(urw)))
-		return -EFAULT;
-	if (!urw.count || urw.count > XM_I2C_MAX_MSGS || !urw.msgs)
-		return -EINVAL;
-
-	umsgs = memdup_user((const void __user *)urw.msgs,
-			    urw.count * sizeof(*umsgs));
+	umsgs = xm_i2c_copy_in(arg, &urw);
 	if (IS_ERR(umsgs))
 		return PTR_ERR(umsgs);
 

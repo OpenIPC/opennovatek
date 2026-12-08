@@ -25,10 +25,7 @@
 #include "../../na51103/flcd200-drv/lcd200_drv.c"
 #include "../../na51103/flcd200-pip/lcd200_pip.c"
 
-/* NA51068's flcd200-pip.ko has one more parameter: accepted */
-static int bootlogo_state;
-module_param(bootlogo_state, int, 0444);
-MODULE_PARM_DESC(bootlogo_state, "accepted (the boot logo stays until SET_MP_INIT)");
+/* NA51068's flcd200-pip.ko has one more parameter, bootlogo_state: the shared file has it */
 
 static int __init flcd200_68_init(void)
 {

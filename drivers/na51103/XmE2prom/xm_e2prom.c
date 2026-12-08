@@ -26,6 +26,7 @@
 #include <linux/uaccess.h>
 
 #include <xm/xm_common.h>
+#include <xm/xm_compat.h>
 #include <xm/xm_e2prom.h>
 #include <xm/xm_gpioi2c.h>
 #include <xm/xm_pins.h>
@@ -67,7 +68,8 @@ static bool e2_same_pins(const struct xm_gpioi2c_request *a,
 	       a->sda.group == b->sda.group && a->sda.num == b->sda.num;
 }
 
-static int e2_request_locked(struct xm_e2prom_request *req, int fixed)
+/* *created: a new reservation (not one of the same pins handed out again) */
+static int e2_request_locked(struct xm_e2prom_request *req, int fixed, bool *created)
 {
 	struct e2_node *node;
 	int id, ret;
@@ -78,6 +80,7 @@ static int e2_request_locked(struct xm_e2prom_request *req, int fixed)
 
 	idr_for_each_entry(&e2_idr, node, id) {
 		if (e2_same_pins(&node->req.i2c, &req->i2c)) {
+			*created = false;
 			req->handle = node->handle;
 			req->i2c = node->req.i2c;
 			return 0;
@@ -106,6 +109,7 @@ static int e2_request_locked(struct xm_e2prom_request *req, int fixed)
 	node->handle = id;
 	req->handle = id;
 	node->req = *req;
+	*created = true;
 	return 0;
 }
 
@@ -120,26 +124,33 @@ static void e2_release_locked(struct e2_node *node)
 	kfree(node);
 }
 
-int XmE2promApi_request(struct xm_e2prom_request *req, int fixed)
+static int e2_request(struct xm_e2prom_request *req, int fixed, bool *created)
 {
 	int ret;
 
 	if (!req)
 		return -EINVAL;
 	mutex_lock(&e2_lock);
-	ret = e2_request_locked(req, fixed);
+	ret = e2_request_locked(req, fixed, created);
 	mutex_unlock(&e2_lock);
 	return ret;
 }
+
+int XmE2promApi_request(struct xm_e2prom_request *req, int fixed)
+{
+	bool created;
+
+	return e2_request(req, fixed, &created);
+}
 EXPORT_SYMBOL_GPL(XmE2promApi_request);
 
-int XmE2promApi_cancelRequest(u32 handle)
+int XmE2promApi_cancelRequest(unsigned long handle)
 {
 	struct e2_node *node;
 	int ret = -ENOENT;
 
 	mutex_lock(&e2_lock);
-	node = idr_find(&e2_idr, handle);
+	node = handle && handle <= INT_MAX ? idr_find(&e2_idr, handle) : NULL;
 	if (node) {
 		e2_release_locked(node);
 		ret = 0;
@@ -233,7 +244,7 @@ static int e2_rw(struct xm_i2c_rw *rw, bool read)
 		return -EINVAL;
 
 	mutex_lock(&e2_lock);
-	node = idr_find(&e2_idr, rw->handle);
+	node = rw->handle && rw->handle <= INT_MAX ? idr_find(&e2_idr, rw->handle) : NULL;
 	if (!node) {
 		ret = -ENOENT;
 		goto out;
@@ -279,7 +290,7 @@ EXPORT_SYMBOL_GPL(XmE2promApi_destroy);
 
 /* --- the default EEPROM (module parameters), "old type" access ------------ */
 
-static int e2_default_handle(u32 *handle)
+static int e2_default_handle(unsigned long *handle)
 {
 	struct xm_e2prom_request req = {
 		.i2c = {
@@ -373,35 +384,42 @@ static long e2_old_page256(void __user *uarg)
 	return ret;
 }
 
-static long e2_old_buf(void __user *uarg, bool read)
+/* old type 12/13 on a kernel copy of the buffer description */
+static long e2_old_buf_core(u8 dev, u32 reg, void __user *udata, u32 blen,
+			    bool read)
 {
-	struct xm_e2prom_buf b;
-	void __user *udata;
 	u32 len;
 	u8 *data;
 	long ret;
 
-	if (copy_from_user(&b, uarg, sizeof(b)))
-		return -EFAULT;
-	if (!b.len || b.len > E2_MAX_SIZE)
+	if (!blen || blen > E2_MAX_SIZE)
 		return -EINVAL;
-	udata = (void __user *)b.data;
 	if (read) {
-		data = kzalloc(b.len, GFP_KERNEL);
+		data = kzalloc(blen, GFP_KERNEL);
 		if (!data)
 			return -ENOMEM;
 	} else {
-		data = memdup_user(udata, b.len);
+		data = memdup_user(udata, blen);
 		if (IS_ERR(data))
 			return PTR_ERR(data);
 	}
-	len = b.len;
-	ret = e2_default_xfer(read, b.dev_addr, b.reg, data, &len);
+	len = blen;
+	ret = e2_default_xfer(read, dev, reg, data, &len);
 	/* the bytes past the end of the device read as 0, as allocated */
-	if (!ret && read && copy_to_user(udata, data, b.len))
+	if (!ret && read && copy_to_user(udata, data, blen))
 		ret = -EFAULT;
 	kfree(data);
 	return ret;
+}
+
+static long e2_old_buf(void __user *uarg, bool read)
+{
+	struct xm_e2prom_buf b;
+
+	if (copy_from_user(&b, uarg, sizeof(b)))
+		return -EFAULT;
+	return e2_old_buf_core(b.dev_addr, b.reg, (void __user *)b.data,
+			       b.len, read);
 }
 
 /* --- /dev/at24c16 ---------------------------------------------------------------- */
@@ -411,17 +429,24 @@ static long xm_e2prom_ioctl(struct file *file, unsigned int cmd,
 {
 	void __user *uarg = (void __user *)arg;
 	struct xm_e2prom_request req;
-	u32 handle;
+	unsigned long handle;
+	bool created;
 	int ret;
 
 	switch (cmd) {
 	case XM_E2PROM_REQUEST:
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
-		ret = XmE2promApi_request(&req, 0);
+		ret = e2_request(&req, 0, &created);
 		if (ret)
 			return ret;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &req, sizeof(req))) {
+			/* the caller never saw the handle: undo a reservation made for it */
+			if (created)
+				XmE2promApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
 	case XM_E2PROM_CANCEL_REQUEST:
 		if (copy_from_user(&handle, uarg, sizeof(handle)))
 			return -EFAULT;
@@ -449,9 +474,82 @@ static long xm_e2prom_ioctl(struct file *file, unsigned int cmd,
 	}
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: the AArch32 numbers and layouts. CANCEL has the same
+ * number in both widths but a 32-bit handle here; READ / WRITE go to
+ * XmComm_I2C_processReadWrite(), which reads a compat task's AArch32
+ * xm_i2c_rw itself; old types 7..11 are laid out alike, 12/13 carry a
+ * pointer.
+ */
+static long xm_e2prom_compat_ioctl(struct file *file, unsigned int cmd,
+				   unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	struct xm_e2prom_request32 req32;
+	struct xm_e2prom_request req;
+	struct xm_e2prom_buf32 b32;
+	u32 handle;
+	bool created;
+	int ret;
+
+	switch (cmd) {
+	case XM_IOC32(XM_E2PROM_REQUEST, struct xm_e2prom_request32):
+		if (copy_from_user(&req32, uarg, sizeof(req32)))
+			return -EFAULT;
+		req.handle = req32.handle;
+		xm_gpioi2c_request_from32(&req.i2c, &req32.i2c);
+		req.size = req32.size;
+		req.page_size = req32.page_size;
+		req.timeout_ms = req32.timeout_ms;
+		ret = e2_request(&req, 0, &created);
+		if (ret)
+			return ret;
+		req32.handle = req.handle;
+		xm_gpioi2c_request_to32(&req32.i2c, &req.i2c);
+		if (copy_to_user(uarg, &req32, sizeof(req32))) {
+			if (created)
+				XmE2promApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
+	case XM_E2PROM_CANCEL_REQUEST:
+		if (copy_from_user(&handle, uarg, sizeof(handle)))
+			return -EFAULT;
+		return XmE2promApi_cancelRequest(handle);
+	case XM_IOC32(XM_E2PROM_READ, struct xm_i2c_rw32):
+		return XmComm_I2C_processReadWrite(uarg, XmE2promApi_read, 1);
+	case XM_IOC32(XM_E2PROM_WRITE, struct xm_i2c_rw32):
+		return XmComm_I2C_processReadWrite(uarg, XmE2promApi_write, 0);
+	case XM_E2PROM_OLD_WRITE_BYTE:
+	case XM_E2PROM_OLD_READ_BYTE:
+	case XM_E2PROM_OLD_WRITE_PAGE:
+	case XM_E2PROM_OLD_READ_PAGE:
+	case XM_E2PROM_OLD_WRITE_PAGE256:
+		return xm_e2prom_ioctl(file, cmd, (unsigned long)uarg);
+	case XM_E2PROM_OLD_WRITE_BUF:
+	case XM_E2PROM_OLD_READ_BUF:
+		if (copy_from_user(&b32, uarg, sizeof(b32)))
+			return -EFAULT;
+		return e2_old_buf_core(b32.dev_addr, b32.reg,
+				       compat_ptr(b32.data), b32.len,
+				       cmd == XM_E2PROM_OLD_READ_BUF);
+	default:
+		return -ENOTTY;
+	}
+}
+
+NVT_COMPAT_SIZE(struct xm_e2prom_request32, 0x58);
+NVT_COMPAT_SIZE(struct xm_e2prom_buf32, 0x14);
+static_assert(XM_IOC32(XM_E2PROM_REQUEST, struct xm_e2prom_request32) == 0x40584501);
+static_assert(XM_IOC32(XM_E2PROM_READ, struct xm_i2c_rw32) == 0xc00c4503);
+static_assert(XM_IOC32(XM_E2PROM_WRITE, struct xm_i2c_rw32) == 0x400c4504);
+#endif
+
 static const struct file_operations xm_e2prom_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = xm_e2prom_ioctl,
+	NVT_COMPAT_IOCTL(xm_e2prom_compat_ioctl)
 	.llseek = no_llseek,
 };
 

@@ -387,7 +387,10 @@ source 1's size (h x w for 90/270 degrees), else source 2's.
 ## /dev/kflow_gfx
 
 Misc device; one ioctl at a time **[V]** (`gfx_flow_ioctl`). Arguments
-are 32-bit user pointers; `job_num` 1..256.
+are user pointers; `job_num` 1..256. The table is AArch32's; in AArch64
+(the vendor's AArch64 build, v1.13) the pointers and the pictures'
+physical addresses are 8 bytes: `IOCTL_GFX_SCA` 0xC0184701, the AGE
+commands 0xC028470x, entries 40 (SSCA), 72, 128, 44, 56 bytes.
 
 | Number | Name | Argument | Arrays (bytes per entry) |
 |---|---|---|---|

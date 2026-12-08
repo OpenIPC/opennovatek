@@ -33,7 +33,7 @@ static int info_show(struct seq_file *m, void *v)
 	seq_printf(m, "mode %s, max %ux%u, channels %u\n",
 		   h26x_enc_link_list ? "link-list" : "direct",
 		   h26x_enc_max_width, h26x_enc_max_height, venc_max_chn);
-	seq_printf(m, "info buffer: 0x%08x, %u bytes (not used)\n",
+	seq_printf(m, "info buffer: 0x%08lx, %u bytes (not used)\n",
 		   venc_info_buf.addr_pa, venc_info_buf.size);
 	seq_printf(m, "reference pool: %u buffers (channels' working memory)\n",
 		   READ_ONCE(venc_ref_buf_num));

@@ -38,6 +38,22 @@
 #include <videoout/lcd_codec.h>
 #include <videoout/lcd200_hw.h>
 #include <videoout/vg_lcdinfo.h>
+#include <nvt_abi.h>
+#include <nvt_compat.h>
+
+/* the user ABI in both widths, as the vendor's AArch32 (2.0.35) and AArch64 (2.0.39) copy it */
+NVT_ABI_SIZE(lcd200_drv_mp_t, 0xa8, 0xb8);
+NVT_ABI_OFFSET(lcd200_drv_mp_t, plane[0].buf_paddr, 0x20, 0x20);
+NVT_ABI_OFFSET(lcd200_drv_mp_t, plane[0].buf_len, 0x24, 0x28);
+NVT_ABI_OFFSET(lcd200_drv_mp_t, plane[1].buf_paddr, 0x4c, 0x50);
+NVT_ABI_OFFSET(lcd200_drv_mp_t, reserved, 0x94, 0xa0);
+NVT_ABI_SIZE(struct lcd200_wbaddr_ex, 0x40, 0x60);
+NVT_ABI_SIZE(struct lcd200_fb_cursor, 72, 104);
+NVT_ABI_VALUE(LCD200_IOC_SET_MP_INIT, 0x40a86823, 0x40b86823);
+NVT_ABI_VALUE(LCD200_IOC_SET_WBADDR_EX, 0x40406833, 0x40606833);
+NVT_ABI_VALUE(LCD200_IOC_SET_WB_XY_OFT, 0x401c6834, 0x401c6834);
+NVT_ABI_VALUE(LCD200_IOC_GET_WB_XY_OFT_EN, 0x80046835, 0x80046835);
+NVT_ABI_VALUE(LCD200_IOC_SET_BOOTLOGO_STATE, 0x40046832, 0x40046832);
 
 /* ---- module parameters, as the vendor's ---- */
 
@@ -47,6 +63,15 @@ MODULE_PARM_DESC(wb_guard_buf, "dist for remote write idx of wb buffer");
 static int gui_ddr = -1;
 module_param(gui_ddr, int, 0444);
 MODULE_PARM_DESC(gui_ddr, "gui ddr_id");
+
+/* the AArch64 vendor's 2.0.39: accepted, kept, not applied */
+static unsigned int cvbs_start_oft_en;
+module_param(cvbs_start_oft_en, uint, 0644);
+MODULE_PARM_DESC(cvbs_start_oft_en, "Enable start address offset (kept, not applied)");
+
+static int bootlogo_state;
+module_param(bootlogo_state, int, 0644);
+MODULE_PARM_DESC(bootlogo_state, "bootlogo state, 0: no bootlogo, 1: has bootlogo (accepted)");
 static int d1wb;
 module_param(d1wb, int, 0444);
 MODULE_PARM_DESC(d1wb, "mirror of LCD300");
@@ -129,6 +154,7 @@ struct pip {
 	struct lcd200_wbaddr_ex wb;
 	u32 *wb_shm;			/* the ring's shared memory, while on */
 	unsigned long wb_frames;
+	struct lcd200_wb_xy_oft wb_xy_oft;	/* the last SET_WB_XY_OFT (not applied) */
 };
 
 static struct pip pip;
@@ -193,7 +219,7 @@ static int pip_set_wbaddr_ex(const struct lcd200_wbaddr_ex *x)
 		    (x->share_mem_ba & 0x3F) || !x->share_mem_sz || (x->share_mem_sz & 0x7F))
 			return -EINVAL;
 		for (i = 0; i < x->num_of_piece; i++)
-			if (!x->wb_ba[i])
+			if (!x->wb_ba[i] || x->wb_ba[i] > U32_MAX)	/* the plane takes 32 bits */
 				return -EINVAL;
 		shm = memremap(x->share_mem_ba, x->share_mem_sz, MEMREMAP_WB);
 		if (!shm)
@@ -283,7 +309,9 @@ static int pip_putjob(void *data)
 	int ret = 0;
 
 	spin_lock_irqsave(&pip.jlock, flags);
-	if (!job->in_buf.buf[0].addr_pa || pip.qcount == PIP_JOBQ) {
+	/* the plane address register is 32 bits, whatever width em gives */
+	if (!job->in_buf.buf[0].addr_pa || (u64)job->in_buf.buf[0].addr_pa > U32_MAX ||
+	    pip.qcount == PIP_JOBQ) {
 		ret = -1;
 	} else {
 		pip.q[(pip.qhead + pip.qcount) % PIP_JOBQ] = job;
@@ -540,6 +568,10 @@ static int pip_setup_planes(const lcd200_drv_mp_t *mp)
 			plane_fit(p, w, h, mp->plane[i].buf_len, &bufs);
 		}
 		need = (size_t)w * h * lcd200_vim_bpp(p->vim) / 8 * bufs;
+		if (mp && mp->plane[i].buf_paddr > U32_MAX) {	/* the plane takes 32 bits */
+			pr_err("flcd200-pip: plane %u buffer at 0x%lx\n", i, mp->plane[i].buf_paddr);
+			return -EINVAL;
+		}
 		if (mp && mp->plane[i].buf_paddr && mp->plane[i].buf_len < need) {
 			pr_err("flcd200-pip: plane %u buffer 0x%x bytes < 0x%zx\n", i,
 			       mp->plane[i].buf_len, need);
@@ -895,25 +927,23 @@ static int fb_plane(struct ffb200 *fb)
  * integer arithmetic on the components' low bytes); a 32-line 2-bit image
  * is loaded; enable shows it.
  */
-static int pip_cursor(void __user *argp)
+static int pip_cursor_k(const struct lcd200_fb_cursor *cp)
 {
-	struct lcd200_fb_cursor32 c;
+	const struct lcd200_fb_cursor c = *cp;	/* its pointers are the caller's */
 	int i;
 
-	if (copy_from_user(&c, argp, sizeof(c)))
-		return -EFAULT;
-	if (c.width > LCD200_CURSOR_SIZE || c.height > LCD200_CURSOR_SIZE)
+	if (c.image.width > LCD200_CURSOR_SIZE || c.image.height > LCD200_CURSOR_SIZE)
 		return -ENXIO;
 	if (c.set & (0x01 | 0x10 | 0x08))	/* SETIMAGE, SETSHAPE, SETCMAP */
 		lcd200_hw_cursor_enable(0);
 	if (c.set & 0x08) {
-		for (i = max(c.cmap_start, 1u); i <= min(c.cmap_len, 3u); i++) {
+		for (i = max(c.image.cmap.start, 1u); i <= min(c.image.cmap.len, 3u); i++) {
 			u16 r, g, b;
 			int y, cb, cr;
 
-			if (get_user(r, (u16 __user *)(uintptr_t)c.red + i) ||
-			    get_user(g, (u16 __user *)(uintptr_t)c.green + i) ||
-			    get_user(b, (u16 __user *)(uintptr_t)c.blue + i))
+			if (get_user(r, (u16 __user *)c.image.cmap.red + i) ||
+			    get_user(g, (u16 __user *)c.image.cmap.green + i) ||
+			    get_user(b, (u16 __user *)c.image.cmap.blue + i))
 				return -EFAULT;
 			r &= 0xff;
 			g &= 0xff;
@@ -924,19 +954,28 @@ static int pip_cursor(void __user *argp)
 			lcd200_hw_cursor_color(i, y << 16 | cb << 8 | cr);
 		}
 	}
-	if ((c.set & 0x01) && c.depth == 2 && c.height == LCD200_CURSOR_SIZE) {
+	if ((c.set & 0x01) && c.image.depth == 2 && c.image.height == LCD200_CURSOR_SIZE) {
 		unsigned char img[LCD200_CURSOR_SIZE * 8];
 		unsigned int w[64];
 
-		if (copy_from_user(img, (void __user *)(uintptr_t)c.data, sizeof(img)))
+		if (copy_from_user(img, (void __user *)c.image.data, sizeof(img)))
 			return -EFAULT;
 		lcd200_cursor_words(img, w);
 		lcd200_hw_cursor_image(w);
 	}
 	if (c.set & 0x02)
-		lcd200_hw_cursor_pos(c.dx, c.dy);
+		lcd200_hw_cursor_pos(c.image.dx, c.image.dy);
 	lcd200_hw_cursor_enable(c.enable);
 	return 0;
+}
+
+static int pip_cursor(void __user *argp)
+{
+	struct lcd200_fb_cursor c;
+
+	if (copy_from_user(&c, argp, sizeof(c)))
+		return -EFAULT;
+	return pip_cursor_k(&c);
 }
 
 static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
@@ -959,7 +998,8 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 		return op_set_otype(0, otype);
 	}
 	case LCD200_IOC_GET_FBPADDR: {
-		unsigned int pa = (unsigned int)ffb200_cfg(fb)->paddr;
+		/* the vendor's copies an unsigned long, whatever the number says */
+		unsigned long pa = ffb200_cfg(fb)->paddr;
 
 		return COPY_OUT(pa);
 	}
@@ -1069,9 +1109,108 @@ static int pip_fb_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
 		ret = pip_set_wbaddr_ex(&wb);
 		return ret;
 	}
+	case LCD200_IOC_SET_WB_XY_OFT: {
+		struct lcd200_wb_xy_oft o;
+
+		COPY_IN(o);
+		mutex_lock(&pip.lock);
+		pip.wb_xy_oft = o;
+		mutex_unlock(&pip.lock);
+		return 0;
+	}
+	case LCD200_IOC_GET_WB_XY_OFT_EN: {
+		int en = READ_ONCE(cvbs_start_oft_en);	/* the vendor's: the parameter */
+
+		return COPY_OUT(en);
+	}
+	case LCD200_IOC_SET_BOOTLOGO_STATE: {
+		int st;
+
+		COPY_IN(st);
+		WRITE_ONCE(bootlogo_state, st);
+		return 0;
+	}
 	}
 	return -ENOTTY;
 }
+
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller's framebuffer ioctls: GET_FBPADDR copies 4 bytes (as the
+ * AArch32 vendor module), SET_IOCURSOR's struct fb_cursor is 72 bytes and
+ * SET_WBADDR_EX's structure 64 (32-bit addresses), converted; the rest is
+ * laid out alike.
+ */
+NVT_COMPAT_SIZE(struct lcd200_fb_cursor32, 72);
+NVT_COMPAT_SIZE(struct lcd200_wbaddr_ex32, 64);
+
+static int pip_fb_compat_ioctl(struct ffb200 *fb, unsigned int cmd, unsigned long arg)
+{
+	void __user *argp = compat_ptr(arg);
+	int i;
+
+	switch (cmd) {
+	case LCD200_IOC_GET_FBPADDR: {
+		phys_addr_t pa = ffb200_cfg(fb)->paddr;
+		u32 pa32 = pa;
+
+		if (pa > U32_MAX)
+			return -EOVERFLOW;
+		return COPY_OUT(pa32);
+	}
+	case LCD200_IOC_SET_IOCURSOR: {
+		struct lcd200_fb_cursor32 c32;
+		struct lcd200_fb_cursor c;
+
+		COPY_IN(c32);
+		memset(&c, 0, sizeof(c));
+		c.set = c32.set;
+		c.enable = c32.enable;
+		c.rop = c32.rop;
+		c.mask = (unsigned long)compat_ptr(c32.mask);
+		c.hot_x = c32.hot_x;
+		c.hot_y = c32.hot_y;
+		c.image.dx = c32.image.dx;
+		c.image.dy = c32.image.dy;
+		c.image.width = c32.image.width;
+		c.image.height = c32.image.height;
+		c.image.fg_color = c32.image.fg_color;
+		c.image.bg_color = c32.image.bg_color;
+		c.image.depth = c32.image.depth;
+		c.image.data = (unsigned long)compat_ptr(c32.image.data);
+		c.image.cmap.start = c32.image.cmap.start;
+		c.image.cmap.len = c32.image.cmap.len;
+		c.image.cmap.red = (unsigned long)compat_ptr(c32.image.cmap.red);
+		c.image.cmap.green = (unsigned long)compat_ptr(c32.image.cmap.green);
+		c.image.cmap.blue = (unsigned long)compat_ptr(c32.image.cmap.blue);
+		c.image.cmap.transp = (unsigned long)compat_ptr(c32.image.cmap.transp);
+		return pip_cursor_k(&c);
+	}
+	case LCD200_IOC_SET_WBADDR_EX32: {
+		struct lcd200_wbaddr_ex32 w32;
+		struct lcd200_wbaddr_ex wb;
+
+		COPY_IN(w32);
+		memset(&wb, 0, sizeof(wb));
+		wb.enable = w32.enable;
+		wb.wb_lx = w32.wb_lx;
+		wb.wb_ty = w32.wb_ty;
+		wb.wb_rx = w32.wb_rx;
+		wb.wb_by = w32.wb_by;
+		wb.wb_width = w32.wb_width;
+		wb.wb_height = w32.wb_height;
+		for (i = 0; i < 5; i++)
+			wb.wb_ba[i] = w32.wb_ba[i];
+		wb.piece_buffer_sz = w32.piece_buffer_sz;
+		wb.num_of_piece = w32.num_of_piece;
+		wb.share_mem_ba = w32.share_mem_ba;
+		wb.share_mem_sz = w32.share_mem_sz;
+		return pip_set_wbaddr_ex(&wb);
+	}
+	}
+	return pip_fb_ioctl(fb, cmd, (unsigned long)argp);
+}
+#endif
 
 /* a pan: the new address goes up at the next frame */
 static int pip_fb_pan(struct ffb200 *fb, u32 paddr)
@@ -1116,10 +1255,72 @@ static long hdal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	return 0;	/* the vendor accepts anything else */
 }
 
+#if NVT_HAVE_COMPAT
+/* a 32-bit caller: struct lcd200_mp is 168 bytes there, converted both ways */
+NVT_COMPAT_SIZE(lcd200_drv_mp32_t, 0xa8);
+NVT_COMPAT_OFFSET(lcd200_drv_mp32_t, plane[1].buf_paddr, 0x4c);
+
+static long hdal_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	void __user *argp = compat_ptr(arg);
+	lcd200_drv_mp32_t c;
+	lcd200_drv_mp_t mp;
+	int i, j, ret;
+
+	switch (cmd) {
+	case LCD200_IOC_SET_MP_INIT32:
+		COPY_IN(c);
+		memset(&mp, 0, sizeof(mp));
+		mp.indim = c.indim;
+		mp.otype = c.otype;
+		mp.fb0_fb1_buf_share = c.fb0_fb1_buf_share;
+		mp.homology = c.homology;
+		for (i = 0; i < 3; i++) {
+			mp.plane[i].max_w = c.plane[i].max_w;
+			mp.plane[i].max_h = c.plane[i].max_h;
+			mp.plane[i].max_bpp = c.plane[i].max_bpp;
+			mp.plane[i].gui_pan_display = c.plane[i].gui_pan_display;
+			mp.plane[i].buf_paddr = c.plane[i].buf_paddr;
+			mp.plane[i].buf_len = c.plane[i].buf_len;
+			for (j = 0; j < 5; j++)
+				mp.plane[i].reserved[j] = c.plane[i].reserved[j];
+		}
+		for (j = 0; j < 5; j++)
+			mp.reserved[j] = c.reserved[j];
+		ret = pip_mp_init(0, &mp, sizeof(mp));
+		if (!ret)
+			suspend_state = 1;
+		return ret;
+	case LCD200_IOC_GET_MP:
+		/* int-sized command, the whole set-up out: the AArch32 layout */
+		memset(&c, 0, sizeof(c));
+		c.indim = pip.mp.indim;
+		c.otype = pip.mp.otype;
+		c.fb0_fb1_buf_share = pip.mp.fb0_fb1_buf_share;
+		c.homology = pip.mp.homology;
+		for (i = 0; i < 3; i++) {
+			c.plane[i].max_w = pip.mp.plane[i].max_w;
+			c.plane[i].max_h = pip.mp.plane[i].max_h;
+			c.plane[i].max_bpp = pip.mp.plane[i].max_bpp;
+			c.plane[i].gui_pan_display = pip.mp.plane[i].gui_pan_display;
+			c.plane[i].buf_paddr = pip.mp.plane[i].buf_paddr;
+			c.plane[i].buf_len = pip.mp.plane[i].buf_len;
+			for (j = 0; j < 5; j++)
+				c.plane[i].reserved[j] = pip.mp.plane[i].reserved[j];
+		}
+		for (j = 0; j < 5; j++)
+			c.reserved[j] = pip.mp.reserved[j];
+		return COPY_OUT(c);
+	}
+	/* UNINIT, INIT_DONE: ints */
+	return hdal_ioctl(file, cmd, (unsigned long)argp);
+}
+#endif
+
 static const struct file_operations hdal_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= hdal_ioctl,
-	.compat_ioctl	= hdal_ioctl,
+	NVT_COMPAT_IOCTL(hdal_compat_ioctl)
 };
 
 static struct miscdevice hdal_misc = {
@@ -1165,7 +1366,7 @@ static int pip_proc_show(struct seq_file *m, void *v)
 			   pip.jobs_in, pip.jobs_done, pip.jobs_dropped, pip.qcount,
 			   pip.playing != NULL);
 		if (pip.wb_shm)
-			seq_printf(m, "write-back ring of %u (shared 0x%08x): %lu frames\n",
+			seq_printf(m, "write-back ring of %u (shared 0x%08lx): %lu frames\n",
 				   pip.wb.num_of_piece, pip.wb.share_mem_ba, pip.wb_frames);
 		break;
 	}
@@ -1305,6 +1506,9 @@ static int pip_create_fbs(void)
 		phys_addr_t pa;
 		void *va;
 
+#if NVT_HAVE_COMPAT
+		c.compat_ioctl = pip_fb_compat_ioctl;
+#endif
 		strscpy(c.id, plane_id[i], sizeof(c.id));
 		c.size = PAGE_SIZE;
 		ret = plane_get_mem(&pip.plane[i], 0, c.size, &pa, &va);

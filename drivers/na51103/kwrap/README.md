@@ -13,7 +13,12 @@ names.
 
 ## Exported symbols
 
-All 90 exports of the vendor module, same names and argument conventions:
+All 90 exports of the AArch32 vendor module, same names and argument
+conventions, plus `vos_{flag,sem,task}_max_cnt`, `vos_{flag,sem,task}_used_cnt`
+and `vos_task_should_stop` from the AArch64 vendor build (1.02.013, 160
+exports: the rest are `vk_*` wrappers of kernel timers, workqueues,
+kthreads, mutexes, clocks, wait queues, allocators and raw spinlocks,
+which no open module uses; not provided):
 
 | Area | Symbols |
 |---|---|
@@ -52,9 +57,12 @@ All 90 exports of the vendor module, same names and argument conventions:
   `vos_task_destroy` stops the thread unless it has already left through
   `vos_task_return`. The handle is the `struct task_struct *`.
 - **Containers.** `vk_spinlock_t` is 96 bytes and `struct vk_semaphore`
-  128 bytes, as in the vendor build; zeroed (statically defined) ones are
+  128 bytes in either width, as in the vendor builds; zeroed (statically defined) ones are
   set up on first use. `struct vos_tasklet_struct` is the kernel's
   `struct tasklet_struct` (24 bytes on 5.10, it was 20 on 4.19).
+- **Widths.** `VOS_ADDR`, `VOS_FILE` and `MEM_RANGE` are 32 bits in the
+  AArch32 build and `unsigned long` in AArch64 (the SDK's
+  `VOS_LEGACY_ARCH32`).
 - **Memory.** `struct vos_mem_info_t` has the layout of the kernel's
   `struct nvt_fmem_mem_info_t` and is passed straight to `fmem_*`.
   `vos_mem_alloc_contiguous` uses CMA area 0 if the kernel has one, else
@@ -78,36 +86,48 @@ All 90 exports of the vendor module, same names and argument conventions:
 
 Character device, minor 0 of the shared HDAL major, class `nvt_vos`.
 Structures and numbers in [`include/kwrap/vos_ioctl.h`](../include/kwrap/vos_ioctl.h);
-magic `'V'`.
+magic `'V'`. The structures are the NS02501 SDK's (longs and pointers), so
+sizes and numbers follow the width: values below are AArch32 / AArch64, as
+in the vendor's 32-bit kwrap 1.01.005 and 64-bit 1.02.013 (the AArch64
+build's handler constants; `include/nvt_abi.h` pins both).
 
 | Nr | Command | Value | Argument | Notes |
 |---|---|---|---|---|
-| 0 | `VOS_FLAG_IOCMD_CREATE` | 0x40405600 | `VOS_FLAG_IOARG` (64) | in: `init_pattern.iflgptn`, `name`; out: `id` |
-| 1 | `VOS_FLAG_IOCMD_SET` | 0x40405601 | | `id`, `bits` |
-| 2 | `VOS_FLAG_IOCMD_CLR` | 0x40405602 | | `id`, `bits` |
-| 3 | `VOS_FLAG_IOCMD_WAIT` | 0xC0405603 | | `id`, `bits`, `mode`, `timeout_tick` (ms, -1), `interruptible`; out: `bits` |
-| 4 | `VOS_FLAG_IOCMD_CHK` | 0xC0405604 | | out: `bits` = pattern & bits |
-| 5 | `VOS_FLAG_IOCMD_DESTROY` | 0xC0405605 | | `id` |
+| 0 | `VOS_FLAG_IOCMD_CREATE` | 0x40405600 / 0x40505600 | `VOS_FLAG_IOARG` (64 / 80) | in: `init_pattern.iflgptn`, `name`; out: `id` |
+| 1 | `VOS_FLAG_IOCMD_SET` | 0x40405601 / 0x40505601 | | `id`, `bits` |
+| 2 | `VOS_FLAG_IOCMD_CLR` | 0x40405602 / 0x40505602 | | `id`, `bits` |
+| 3 | `VOS_FLAG_IOCMD_WAIT` | 0xC0405603 / 0xC0505603 | | `id`, `bits`, `mode`, `timeout_tick` (ms, -1), `interruptible`; out: `bits` |
+| 4 | `VOS_FLAG_IOCMD_CHK` | 0xC0405604 / 0xC0505604 | | out: `bits` = pattern & bits |
+| 5 | `VOS_FLAG_IOCMD_DESTROY` | 0xC0405605 / 0xC0505605 | | `id` |
 | 10 | `VOS_SEM_IOCMD_CREATE` | 0x4030560A | `VOS_SEM_IOARG` (48) | `name`, `init_cnt`; out: `semid` |
 | 11 | `VOS_SEM_IOCMD_WAIT` | 0x4030560B | | `semid`, `timeout_tick` (ms, -1), `interruptible` |
 | 12 | `VOS_SEM_IOCMD_SIG` | 0x4030560C | | `semid` |
 | 13 | `VOS_SEM_IOCMD_DESTROY` | 0x4030560D | | `semid` |
-| 20 | `VOS_TASK_IOCMD_REG_N_RUN` | 0x40285614 | `VOS_TASK_IOARG_REG_N_RUN` (40) | binds `drv_task_id` to thread `tid`, sets its nice; -EPERM for another process's thread |
-| 21 | `VOS_TASK_IOCMD_DESTROY` | 0x40085615 | `VOS_TASK_IOARG` (8) | frees the cell; out: `pthread_id` |
-| 22 | `VOS_TASK_IOCMD_RETURN` | 0x40085616 | | frees the cell of `pthread_id` |
-| 23 | `VOS_TASK_IOCMD_RESUME` | 0x40085617 | | stores `pthread_id` |
-| 24 | `VOS_TASK_IOCMD_CONVERT_HDL` | 0x40085618 | | `pthread_id` 0: id → pthread; else pthread → id |
-| 25 | `VOS_TASK_IOCMD_SET_UINFO` | 0x40245619 | `VOS_TASK_IOARG_UINFO` (36) | new cell; out: `drv_task_id` |
-| 26 | `VOS_TASK_IOCMD_GET_UINFO` | 0x4024561A | | by `drv_task_id` |
+| 20 | `VOS_TASK_IOCMD_REG_N_RUN` | 0x40285614 / 0x40385614 | `VOS_TASK_IOARG_REG_N_RUN` (40 / 56) | binds `drv_task_id` to thread `tid`, sets its nice; -EPERM for another process's thread |
+| 21 | `VOS_TASK_IOCMD_DESTROY` | 0x40085615 / 0x40105615 | `VOS_TASK_IOARG` (8 / 16) | frees the cell; out: `pthread_id` |
+| 22 | `VOS_TASK_IOCMD_RETURN` | 0x40085616 / 0x40105616 | | frees the cell of `pthread_id` |
+| 23 | `VOS_TASK_IOCMD_RESUME` | 0x40085617 / 0x40105617 | | stores `pthread_id` |
+| 24 | `VOS_TASK_IOCMD_CONVERT_HDL` | 0x40085618 / 0x40105618 | | `pthread_id` 0: id → pthread; else pthread → id |
+| 25 | `VOS_TASK_IOCMD_SET_UINFO` | 0x40245619 / 0x40305619 | `VOS_TASK_IOARG_UINFO` (36 / 48) | new cell; out: `drv_task_id` |
+| 26 | `VOS_TASK_IOCMD_GET_UINFO` | 0x4024561A / 0x4030561A | | by `drv_task_id` |
 | 27 | `VOS_TASK_IOCMD_SET_PRIORITY` | 0x4008561B | `VOS_TASK_IOARG_PRIORITY` (8) | nice = prio - 21 |
-| 30 | `VOS_PERF_IOCMD_MARK` | 0x401C561E | `VOS_PERF_IOARG` (28) | out: `tick` |
-| 31 | `VOS_PERF_IOCMD_LIST_MARK` | 0x401C561F | | `name`, `line_no`, `cus_val` |
-| 32 | `VOS_PERF_IOCMD_LIST_DUMP` | 0x401C5620 | | to the kernel log |
-| 33 | `VOS_PERF_IOCMD_LIST_RESET` | 0x401C5621 | | |
-| 40 | `VOS_CPU_IOCMD_DCACHE_SYNC` | 0x40105628 | `VOS_CPU_IOARG` (16) | `vaddr`, `len`, `dir`, `is_vb` |
-| 41 | `VOS_CPU_IOCMD_GET_PHY_ADDR` | 0x40085629 | `VOS_CPU_IOARG_VA_PA` (8) | out: `paddr` |
-| 42 | `VOS_CPU_IOCMD_SYNC_CPU` | 0x4010562A | `VOS_CPU_IOARG_SYNC_CPU` (16) | |
-| 50 | `VOS_DEBUG_IOCMD_HALT` | 0x40045632 | `VOS_DEBUG_IOARG` (4) | halts; needs CAP_SYS_BOOT here |
+| 28 | `VOS_TASK_IOCMD_INFO` | 0x4008561C | `VOS_TASK_IOARG_INFO` (8) | the same for task cells |
+| 30 | `VOS_PERF_IOCMD_MARK` | 0x401C561E / 0x4028561E | `VOS_PERF_IOARG` (28 / 40) | out: `tick` |
+| 31 | `VOS_PERF_IOCMD_LIST_MARK` | 0x401C561F / 0x4028561F | | `name`, `line_no`, `cus_val` |
+| 32 | `VOS_PERF_IOCMD_LIST_DUMP` | 0x401C5620 / 0x40285620 | | to the kernel log |
+| 33 | `VOS_PERF_IOCMD_LIST_RESET` | 0x401C5621 / 0x40285621 | | |
+| 40 | `VOS_CPU_IOCMD_DCACHE_SYNC` | 0x40105628 / 0x40185628 | `VOS_CPU_IOARG` (16 / 24) | `vaddr`, `len`, `dir`, `is_vb` |
+| 41 | `VOS_CPU_IOCMD_GET_PHY_ADDR` | 0x40085629 / 0x40105629 | `VOS_CPU_IOARG_VA_PA` (8 / 16) | out: `paddr` |
+| 42 | `VOS_CPU_IOCMD_SYNC_CPU` | 0x4010562A / 0x4018562A | `VOS_CPU_IOARG_SYNC_CPU` (16 / 24) | |
+| 50 | `VOS_DEBUG_IOCMD_HALT` | 0x40045632 / 0x40085632 | `VOS_DEBUG_IOARG` (4 / 8) | halts; needs CAP_SYS_BOOT here |
+
+The three `*_INFO` commands come with the AArch64 vendor build (1.02.013,
+from the SDK's `vos_*_max_cnt`/`_used_cnt`); they are served in both
+builds. The 64-bit App (NBD80N36RA-KL-V3) does not open `/dev/nvt_vos` at
+all.
+
+On the AArch64 kernel 32-bit callers use the AArch32 numbers and layouts
+(compat_ioctl, converted to the native structures).
 
 Task cells belong to the process that created them (SET_UINFO): REG_N_RUN,
 DESTROY, RESUME and SET_PRIORITY on another process's cell, or REG_N_RUN on

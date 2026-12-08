@@ -26,7 +26,37 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
+#include <nvt_abi.h>
+#include <nvt_compat.h>
 #include "vpe_flow_ctl.h"
+
+/*
+ * The user ABI: the sizes the vendor's handlers copy (kflow_vpe.ko of the
+ * AArch32 boards, and of the NBD80N36RA-KL-V3 in AArch64) and the command
+ * numbers, which encode a pointer.
+ */
+NVT_ABI_SIZE(fd_tmnr_param_t, 320, 320);
+NVT_ABI_SIZE(fd_mrnr_param_t, 100, 100);
+NVT_ABI_SIZE(fd_sharpen_param_t, 32, 32);
+NVT_ABI_SIZE(sca_info_set_t, 0x94, 0x94);
+NVT_ABI_SIZE(vpe_hw_info_t, 0x30, 0x30);
+NVT_ABI_SIZE(mask_param_t, 20, 20);
+NVT_ABI_SIZE(mask_win_t, 48, 48);
+NVT_ABI_SIZE(mask_mosaic_block_t, 12, 12);
+NVT_ABI_SIZE(fd_tmnr_map_idx_t, 12, 12);
+NVT_ABI_SIZE(pat_img_info_t, 24, 32);
+NVT_ABI_OFFSET(pat_img_info_t, buf_addr, 12, 16);
+NVT_ABI_OFFSET(pat_img_info_t, width, 20, 28);
+NVT_ABI_SIZE(pat_img_sel_info_t, 28, 28);
+NVT_ABI_SIZE(fd_tmnr_buf_info_t, 16, 24);
+NVT_ABI_OFFSET(fd_tmnr_buf_info_t, pbuf_size, 12, 16);
+NVT_ABI_SIZE(fd_sca_buf_info_t, 16, 24);
+NVT_ABI_OFFSET(fd_sca_buf_info_t, pbuf_size, 12, 16);
+NVT_ABI_SIZE(init_info_t, 24, 24);
+NVT_ABI_VALUE(VPE_IOC_GET_HW_SPEC_INFO, 0xc03076db, 0xc03076db);
+NVT_ABI_VALUE(VPE_IOC_SET_INIT_PARAM, 0x400476d9, 0x400876d9);
+NVT_ABI_VALUE(VPE_IOC_GET_TMNR_MTN_BUF, 0xc004767e, 0xc008767e);
+NVT_ABI_VALUE(VPE_IOC_SET_PATTERN_IMAGE, 0x400476cf, 0x400876cf);
 
 #define VPE_FLOW_VERSION	"1.0.11.000-open"
 
@@ -441,16 +471,34 @@ EXPORT_SYMBOL(vpe_module_set);
 
 /* ---- /dev/kflow_vpe ---- */
 
+union vpe_ioc_buf {
+	fd_tmnr_param_t tmnr;
+	sca_info_set_t sca;
+	fd_mrnr_param_t mrnr;
+	vpe_hw_info_t hw;
+	init_info_t init;
+	u32 w[96];
+};
+
+/* a command (native number) on its structure already in the kernel */
+static long vpe_ioc_do(unsigned int cmd, union vpe_ioc_buf *buf)
+{
+	long ret;
+
+	if (cmd == VPE_IOC_SET_INIT_PARAM)
+		return vpe_module_init(&buf->init) ? -EINVAL : 0;
+	ret = vpe_ctl_locked(cmd, buf);
+	if (!ret && (cmd == VPE_IOC_SET_TMNR_REL_FD ||
+		     (cmd == VPE_IOC_SET_TMNR_ENABLE && !((fd_en_info_t *)buf)->enable)))
+		vpe_tmnr_drop_ref(*(int *)buf);
+	if (ret)
+		vpe_dbg("cmd %#x (nr %u): %ld\n", cmd, VPE_IOC_NR(cmd), ret);
+	return ret;
+}
+
 static long vpe_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	union {
-		fd_tmnr_param_t tmnr;
-		sca_info_set_t sca;
-		fd_mrnr_param_t mrnr;
-		vpe_hw_info_t hw;
-		init_info_t init;
-		u32 w[96];
-	} *buf;
+	union vpe_ioc_buf *buf;
 	unsigned int nr = VPE_IOC_NR(cmd), size;
 	void __user *uarg = (void __user *)arg;
 	long ret;
@@ -471,27 +519,119 @@ static long vpe_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = -EFAULT;
 		goto out;
 	}
-	if (cmd == VPE_IOC_SET_INIT_PARAM) {
-		ret = vpe_module_init(&buf->init) ? -EINVAL : 0;
-		goto out;
-	}
-	ret = vpe_ctl_locked(cmd, buf);
-	if (!ret && (cmd == VPE_IOC_SET_TMNR_REL_FD ||
-		     (cmd == VPE_IOC_SET_TMNR_ENABLE && !((fd_en_info_t *)buf)->enable)))
-		vpe_tmnr_drop_ref(*(int *)buf);
+	ret = vpe_ioc_do(cmd, buf);
 	if (!ret && VPE_IOC_IS_GET(cmd) && copy_to_user(uarg, buf, size))
 		ret = -EFAULT;
-	if (ret)
-		vpe_dbg("cmd %#x (nr %u): %ld\n", cmd, nr, ret);
 out:
 	kfree(buf);
 	return ret;
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * AArch32 callers: their 'v' numbers encode a 4-byte pointer (the native
+ * ones 8: the size field is all that differs; HW_SPEC_INFO encodes its
+ * 48-byte structure and SET_UNINIT nothing, in both widths). Three
+ * structures hold a 32-bit buffer address there and are converted; the
+ * others are laid out alike.
+ */
+struct vpe_buf_info32 {			/* fd_tmnr_buf_info_t, fd_sca_buf_info_t */
+	s32 fd;
+	u32 ddr_id;
+	u32 pbuf_addr;
+	u32 pbuf_size;
+};
+struct vpe_pat_img_info32 {		/* pat_img_info_t */
+	u32 index;
+	u32 type;
+	u32 ddr_id;
+	u32 buf_addr;
+	u32 buf_size;
+	u16 width;
+	u16 height;
+};
+NVT_COMPAT_SIZE(struct vpe_buf_info32, 16);
+NVT_COMPAT_SIZE(struct vpe_pat_img_info32, 24);
+NVT_COMPAT_OFFSET(struct vpe_pat_img_info32, width, 20);
+
+static long vpe_compat_ioctl(struct file *file, unsigned int cmd32, unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	unsigned int cmd = cmd32, nr = VPE_IOC_NR(cmd32), size;
+	union vpe_ioc_buf *buf;
+	union {
+		struct vpe_buf_info32 b;
+		struct vpe_pat_img_info32 p;
+	} u32buf;
+	long ret;
+
+	if (VPE_IOC_TYPE(cmd32) != VPE_IOC_MAGIC)
+		return -EINVAL;
+	if (_IOC_SIZE(cmd32) == sizeof(compat_uptr_t))
+		cmd = (cmd32 & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) |
+		      (sizeof(VPE_IOC_ARG) << _IOC_SIZESHIFT);
+	if (nr != 126 && nr != 180 && nr != 207)
+		return vpe_ioctl(file, cmd, (unsigned long)uarg);
+	size = nr == 207 ? sizeof(u32buf.p) : sizeof(u32buf.b);
+	if (copy_from_user(&u32buf, uarg, size))
+		return -EFAULT;
+	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	if (nr == 207) {
+		pat_img_info_t *p = (void *)buf;
+
+		p->index = u32buf.p.index;
+		p->type = u32buf.p.type;
+		p->ddr_id = u32buf.p.ddr_id;
+		p->buf_addr = u32buf.p.buf_addr;
+		p->buf_size = u32buf.p.buf_size;
+		p->width = u32buf.p.width;
+		p->height = u32buf.p.height;
+	} else {
+		/* fd_tmnr_buf_info_t and fd_sca_buf_info_t: the same fields */
+		fd_tmnr_buf_info_t *b = (void *)buf;
+
+		BUILD_BUG_ON(sizeof(fd_tmnr_buf_info_t) != sizeof(fd_sca_buf_info_t));
+		BUILD_BUG_ON(offsetof(fd_tmnr_buf_info_t, pbuf_addr) !=
+			     offsetof(fd_sca_buf_info_t, pbuf_addr));
+		b->fd = u32buf.b.fd;
+		b->ddr_id = u32buf.b.ddr_id;
+		b->pbuf_addr = u32buf.b.pbuf_addr;
+		b->pbuf_size = u32buf.b.pbuf_size;
+	}
+	ret = vpe_ioc_do(cmd, buf);
+	if (!ret && VPE_IOC_IS_GET(cmd)) {
+		if (nr == 207) {
+			const pat_img_info_t *p = (void *)buf;
+
+			u32buf.p.index = p->index;
+			u32buf.p.type = p->type;
+			u32buf.p.ddr_id = p->ddr_id;
+			u32buf.p.buf_addr = (u32)p->buf_addr;
+			u32buf.p.buf_size = p->buf_size;
+			u32buf.p.width = p->width;
+			u32buf.p.height = p->height;
+		} else {
+			const fd_tmnr_buf_info_t *b = (void *)buf;
+
+			u32buf.b.fd = b->fd;
+			u32buf.b.ddr_id = b->ddr_id;
+			u32buf.b.pbuf_addr = (u32)b->pbuf_addr;
+			u32buf.b.pbuf_size = b->pbuf_size;
+		}
+		if (copy_to_user(uarg, &u32buf, size))
+			ret = -EFAULT;
+	}
+	kfree(buf);
+	return ret;
+}
+#endif
+
 static const struct file_operations vpe_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = vpe_ioctl,
-	.compat_ioctl = vpe_ioctl,
+	NVT_COMPAT_IOCTL(vpe_compat_ioctl)
 };
 
 static struct miscdevice vpe_misc = {
@@ -578,20 +718,6 @@ static int __init vpe_flow_init(void)
 	int ret;
 
 	pr_info("kflow_vpe version %s\n", VPE_FLOW_VERSION);
-	BUILD_BUG_ON(sizeof(fd_tmnr_param_t) != 320);
-	BUILD_BUG_ON(sizeof(fd_mrnr_param_t) != 100);
-	BUILD_BUG_ON(sizeof(fd_sharpen_param_t) != 32);
-	BUILD_BUG_ON(sizeof(sca_info_set_t) != 0x94);
-	BUILD_BUG_ON(sizeof(vpe_hw_info_t) != 0x30);
-	BUILD_BUG_ON(sizeof(mask_param_t) != 20);
-	BUILD_BUG_ON(sizeof(mask_win_t) != 48);
-	BUILD_BUG_ON(sizeof(pat_img_info_t) != 24);
-	BUILD_BUG_ON(sizeof(pat_img_sel_info_t) != 28);
-	BUILD_BUG_ON(sizeof(fd_tmnr_buf_info_t) != 16);
-	BUILD_BUG_ON(sizeof(init_info_t) != 24);
-	BUILD_BUG_ON(VPE_IOC_GET_HW_SPEC_INFO != 0xc03076db);
-	BUILD_BUG_ON(VPE_IOC_SET_INIT_PARAM != 0x400476d9);
-
 	vpe_flow_global_init(&vpe_ctx.g);
 	vpe_ctx.stab = vpe_drv_sca_get_src_align_tab(&vpe_ctx.sn);
 	vpe_ctx.dtab = vpe_drv_sca_get_dst_align_tab(&vpe_ctx.dn);

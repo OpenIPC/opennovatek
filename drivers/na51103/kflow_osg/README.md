@@ -56,6 +56,17 @@ tables, GET HW spec info and rotation, init (0x40044BCB, 16 bytes),
 uninit (0x4BCC). Errors `-EFAULT` (bad argument, refused set, not
 initialised), `-EINVAL` (unknown command).
 
+In AArch64 the layouts are the vendor's AArch64 build's (3.0.5.000,
+NBD80N36RA-KL-V3): the window lists' pointers and a graphic window's
+`pa_addr` are pointer-wide, so the list headers are 16 bytes (SET/GET
+multi window / mask `0xC0104B02` / `03` / `66` / `67`), a graphic window
+72 bytes (mask windows stay 56) and init's number says 8 (`0x40084BCB`).
+A graphic address past 4 GiB is refused (the engine's are 32 bits).
+32-bit callers of the AArch64 kernel (CONFIG_COMPAT): the window list headers
+(12 bytes) and graphic windows (56 bytes, `struct osg_window_info32_t`) are
+converted both ways, mask windows copied as they are, init's 16 bytes read
+through the 32-bit pointer; tables and HW spec are passed on.
+
 ## Module parameters
 
 | Name | Type | Default | |

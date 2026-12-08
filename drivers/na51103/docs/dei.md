@@ -236,7 +236,11 @@ for certain.
 
 ## /dev/kflow_dei ioctls
 
-Magic `'x'`, `_IOW`/`_IOWR` with the size of a 32-bit pointer; the
+Magic `'x'`, `_IOW`/`_IOWR` with the size of a pointer (the numbers
+below are AArch32's; in AArch64, as the NBD80N36RA-KL-V3 App's HDAL
+issues them, 100..104 and 217 carry 8: `0xC0087864` .. `0x400878D9`;
+219 stays `0xC02C78DB`; AArch32 callers on the AArch64 kernel use the
+AArch32 numbers through `compat_ioctl`, the structures being alike); the
 structures (`include/kflow_videoprocess/di_ioctl.h`) are copied with the
 sizes below. `fd` is the channel's em fd; only its chip, engine and minor
 are used.

@@ -107,7 +107,7 @@ static long do_poll(void __user *arg)
 
 /* ---- VPD_GET_COPY_MULTI_DOUT ---- */
 
-static int copy_part(unsigned int user, unsigned int kva, unsigned int len, unsigned int pa)
+static int copy_part(unsigned long user, unsigned long kva, unsigned int len, unsigned long pa)
 {
 	if (!len)
 		return 0;
@@ -165,7 +165,7 @@ static int get_one(vpd_get_copy_dout_t *d, unsigned int fd)
  */
 static long do_getcp(void __user *arg)
 {
-	int v2132 = vpd_build == VPD_BUILD_V2132;
+	int v2132 = !NVT_ABI_64 && vpd_build == VPD_BUILD_V2132;	/* AArch64: vpd_compat.c */
 	size_t stride = v2132 ? VPD_V2132_MULTI_DOUT : sizeof(vpd_multi_dout_t);
 	size_t dofs = v2132 ? VPD_V2132_MULTI_DOUT - VPD_V2132_DOUT_SIZE : offsetof(vpd_multi_dout_t, dout);
 	vpd_get_copy_multi_bs_t g;

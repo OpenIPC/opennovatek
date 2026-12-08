@@ -266,7 +266,7 @@ typedef struct {
 	UINT16 width;
 	UINT16 height;
 	UINT16 line_offset; // line offset of osg graph, must be multiple of 4
-	UINT32 addr;
+	unsigned long addr;	// physical (the user's H26XENC_OSG_GRAP.pa_addr)
 } KDRV_VDOENC_OSG_GRAP;
 
 typedef struct {
@@ -376,7 +376,7 @@ typedef struct {
 
 /************ get sps/pps ********/
 typedef struct {
-	UINT32 addr;
+	uintptr_t addr;		// kernel virtual address of the headers
 	UINT32 size;
 }KDRV_VDOENC_DESC;
 /************ end encode get param ************/
@@ -424,14 +424,14 @@ typedef struct {
 typedef struct {
     UINT32 buf_id;
     UINT32 chip_id;
-    UINT32 addr_pa;
+    unsigned long addr_pa;	/* as H26XENC_REF_BUFFER_INFO */
     UINT32 size;
     UINT32 ddr_no;
 } KDRV_VDOENC_REF_BUF_INFO;
 
 /************ info buffer (NA51103, h26x_enc_set_info_pool) ************/
 typedef struct {
-    UINT32 addr_pa;
+    unsigned long addr_pa;
     UINT32 size;
 } KDRV_VDOENC_INFO_BUF_INFO;
 
@@ -494,7 +494,7 @@ typedef struct {
 /*********** encode init ***********/
 typedef struct {
     KDRV_VDOENC_TYPE codec_type;
-	UINT32 buf_addr;						///< [w] encode buffer addr
+	uintptr_t buf_addr;						///< [w] encode buffer addr (kernel virtual)
 	UINT32 buf_size;                        ///< [w] encode buffer size
 	UINT32 width;                           ///< [w] frame uiWidth
 	UINT32 height;                          ///< [w] frame uiHeight

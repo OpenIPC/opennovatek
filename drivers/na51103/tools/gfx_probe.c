@@ -54,7 +54,7 @@ static const struct ufmt fmts[] = {
 };
 #define NFMT ((int)(sizeof(fmts) / sizeof(fmts[0])))
 
-static void pic(uint32_t base, const struct ufmt *f, uint32_t *addr, uint16_t *lofs,
+static void pic(uint32_t base, const struct ufmt *f, uintptr_t *addr, uint16_t *lofs,
 		int w)
 {
 	int p;
@@ -113,8 +113,8 @@ static void age_dst(struct age_job *j, const struct ufmt *f, uint32_t type, int 
 
 static void age_go(unsigned long cmd, struct age_job *j, const char *desc)
 {
-	struct gfx_age_ioc a = { 1, (uint32_t)(uintptr_t)&j->s1, (uint32_t)(uintptr_t)&j->s2,
-				 (uint32_t)(uintptr_t)&j->bl, (uint32_t)(uintptr_t)&j->d };
+	struct gfx_age_ioc a = { 1, (uintptr_t)&j->s1, (uintptr_t)&j->s2,
+				 (uintptr_t)&j->bl, (uintptr_t)&j->d };
 
 	printf("P %d age %s ret=%d\n", n, desc, run(cmd, &a));
 	fflush(stdout);
@@ -295,9 +295,9 @@ static void probe_age(void)
 	}
 }
 
-static struct ssca_img simg(uint32_t addr, int w, int h, int fmt, int type, int alpha)
+static struct gfx_ssca_img simg(uint32_t addr, int w, int h, int fmt, int type, int alpha)
 {
-	struct ssca_img m;
+	struct gfx_ssca_img m;
 	static const int bpp[] = { 1, 2, 2, 2, 2, 1, 1, 4, 2 };
 
 	memset(&m, 0, sizeof(m));
@@ -312,9 +312,9 @@ static struct ssca_img simg(uint32_t addr, int w, int h, int fmt, int type, int 
 	return m;
 }
 
-static void ssca_go(struct ssca_img in, struct ssca_img out, const char *desc)
+static void ssca_go(struct gfx_ssca_img in, struct gfx_ssca_img out, const char *desc)
 {
-	struct gfx_ssca_ioc a = { 1, (uint32_t)(uintptr_t)&in, (uint32_t)(uintptr_t)&out };
+	struct gfx_ssca_ioc a = { 1, (uintptr_t)&in, (uintptr_t)&out };
 
 	printf("P %d ssca %s ret=%d\n", n, desc, run(IOCTL_GFX_SCA, &a));
 	fflush(stdout);

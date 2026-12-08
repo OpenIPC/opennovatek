@@ -8,8 +8,12 @@
  * kflow_videodec.ko fills it (h26xdec_parse_in_property_to_job_item): it
  * has no hdal_black_screen word and one buffer more than the SDK's.
  * Since both ends are open modules now the layout is ours to keep, but it
- * is kept as the vendor's so the two can be checked against the binaries.
- * Plain C types: the header also builds on the host.
+ * is kept as the vendor's so the two can be checked against the binaries:
+ * addresses are longs, as in the vendor AArch64 build (h26xdec.ko
+ * 0x00100902, kflow_videodec.ko 0x01002200: the buffer block is 32 bytes
+ * there, the parameter block 0xc0, the CABAC block 40); offsets in the
+ * comments are the AArch32 ones. Plain C types: the header also builds on
+ * the host.
  */
 #ifndef _KDRV_VIDEODEC_KDRV_VIDEODEC_H_
 #define _KDRV_VIDEODEC_KDRV_VIDEODEC_H_
@@ -19,10 +23,10 @@
 #define KDRV_VDODEC_CODEC_H264	1
 #define KDRV_VDODEC_CODEC_H265	2
 
-typedef struct {			/* 16 bytes */
+typedef struct {			/* 16 bytes (AArch64: 32) */
 	int ddr_id;
-	int addr_pa;
-	int addr_va;
+	unsigned long addr_pa;
+	unsigned long addr_va;		/* kernel virtual */
 	int size;
 } KDRV_VDODEC_BUFFER_INFO;
 
@@ -62,7 +66,7 @@ typedef struct {
 	unsigned int ddr_no;
 } KDRV_VDODEC_H265_CABAC_BUF;
 
-typedef struct {			/* 0x70 bytes */
+typedef struct {			/* 0x70 bytes (AArch64: 0xc0) */
 	unsigned int frame_id;		/* 0x00 */
 	unsigned int codec_type;	/* 0x04 KDRV_VDODEC_CODEC_* */
 	unsigned int bs_size;		/* 0x08 property 0x700 */
@@ -86,7 +90,7 @@ typedef struct {			/* 0x70 bytes */
 	unsigned char reserved_6f;
 } KDRV_VDODEC_H26X_PARAM;
 
-typedef struct {			/* 0x34 bytes, at +0x70 of KDRV_VDODEC_H26X_DATA */
+typedef struct {			/* 0x34 bytes, at +0x70 (+0xc0) of KDRV_VDODEC_H26X_DATA */
 	KDRV_VDODEC_USIZE out_dim;	/* picture size */
 	KDRV_VDODEC_USIZE out_bg_dim;	/* buffer size */
 	KDRV_VDODEC_USIZE sub_bg_dim;	/* sub copy's buffer size */

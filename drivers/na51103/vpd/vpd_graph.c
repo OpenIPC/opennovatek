@@ -14,6 +14,7 @@
  * description it was built from. VPD_APPLY builds candidate versions
  * (cpriv) and commits each one only once gs has switched to it.
  */
+#include <linux/compat.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
 #include <linux/module.h>
@@ -100,7 +101,7 @@ static int entity_index(void *desc, vpd_entity_t *e)
 	return -1;
 }
 
-static unsigned int max_graph_len(unsigned int type)
+unsigned int vpd_graph_max_len(unsigned int type)
 {
 	if (type == GRAPH_ENCODE || type == GRAPH_DISPLAY || type == GRAPH_FILE_ENC)
 		return VPD_LARGE_GRAPH_UNIT * (max_channels > 0 ? max_channels : 1);
@@ -128,8 +129,14 @@ static long set_graph(void __user *arg)
 
 	if (copy_from_user(&h, arg, sizeof(h)))
 		return -EFAULT;
-	if (h.len < (int)sizeof(h) || (unsigned int)h.len >= max_graph_len(h.type)) {
-		vpd_err("set_graph: size %d (max %u)\n", h.len, max_graph_len(h.type));
+	/*
+	 * a converted 32-bit description was held to this limit at its own
+	 * size (vpd_compat.c); its native form here is a little longer. A
+	 * 32-bit caller's native-numbered VPD_SET_GRAPH is held to it here.
+	 */
+	if (h.len < (int)sizeof(h) ||
+	    (!vpd_converted_call() && (unsigned int)h.len >= vpd_graph_max_len(h.type))) {
+		vpd_err("set_graph: size %d (max %u)\n", h.len, vpd_graph_max_len(h.type));
 		return -EINVAL;
 	}
 	desc = kvmalloc(h.len, GFP_KERNEL);
@@ -743,7 +750,8 @@ static long update_entity(void __user *arg)
 	size = vpd_entity_data_size(e->type);
 	if (u->magic != VPD_ENTITY_MAGIC_NUM || size < 0 ||
 	    u->entity_offs < offsetof(vpd_update_entity_t, entity_offs) ||
-	    u->entity_offs + size > (unsigned int)len ||
+	    u->entity_offs > (unsigned int)len ||
+	    (unsigned int)len - u->entity_offs < (unsigned int)size ||
 	    offsetof(vpd_update_entity_t, entity_offs) + size > (unsigned int)len) {
 		vpd_err("update_entity: bad entity (magic %#x type %u)\n", u->magic, e->type);
 		ret = -EINVAL;

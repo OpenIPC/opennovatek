@@ -31,6 +31,8 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
+#include <nvt_abi.h>
 #include "age_logic.h"
 
 #define AGE_VERSION		"1.00.05"
@@ -440,6 +442,7 @@ static long age_misc_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations age_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = age_misc_ioctl,
+	NVT_COMPAT_PTR_IOCTL	/* does nothing either way */
 };
 
 static struct miscdevice age_misc = {
@@ -579,13 +582,22 @@ static int __init age_init(void)
 {
 	int ret;
 
+	/*
+	 * The job structures are kflow_gfx's and ours only; they keep the
+	 * vendor AArch32 layout (32-bit engine addresses). The configuration
+	 * is pinned in AArch32 only (the vendor AArch64 one has pointer-wide
+	 * addresses, 0x138 bytes); the head is the vendor's in both widths
+	 * (AArch64: 0x40, its kflow_gfx's cache).
+	 */
 	BUILD_BUG_ON(sizeof(struct age_src1) != 0x30);
 	BUILD_BUG_ON(sizeof(struct age_src2) != 0x6c);
 	BUILD_BUG_ON(sizeof(struct age_dst) != 0x28);
 	BUILD_BUG_ON(sizeof(struct age_blend) != 0x2c);
 	BUILD_BUG_ON(offsetof(struct age_job_cfg, status) != 0xf0);
+#if !NVT_ABI_64
 	BUILD_BUG_ON(sizeof(struct age_job_cfg) != 0xfc);
-	BUILD_BUG_ON(sizeof(struct gfx2d_job_head) != 0x28);
+#endif
+	BUILD_BUG_ON(sizeof(struct gfx2d_job_head) != NVT_ABI(0x28, 0x40));
 	pr_info("kdrv_age Version: %s (open)\n", AGE_VERSION);
 	ret = platform_driver_register(&age_driver);
 	if (ret)

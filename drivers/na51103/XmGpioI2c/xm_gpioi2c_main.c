@@ -27,6 +27,7 @@
 #include <linux/wait_bit.h>
 
 #include <xm/xm_common.h>
+#include <xm/xm_compat.h>
 #include <xm/xm_gpio.h>
 #include <xm/xm_gpioi2c.h>
 
@@ -118,7 +119,8 @@ static const struct xm_i2c_bus_ops xm_gpioi2c_ops = {
 
 /* --- handles ------------------------------------------------------------ */
 
-static struct xm_gpioi2c_node *xm_gpioi2c_get(u32 handle)
+/* handle: pointer-sized in the user ABI (xm_i2c_rw), ours fit in an int */
+static struct xm_gpioi2c_node *xm_gpioi2c_get(unsigned long handle)
 {
 	struct xm_gpioi2c_node *node = NULL;
 
@@ -243,7 +245,7 @@ out:
 }
 EXPORT_SYMBOL_GPL(XmGpioI2cApi_request);
 
-int XmGpioI2cApi_cancelRequest(u32 handle)
+int XmGpioI2cApi_cancelRequest(unsigned long handle)
 {
 	struct xm_gpioi2c_node *node = NULL;
 	int ret = -ENOENT;
@@ -369,7 +371,7 @@ static long xm_gpioi2c_ioctl(struct file *file, unsigned int cmd,
 {
 	void __user *uarg = (void __user *)arg;
 	struct xm_gpioi2c_request req;
-	u32 handle;
+	unsigned long handle;
 	int ret;
 
 	switch (cmd) {
@@ -379,7 +381,12 @@ static long xm_gpioi2c_ioctl(struct file *file, unsigned int cmd,
 		ret = XmGpioI2cApi_request(&req, 0);
 		if (ret)
 			return ret;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &req, sizeof(req))) {
+			/* the caller never saw the handle: drop what the request took */
+			XmGpioI2cApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
 
 	case XM_GPIOI2C_CANCEL_REQUEST:
 		if (copy_from_user(&handle, uarg, sizeof(handle)))
@@ -395,9 +402,61 @@ static long xm_gpioi2c_ioctl(struct file *file, unsigned int cmd,
 	return -ENOTTY;
 }
 
+#if NVT_HAVE_COMPAT
+/*
+ * A 32-bit caller: the AArch32 numbers and layouts. READ / WRITE go to
+ * XmComm_I2C_processReadWrite(), which reads the AArch32 xm_i2c_rw /
+ * xm_i2c_msg of a compat task itself.
+ */
+static long xm_gpioi2c_compat_ioctl(struct file *file, unsigned int cmd,
+				    unsigned long arg)
+{
+	void __user *uarg = compat_ptr(arg);
+	struct xm_gpioi2c_request32 req32;
+	struct xm_gpioi2c_request req;
+	u32 handle;
+	int ret;
+
+	switch (cmd) {
+	case XM_IOC32(XM_GPIOI2C_REQUEST, struct xm_gpioi2c_request32):
+		if (copy_from_user(&req32, uarg, sizeof(req32)))
+			return -EFAULT;
+		xm_gpioi2c_request_from32(&req, &req32);
+		ret = XmGpioI2cApi_request(&req, 0);
+		if (ret)
+			return ret;
+		xm_gpioi2c_request_to32(&req32, &req);
+		if (copy_to_user(uarg, &req32, sizeof(req32))) {
+			XmGpioI2cApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
+
+	case XM_IOC32(XM_GPIOI2C_CANCEL_REQUEST, u32):
+		if (copy_from_user(&handle, uarg, sizeof(handle)))
+			return -EFAULT;
+		return XmGpioI2cApi_cancelRequest(handle);
+
+	case XM_IOC32(XM_GPIOI2C_READ, struct xm_i2c_rw32):
+		return XmComm_I2C_processReadWrite(uarg, xm_gpioi2c_ioctl_read, 1);
+
+	case XM_IOC32(XM_GPIOI2C_WRITE, struct xm_i2c_rw32):
+		return XmComm_I2C_processReadWrite(uarg, xm_gpioi2c_ioctl_write, 0);
+	}
+	return -ENOTTY;
+}
+
+NVT_COMPAT_SIZE(struct xm_gpioi2c_request32, 0x48);
+static_assert(XM_IOC32(XM_GPIOI2C_REQUEST, struct xm_gpioi2c_request32) == 0xc0484901);
+static_assert(XM_IOC32(XM_GPIOI2C_CANCEL_REQUEST, u32) == 0x40044902);
+static_assert(XM_IOC32(XM_GPIOI2C_READ, struct xm_i2c_rw32) == 0xc00c4903);
+static_assert(XM_IOC32(XM_GPIOI2C_WRITE, struct xm_i2c_rw32) == 0x400c4904);
+#endif
+
 static const struct file_operations xm_gpioi2c_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= xm_gpioi2c_ioctl,
+	NVT_COMPAT_IOCTL(xm_gpioi2c_compat_ioctl)
 	.llseek		= noop_llseek,
 };
 

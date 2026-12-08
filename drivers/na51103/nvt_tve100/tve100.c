@@ -31,15 +31,17 @@
 #include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <linux/delay.h>
+#include <nvt_compat.h>
 #include <plat/top.h>
 #include <plat/efuse_protected.h>
+#include <nvt_efuse.h>
 #include <videoout/lcd_codec.h>
 #include "tve100_logic.h"
 
 /* whether the package has the CVBS output (a sharing chip may say) */
 #ifndef TVE_CVBS_AVAILABLE
 #define TVE_CVBS_AVAILABLE() \
-	efuse_check_available_extend2(EFUSE_ABILITY_CVBS_AVL, 0, NVT_EFUSE_VERSION)
+	nvt_efuse_available(EFUSE_ABILITY_CVBS_AVL)
 #endif
 
 /* ---- module parameters, as the vendor's ---- */
@@ -497,7 +499,8 @@ static long tve_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 static const struct file_operations tve_fops = {
 	.owner		= THIS_MODULE,
 	.unlocked_ioctl	= tve_ioctl,
-	.compat_ioctl	= tve_ioctl,
+	/* laid out alike in both widths */
+	NVT_COMPAT_PTR_IOCTL
 };
 
 static struct miscdevice tve_misc = {
@@ -584,7 +587,7 @@ static int tve_proc_init(void)
 static void tve_trim_from_efuse(void)
 {
 	UINT16 data = 0;
-	int ok = efuse_readParamOps(EFUSE_CVBS_VGA_TRIM_DATA, &data) == 0;
+	int ok = nvt_efuse_read_param(EFUSE_CVBS_VGA_TRIM_DATA, &data) == 0;
 	int t;
 
 	t = tve_efuse_cvbs_trim(data, ok);

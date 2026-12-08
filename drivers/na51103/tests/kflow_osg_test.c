@@ -6,6 +6,27 @@
  */
 #include "host.h"
 #include "../kflow_osg/osg_flow_logic.h"
+#include <nvt_abi.h>
+
+/* the user ABI, AArch32 / AArch64 vendor (the host checks the latter) */
+NVT_ABI_SIZE(struct osg_window_info_t, 56, 72);
+NVT_ABI_OFFSET(struct osg_window_info_t, st_grap.pa_addr, 20, 24);
+NVT_ABI_OFFSET(struct osg_window_info_t, colorkey.pal_sel, 52, 64);
+NVT_ABI_SIZE(struct osg_mask_mosaic_win_t, 56, 56);
+NVT_ABI_SIZE(struct multi_osg_window_info_t, 12, 16);
+NVT_ABI_VALUE(IOCTL_OSG_SET_MULTI_MASK, 0xc00c4b03, 0xc0104b03);
+NVT_ABI_VALUE(IOCTL_OSG_INIT, 0x40044bcb, 0x40084bcb);
+
+/* the AArch32 layouts a 32-bit caller of the AArch64 kernel uses (compat) */
+static_assert(sizeof(struct osg_window_info32_t) == 56, "window32");
+static_assert(offsetof(struct osg_window_info32_t, st_grap.pa_addr) == 20, "window32 pa");
+static_assert(offsetof(struct osg_window_info32_t, st_disp.align_type) == 40, "window32 align");
+static_assert(offsetof(struct osg_window_info32_t, colorkey.pal_sel) == 52, "window32 pal");
+static_assert(sizeof(struct multi_osg_window_info32_t) == 12, "multi32");
+static_assert(sizeof(struct multi_osg_mask_mosaic_win_info32_t) == 12, "multimask32");
+static_assert(IOCTL_OSG_SET_MULTI_WINDOW32 == 0xc00c4b02, "SET_MULTI_WINDOW32");
+static_assert(IOCTL_OSG_GET_MULTI_MASK32 == 0xc00c4b67, "GET_MULTI_MASK32");
+static_assert(IOCTL_OSG_INIT32 == 0x40044bcb, "INIT32");
 
 static void prop(struct video_property_t *p, u32 id, u32 v, u32 pch)
 {
@@ -269,6 +290,10 @@ static void test_checks(void)
 	w.osg_idx = 0;
 	w.st_grap.pa_addr = 0;
 	CHECK(osg_graph_win_check(&w, 4) != NULL);
+	if (sizeof(w.st_grap.pa_addr) > 4) {	/* the engine's addresses are 32 bits */
+		w.st_grap.pa_addr = (unsigned long)0x109700000ull;
+		CHECK(osg_graph_win_check(&w, 4) != NULL);
+	}
 	w.st_grap.pa_addr = 1;
 	w.colorkey.enable = 1;
 	w.colorkey.pal_sel = 16;
@@ -345,8 +370,30 @@ static void test_fd(void)
 	CHECK_EQ(osg_fd_ch(EM_FD(TYPE_OSG, 1, 0, 0), 1, 1, 64), -1);
 }
 
+/* a 32-bit caller's graphic window both ways */
+static void test_window32(void)
+{
+	struct osg_window_info32_t c, b;
+	struct osg_window_info_t w;
+
+	memset(&c, 0, sizeof(c));
+	c.enable = 1;
+	c.osg_idx = 2;
+	c.st_grap.width = 64;
+	c.st_grap.pa_addr = 0x09700000;
+	c.st_disp.pos_y = 30;
+	c.colorkey.pal_sel = 5;
+	osg_window_from32(&w, &c);
+	CHECK(w.enable == 1 && w.osg_idx == 2 && w.st_grap.width == 64);
+	CHECK(w.st_grap.pa_addr == 0x09700000 && w.st_disp.pos_y == 30);
+	CHECK(w.colorkey.pal_sel == 5);
+	osg_window_to32(&b, &w);
+	CHECK(!memcmp(&b, &c, sizeof(b)));
+}
+
 int main(void)
 {
+	test_window32();
 	test_parse();
 	test_sizes();
 	test_align();

@@ -404,8 +404,22 @@ static long pull_out_buffer(void __user *arg, int v2132)
 		p->ddr_id = bs.ddr_id;
 		p->bs_pa = bs.bs_pa;
 		p->bs_len = bs.bs_len;
+#if NVT_ABI_64
+		/*
+		 * v2.136 has no second part here: only the first is described.
+		 * A 32-bit caller's layout has one: its converted call keeps it
+		 * in bs's kernel-only words, for vpd_compat_pull_out().
+		 */
+		if (bs.bs2_len && !vpd_converted_call()) {
+			printm("VP", "pull out buffer: %u wrapped bytes not described (graph %#x line %d)\n",
+			       bs.bs2_len, p->channel_fd.id, p->channel_fd.line_idx);
+			bs.bs2_len = bs.bs2_pa = 0;
+		}
+		bs.bs_pa |= bs.ddr_id & 0xf;	/* as v2.136 hands it out */
+#else
 		p->bs2_pa = bs.bs2_pa;
 		p->bs2_len = bs.bs2_len;
+#endif
 		bs.bs_va = bs.bs2_va = bs.extra_va = 0;
 		memcpy(p->bs, &bs, sizeof(p->bs));
 		p->channel_fd.gs_ver_id = fd;
@@ -454,12 +468,16 @@ long vpd_ioctl_vgbuf(unsigned int cmd, void __user *arg)
 	switch (cmd) {
 	case VPD_GET_VG_BUFFER:		return get_vg_buffer(arg, 0);
 	case VPD_RELEASE_VG_BUFFER:	return release_vg_buffer(arg, 0);
+#if !NVT_ABI_64	/* AArch32 numbers: vpd_compat.c converts them in AArch64 */
 	case VPD_GET_VG_BUFFER_V2132:	return get_vg_buffer(arg, 1);
 	case VPD_RELEASE_VG_BUFFER_V2132: return release_vg_buffer(arg, 1);
+#endif
 	case VPD_PULL_OUT_BUFFER:	return pull_out_buffer(arg, 0);
 	case VPD_RELEASE_OUT_BUFFER:	return release_out_buffer(arg, 0);
+#if !NVT_ABI_64
 	case VPD_PULL_OUT_BUFFER_V2132:	return pull_out_buffer(arg, 1);
 	case VPD_RELEASE_OUT_BUFFER_V2132: return release_out_buffer(arg, 1);
+#endif
 	}
 	return -ENOTTY;
 }

@@ -7,7 +7,10 @@ formats, plane and scaler values, the mode sequence) is the header
 shared at run time:
 
 - `platform_chg_clk(idx, khz)` / `platform_get_clk(idx)`: the pixel clock of
-  LCD310 #idx (`f0800000.lcd3`, `f0810000.lcd3`), the vendor's names;
+  LCD310 #idx, the vendor's names, made from the address of the device tree
+  node (`"nvt,lcd300"`, `"nvt,lcd300_1"`): `f0800000.lcd3`, `f0810000.lcd3`,
+  in AArch64 `2f0800000.lcd3`, `2f0810000.lcd3` (the vendor's AArch64
+  build names those);
 - `/proc/flcd300` and `/proc/flcd300_1` (`flcd300_proc_root()`), and
   `/proc/flcd300/summary`;
 - `/proc/flcd300_cmn/vg_info`: the vendor's "lcd summary information(new)"

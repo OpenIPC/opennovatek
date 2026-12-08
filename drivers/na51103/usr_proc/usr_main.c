@@ -17,11 +17,24 @@
 #include <linux/seq_file.h>
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
+#include <nvt_abi.h>
+#include <nvt_compat.h>
 #include "usr_int.h"
 
 int user_trigger_log_level;
 
-/* the layouts em and vpd were built against (Xiongmai NA51103, 32-bit ARM) */
+/*
+ * The layouts the vendor's em and vpd were built against (Xiongmai NA51103,
+ * 32-bit ARM). Kernel structures between modules: they only matter for
+ * mixing with vendor modules, so they are pinned for AArch32 only; in
+ * AArch64 they are ours (usr_param_vpe_t as the aarch64 vpd v2.136 fills
+ * it: the pointers from 112, vpe_slice at 184).
+ */
+NVT_ABI_SIZE(usr_param_vpe_t, 0x9c, 0xc0);
+NVT_ABI_OFFSET(usr_param_vpe_t, p_in_frame_buffer, 0x70, 0x70);
+NVT_ABI_OFFSET(usr_param_vpe_t, side_info_ofs, 0x94, 0xb0);
+NVT_ABI_SIZE(h26x_param_set, 0x1d4, 0x1e0);
+#if !NVT_ABI_64
 #define CHECK_OFF(type, member, off) static_assert(offsetof(type, member) == (off))
 static_assert(sizeof(struct video_user_param_t) == 0x20);
 CHECK_OFF(struct video_user_param_t, id, 0x16);
@@ -43,16 +56,17 @@ CHECK_OFF(h26x_param_set, enc_feature, 0x18);
 CHECK_OFF(h26x_param_set, vui, 0x44);
 CHECK_OFF(h26x_param_set, deblock, 0x58);
 CHECK_OFF(h26x_param_set, rate_control, 0x5c);
-CHECK_OFF(h26x_param_set, usr_qp, 0xac);
-CHECK_OFF(h26x_param_set, slice_split, 0xb4);
-CHECK_OFF(h26x_param_set, gdr, 0xbc);
-CHECK_OFF(h26x_param_set, roi, 0xc8);
-CHECK_OFF(h26x_param_set, row_rc, 0x168);
-CHECK_OFF(h26x_param_set, aq, 0x174);
-CHECK_OFF(h26x_param_set, lpm, 0x1bc);
-CHECK_OFF(h26x_param_set, rnd, 0x1c0);
-CHECK_OFF(h26x_param_set, motion_aq, 0x1c8);
-CHECK_OFF(h26x_param_set, param_ver, 0x1d0);
+/* the QP map address is pointer-sized: 12 bytes more from usr_qp on in AArch64 */
+CHECK_OFF(h26x_param_set, usr_qp, NVT_ABI(0xac, 0xb0));
+CHECK_OFF(h26x_param_set, slice_split, NVT_ABI(0xb4, 0xc0));
+CHECK_OFF(h26x_param_set, gdr, NVT_ABI(0xbc, 0xc8));
+CHECK_OFF(h26x_param_set, roi, NVT_ABI(0xc8, 0xd4));
+CHECK_OFF(h26x_param_set, row_rc, NVT_ABI(0x168, 0x174));
+CHECK_OFF(h26x_param_set, aq, NVT_ABI(0x174, 0x180));
+CHECK_OFF(h26x_param_set, lpm, NVT_ABI(0x1bc, 0x1c8));
+CHECK_OFF(h26x_param_set, rnd, NVT_ABI(0x1c0, 0x1cc));
+CHECK_OFF(h26x_param_set, motion_aq, NVT_ABI(0x1c8, 0x1d4));
+CHECK_OFF(h26x_param_set, param_ver, NVT_ABI(0x1d0, 0x1dc));
 CHECK_OFF(usr_buffer_info_t, addr_pa2, 0x14);
 CHECK_OFF(usr_buffer_info_t, size2, 0x1c);
 static_assert(sizeof(usr_video_frame_info_t) == 0x40);
@@ -79,6 +93,7 @@ CHECK_OFF(usr_enc_cb_info, timestamp, 0x80);
 static_assert(sizeof(usr_dec_cb_info) == 0x48);
 CHECK_OFF(usr_dec_cb_info, out_addr_pa, 0x30);
 static_assert(sizeof(usr_au_grab_cb_info) == 0x10c);
+#endif
 
 /* ---- /proc/videograph/user_trigger/dbglevel ---- */
 
@@ -131,6 +146,7 @@ static long usr_proc_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 static const struct file_operations usr_proc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = usr_proc_ioctl,
+	NVT_COMPAT_PTR_IOCTL
 	.llseek = noop_llseek,
 };
 

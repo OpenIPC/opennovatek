@@ -110,6 +110,29 @@ long vpd_ioctl_data(unsigned int cmd, void __user *arg);
 /* the em fd of a line's dataout (which 0), datain (1) or decoder (2); 0 if none */
 unsigned int vpd_channel_fd(int id, int line_idx, int which);
 
+/* vpd_graph.c: VPD_SET_GRAPH refuses descriptions of this length or more */
+unsigned int vpd_graph_max_len(unsigned int type);
+
+/* vpd_main.c: the native handler (vpd_compat.c runs converted commands through it) */
+long vpd_native_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+/*
+ * A command vpd_compat.c converted from a 32-bit caller's, run through the
+ * native handler from kernel memory (its kcall). A 32-bit caller's own
+ * native-numbered command (the compat fallback) comes from user memory and
+ * is not one.
+ */
+#ifdef CONFIG_COMPAT
+#include <linux/compat.h>
+#include <linux/uaccess.h>
+#define vpd_converted_call()	(in_compat_syscall() && uaccess_kernel())
+#else
+#define vpd_converted_call()	false
+#endif
+
+/* vpd_compat.c: 32-bit callers on the AArch64 kernel (CONFIG_COMPAT) */
+long vpd_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
+int vpd_compat_check(void);
+
 /* vplib exports (vpd_lib.c, vpd_main.c) */
 int vplib_adjust_din_timestamp_base(int fd, int graph_idx, vplibTimeval_t *timeval);
 

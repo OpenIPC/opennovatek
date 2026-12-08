@@ -30,6 +30,8 @@
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <nvt_compat.h>
+#include <nvt_abi.h>
 #include "ssca_logic.h"
 
 #define SSCA_VERSION		"1.00.01"
@@ -430,6 +432,7 @@ static long ssca_misc_ioctl(struct file *file, unsigned int cmd, unsigned long a
 static const struct file_operations ssca_misc_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = ssca_misc_ioctl,
+	NVT_COMPAT_PTR_IOCTL	/* does nothing either way */
 };
 
 static struct miscdevice ssca_misc = {
@@ -570,10 +573,19 @@ static int __init ssca_init(void)
 {
 	int ret;
 
+	/*
+	 * The job structures are kflow_gfx's and ours only; they keep the
+	 * vendor AArch32 layout (32-bit engine addresses: the user's
+	 * pointer-wide struct gfx_ssca_img is converted by kflow_gfx). The
+	 * configuration is pinned in AArch32 only (the vendor AArch64 one is
+	 * 0x70 bytes); the head is the vendor's in both widths.
+	 */
 	BUILD_BUG_ON(sizeof(struct ssca_img) != 0x1c);
 	BUILD_BUG_ON(offsetof(struct ssca_job_cfg, status) != 0x40);
+#if !NVT_ABI_64
 	BUILD_BUG_ON(sizeof(struct ssca_job_cfg) != 0x4c);
-	BUILD_BUG_ON(sizeof(struct gfx2d_job_head) != 0x28);
+#endif
+	BUILD_BUG_ON(sizeof(struct gfx2d_job_head) != NVT_ABI(0x28, 0x40));
 	pr_info("kdrv_ssca Version: %s (open)\n", SSCA_VERSION);
 	ret = platform_driver_register(&ssca_driver);
 	if (ret)

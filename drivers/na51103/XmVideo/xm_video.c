@@ -26,6 +26,7 @@
 #include <plat/pad.h>
 
 #include <xm/xm_gpio.h>
+#include <nvt_compat.h>
 #include "xm_video_cmd.h"
 
 static int g_aResetGpio[2] = { 0, 0x88 };
@@ -144,7 +145,7 @@ static const struct file_operations xmv_fops = {
 	.read		= xmv_read,
 	.write		= xmv_write,
 	.unlocked_ioctl	= xmv_ioctl,
-	.compat_ioctl	= xmv_ioctl,
+	NVT_COMPAT_PTR_IOCTL
 	.llseek		= noop_llseek,
 };
 

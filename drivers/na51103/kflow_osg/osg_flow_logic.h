@@ -333,7 +333,9 @@ static inline int osg_graph_cfg(const struct osg_window_info_t *w, const struct 
 	memset(c, 0, sizeof(*c));
 	c->op = OSG_DRV_GRAPH;
 	osg_cfg_target(c, t);
-	g->img_addr = w->st_grap.pa_addr;
+	if ((u64)w->st_grap.pa_addr >> 32)
+		return -1;			/* the engine's addresses are 32 bits */
+	g->img_addr = (u32)w->st_grap.pa_addr;
 	OSG_SET_DDR_ID(g->img_ddr_id, w->st_grap.source_img_ddr_id);
 	g->src_fmt = w->st_grap.type <= OSG_SRC_4BIT_PALETTE ? w->st_grap.type : 0;
 	g->img_w = w->st_grap.width;
@@ -391,6 +393,8 @@ static inline const char *osg_graph_win_check(const struct osg_window_info_t *w,
 		return "graphic size 0";
 	if (!w->st_grap.pa_addr)
 		return "graphic address 0";
+	if ((u64)w->st_grap.pa_addr >> 32)
+		return "graphic address past 4 GiB";	/* the engine's are 32 bits */
 	if (w->colorkey.enable == 1 && w->colorkey.pal_sel > 15)
 		return "colour key entry > 15";
 	return NULL;
@@ -497,6 +501,38 @@ static inline int osg_fd_ch(u32 fd, u32 chips, u32 engs, u32 minors)
 	if (EM_FD_TYPE(fd) != TYPE_OSG || chip >= chips || eng >= engs || minor >= minors)
 		return -1;
 	return (chip * engs + eng) * minors + minor;
+}
+
+/* ---- a 32-bit caller's graphic windows (AArch32 layout) ---- */
+
+static inline void osg_window_from32(struct osg_window_info_t *w,
+				     const struct osg_window_info32_t *c)
+{
+	memset(w, 0, sizeof(*w));
+	w->enable = c->enable;
+	w->osg_idx = c->osg_idx;
+	w->st_grap.type = c->st_grap.type;
+	w->st_grap.width = c->st_grap.width;
+	w->st_grap.height = c->st_grap.height;
+	w->st_grap.pa_addr = c->st_grap.pa_addr;
+	w->st_grap.source_img_ddr_id = c->st_grap.source_img_ddr_id;
+	w->st_disp = c->st_disp;
+	w->colorkey = c->colorkey;
+}
+
+static inline void osg_window_to32(struct osg_window_info32_t *c,
+				   const struct osg_window_info_t *w)
+{
+	memset(c, 0, sizeof(*c));
+	c->enable = w->enable;
+	c->osg_idx = w->osg_idx;
+	c->st_grap.type = w->st_grap.type;
+	c->st_grap.width = w->st_grap.width;
+	c->st_grap.height = w->st_grap.height;
+	c->st_grap.pa_addr = w->st_grap.pa_addr;	/* stored ones are below 4 GiB */
+	c->st_grap.source_img_ddr_id = w->st_grap.source_img_ddr_id;
+	c->st_disp = w->st_disp;
+	c->colorkey = w->colorkey;
 }
 
 #endif /* KFLOW_OSG_FLOW_LOGIC_H */
