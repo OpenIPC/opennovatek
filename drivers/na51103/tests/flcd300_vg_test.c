@@ -267,9 +267,27 @@ static void test_stress(void)
 	int i, n, prog, once = 1, stopped, nh = 0;
 
 	memset(&sv, 0, sizeof(sv));
-	pthread_create(&a, NULL, t_put, NULL);
-	pthread_create(&b, NULL, t_frame, NULL);
-	pthread_create(&c, NULL, t_stop, NULL);
+	/*
+	 * the stop thread first: t_put waits for its stops, so without it
+	 * (or without the frame thread) the test ends at once, failed
+	 */
+	if (pthread_create(&c, NULL, t_stop, NULL)) {
+		CHECK(!"stop thread");
+		return;
+	}
+	if (pthread_create(&b, NULL, t_frame, NULL)) {
+		CHECK(!"frame end thread");
+		__atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+		pthread_join(c, NULL);
+		return;
+	}
+	if (pthread_create(&a, NULL, t_put, NULL)) {
+		CHECK(!"put thread");
+		__atomic_store_n(&running, 0, __ATOMIC_RELEASE);
+		pthread_join(b, NULL);
+		pthread_join(c, NULL);
+		return;
+	}
 	pthread_join(a, NULL);
 	__atomic_store_n(&running, 0, __ATOMIC_RELEASE);
 	pthread_join(b, NULL);
