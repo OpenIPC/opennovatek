@@ -669,6 +669,9 @@ int main(int argc, char **argv)
 	hd_common_mem_release_block(bsrc.blk);
 	hd_common_mem_release_block(bsrc2.blk);
 	hd_common_mem_release_block(bdst.blk);
+	/* the pools laid here go too, so that the next program lays its own */
+	if (init)
+		hd_common_mem_uninit();
 	hd_common_uninit();
 	return 0;
 }
