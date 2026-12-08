@@ -174,6 +174,20 @@ static int load_stream(const char *path)
 	return n_aus ? 0 : -1;
 }
 
+/*
+ * A bitstream block: a picture's raw size, or the largest access unit of
+ * the file if that is more (every one is copied into it whole)
+ */
+static size_t bs_block_size(void)
+{
+	size_t i, n = (size_t)opt.w * opt.h * 3 / 2;
+
+	for (i = 0; i < n_aus; i++)
+		if (aus[i].len > n)
+			n = aus[i].len;
+	return ALIGN_CEIL(n, 4096);
+}
+
 /* ---- the output: base64 on stdout ---- */
 
 static unsigned char *out_buf;
@@ -935,7 +949,7 @@ static int run_user(void)
 	tmp.dim.w = opt.ew;
 	tmp.dim.h = opt.eh;
 	fsize = hd_common_mem_calc_buf_size(&tmp);
-	if (!dsize || !fsize || buf_get(&bsb, ALIGN_CEIL(opt.w * opt.h * 3 / 2, 4096)) < 0 ||
+	if (!dsize || !fsize || buf_get(&bsb, bs_block_size()) < 0 ||
 	    buf_get(&fb, ALIGN_CEIL(fsize, 4096)) < 0 || (opt.user_bs && buf_get(&obs, ALIGN_CEIL(fsize, 4096)) < 0))
 		FAIL("user blocks", -1);
 	LOG("user push: decoded picture %u bytes, encoder input %ux%u %u bytes", (unsigned)dsize, opt.ew, opt.eh,

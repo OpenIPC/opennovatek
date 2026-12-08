@@ -208,6 +208,20 @@ static int load_stream(const char *path)
 	return n_aus ? 0 : -1;
 }
 
+/*
+ * A bitstream block: a picture's raw size, or the largest access unit of
+ * the file if that is more (every one is copied into it whole)
+ */
+static size_t bs_block_size(void)
+{
+	size_t i, n = (size_t)opt.w * opt.h * 3 / 2;
+
+	for (i = 0; i < n_aus; i++)
+		if (aus[i].len > n)
+			n = aus[i].len;
+	return ALIGN_CEIL(n, 4096);
+}
+
 /* ---- "module_init": pools and display ---- */
 
 #define KB	1024u
@@ -1285,7 +1299,7 @@ static int play_bound(void)
 	unsigned int i;
 	HD_RESULT r;
 
-	if (opt.blk && buf_get(&bsbuf, HD_COMMON_MEM_USER_BLK, ALIGN_CEIL(opt.w * opt.h * 3 / 2, 4096)) < 0)
+	if (opt.blk && buf_get(&bsbuf, HD_COMMON_MEM_USER_BLK, bs_block_size()) < 0)
 		FAIL("bitstream block", -1);
 	if (opt.pull_every && pthread_create(&pt, NULL, pull_thread, NULL) == 0)
 		pull_thr = 1;
@@ -1475,7 +1489,7 @@ static int play_user(void)
 	ssize = hd_common_mem_calc_buf_size(&tmp);
 	LOG("user triggers: decoded picture %u bytes, screen %ux%u %u bytes", (unsigned)dsize, (unsigned)sw,
 	    (unsigned)sh, (unsigned)ssize);
-	if (!dsize || !ssize || buf_get(&bsb, HD_COMMON_MEM_USER_BLK, ALIGN_CEIL(opt.w * opt.h * 3 / 2, 4096)) < 0)
+	if (!dsize || !ssize || buf_get(&bsb, HD_COMMON_MEM_USER_BLK, bs_block_size()) < 0)
 		FAIL("bitstream block", -1);
 	while (!stop_flag && (!opt.secs || now_ms() - t0 < opt.secs * 1000ull)) {
 		struct au *a = &aus[k];
