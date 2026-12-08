@@ -132,8 +132,22 @@ static int get_one(vpd_get_copy_dout_t *d, unsigned int fd)
 		d->bs.bs_len = d->bs.bs2_len = d->bs.extra_len = 0;
 		return -1;
 	}
-	if (dt_next_win_size(fd, &bs, &extra, &key) == (unsigned int)-1 || !bs)
+	if (dt_next_win_size(fd, &bs, &extra, &key) == (unsigned int)-1)
 		return -4;
+	if (!bs && !extra) {
+		/*
+		 * an empty bitstream (an AAC recording's job that completed no
+		 * frame, open_kflow_audio's encoder): taken, nothing copied, so
+		 * that the dataout moves on (it was left waiting, and a poll
+		 * reported it ready for ever)
+		 */
+		if (dt_get(fd, &d->bs))
+			return -4;
+		dt_put(fd, &d->bs, 1);
+		d->bs.bs_len = d->bs.bs2_len = d->bs.extra_len = 0;
+		d->bs.bs_va = d->bs.bs2_va = d->bs.extra_va = 0;
+		return 0;
+	}
 	if (d->bs_buf_len && d->bs_buf_len < (unsigned int)bs)
 		return -2;
 	if (d->extra_buf_len && d->extra_buf_len < (unsigned int)extra)
