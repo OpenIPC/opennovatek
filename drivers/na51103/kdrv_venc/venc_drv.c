@@ -2142,6 +2142,11 @@ static int venc_probe(struct platform_device *pdev)
 		return PTR_ERR(e->base);
 #ifdef VENC_CHIP_INIT
 	VENC_CHIP_INIT(e->base);	/* the chip's wrapper around the codec */
+#else
+	/* h26x_init_wrapper()'s values, before the codec is touched */
+	writel(0x1000, e->base + VENC_WRP_CODEC_EN);
+	writel(0x1f, e->base + VENC_WRP_1_CFG);
+	writel(0x1000, e->base + VENC_WRP_1_CACHE);
 #endif
 	e->base += VENC_REG_OFS;
 	e->base_pa = res->start;

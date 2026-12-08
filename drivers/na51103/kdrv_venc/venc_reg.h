@@ -151,7 +151,14 @@
 	{ 0x9FC, 54 }, { 0x1000, 143 }
 #endif
 #ifndef VENC_REG_OFS
-#define VENC_REG_OFS		0
+/*
+ * the codec's registers sit 0x3000 into the window, a wrapper at 0
+ * (h26x_open: codec = window + 0x3000; h26x_init_wrapper), as NA51068's
+ */
+#define VENC_REG_OFS		0x3000
+#define VENC_WRP_CODEC_EN	0x000
+#define VENC_WRP_1_CFG		0x014
+#define VENC_WRP_1_CACHE	0x020
 #endif
 #ifndef VENC_H264_FUNC0_B26
 #define VENC_H264_FUNC0_B26	1

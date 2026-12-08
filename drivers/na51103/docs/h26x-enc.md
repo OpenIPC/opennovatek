@@ -26,7 +26,11 @@ NA51103 binary, not from either header.
 
 ## Registers
 
-Offsets from 0xF0500000.
+The window holds a wrapper at 0 and the codec at 0x3000 (all three
+vendor builds: `h26x_open` takes the codec at window + 0x3000 and calls
+`h26x_init_wrapper`, which writes wrapper 0x000 = 0x1000, 0x014 = 0x1F,
+0x020 = 0x1000 before the codec is touched; NA51068's layout too).
+Offsets below are the codec's, from 0xF0503000.
 
 ### Control
 
