@@ -146,8 +146,11 @@ display's input (`post_handling` 0) takes the picture on the screen at
 once: the display's newest job, which it holds until the next picture
 comes (`em_peek_putjob()`, open_em's), so a pull of a paused line still
 gets what is shown; the vendor's display repeats its shown picture every
-tick, and a hook on its next job sees it. Other entities' pulls wait for
-their next job. `VPD_UPDATE_ENTITY_SETTING`
+tick, and a hook on its next job sees it. A scaler's output (`post_handling`
+1) waits for its next job, and when none comes within 150 ms (a paused
+line) the frame shown by the display its line ends at is taken, which
+holds what the scaler last wrote (the vendor's scaler, too, repeats its
+job every tick). Other entities' pulls wait for their next job. `VPD_UPDATE_ENTITY_SETTING`
 reads the line index at +8 and the graph id at +12, where libhdal puts
 them.
 
