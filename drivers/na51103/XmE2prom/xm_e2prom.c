@@ -68,7 +68,8 @@ static bool e2_same_pins(const struct xm_gpioi2c_request *a,
 	       a->sda.group == b->sda.group && a->sda.num == b->sda.num;
 }
 
-static int e2_request_locked(struct xm_e2prom_request *req, int fixed)
+/* *created: a new reservation (not one of the same pins handed out again) */
+static int e2_request_locked(struct xm_e2prom_request *req, int fixed, bool *created)
 {
 	struct e2_node *node;
 	int id, ret;
@@ -79,6 +80,7 @@ static int e2_request_locked(struct xm_e2prom_request *req, int fixed)
 
 	idr_for_each_entry(&e2_idr, node, id) {
 		if (e2_same_pins(&node->req.i2c, &req->i2c)) {
+			*created = false;
 			req->handle = node->handle;
 			req->i2c = node->req.i2c;
 			return 0;
@@ -107,6 +109,7 @@ static int e2_request_locked(struct xm_e2prom_request *req, int fixed)
 	node->handle = id;
 	req->handle = id;
 	node->req = *req;
+	*created = true;
 	return 0;
 }
 
@@ -121,16 +124,23 @@ static void e2_release_locked(struct e2_node *node)
 	kfree(node);
 }
 
-int XmE2promApi_request(struct xm_e2prom_request *req, int fixed)
+static int e2_request(struct xm_e2prom_request *req, int fixed, bool *created)
 {
 	int ret;
 
 	if (!req)
 		return -EINVAL;
 	mutex_lock(&e2_lock);
-	ret = e2_request_locked(req, fixed);
+	ret = e2_request_locked(req, fixed, created);
 	mutex_unlock(&e2_lock);
 	return ret;
+}
+
+int XmE2promApi_request(struct xm_e2prom_request *req, int fixed)
+{
+	bool created;
+
+	return e2_request(req, fixed, &created);
 }
 EXPORT_SYMBOL_GPL(XmE2promApi_request);
 
@@ -140,7 +150,7 @@ int XmE2promApi_cancelRequest(unsigned long handle)
 	int ret = -ENOENT;
 
 	mutex_lock(&e2_lock);
-	node = idr_find(&e2_idr, handle);
+	node = handle && handle <= INT_MAX ? idr_find(&e2_idr, handle) : NULL;
 	if (node) {
 		e2_release_locked(node);
 		ret = 0;
@@ -234,7 +244,7 @@ static int e2_rw(struct xm_i2c_rw *rw, bool read)
 		return -EINVAL;
 
 	mutex_lock(&e2_lock);
-	node = idr_find(&e2_idr, rw->handle);
+	node = rw->handle && rw->handle <= INT_MAX ? idr_find(&e2_idr, rw->handle) : NULL;
 	if (!node) {
 		ret = -ENOENT;
 		goto out;
@@ -420,16 +430,23 @@ static long xm_e2prom_ioctl(struct file *file, unsigned int cmd,
 	void __user *uarg = (void __user *)arg;
 	struct xm_e2prom_request req;
 	unsigned long handle;
+	bool created;
 	int ret;
 
 	switch (cmd) {
 	case XM_E2PROM_REQUEST:
 		if (copy_from_user(&req, uarg, sizeof(req)))
 			return -EFAULT;
-		ret = XmE2promApi_request(&req, 0);
+		ret = e2_request(&req, 0, &created);
 		if (ret)
 			return ret;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &req, sizeof(req))) {
+			/* the caller never saw the handle: undo a reservation made for it */
+			if (created)
+				XmE2promApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
 	case XM_E2PROM_CANCEL_REQUEST:
 		if (copy_from_user(&handle, uarg, sizeof(handle)))
 			return -EFAULT;
@@ -473,6 +490,7 @@ static long xm_e2prom_compat_ioctl(struct file *file, unsigned int cmd,
 	struct xm_e2prom_request req;
 	struct xm_e2prom_buf32 b32;
 	u32 handle;
+	bool created;
 	int ret;
 
 	switch (cmd) {
@@ -484,12 +502,17 @@ static long xm_e2prom_compat_ioctl(struct file *file, unsigned int cmd,
 		req.size = req32.size;
 		req.page_size = req32.page_size;
 		req.timeout_ms = req32.timeout_ms;
-		ret = XmE2promApi_request(&req, 0);
+		ret = e2_request(&req, 0, &created);
 		if (ret)
 			return ret;
 		req32.handle = req.handle;
 		xm_gpioi2c_request_to32(&req32.i2c, &req.i2c);
-		return copy_to_user(uarg, &req32, sizeof(req32)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &req32, sizeof(req32))) {
+			if (created)
+				XmE2promApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
 	case XM_E2PROM_CANCEL_REQUEST:
 		if (copy_from_user(&handle, uarg, sizeof(handle)))
 			return -EFAULT;

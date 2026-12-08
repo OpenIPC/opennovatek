@@ -381,7 +381,12 @@ static long xm_gpioi2c_ioctl(struct file *file, unsigned int cmd,
 		ret = XmGpioI2cApi_request(&req, 0);
 		if (ret)
 			return ret;
-		return copy_to_user(uarg, &req, sizeof(req)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &req, sizeof(req))) {
+			/* the caller never saw the handle: drop what the request took */
+			XmGpioI2cApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
 
 	case XM_GPIOI2C_CANCEL_REQUEST:
 		if (copy_from_user(&handle, uarg, sizeof(handle)))
@@ -421,7 +426,11 @@ static long xm_gpioi2c_compat_ioctl(struct file *file, unsigned int cmd,
 		if (ret)
 			return ret;
 		xm_gpioi2c_request_to32(&req32, &req);
-		return copy_to_user(uarg, &req32, sizeof(req32)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &req32, sizeof(req32))) {
+			XmGpioI2cApi_cancelRequest(req.handle);
+			return -EFAULT;
+		}
+		return 0;
 
 	case XM_IOC32(XM_GPIOI2C_CANCEL_REQUEST, u32):
 		if (copy_from_user(&handle, uarg, sizeof(handle)))
