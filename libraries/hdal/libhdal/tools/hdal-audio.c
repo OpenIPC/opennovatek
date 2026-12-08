@@ -279,18 +279,32 @@ static size_t raw_len[MAX_CH];
 
 static void raw_add(unsigned int k, const unsigned char *p, size_t n)
 {
+	unsigned char *b;
+
 	if (k >= MAX_CH || raw_len[k] + n > 4u * 1024 * 1024)
 		return;
-	raw_buf[k] = realloc(raw_buf[k], raw_len[k] + n);
+	b = realloc(raw_buf[k], raw_len[k] + n);
+	if (!b) {
+		LOG("ch %u: no memory for the bitstream dump (%zu bytes kept)", k, raw_len[k]);
+		return;
+	}
+	raw_buf[k] = b;
 	memcpy(raw_buf[k] + raw_len[k], p, n);
 	raw_len[k] += n;
 }
 
 static void cap_add(unsigned int k, const short *p, size_t n)
 {
+	short *b;
+
 	if (k >= MAX_CH || cap_len[k] + n > 4u * 1024 * 1024)
 		return;
-	cap_buf[k] = realloc(cap_buf[k], (cap_len[k] + n) * sizeof(short));
+	b = realloc(cap_buf[k], (cap_len[k] + n) * sizeof(short));
+	if (!b) {
+		LOG("ch %u: no memory for the samples (%zu kept)", k, cap_len[k]);
+		return;
+	}
+	cap_buf[k] = b;
 	memcpy(cap_buf[k] + cap_len[k], p, n * sizeof(short));
 	cap_len[k] += n;
 }
@@ -650,7 +664,7 @@ static unsigned int decode_bs(unsigned int k, const unsigned char *p, unsigned i
 	unsigned int i;
 	short *t;
 
-	if (opt.codec != HD_AUDIO_CODEC_PCM)
+	if (opt.bs_name && opt.codec != HD_AUDIO_CODEC_PCM)	/* -B: the bitstream dumped */
 		raw_add(k, p, n);
 	switch (opt.codec) {
 	case HD_AUDIO_CODEC_PCM:
@@ -854,8 +868,14 @@ static unsigned int encode_tone(unsigned char *out, unsigned int samples)
 static unsigned char *file_bs;
 static size_t file_len, file_pos;
 
-static unsigned int file_next(unsigned char *out, unsigned int max, unsigned int samples,
-			      unsigned int *out_samples)
+/*
+ * The file's next frame (AAC: an ADTS frame; else samples' bytes), the
+ * file again from its start at its end; -1 for an AAC file that is not
+ * whole ADTS frames there (a bad header, a length below the header's or
+ * past the file's end): nothing to play.
+ */
+static int file_next(unsigned char *out, unsigned int max, unsigned int samples,
+		     unsigned int *out_samples)
 {
 	unsigned int n;
 
@@ -864,11 +884,11 @@ static unsigned int file_next(unsigned char *out, unsigned int max, unsigned int
 	if (opt.codec == HD_AUDIO_CODEC_AAC) {
 		const unsigned char *p = file_bs + file_pos;
 
-		if (file_len - file_pos < 7 || p[0] != 0xff || (p[1] & 0xf6) != 0xf0) {
-			file_pos = file_len;
-			return 0;
-		}
+		if (file_len - file_pos < 7 || p[0] != 0xff || (p[1] & 0xf6) != 0xf0)
+			return -1;
 		n = ((p[3] & 3u) << 11) | ((unsigned int)p[4] << 3) | (p[5] >> 5);
+		if (n < 7 || n > file_len - file_pos || n > max)
+			return -1;
 		*out_samples = 1024;
 	} else {
 		unsigned int bps = opt.codec == HD_AUDIO_CODEC_PCM ? 2 : 1;
@@ -882,7 +902,7 @@ static unsigned int file_next(unsigned char *out, unsigned int max, unsigned int
 		n = max;
 	memcpy(out, file_bs + file_pos, n);
 	file_pos += n;
-	return n;
+	return (int)n;
 }
 
 static int load_file(void)
@@ -969,10 +989,16 @@ static int run_play(void)
 		}
 		if (opt.file) {
 			unsigned int fs = samples;
+			int fl = file_next(bs, sizeof(bs), samples, &fs);
 
-			len = file_next(bs, sizeof(bs), samples, &fs);
-			if (!len)
+			if (fl < 0) {
+				LOG("%s: not whole ADTS frames at byte %zu", opt.file, file_pos);
+				failures++;
+				break;
+			}
+			if (!fl)
 				continue;
+			len = (unsigned int)fl;
 			data_ms += fs * 1000ull / opt.rate;
 		} else {
 			len = encode_tone(bs, samples);
