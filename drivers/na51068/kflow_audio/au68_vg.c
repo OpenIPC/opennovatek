@@ -261,7 +261,8 @@ static int vg_put(struct video_entity_job_t *job, bool tx)
 	struct vg_job *j;
 	unsigned long flags;
 
-	if (d >= VG_DEVS || vg_param(AU68_PARM_SSP_USED) <= 0)
+	/* em_ops_lock held: no kdrv_audioio_get (its mutex) */
+	if (d >= VG_DEVS || nvt_audio68_ssp_used() <= 0)
 		goto fail;
 	j = kzalloc(sizeof(*j), GFP_ATOMIC);
 	if (!j)

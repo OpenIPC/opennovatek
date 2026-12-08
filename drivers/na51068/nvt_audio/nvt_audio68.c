@@ -491,6 +491,16 @@ int nvt_audio68_rec_dev(int dev, int *first)
 }
 EXPORT_SYMBOL(nvt_audio68_rec_dev);
 
+/*
+ * AU68_PARM_SSP_USED without au.lock: open_kflow_audio's putjob runs
+ * under em's spinlock and must not sleep on the mutex
+ */
+int nvt_audio68_ssp_used(void)
+{
+	return READ_ONCE(au.open) ? READ_ONCE(au.lay.ssp_used) : 0;
+}
+EXPORT_SYMBOL(nvt_audio68_ssp_used);
+
 /* ---- /dev/gm_audev ---- */
 
 static long gm_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
