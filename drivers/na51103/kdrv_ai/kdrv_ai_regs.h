@@ -32,7 +32,6 @@ struct kai_eng_desc {
 	unsigned int dma;	/* DMA disable [0], idle bit below */
 	unsigned int idle_bit;
 	unsigned int ll_msb, ll_base_msb;	/* address bits 35:32, 0: none */
-	const char *clk;	/* the board tree's clock */
 	int sram;		/* nvt_disable_sram_shutdown() id (plat-na51103 nvt-sramctl.h) */
 };
 
@@ -44,13 +43,13 @@ struct kai_eng_desc {
 static const struct kai_eng_desc kai_eng_desc[3] = {
 	/* KDRV_AI_ENG_CNN */
 	{ "CNN", KAI_RES_CNN, 0x008, 0x00C, 0x040, 0x204, 0x1F8, 0x214, 16,
-	  0x254, 0x260, "f0400000.ai", 13 },
+	  0x254, 0x260, 13 },
 	/* KDRV_AI_ENG_NUE */
 	{ "NUE", KAI_RES_NUE, 0x038, 0x03C, 0x024, 0x1CC, 0x1C8, 0x1AC, 15,
-	  0, 0, "f0420000.ai", 14 },
+	  0, 0, 14 },
 	/* KDRV_AI_ENG_NUE2 */
 	{ "NUE2", KAI_RES_NUE2, 0x03C, 0x040, 0x014, 0x09C, 0x094, 0x0F0, 31,
-	  0, 0, "f0430000.ai", 15 },
+	  0, 0, 15 },
 };
 
 #endif

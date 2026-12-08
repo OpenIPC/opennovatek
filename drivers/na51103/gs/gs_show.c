@@ -87,9 +87,6 @@ static void show_ver(struct gs_out *o, struct gs_ver *v, int mode)
 		gs_printf(o, " dst");
 		for (i = 0; i < b->ndst; i++)
 			gs_printf(o, " %s(%x)", b->dst[i]->name, b->dst[i]->fd);
-		if (b->tick_waits)
-			gs_printf(o, " tick_waits %u timeouts %u%s", b->tick_waits, b->tick_timeouts,
-				  b->tick_wait_ms ? " (waiting)" : "");
 		gs_printf(o, "\n");
 	}
 	gs_for_each(l, &v->enodes) {

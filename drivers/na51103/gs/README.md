@@ -143,16 +143,17 @@ Per running version:
   `MODE_JOB_FLOW_PRIORITY` PRIO_HIGH: scheduled first, `PRIORITY_HIGH` jobs;
   `MODE_DIR_STOP_WHEN_APPLY`: em_stopjob at the next apply even if kept;
   `MODE_TICK_ONE_JOB`: no tick job while one is out (a head's tick is
-  dropped then; any other tick node waits anyway, above); `MODE_NEED_INBUF`:
-  the tick sources of a buffer node put nothing until every one of them
-  with this mode had a first input frame (or a failed one), as the
-  vendor's `TICK_WAIT`; one still without a frame 2 s after the first
-  tick counts as failed (a window without a camera), as the vendor's
-  ("display waits buffer for 2 sec", "Set ... failed and start"); while
-  it waits, each tick drops the sources' older input frames and keeps
-  the newest (`return_inbuf_for_timesync`), so decoders and datains
-  upstream do not fill up
-  (`tick_waits` and `timeouts` in `/proc/videograph/graph`);
+  dropped then; any other tick node waits anyway, above); `MODE_NEED_INBUF`
+  holds nothing back: a tick source without an input frame yet (a window
+  whose camera has not sent one, or has none) puts nothing on a tick, and
+  the others are drawn from the first tick on. So do both vendor stacks
+  (NBD80N32RA-KL-V3 AArch32 and NBD80N36RA-KL-V3 AArch64, libhdal
+  `hdal-play -E 3`: the windows' vpe jobs start within 0.3 s, the empty
+  window's vpe takes a direct callback on every tick; the AArch32 one
+  logs no "display waits buffer"). In the NA51068 vendor gs, read for the cause, the
+  apply (`fn_apply_start`) sets every such source of a clock's buffer
+  node failed ("Set ... failed and start"), so its `TICK_WAIT` check
+  (`fn_clock_tick_handler`) has nothing left to wait for;
 - nodes of one group (`gs_set_entity_group_action`, same id, same entity
   type) that take the same frame in one pass go to em as one chain
   (`next_job`), the higher group priority first;

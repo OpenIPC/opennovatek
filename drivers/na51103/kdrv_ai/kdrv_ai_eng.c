@@ -22,7 +22,8 @@
  *           resetting so that nothing starts on it meanwhile
  *
  * Clocks and SRAM as the vendor's kdrv_ai: each engine's clock from the
- * board tree ("f0400000.ai" for the CNN, ...) on PLL8 (600 MHz) and its
+ * board tree, named after its window ("f0400000.ai" for the CNN, ... on
+ * AArch32, "2f0400000.ai" on AArch64) on PLL8 (600 MHz) and its
  * SRAM out of shutdown (nvt_disable_sram_shutdown) while the module is
  * loaded.
  */
@@ -386,20 +387,20 @@ static void kai_clk_on(struct kai_eng *e)
 {
 	struct clk *pll;
 
-	e->clk = clk_get(NULL, e->d->clk);
+	e->clk = clk_get(NULL, e->clk_name);
 	if (IS_ERR(e->clk)) {
-		pr_warn("kdrv_ai: %s: no clock %s\n", e->d->name, e->d->clk);
+		pr_warn("kdrv_ai: %s: no clock %s\n", e->d->name, e->clk_name);
 		e->clk = NULL;
 		return;
 	}
 	pll = clk_get(NULL, "pll8");
 	if (!IS_ERR(pll)) {
 		if (clk_set_parent(e->clk, pll))
-			pr_warn("kdrv_ai: %s: cannot put %s on pll8\n", e->d->name, e->d->clk);
+			pr_warn("kdrv_ai: %s: cannot put %s on pll8\n", e->d->name, e->clk_name);
 		clk_put(pll);
 	}
 	if (clk_prepare_enable(e->clk)) {
-		pr_warn("kdrv_ai: %s: cannot enable %s\n", e->d->name, e->d->clk);
+		pr_warn("kdrv_ai: %s: cannot enable %s\n", e->d->name, e->clk_name);
 		clk_put(e->clk);
 		e->clk = NULL;
 	}
@@ -429,6 +430,7 @@ int kai_eng_init(struct platform_device *pdev, enum kdrv_ai_eng eng)
 	}
 	e->phys = res->start;
 	e->size = resource_size(res);
+	snprintf(e->clk_name, sizeof(e->clk_name), "%llx.ai", (unsigned long long)res->start);
 	e->base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
 	if (!e->base)
 		return -ENOMEM;

@@ -178,8 +178,10 @@ closed device fail at once.
 
 Record jobs read `au_frame_samples` (0xc02, samples per channel, default
 1024) and `au_channel_bmp` (0xc03) from their input properties. The output
-buffer holds one plane per slot at `k * size / slots` (the vendor's
-layout), or, when the job gives per-channel `au_buf_offset` (0xc05) values
+buffer holds one plane per slot up to the highest channel the bitmap asks
+for, slot k at `k * size / planes` (the vendor's layout: a job for channel
+0 of a two-slot DAI is one plane, the whole buffer), or, when the job
+gives per-channel `au_buf_offset` (0xc05) values
 as open_usr_proc's au grab trigger does, the channels at those offsets.
 Finished jobs report, in the vendor's layout, `au_buf_offset` (0xc05, pch
 0) = the plane distance and `au_buf_length` (0xc06, pch = channel) for each

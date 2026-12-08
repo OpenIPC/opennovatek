@@ -21,6 +21,7 @@ struct kai_eng {
 	resource_size_t size;
 	int irq;
 	struct clk *clk;
+	char clk_name[24];		/* the board tree's: "<window>.ai" */
 	spinlock_t lock;
 	struct list_head queue;		/* jobs waiting */
 	struct kdrv_ai_job *cur;	/* the list running */

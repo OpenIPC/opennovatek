@@ -103,16 +103,13 @@ struct dai {
 	void __iomem *base;
 	int irq;
 	struct clk *clk;
+	char clk_name[24];		/* the board tree's: its window's address, ".dai", 2..5 */
 	bool clk_on;
 	bool active;			/* a path is open: registers usable */
 	struct dai_cfg cfg;
 	spinlock_t lock;		/* registers, paths */
 	struct dai_path path[KDRV_AUDIO_PATHS];	/* RX, TX, TXLB, TX2 */
 	unsigned int rx_planes;		/* planes of the running record */
-};
-
-static const char *const dai_clk_name[NDAI] = {
-	"f0850000.dai", "f0860000.dai2", "f0220000.dai3", "f0230000.dai4", "f0870000.dai5",
 };
 
 static struct dai dais[NDAI];
@@ -885,13 +882,23 @@ static int nvt_audio_probe(struct platform_device *pdev)
 		d->base = devm_ioremap(&pdev->dev, r->start, resource_size(r));
 		if (!d->base)
 			continue;
-		d->clk = clk_get(NULL, dai_clk_name[n]);
+		/*
+		 * the clock the tree names after the window: "f0850000.dai" ..
+		 * "f0870000.dai5" on AArch32, "2f0850000.dai" .. on AArch64
+		 */
+		if (n)
+			snprintf(d->clk_name, sizeof(d->clk_name), "%llx.dai%d",
+				 (unsigned long long)r->start, n + 1);
+		else
+			snprintf(d->clk_name, sizeof(d->clk_name), "%llx.dai",
+				 (unsigned long long)r->start);
+		d->clk = clk_get(NULL, d->clk_name);
 		if (IS_ERR(d->clk)) {
-			dev_info(&pdev->dev, "dai%d: no clock %s\n", n, dai_clk_name[n]);
+			dev_info(&pdev->dev, "dai%d: no clock %s\n", n, d->clk_name);
 			d->clk = NULL;
 		}
 		ret = devm_request_threaded_irq(&pdev->dev, d->irq, dai_hardirq, dai_thread, IRQF_ONESHOT,
-						dai_clk_name[n], d);
+						d->clk_name, d);
 		if (ret) {
 			dev_err(&pdev->dev, "dai%d: irq %d: %d\n", n, d->irq, ret);
 			if (d->clk)

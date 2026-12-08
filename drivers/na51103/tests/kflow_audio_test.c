@@ -118,6 +118,30 @@ static void test_fill(void)
 	/* channel bitmap: only channel 1, channels past nch dropped */
 	CHECK_EQ(au_rx_fill_init(&f, job, 48, 3, 0x12, NULL, 0, 4, 2), 0);
 	CHECK_EQ(f.mask, 0x2);
+	/*
+	 * channel 0 of a two-slot DAI (the stock 64-bit App: 160 samples in a
+	 * 320-byte job): one plane, the whole job, a job per 160 samples
+	 */
+	CHECK_EQ(au_rx_job_planes(2, 0x1), 1);
+	CHECK_EQ(au_rx_job_planes(2, 0x2), 2);
+	CHECK_EQ(au_rx_job_planes(2, 0x3), 2);
+	CHECK_EQ(au_rx_job_planes(2, 0), 2);
+	CHECK_EQ(au_rx_job_planes(4, 0x5), 3);
+	CHECK_EQ(au_rx_job_planes(3, 0x12), 3);	/* bits past the slots: all */
+	memset(job, 0xee, sizeof(job));
+	CHECK_EQ(au_rx_fill_init(&f, job, 32, au_rx_job_planes(2, 0x1), 0x1, NULL, 0, 16, 2), 0);
+	CHECK_EQ(f.nch, 1);
+	CHECK_EQ(f.stride, 32);
+	CHECK_EQ(f.len, 32);
+	CHECK_EQ(f.mask, 0x1);
+	pos = 0;
+	CHECK_EQ(au_rx_fill_from(&f, blk, 2, 8, &pos), 0);	/* 4 samples of 16 */
+	CHECK_EQ(job[0], 0);
+	CHECK_EQ(job[7], 7);
+	CHECK_EQ(job[8], 0xee);
+	CHECK_EQ(au_rx_out_props(out, 8, &f), 2);
+	CHECK_EQ(out[0].value, 32);
+	CHECK_EQ(out[1].value, 32);
 	/* frame bigger than the plane: clipped to the stride */
 	CHECK_EQ(au_rx_fill_init(&f, job, 32, 2, 0, NULL, 0, 1000, 2), 0);
 	CHECK_EQ(f.len, 16);

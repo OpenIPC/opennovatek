@@ -756,13 +756,6 @@ static void job_done_locked(struct gs_job *j)
 	if (j->out) {
 		struct gs_rb *rb = j->out;
 
-		if (!ok && rb->bn) {
-			int i;
-
-			/* the tick nodes it feeds stop waiting for a first frame (vendor: fail bit) */
-			for (i = 0; i < rb->bn->ndst; i++)
-				rb->bn->dst[i]->ts_ready = 1;
-		}
 		if (ok && v->state == VS_RUNNING) {
 			em_va_t hdrs[EM_MAX_BUF_COUNT];
 			int i;
@@ -938,6 +931,10 @@ static void sched_head(struct gs_enode *e, int ticked)
  * or its last frame again (the vendor's BUF_REPEAT), so that every window
  * of a display is drawn into every display frame. 1: done (a job, nothing
  * to show yet, or the tick dropped); 0: not now, the tick stays due.
+ * - No frame yet (a window whose camera has not sent one, or never will):
+ *   nothing, and the other windows are drawn without it from the first
+ *   tick on, as the vendor's (a direct callback on every tick; MODE_NEED_INBUF
+ *   does not hold the others back, see README).
  * - Its previous job still out: the tick is dropped, as the vendor's
  *   time-sync skips a source whose run buffer before is not done
  *   (check_run_buffer). A display's windows go to em as one chain, so all
@@ -1025,109 +1022,6 @@ static void sched_consumer(struct gs_enode *e)
 	}
 }
 
-/* e (a tick node) has a frame waiting for it, or has shown one */
-static int ts_has_input(struct gs_enode *e)
-{
-	struct gs_list *l;
-
-	if (e->ts_ready || e->keep)
-		return 1;
-	if (!e->in || e->dst_idx < 0)
-		return 0;
-	gs_for_each(l, &e->in->rbs) {
-		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
-
-		if (rb->state == RB_READY && (rb->pending & BIT64(e->dst_idx)))
-			return 1;
-	}
-	return 0;
-}
-
-/*
- * MODE_NEED_INBUF (the vendor's TICK_WAIT): the tick sources of a buffer
- * node put nothing on a tick until every one of them with this mode (and
- * jobs) has had its first input frame, or a failed one; then each takes
- * its newest frame or repeats its last, on every tick. A source still
- * without one GS_TICK_WAIT_MS after the first tick counts as failed (the
- * vendor's "display waits buffer for 2 sec" and "Set ... failed and
- * start"): a window without a camera does not hold the others back.
- * 1: e may go.
- */
-static int tick_gate_open(struct gs_enode *e)
-{
-	struct gs_bnode *b = e->out;
-	unsigned long long now;
-	int i, open = 1, late;
-
-	if (!b)
-		return 1;
-	for (i = 0; i < b->nsrc; i++) {
-		struct gs_enode *m = b->src[i];
-
-		if ((m->flags & (EN_FLOW_BY_TICK | EN_NEED_INBUF)) !=
-		    (EN_FLOW_BY_TICK | EN_NEED_INBUF) || m->status == ENODE_NO_PJ || !m->in)
-			continue;
-		if (ts_has_input(m))
-			m->ts_ready = 1;
-		else
-			open = 0;
-	}
-	if (open) {
-		b->tick_wait_ms = 0;
-		return 1;
-	}
-	now = gsp_now_ms();
-	if (!b->tick_wait_ms) {
-		b->tick_wait_ms = now;
-		b->tick_waits++;
-		return 0;
-	}
-	late = now - b->tick_wait_ms > GS_TICK_WAIT_MS;
-	if (!late)
-		return 0;
-	gsp_log(1, "%s: its tick sources waited %llu ms for a first input frame\n", b->name,
-		now - b->tick_wait_ms);
-	for (i = 0; i < b->nsrc; i++) {
-		struct gs_enode *m = b->src[i];
-
-		if ((m->flags & EN_FLOW_BY_TICK) && !m->ts_ready) {
-			gsp_log(1, "  %s: set failed and start\n", m->name);
-			m->ts_ready = 1;
-		}
-	}
-	b->tick_wait_ms = 0;
-	b->tick_timeouts++;
-	return 1;
-}
-
-/*
- * A tick while the gate waits: e's older input frames are dropped, the
- * newest kept for its first job (the vendor's return_inbuf_for_timesync on
- * every tick, before the TICK_WAIT check), so its producer (a decoder) and
- * the datain before it keep going instead of filling up.
- */
-static void ts_drop_stale(struct gs_enode *e)
-{
-	struct gs_rb *newest = NULL;
-	struct gs_list *l, *nx;
-	unsigned long long bit;
-
-	if (!e->in || e->dst_idx < 0)
-		return;
-	bit = BIT64(e->dst_idx);
-	gs_for_each_safe(l, nx, &e->in->rbs) {
-		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
-
-		if (rb->state != RB_READY || !(rb->pending & bit))
-			continue;
-		if (newest) {
-			e->cnt.skip++;
-			consume(newest, e);
-		}
-		newest = rb;
-	}
-}
-
 static void sched_enode(struct gs_enode *e)
 {
 	int tick = (e->flags & EN_FLOW_BY_TICK) && e->clk;
@@ -1150,9 +1044,7 @@ static void sched_enode(struct gs_enode *e)
 	}
 	if (!e->tick_due)
 		return;
-	if (!tick_gate_open(e)) {
-		ts_drop_stale(e);
-	} else if (!e->in) {
+	if (!e->in) {
 		if (!((e->flags & EN_TICK_ONE_JOB) && e->jobs))
 			sched_head(e, 1);	/* MODE_TICK_ONE_JOB: none while one is out */
 	} else if (e->dst_idx >= 0 && !sched_tick(e)) {

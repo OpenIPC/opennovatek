@@ -10,6 +10,13 @@ Registers and the DMA scheme: [docs/audio.md](../docs/audio.md).
 Load after `open_kwrap.ko`, before `open_kflow_audio.ko` (as
 `Load_NT98331` does: `insmod nvt_audio.ko`, no parameters).
 
+Each DAI's clock is the one the board tree names after its window
+(`f0850000.dai`, `f0860000.dai2` .. `f0870000.dai5` on AArch32,
+`2f0850000.dai` .. on AArch64): a master DAI's is set to `256 x rate`
+(`audio_i2s_mclk`) at the start, so the clock generator's divider makes
+the sample rate (8 kHz: 0xB3 on PLL12). Without the clock the DAI runs
+at whatever the loader left (48 kHz).
+
 ## Exported symbols
 
 The vendor's five: `kdrv_audioio_open(chip, engine)`, `kdrv_audioio_close`,

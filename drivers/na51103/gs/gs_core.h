@@ -98,7 +98,6 @@ static inline void gs_list_del(struct gs_list *l)
 #define GS_RETRY_MS		10	/* service period while something waits */
 #define GS_MAX_CLOCKS		8	/* the vendor's MAX_REF_CLOCK_CNT */
 #define GS_MAX_NO_STOP		64
-#define GS_TICK_WAIT_MS		2000	/* fn_clock_tick_handler: then missing tick inputs count as failed */
 #define GS_GROUP_TIMEOUT_MS	1000	/* fn_group_job_checker: a group put with whoever came */
 
 #define GS_GRAPH_MAGIC		0x9A8F91E5	/* the vendor's values */
@@ -267,7 +266,6 @@ struct gs_enode {
 	int grp_turn;			/* group member: had its turn in this scheduling run */
 	unsigned int oldest_jiffies;
 	struct gs_rb *keep;		/* flow-by-tick: last frame, repeated */
-	int ts_ready;			/* flow-by-tick: had an input frame (or a failed one) */
 	struct gs_counters cnt;
 };
 
@@ -287,9 +285,6 @@ struct gs_bnode {
 	int nrb;
 	int nbuf;			/* those with a buffer of their own (not on-site copies) */
 	unsigned int seq;
-	/* its tick sources wait for MODE_NEED_INBUF ones without a first frame */
-	unsigned long long tick_wait_ms;
-	unsigned int tick_waits, tick_timeouts;
 };
 
 struct gs_ver {

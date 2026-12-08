@@ -79,6 +79,23 @@ struct au_rx_fill {
 };
 
 /*
+ * NA51103: the planes of a record job on a DAI recording `planes` slots:
+ * one per slot up to the highest channel the job asks for (ch_bmp, 0: all),
+ * as the vendor's: a job for channel 0 of a two-slot DAI is one plane, the
+ * whole buffer (the stock NBD80N36RA-KL-V3 App's 160-sample jobs, 8 kHz,
+ * channel 0 of DAI 0's two slots, come back 50 times a second from the
+ * vendor's stack). Bits past the slots leave them all.
+ */
+static inline unsigned int au_rx_job_planes(unsigned int planes, unsigned int ch_bmp)
+{
+	unsigned int n = planes;
+
+	while (ch_bmp && n > 1 && !(ch_bmp & (1u << (n - 1))) && !(ch_bmp >> n))
+		n--;
+	return n;
+}
+
+/*
  * in/max: the job's input properties; ch_bmp: channels wanted (0: all nch).
  * Returns 0, or -1 when the buffer cannot hold the job.
  */
