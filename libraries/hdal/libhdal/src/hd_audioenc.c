@@ -304,10 +304,14 @@ HD_RESULT hd_audioenc_pull_out_buf(HD_PATH_ID path_id, HD_AUDIO_BS *bs, INT32 wa
 	if (r == HD_OK && aenc_raw_aac(port) && bs->size) {
 		unsigned char *va = hd_mem_map(0, bs->phy_addr, bs->size);
 
-		if (va) {
-			bs->size = adts_strip(va, bs->size);
-			hd_mem_unmap(va);
+		/* raw AAC asked for: a bitstream its headers cannot be taken out of goes back */
+		if (!va) {
+			hd_chip_aenc_release(bs);
+			memset(bs, 0, sizeof(*bs));
+			return HD_ERR_SYS;
 		}
+		bs->size = adts_strip(va, bs->size);
+		hd_mem_unmap(va);
 	}
 	return r;
 }

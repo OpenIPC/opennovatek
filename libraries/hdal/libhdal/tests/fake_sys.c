@@ -1324,6 +1324,8 @@ unsigned char fake_mem[FAKE_MEM_SIZE];
 
 void *hd_sys_mmap(size_t len, int fd, uint64_t off)
 {
+	if (fk.mmap_fail)
+		return NULL;
 	if (fd == 12 && off >= FAKE_MEM_BASE && off + len <= FAKE_MEM_BASE + FAKE_MEM_SIZE)
 		return fake_mem + (off - FAKE_MEM_BASE);
 	return calloc(1, len);

@@ -328,6 +328,33 @@ static void test_rec(void)
 		CHECK_EQ(W(e, sizeof(vpd_entity_t) + 4), 0);
 		CHECK_EQ(W(e, sizeof(vpd_entity_t) + 8), VPD_NULL);
 	}
+	/*
+	 * raw AAC (aac_adts FALSE): the ADTS headers are taken out of a
+	 * pulled bitstream; one that cannot be mapped goes back to the kernel
+	 * and the pull fails, not handed out with its headers
+	 */
+	eo.codec_type = HD_AUDIO_CODEC_AAC;
+	eo.aac_adts = 0;
+	CHECK_EQ(hd_audioenc_set(ep, HD_AUDIOENC_PARAM_OUT, &eo), HD_OK);
+	{
+		static const unsigned char adts[7] = { 0xff, 0xf1, 0x58, 0x40, 0x02, 0x9f, 0xfc };
+		HD_AUDIO_BS bs;
+		int rel = fk.nr_release;
+
+		memcpy(fake_mem + 0x1000, adts, 7);	/* a 20-byte frame: 13 bytes of access unit */
+		memset(fake_mem + 0x1007, 0x5a, 13);
+		fk.pull.bs_pa = FAKE_MEM_BASE + 0x1000;
+		fk.pull.bs_len = 20;
+		fk.mmap_fail = 1;
+		CHECK_EQ(hd_audioenc_pull_out_buf(ep, &bs, 0), HD_ERR_SYS);
+		CHECK_EQ(fk.nr_release, rel + 1);
+		fk.mmap_fail = 0;
+		CHECK_EQ(hd_audioenc_pull_out_buf(ep, &bs, 0), HD_OK);
+		CHECK_EQ(bs.size, 13);
+		CHECK_EQ(fake_mem[0x1000], 0x5a);
+		CHECK_EQ(hd_audioenc_release_out_buf(ep, &bs), HD_OK);
+		CHECK_EQ(fk.nr_release, rel + 2);
+	}
 	/* stopped: an empty graph of the same type */
 	CHECK_EQ(hd_audiocap_stop(cp), HD_OK);
 	CHECK_EQ(fk.nr_set_graph, 2);
