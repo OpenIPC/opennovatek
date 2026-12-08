@@ -24,7 +24,7 @@ static DEFINE_MUTEX(au_codec_lock);		/* enc[], dec[] allocation */
 struct au_codec_rx_work {
 	struct work_struct work;
 	struct video_entity_job_t *job;
-	unsigned int dev, rate, nch;
+	unsigned int dev, rate, nch, gen;
 };
 
 int au_codec_rx_coded(struct video_entity_job_t *job)
@@ -105,8 +105,17 @@ static void rx_work_fn(struct work_struct *w)
 		if (!au_ct_coded(t))
 			continue;
 		start = has_off[ch] ? off[ch] : stride * ch;
-		if (start + o[i].value > b->size || !(s = enc_get(rw->dev, ch)) ||
-		    au_enc_setup(s, t, rw->rate, rw->nch) < 0) {
+		/* (the offsets come from the job: no wrap-around in the check) */
+		if (start > b->size || o[i].value > b->size - start ||
+		    !(s = enc_get(rw->dev, ch))) {
+			ok = false;
+			continue;
+		}
+		if (s->gen != rw->gen) {	/* the first job of a new recording */
+			au_enc_reset(s);
+			s->gen = rw->gen;
+		}
+		if (au_enc_setup(s, t, rw->rate, rw->nch) < 0) {
 			ok = false;
 			continue;
 		}
@@ -126,7 +135,7 @@ out:
 }
 
 int au_codec_rx_finish(struct video_entity_job_t *job, unsigned int dev, unsigned int rate,
-		       unsigned int nch)
+		       unsigned int nch, unsigned int gen)
 {
 	struct au_codec_rx_work *rw;
 
@@ -140,6 +149,7 @@ int au_codec_rx_finish(struct video_entity_job_t *job, unsigned int dev, unsigne
 	rw->dev = dev;
 	rw->rate = rate;
 	rw->nch = nch;
+	rw->gen = gen;
 	queue_work(au_codec_wq, &rw->work);
 	return 0;
 }
@@ -177,7 +187,7 @@ void *au_codec_tx_decode(struct video_entity_job_t *job, unsigned int dev, const
 	out = bound ? kmalloc(bound, GFP_KERNEL) : NULL;	/* the engine's DMA reads it */
 	if (!out)
 		return ERR_PTR(-ENOMEM);
-	*out_len = au_dec_run(s, t, in, len, out, out_ch) & ~3u;
+	*out_len = au_dec_run(s, t, in, len, out, out_ch, bound) & ~3u;
 	vos_cpu_dcache_sync((VOS_ADDR)(unsigned long)out, ALIGN(*out_len ? *out_len : 4, 64),
 			    VOS_DMA_TO_DEVICE);
 	return out;

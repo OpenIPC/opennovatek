@@ -203,6 +203,7 @@ struct au_rx {
 	struct au_live_target live[LIVE_TARGETS];
 	unsigned int nlive;
 	atomic_t cb_active;		/* record callbacks running */
+	unsigned int codec_gen;		/* the recording: one more at each stop (under lock) */
 	unsigned int put, done, failed, blocks;
 };
 
@@ -548,6 +549,7 @@ static void rx_fail_jobs(struct au_rx *rx)
 	spin_lock_irqsave(&rx->lock, flags);
 	list_splice_init(&rx->jobs, &fail);
 	rx->fill_va = NULL;
+	rx->codec_gen++;	/* the next job codes afresh (au_codec) */
 	spin_unlock_irqrestore(&rx->lock, flags);
 	list_for_each_entry_safe(it, n, &fail, list) {
 		list_del(&it->list);
@@ -586,7 +588,7 @@ static void rx_block_done(const struct kdrv_audio_done *d, void *user)
 {
 	struct au_rx *rx = user;
 	void *block = (void *)(unsigned long)d->buf.addr_va;
-	unsigned int pos = 0;
+	unsigned int pos = 0, gen;
 	struct au_item *it, *n;
 	unsigned long flags;
 	LIST_HEAD(finished);
@@ -615,6 +617,7 @@ static void rx_block_done(const struct kdrv_audio_done *d, void *user)
 			list_move_tail(&it->list, &finished);
 		}
 	}
+	gen = rx->codec_gen;	/* of the jobs finished here: a stop after them starts a new one */
 	spin_unlock_irqrestore(&rx->lock, flags);
 
 	list_for_each_entry_safe(it, n, &failed, list) {
@@ -626,10 +629,15 @@ static void rx_block_done(const struct kdrv_audio_done *d, void *user)
 	list_for_each_entry_safe(it, n, &finished, list) {
 		list_del(&it->list);
 		rx->done++;
-		/* coded channels: encoded and finished by the codec work queue */
-		if (rx->cfg.width != 16 || !au_codec_rx_coded(it->job) ||
-		    au_codec_rx_finish(it->job, rx->dev, rx->cfg.rate, rx->lb && rx->cfg.stereo ? 2 : 1))
+		/*
+		 * coded channels: encoded and finished by the codec work queue;
+		 * a coded job that cannot be queued fails (not PCM as if coded)
+		 */
+		if (rx->cfg.width != 16 || !au_codec_rx_coded(it->job))
 			au_job_finish(it->job, true);
+		else if (au_codec_rx_finish(it->job, rx->dev, rx->cfg.rate,
+					    rx->lb && rx->cfg.stereo ? 2 : 1, gen))
+			au_job_finish(it->job, false);
 		kfree(it);
 	}
 	if (rx->nlive)

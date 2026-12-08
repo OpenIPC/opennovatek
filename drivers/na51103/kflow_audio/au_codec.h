@@ -13,8 +13,12 @@ void au_codec_exit(void);
 /* does a finished record job want a channel coded */
 int au_codec_rx_coded(struct video_entity_job_t *job);
 /* encode its channels and finish it from the codec work queue; -1: not queued */
+/*
+ * gen: the recording the job belongs to (au_rx's codec_gen, taken under
+ * its lock when the job was filled); a new one starts the encoders afresh
+ */
 int au_codec_rx_finish(struct video_entity_job_t *job, unsigned int dev, unsigned int rate,
-		       unsigned int nch);
+		       unsigned int nch, unsigned int gen);
 /*
  * a playback job's coded stream (in, len) decoded to 16-bit PCM of out_ch
  * channels: a kmalloc'ed buffer (kfree) of *out_len bytes; NULL for a PCM

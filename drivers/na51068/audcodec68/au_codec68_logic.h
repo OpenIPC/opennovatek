@@ -73,7 +73,9 @@ static inline int ac68_decode(struct au_dec_state *st, unsigned int type, const 
 		st->nch = 1;
 		st->ready = 0;
 	}
-	*out_len = au_dec_run(st, type, in, in_len, out, 1);
+	/* the bytes out may take: the caller's out_max, else what the bound counts */
+	*out_len = au_dec_run(st, type, in, in_len, out, 1,
+			      s->out_max ? s->out_max : au_dec_bound(type, in, in_len, 1));
 	return 0;
 }
 

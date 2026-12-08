@@ -110,7 +110,7 @@ static void test_g711(void)
 		CHECK_EQ(au_enc_plane(&s, job, sizeof(job)), 320);
 		CHECK(!memcmp(job, want, 320));		/* in place = out of place */
 		CHECK_EQ(au_dec_bound(alaw ? AU_CT_ALAW : AU_CT_ULAW, job, 320, 2), 1280);
-		n = au_dec_run(&d, alaw ? AU_CT_ALAW : AU_CT_ULAW, job, 320, back, 2);
+		n = au_dec_run(&d, alaw ? AU_CT_ALAW : AU_CT_ULAW, job, 320, back, 2, sizeof(back));
 		CHECK_EQ(n, 1280);
 		for (i = 0; i < 320; i++)
 			CHECK(back[2 * i] == back[2 * i + 1]);	/* mono doubled */
@@ -155,22 +155,95 @@ static void test_aac(unsigned int per)
 	}
 	CHECK(frames >= jobs * per / 1024 - 2);
 	CHECK(au_dec_bound(AU_CT_AAC, stream, len, 1) >= frames * 2048);
-	got = au_dec_run(&d, AU_CT_AAC, stream, len, out, 1) / 2;
+	got = au_dec_run(&d, AU_CT_AAC, stream, len, out, 1, sizeof(out)) / 2;
 	CHECK_EQ(got, frames * 1024);
 	printf("  aac %u-sample jobs: %u bytes, %u frames, signal / error %.0f\n", per, len, frames,
 	       snr(out, 2048, got - 2048));
 	CHECK(snr(out, 2048, got - 2048) > 1000);	/* 30 dB */
 	/* to stereo: doubled */
 	memset(&d, 0, sizeof(d));
-	got = au_dec_run(&d, AU_CT_AAC, stream, len, out, 2) / 4;
+	got = au_dec_run(&d, AU_CT_AAC, stream, len, out, 2, sizeof(out)) / 4;
 	CHECK_EQ(got, frames * 1024);
 	CHECK(out[4096 * 2] == out[4096 * 2 + 1]);
+}
+
+/* a stop after a partial AAC frame, then a recording of the same format: nothing carried */
+static void test_reset(void)
+{
+	static struct au_enc_state s;
+	static u8 job[2048];
+	unsigned int i;
+
+	memset(&s, 0, sizeof(s));
+	CHECK_EQ(au_enc_setup(&s, AU_CT_AAC, RATE, 1), 0);
+	for (i = 0; i < 500; i++)
+		((s16 *)job)[i] = tone(i);
+	CHECK_EQ(au_enc_plane(&s, job, 1000), 0);	/* less than a frame: held */
+	CHECK_EQ(s.acc_n, 500);
+	au_enc_reset(&s);
+	CHECK_EQ(au_enc_setup(&s, AU_CT_AAC, RATE, 1), 0);
+	CHECK_EQ(s.acc_n, 0);
+	CHECK_EQ(s.pend_n, 0);
+	for (i = 0; i < 1024; i++)
+		((s16 *)job)[i] = tone(i);
+	/* the first frame of the new recording is its own 1024 samples, held as one */
+	au_enc_plane(&s, job, 2048);
+	CHECK(s.acc_n == 0 || s.acc_n == 1024);
+}
+
+/*
+ * Playback into a buffer of cap bytes: several raw access units (ADTS
+ * headers stripped) in one job, sized by the bound as one unit, and
+ * G.711 into less than it needs; nothing past cap is written.
+ */
+static void test_dec_cap(void)
+{
+	static struct au_enc_state s;
+	static struct au_dec_state d;
+	static u8 stream[16 * 1024], raw[16 * 1024], job[2048];
+	static s16 out[4 * 2048];
+	unsigned int i, k, len = 0, rlen = 0, n, cap;
+
+	memset(&s, 0, sizeof(s));
+	CHECK_EQ(au_enc_setup(&s, AU_CT_AAC, RATE, 1), 0);
+	for (k = 0; k < 6; k++) {
+		for (i = 0; i < 1024; i++)
+			((s16 *)job)[i] = tone(k * 1024 + i);
+		n = au_enc_plane(&s, job, 2048);
+		memcpy(stream + len, job, n);
+		len += n;
+	}
+	for (i = 0; i + 7 <= len; i += n) {	/* protection_absent: 7-byte headers */
+		n = ((stream[i + 3] & 3) << 11) | (stream[i + 4] << 3) | (stream[i + 5] >> 5);
+		memcpy(raw + rlen, stream + i + 7, n - 7);
+		rlen += n - 7;
+	}
+	cap = au_dec_bound(AU_CT_AAC, raw, rlen, 1);
+	CHECK_EQ(cap, 2048);			/* no header: one unit */
+	for (i = 0; i < (sizeof(out) / sizeof(out[0])); i++)
+		out[i] = 0x5a5a;
+	memset(&d, 0, sizeof(d));
+	d.rate = RATE;
+	d.nch = 1;
+	n = au_dec_run(&d, AU_CT_AAC, raw, rlen, out, 1, cap);
+	CHECK(n <= cap);
+	for (i = cap / 2; i < (sizeof(out) / sizeof(out[0])); i++)
+		CHECK_EQ((u16)out[i], 0x5a5a);
+	/* G.711: 100 bytes to two channels in 100 bytes: 25 samples, doubled */
+	for (i = 0; i < (sizeof(out) / sizeof(out[0])); i++)
+		out[i] = 0x5a5a;
+	n = au_dec_run(&d, AU_CT_ALAW, stream, 100, out, 2, 100);
+	CHECK_EQ(n, 100);
+	for (i = 50; i < 200; i++)
+		CHECK_EQ((u16)out[i], 0x5a5a);
 }
 
 int main(void)
 {
 	test_props();
 	test_g711();
+	test_reset();
+	test_dec_cap();
 	test_aac(1024);
 	test_aac(512);
 	test_aac(320);

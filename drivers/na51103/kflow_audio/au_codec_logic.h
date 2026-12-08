@@ -72,12 +72,20 @@ static inline int au_rx_job_coded(const struct video_property_t *p, unsigned int
 
 struct au_enc_state {
 	unsigned int type, rate, nch;	/* nch: interleaved channels of the plane */
+	unsigned int gen;		/* the recording it codes (au_codec.c) */
 	struct ac_aacenc aac;
 	s16 acc[AU_ENC_ACC];		/* AAC: samples not encoded yet */
 	unsigned int acc_n;
 	u8 pend[AU_ENC_PEND];		/* AAC: frames not handed out yet */
 	unsigned int pend_n;
 };
+
+/* a new recording: nothing of the last one (samples, frames, AAC history) is kept */
+static inline void au_enc_reset(struct au_enc_state *s)
+{
+	s->type = 0;
+	s->acc_n = s->pend_n = 0;
+}
 
 /* (re)start s for type at rate; 0, or <0 for a rate AAC does not have */
 static inline int au_enc_setup(struct au_enc_state *s, unsigned int type, unsigned int rate,
@@ -194,17 +202,20 @@ static inline unsigned int au_dec_bound(unsigned int type, const u8 *in, unsigne
 
 /*
  * Decodes in (len bytes) to 16-bit PCM of out_ch (1 or 2) channels at out
- * (au_dec_bound() bytes); returns the bytes written. A mono stream to two
- * channels is doubled, a stereo one to one averaged.
+ * (cap bytes, e.g. au_dec_bound()'s); returns the bytes written. A mono
+ * stream to two channels is doubled, a stereo one to one averaged. What
+ * does not fit in cap is dropped (several raw access units in one job, or
+ * frames the bound's ADTS scan did not count).
  */
 static inline unsigned int au_dec_run(struct au_dec_state *s, unsigned int type, const u8 *in,
-				      unsigned int len, s16 *out, unsigned int out_ch)
+				      unsigned int len, s16 *out, unsigned int out_ch,
+				      unsigned int cap)
 {
-	unsigned int used, k = 0, w = 0, i, ch;
+	unsigned int used, k = 0, w = 0, i, ch, room = cap / 2;
 	int n;
 
 	if (type == AU_CT_ALAW || type == AU_CT_ULAW) {
-		for (i = 0; i < len; i++) {
+		for (i = 0; i < len && w + out_ch <= room; i++) {
 			s16 v;
 
 			ac_g711_decode(type == AU_CT_ALAW, in + i, 1, &v);
@@ -227,6 +238,8 @@ static inline unsigned int au_dec_run(struct au_dec_state *s, unsigned int type,
 		k += used;
 		if (n <= 0)
 			continue;	/* more input needed, or a bad frame skipped */
+		if ((unsigned int)n * out_ch > room - w)
+			break;		/* no room for this frame */
 		ch = ac_aacdec_channels(&s->aac);
 		for (i = 0; i < (unsigned int)n; i++) {
 			if (ch == out_ch) {
