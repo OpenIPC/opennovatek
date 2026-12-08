@@ -45,8 +45,8 @@ All fields are fixed-width 32-bit words.
 | 46, 47 | `LOCK_JOB` / `UNLOCK_JOB` | `wait_ms` 0, -1 for a job outside the list |
 | 44 | `PUSH_JOB` | a head job: starts a run (if none goes on) with the job ready; a job whose parents have not ended waits for them (the App's library pushes every job); a job that ended in the run just over, not pulled yet, starts nothing; `wait_ms` -1 for a job not set. Begin / end markers accepted |
 | 45 | `PULL_JOB` | `0xf0000004` waits for the run: `info` 0 (HD_ERR_EOL), `job_id` the last job, `rv` 0; a failed run `rv` -3, `info` -1. Markers answer at once |
-| 52 / 54 | `WAI_CPU` / `WAI_DSP` | a CPU / DSP layer to run (its job id), or `0xffffffff` once the network closes |
-| 53 / 55 | `SIG_CPU` / `SIG_DSP` | that layer ran: its children go on |
+| 52 / 54 | `WAI_CPU` / `WAI_DSP` | a CPU / DSP layer to run (its job id; a queue for each kind, as the vendor's), or `0xffffffff` once the network closes. The I/O buffer is cleaned and invalidated as the layer is handed out |
+| 53 / 55 | `SIG_CPU` / `SIG_DSP` | that layer ran (a job of that kind a worker took in the run going on; others are logged and ignored): the buffer cleaned, its children go on |
 | 56, 39 | scheduler settings | accepted |
 | 60–65 | debug output | `CMD_OUT_WAI` sleeps until `CMD_OUT_SIG` |
 | 66 | `SET_VERSION` | libvendor_ai's own version, kept (shown in `/proc`) |

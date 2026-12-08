@@ -24,8 +24,11 @@ Load order (`Load_NT98331`): after the media drivers, before
   fire. List end completes the job (status 0), list error fails it
   (`-EIO`), a list past its timeout fails it (`-ETIMEDOUT`); both reset
   the engine (DMA disable, wait for idle, software reset) before the next
-  job. `kdrv_ai_run()` runs one and waits; `kdrv_ai_cancel()` takes queued
-  jobs back; `kdrv_ai_engine_reset()` is the recovery path. The
+  job. `kdrv_ai_run()` runs one and waits; `kdrv_ai_cancel()` ends a
+  submitter's jobs (the running list stopped with a reset, the queued
+  ones taken back, each one's `done()` called with `-ECANCELED`); the
+  reset runs with the engine's lock dropped (the DMA idle wait can take
+  10 ms), nothing starting on it meanwhile; `kdrv_ai_engine_reset()` is the recovery path. The
   sequences follow Novatek's GPL kdrv_ai of the NT9856x SDK (rtos tree:
   `cnn_lib.c` `cnn_ll_setmode` / `cnn_ll_isr_start` / `cnn_ll_pause` /
   `cnn_reset` / `cnn_isr`, and the `nue_lib.c` / `nue2_lib.c` ones), the
