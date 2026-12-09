@@ -6,6 +6,10 @@
  *	vpd info	version, debug mode, spec/platform info, time, limits, notifications
  *	vpd graph	a datain -> dataout graph: set, apply, query, get fd, release
  *	vpd queue	user-trigger result queue: create, status, receive, destroy
+ *	vpd ptr		pointers inside the structures that name kernel memory
+ *			(KADDR, an AArch32 kernel's text) are refused with EFAULT:
+ *			datain / dataout copies (before any channel is looked
+ *			up), flush, VA info, log, QP table
  *	vpd mem		VPD_SET_MEM_INIT with one pool (needs gs), state, info, uninit;
  *			mmap: the HDAL area only, other memory needs CAP_SYS_RAWIO
  *	vpd pipe	the pool, then the graph over it (a gs link), released, uninit
@@ -37,6 +41,8 @@
 #include <kflow_common/em.h>
 
 static int fd = -1;
+/* a kernel address in the AArch32 build (2G/2G split): the kernel's text */
+#define KADDR		0x80008000u
 static unsigned int hdal_base = 0x06e00000, hdal_size = 0x1200000;
 
 /* the tree's /hdal-memory/media: reg = <hi lo size>, big endian */
@@ -811,6 +817,52 @@ static void test_mem(void)
 	test_mmap();	/* last: it drops CAP_SYS_RAWIO */
 }
 
+/* ioctl(cmd, arg) is refused with EFAULT */
+static int efault(unsigned long cmd, void *arg)
+{
+	errno = 0;
+	return ioctl(fd, cmd, arg) == -1 && errno == EFAULT;
+}
+
+static void test_ptr(void)
+{
+	static vpd_multi_dout_t md;
+	static vpd_multi_din_t mi;
+	static unsigned char buf[4096];
+	vpd_get_copy_multi_bs_t gc;
+	vpd_put_copy_multi_bs_t pc;
+	vpd_flush_data_t fl = { VPD_FLUSH_DIR_DMA_FROM_DEVICE, KADDR, 4096 };
+	vpd_get_usr_va_info_t va = { KADDR, 0, 0 };
+	vpd_send_log_t lg = { 16, KADDR };
+	vpd_codec_qp_ratio_t qp = { 1, KADDR };
+
+	if (sizeof(long) != 4) {	/* a 64-bit kernel's addresses are out of a 32-bit pointer's reach */
+		printf("ptr: skipped (not AArch32)\n");
+		return;
+	}
+	memset(&md, 0, sizeof(md));
+	md.dout.channel_fd.id = 0x10001;	/* no such graph: the buffer is checked first */
+	md.dout.bs_buf = KADDR;
+	md.dout.bs_buf_len = 4096;
+	gc.nr_bs = 1;
+	gc.multi_bs = (unsigned long)&md;
+	CHECK(efault(VPD_GET_COPY_MULTI_DOUT, &gc) && md.dout.retval == -EFAULT);
+	memset(&mi, 0, sizeof(mi));
+	mi.din.channel_fd.id = 0x10001;
+	mi.din.bs_buf = KADDR;
+	mi.din.bs_len = 64;
+	pc.nr_bs = 1;
+	pc.timeout_ms = 0;
+	pc.multi_bs = (unsigned long)&mi;
+	CHECK(efault(VPD_PUT_COPY_MULTI_DIN, &pc));
+	CHECK(efault(VPD_FLUSH, &fl));
+	fl.addr_va = (unsigned long)buf;
+	CHECK(ioctl(fd, VPD_FLUSH, &fl) == 0);	/* the caller's own memory */
+	CHECK(efault(VPD_GET_USR_VA_INFO, &va) && va.pa == 0);
+	CHECK(efault(VPD_SEND_LOGMSG, &lg));
+	CHECK(efault(VPD_SET_ENC_QP_RATIO, &qp));
+}
+
 int main(int argc, char **argv)
 {
 	const char *what = argc > 1 ? argv[1] : "all";
@@ -828,6 +880,8 @@ int main(int argc, char **argv)
 		test_graph();
 	if (all || !strcmp(what, "queue"))
 		test_queue();
+	if (all || !strcmp(what, "ptr"))
+		test_ptr();
 	if (!strcmp(what, "mem"))
 		test_mem();
 	if (!strcmp(what, "pipe"))

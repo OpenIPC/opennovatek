@@ -74,10 +74,10 @@ returns for most failures.
 | V74, 75 | `VPD_SET_MEM_INIT/UNINIT` | 6784, 4 | pools through gs (App) |
 | V76 | `VPD_GET_POOL_INFO` | 52 | the entry of (ddr_id, type) |
 | V77 | `VPD_MODULE_INIT_DONE` | 4 | stored ("lcd ready") |
-| V78 | `VPD_FLUSH` | 12 | `vos_cpu_dcache_sync` |
+| V78 | `VPD_FLUSH` | 12 | `vos_cpu_dcache_sync` of the caller's user memory (a kernel range: -EFAULT) |
 | V79 | `VPD_GET_JIFFIES_U64` | 8 | hwclock long counter (µs) |
 | V80 | `VPD_SET_ENC_QP_RATIO` | 8 | codec 0 jpeg (100 entries), 1 h264, 2 h265 (20) |
-| V81 | `VPD_GET_USR_VA_INFO` | 12 | physical address and cache mode of a user address (App) |
+| V81 | `VPD_GET_USR_VA_INFO` | 12 | physical address and cache mode of a user address (App; a kernel address: -EFAULT) |
 | V82 | `VPD_GET_MEM_INIT_STATE` | 4 | (App) |
 | V83, 84 | `VPD_SET/GET_HDAL_MODULE_INFO` | 80 | HDAL process list / flag (App: `VPD_SHM_*_HDAL_PID`); GET: byte 8 bit 0 a pid registered, 0x30 the flag |
 | V85 | `VPD_CLEAR_ALL_BLK` | 4 | stop the fds holding buffers, `ms_clear_all_blk` (App) |

@@ -615,12 +615,15 @@ static long set_qp_ratio(vpd_arg_t arg)
 	return copy_from_user(dst, (void __user *)(unsigned long)q.p_table, n) ? -EFAULT : 0;
 }
 
+/* the physical address behind a user address (not a kernel one) */
 static long usr_va_info(vpd_arg_t arg)
 {
 	vpd_get_usr_va_info_t u;
 	struct vm_area_struct *vma;
 
 	if (vpd_arg_in(&u, arg, sizeof(u)))
+		return -EFAULT;
+	if (!vpd_user_ok(u.va, 1))
 		return -EFAULT;
 	u.pa = vos_cpu_get_phy_addr(u.va);
 	u.cached = 0;
@@ -636,12 +639,18 @@ static long usr_va_info(vpd_arg_t arg)
 	return vpd_arg_out(arg, &u, sizeof(u)) ? -EFAULT : 0;
 }
 
+/*
+ * Cache maintenance of the caller's user memory: a kernel range (whose
+ * lines an invalidate would drop) is refused.
+ */
 static long flush(vpd_arg_t arg)
 {
 	vpd_flush_data_t f;
 	int dir;
 
 	if (vpd_arg_in(&f, arg, sizeof(f)))
+		return -EFAULT;
+	if (!vpd_user_ok(f.addr_va, f.size))
 		return -EFAULT;
 	dir = f.dir == VPD_FLUSH_DIR_DMA_TO_DEVICE ? VOS_DMA_TO_DEVICE :
 	      f.dir == VPD_FLUSH_DIR_DMA_FROM_DEVICE ? VOS_DMA_FROM_DEVICE : VOS_DMA_BIDIRECTIONAL;
