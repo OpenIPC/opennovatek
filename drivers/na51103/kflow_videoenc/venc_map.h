@@ -181,6 +181,14 @@ int venc_jpeg_param(const struct venc_jpeg_in *in, const struct video_entity_job
 #define VENC_OSG_ALPHA_MAX	7
 #endif
 unsigned char venc_osg_alpha(unsigned int a, int *clamped);
+/*
+ * The bytes an OSG window's picture spans from its address: height lines of
+ * line_offset bytes, or of the picture's own width if that is wider (type:
+ * 0 ARGB1555, 1 ARGB8888, 2 ARGB4444, 3 RGB565, 4..6 I1 / I2 / I4; any
+ * other as four bytes a pixel)
+ */
+unsigned long long venc_osg_graph_bytes(unsigned int type, unsigned int width,
+					unsigned int height, unsigned int line_offset);
 void venc_jpeg_rc(const struct venc_jpeg_in *in, KDRV_VDOJPGE_RC *rc);
 unsigned int venc_jpeg_result_props(const KDRV_VDOJPGE_RESULT *r, struct video_property_t *p,
 				    unsigned int max);

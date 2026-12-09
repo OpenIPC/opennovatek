@@ -656,6 +656,17 @@ void venc_jpeg_rc(const struct venc_jpeg_in *in, KDRV_VDOJPGE_RC *rc)
 	rc->frame_rate_incr = in->rc.frame_rate_incr;
 }
 
+unsigned long long venc_osg_graph_bytes(unsigned int type, unsigned int width,
+					unsigned int height, unsigned int line_offset)
+{
+	static const unsigned char bits[7] = { 16, 32, 16, 16, 1, 2, 4 };
+	unsigned long long row = ((unsigned long long)width * (type < 7 ? bits[type] : 32) + 7) / 8;
+
+	if (row < line_offset)
+		row = line_offset;
+	return row * height;
+}
+
 /*
  * OSG window alpha: the user's 0..7 to the engine's 0..255, as the vendor
  * (steps 0, 1, 2, 3, 4, 5, 6, 8 of 8); above 7 is taken as 7. *clamped

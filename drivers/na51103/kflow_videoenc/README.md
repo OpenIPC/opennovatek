@@ -108,7 +108,7 @@ structures in [include/kflow_videoenc/kflow_videoenc_h26x.h](../include/kflow_vi
 | 104 | `KFLOW_VIDEOENC_IOC_GET_H26X_PARAM` | one block of the parameter set in use |
 | 110, 111 | `H26X_ENC_IOC_SET/GET_TMNR_ENABLE`, `..._TMNR_PARAM` | kept a channel, passed to kdrv |
 | 120..122 | `..._MASK_WIN`, `..._MASK_PAL`, `..._MASK_MOSAIC_SIZE` | as above |
-| 130, 131 | `..._OSG_RGB2YUV`, `..._OSG_WIN` | as above; 8 windows, alpha 0..7 turned into 0..255 (steps 0,1,2,3,4,5,6,8 of 8; above 7 taken as 7, logged) as the vendor |
+| 130, 131 | `..._OSG_RGB2YUV`, `..._OSG_WIN` | as above; 8 windows, alpha 0..7 turned into 0..255 (steps 0,1,2,3,4,5,6,8 of 8; above 7 taken as 7, logged) as the vendor; an enabled window's picture (`pa_addr`, `line_offset` x `height` bytes, or the picture's own width if wider) has to lie in the tree's HDAL memory (`/hdal-memory`), else EINVAL: the engine reads it by physical address |
 | 140, 141 | `H26X_ENC_IOC_SET/GET_BUFFER_INFO`, `..._RELEASE_BUFFER` | reference buffers for kdrv (`VDOENC_SET_REF_BUF` / `GET_REF_BUF` / `SET_RELEASE_REF_BUF`, kdrv id 0) |
 | 150 (12 bytes; 24 in AArch64) | `H26X_ENC_IOC_SET_INFO_BUFFER_INFO` | `{chip_id, addr_pa, size}`: the encoder's info buffer pool (`h26x_enc_set_info_pool`), to kdrv as `VDOENC_SET_INFO_BUF` with id = chip |
 | 150, 151 (48 bytes; 72 in AArch64) | `JPEG_ENC_IOC_SET/GET_OSG_WIN` | refused, "jpeg osg not support" (the vendor converts the window, then refuses it) |

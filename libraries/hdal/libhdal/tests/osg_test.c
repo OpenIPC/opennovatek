@@ -279,6 +279,30 @@ static void encoder(void)
 	img.dim.h = 33;	/* 32 */
 	img.p_addr = IMG;
 	CHECK_EQ(hd_videoenc_set(s, HD_VIDEOENC_PARAM_IN_STAMP_IMG, &img), HD_OK);
+	{
+		/*
+		 * as the display's: a picture at no DDR address (none, below or past
+		 * the DDR, another DDR than it names) is refused and does not replace
+		 * the one set; nothing reaches the kernel
+		 */
+		static const struct { UINT32 pa, ddr; } bad[] = {
+			{ 0, 0 }, { 0x1000, 0 }, { 0x80008000u, 0 }, { 0x40000000, 0 }, { IMG, 1 },
+		};
+		HD_OSG_STAMP_IMG b = img, kept;
+		unsigned int i;
+
+		fk.nr_venc_osd = 0;
+		for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			b.p_addr = bad[i].pa;
+			b.ddr_id = bad[i].ddr;
+			b.dim.w = 16;
+			CHECK_EQ(hd_videoenc_set(s, HD_VIDEOENC_PARAM_IN_STAMP_IMG, &b), HD_ERR_PARAM);
+		}
+		CHECK_EQ(hd_videoenc_get(s, HD_VIDEOENC_PARAM_IN_STAMP_IMG, &kept), HD_OK);
+		CHECK_EQ(kept.p_addr, IMG);
+		CHECK_EQ(kept.dim.w, 64);
+		CHECK_EQ(fk.nr_venc_osd, 0);
+	}
 	memset(&at, 0, sizeof(at));
 	at.alpha = 8;
 	CHECK_EQ(hd_videoenc_set(s, HD_VIDEOENC_PARAM_IN_STAMP_ATTR, &at), HD_ERR_NOT_SUPPORT);
