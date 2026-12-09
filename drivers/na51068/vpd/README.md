@@ -81,8 +81,9 @@ front.
   header does not show. The ioctl sizes match the SDK; layouts inside equal
   sizes are the SDK's.
 
-`vpd_abi68.c` does not raise the address limit (`set_fs()`): it hands its
-converted copies to the shared handler's kernel-side entry.
+Nothing here raises the address limit (`set_fs()`): the fronts of vpd, gs
+(`GS_IOC_GET_LEFT_FRAMES`) and ms (`USR_MS_ALLOC_BUFFER` / `FREE_BUFFER`)
+call the shared code's kernel-side functions on their converted copies.
 
 ## Tests
 

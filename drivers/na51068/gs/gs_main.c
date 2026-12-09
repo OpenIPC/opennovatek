@@ -9,7 +9,6 @@ static long gs68_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 #define GS_IOCTL_ENTRY gs68_ioctl
 #include "../../na51103/gs/gs_main.c"
 #include <kflow_common/vpd68.h>
-#include <kflow_common/abi68_kcall.h>
 
 static long gs68_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
@@ -26,7 +25,7 @@ static long gs68_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	k.left_frames = l.number_of_frames;
 	k.done_frames = l.done_frames;
 	k.head_buf_cnt = l.dti_buf_cnt;
-	r = ABI68_KCALL(gs_ioctl(file, GS_IOC_GET_LEFT_FRAMES, (unsigned long)&k));
+	r = gs_left_frames(&k);
 	l.number_of_frames = k.left_frames;
 	l.done_frames = k.done_frames;
 	l.dti_buf_cnt = k.head_buf_cnt;
