@@ -165,20 +165,36 @@ int dt_put(unsigned int fd, void *binfo, int status)
 static unsigned char *arena, *kernel_data;	/* user memory; the kernel's */
 static struct file f;
 
+static int below4g(const void *p, size_t n)
+{
+	return (unsigned long long)(unsigned long)p + n <= 0x100000000ull;
+}
+
+/*
+ * n bytes below 4 GiB: MAP_32BIT where there is one, else address hints
+ * (never MAP_FIXED: nothing mapped is replaced); NULL if none is had
+ */
 static void *low_map(size_t n)
 {
 	int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	unsigned long hint;
 	void *p;
 
 #ifdef MAP_32BIT
-	flags |= MAP_32BIT;
+	p = mmap(NULL, n, PROT_READ | PROT_WRITE, flags | MAP_32BIT, -1, 0);
+	if (p != MAP_FAILED && below4g(p, n))
+		return p;
+	if (p != MAP_FAILED)
+		munmap(p, n);
 #endif
-	p = mmap(NULL, n, PROT_READ | PROT_WRITE, flags, -1, 0);
-	if (p == MAP_FAILED || (unsigned long long)(unsigned long)p + n > 0x100000000ull) {
-		fprintf(stderr, "no memory below 4 GiB\n");
-		exit(2);
+	for (hint = 0x10000000; hint < 0xf0000000; hint += 0x10000000) {
+		p = mmap((void *)hint, n, PROT_READ | PROT_WRITE, flags, -1, 0);
+		if (p != MAP_FAILED && below4g(p, n))
+			return p;
+		if (p != MAP_FAILED)
+			munmap(p, n);
 	}
-	return p;
+	return NULL;
 }
 
 static void reset(void)
@@ -356,6 +372,11 @@ int main(void)
 {
 	arena = low_map(ARENA);
 	kernel_data = low_map(JOB_SIZE);
+	if (!arena || !kernel_data) {
+		/* the SDK layout's 32-bit pointers need memory below 4 GiB: not to be had here */
+		printf("vpd68_uaccess_test: skipped, no memory below 4 GiB\n");
+		return 0;
+	}
 	test_dout();
 	test_din();
 	test_poll();

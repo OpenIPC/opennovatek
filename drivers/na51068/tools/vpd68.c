@@ -341,6 +341,11 @@ static void test_ptr(void)
 	unsigned int len = sizeof(*h), prev = 0, a, b, i;
 	int id, r, same;
 
+	/* KADDR is the kernel's under the 4.9 kernel's 2G/2G split, where the stack lies below it */
+	if ((unsigned long)&pl >= KADDR) {
+		printf("ptr: skipped (no 2G/2G split)\n");
+		return;
+	}
 	/* the pool where the board has memory: the bitstream goes through it */
 	mem_init_at(VPD_COMMON_POOL, 0x100000, hdal_base());
 	memset(g, 0, sizeof(g));

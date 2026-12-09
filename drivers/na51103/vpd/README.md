@@ -51,8 +51,8 @@ returns for most failures.
 | V1 | `VPD_SET_GRAPH` | graph description (72 header + body) | stores it in slot 1..8, writes the id back (App) |
 | V2 | `VPD_APPLY` | graph bit mask (4) | new gs versions of those graphs, applied together (App) |
 | V3 | `VPD_POLL` | 12 | implemented (App) |
-| V4 | `VPD_GET_COPY_MULTI_DOUT` | 8 | implemented (App); an entry whose bitstream or extra buffer is not the caller's user memory: its `retval` -EFAULT, its bitstream left queued, the ioctl -EFAULT |
-| V5 | `VPD_PUT_COPY_MULTI_DIN` | 12 | implemented (App); an entry whose bitstream is not the caller's user memory is not put, the ioctl -EFAULT |
+| V4 | `VPD_GET_COPY_MULTI_DOUT` | 8 | implemented (App); an entry whose bitstream or extra buffer is not the caller's user memory: its `retval` -EFAULT, its bitstream left queued; the ioctl returns the count copied, -EFAULT if none was |
+| V5 | `VPD_PUT_COPY_MULTI_DIN` | 12 | implemented (App); an entry whose bitstream is not the caller's user memory is not put, the ioctl -EFAULT (before a timeout of another entry) |
 | V6 | `VPD_UPDATE_ENTITY_SETTING` | 568 + data | new parameters for capture/decoder/vpe/h26x of an applied graph (App) |
 | V20 | `VPD_REQUEST_KEYFRAME` | channel fd (20) | `em_signal(h26x fd, 'FKEY')` |
 | V22..25 | `VPD_GET/RELEASE_VG_BUFFER`, `PULL_OUT/RELEASE_OUT_BUFFER` | 256 | implemented (App; PULL_OUT copies 520 bytes) |

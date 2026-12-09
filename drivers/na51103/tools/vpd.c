@@ -836,8 +836,13 @@ static void test_ptr(void)
 	vpd_send_log_t lg = { 16, KADDR };
 	vpd_codec_qp_ratio_t qp = { 1, KADDR };
 
-	if (sizeof(long) != 4) {	/* a 64-bit kernel's addresses are out of a 32-bit pointer's reach */
-		printf("ptr: skipped (not AArch32)\n");
+	/*
+	 * KADDR is the kernel's only under an AArch32 kernel's 2G/2G split,
+	 * where the stack lies below it; a 32-bit caller on the AArch64
+	 * kernel (stack near 4 GiB) or a 64-bit one has it in user range
+	 */
+	if ((unsigned long)&gc >= KADDR || sizeof(long) != 4) {
+		printf("ptr: skipped (no AArch32 kernel with a 2G/2G split)\n");
 		return;
 	}
 	memset(&md, 0, sizeof(md));

@@ -69,6 +69,8 @@ int vpd_dt_free_by_time(unsigned int fd, unsigned long long ts)
 #define LINE		2
 #define DOUT_FD		0x7a000101u
 #define DIN_FD		0x79000101u
+#define LINE_BUSY	3		/* a datain that never has a job */
+#define DIN_BUSY_FD	0x79000102u
 #define JOB_SIZE	256
 
 static unsigned char dout_job[JOB_SIZE];	/* kernel: the queued bitstream */
@@ -78,6 +80,8 @@ static unsigned int din_put, din_used, din_failed;
 
 unsigned int vpd_channel_fd(int id, int line_idx, int which)
 {
+	if (id == GID && line_idx == LINE_BUSY)
+		return which == 1 ? DIN_BUSY_FD : 0;
 	if (id != GID || line_idx != LINE)
 		return 0;
 	return which == 0 ? DOUT_FD : which == 1 ? DIN_FD : 0;
@@ -363,6 +367,73 @@ static void test_din(int kernel, int build)
 	}
 }
 
+/* ---- batches: a bad entry beside good ones ---- */
+
+/* a copied bitstream is reported (the count) beside an entry refused for its buffer */
+static void test_dout_mixed(int kernel)
+{
+	vpd_multi_dout_t *u = (void *)(arena + 64), e[2];
+	unsigned char *ubuf = arena + 4096;
+	long r;
+
+	reset();
+	dout_entry(&e[0], (unsigned long)ubuf, 128, 0, 0);
+	dout_entry(&e[1], (unsigned long)kernel_data, 128, 0, 0);
+	if (kernel) {
+		vpd_get_copy_multi_bs_t k = { 2, 0 };
+
+		r = vpd_ioctl_data(VPD_GET_COPY_MULTI_DOUT, vpd_karg(&k, e));
+	} else {
+		vpd_get_copy_multi_bs_t *g = (void *)arena;
+
+		g->nr_bs = 2;
+		g->multi_bs = (unsigned long)u;
+		memcpy(u, e, sizeof(e));
+		r = vpd_ioctl_data(VPD_GET_COPY_MULTI_DOUT, vpd_uarg(g));
+		memcpy(e, u, sizeof(e));
+	}
+	CHECK_EQ(r, 1);
+	CHECK_EQ(e[0].dout.retval, 0);
+	CHECK_EQ(e[0].dout.bs.bs_len, 100);
+	CHECK_EQ(e[1].dout.retval, -EFAULT);
+	CHECK_EQ(dout_taken, 1);
+	CHECK(kernel_data_intact());
+}
+
+/* a refused bitstream is reported before another entry's timeout */
+static void test_din_mixed(int kernel)
+{
+	unsigned int es;
+	unsigned char *e;
+	long r;
+
+	reset();
+	es = vpd_din_entry_size();
+	e = calloc(2, es);
+	din_entry(e, (unsigned long)kernel_data, 64);
+	din_entry(e + es, (unsigned long)(arena + 8192), 64);
+	if (es == sizeof(vpd_multi_din_v2132_t))
+		((vpd_multi_din_v2132_t *)(e + es))->din.channel_fd.line_idx = LINE_BUSY;
+	else
+		((vpd_multi_din_t *)(e + es))->din.channel_fd.line_idx = LINE_BUSY;
+	if (kernel) {
+		vpd_put_copy_multi_bs_t k = { 2, 20, 0 };
+
+		r = vpd_ioctl_data(VPD_PUT_COPY_MULTI_DIN, vpd_karg(&k, e));
+	} else {
+		vpd_put_copy_multi_bs_t *p = (void *)arena;
+
+		p->nr_bs = 2;
+		p->timeout_ms = 20;
+		p->multi_bs = (unsigned long)(arena + 64);
+		memcpy(arena + 64, e, 2 * es);
+		r = vpd_ioctl_data(VPD_PUT_COPY_MULTI_DIN, vpd_uarg(p));
+	}
+	CHECK_EQ(r, -EFAULT);	/* not the busy one's -4 */
+	CHECK_EQ(din_put, 0);
+	free(e);
+}
+
 /* ---- poll ---- */
 
 static void test_poll(void)
@@ -392,6 +463,10 @@ int main(void)
 	test_din(1, VPD_BUILD_V2133);
 	test_din(0, VPD_BUILD_V2132);
 	test_din(1, VPD_BUILD_V2132);
+	test_dout_mixed(0);
+	test_dout_mixed(1);
+	test_din_mixed(0);
+	test_din_mixed(1);
 	test_poll();
 	CHECK_EQ(vpd_lock.held, 0);
 	CHECK_EQ(host_live_allocs, 0);

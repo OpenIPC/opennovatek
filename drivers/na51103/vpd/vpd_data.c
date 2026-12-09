@@ -190,9 +190,11 @@ static int dout_bufs_ok(const vpd_get_copy_dout_t *d)
 }
 
 /*
- * The number of bitstreams copied, or -EFAULT when an entry's buffer is
- * not the caller's user memory (its retval -EFAULT; its bitstream stays
- * if the check found it before the copy). Entries are vpd_multi_dout_t,
+ * The number of bitstreams copied. An entry whose buffer is not the
+ * caller's user memory gets retval -EFAULT (its bitstream stays if the
+ * check found it before the copy); when no entry was copied, the ioctl
+ * returns -EFAULT then, else the count, so that the entries copied are
+ * read back. Entries are vpd_multi_dout_t,
  * or with vendor_build v2.132 that build's 456-byte ones
  * (vpd_dout_from_v2132).
  */
@@ -252,7 +254,7 @@ static long do_getcp(vpd_arg_t arg)
 	kfree(d);
 	if (vpd_arg_out(vpd_arg_array(arg, g.multi_bs), m, size))
 		n = -1;
-	else if (bad)
+	else if (bad && !n)
 		n = -EFAULT;
 	kvfree(m);
 	return n;
@@ -306,7 +308,8 @@ static int put_one(vpd_put_copy_din_t *d, unsigned int fd, unsigned int fail_fd)
  * Puts every entry with a graph id and a length, waiting up to timeout_ms
  * for datain jobs; 0 when all were put, -4 on timeout, -EFAULT when an
  * entry's bitstream is not the caller's user memory (that entry is not
- * put, the others are). fail_job_count and
+ * put, the others are; it is reported before a timeout of another, which
+ * a retry would not mend). fail_job_count and
  * time_ofs of each entry are written back. The user's entries are those
  * of the vendor build in vendor_build (v2.132: 176 bytes, no second
  * fragment), converted to vpd_multi_din_t on the way in; the two words
@@ -407,7 +410,7 @@ static long do_putcp(vpd_arg_t arg)
 			break;
 		}
 	}
-	if (bad && !ret)
+	if (bad)
 		ret = -EFAULT;
 	kvfree(m);
 	kfree(done);
