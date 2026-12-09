@@ -660,8 +660,12 @@ unsigned long long venc_osg_graph_bytes(unsigned int type, unsigned int width,
 					unsigned int height, unsigned int line_offset)
 {
 	static const unsigned char bits[7] = { 16, 32, 16, 16, 1, 2, 4 };
-	unsigned long long row = ((unsigned long long)width * (type < 7 ? bits[type] : 32) + 7) / 8;
+	unsigned long long row;
 
+	/* the engine takes 13 bits of each: anything wider would be read narrowed */
+	if (!width || !height || width > VENC_OSG_DIM_MAX || height > VENC_OSG_DIM_MAX)
+		return 0;
+	row = ((unsigned long long)width * (type < 7 ? bits[type] : 32) + 7) / 8;
 	if (row < line_offset)
 		row = line_offset;
 	return row * height;

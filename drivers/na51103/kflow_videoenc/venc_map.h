@@ -185,8 +185,10 @@ unsigned char venc_osg_alpha(unsigned int a, int *clamped);
  * The bytes an OSG window's picture spans from its address: height lines of
  * line_offset bytes, or of the picture's own width if that is wider (type:
  * 0 ARGB1555, 1 ARGB8888, 2 ARGB4444, 3 RGB565, 4..6 I1 / I2 / I4; any
- * other as four bytes a pixel)
+ * other as four bytes a pixel). 0 for a picture the engine cannot take:
+ * no width or height, or one past its 13-bit fields (VENC_OSG_DIM_MAX).
  */
+#define VENC_OSG_DIM_MAX	8191
 unsigned long long venc_osg_graph_bytes(unsigned int type, unsigned int width,
 					unsigned int height, unsigned int line_offset);
 void venc_jpeg_rc(const struct venc_jpeg_in *in, KDRV_VDOJPGE_RC *rc);

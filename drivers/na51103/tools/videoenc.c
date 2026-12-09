@@ -109,6 +109,15 @@ int main(int argc, char **argv)
 	osg.st_osg_win.st_grap.pa_addr = hdal_base + hdal_size - 1024;	/* 2048 bytes */
 	io(dev, H26X_ENC_IOC_SET_OSG_WIN, &osg, "SET_OSG_WIN past the area", EINVAL);
 	osg.st_osg_win.st_grap.pa_addr = hdal_base + 0x100000;
+	osg.st_osg_win.st_grap.width = 0x2000 + 64;	/* past the engine's 13 bits */
+	io(dev, H26X_ENC_IOC_SET_OSG_WIN, &osg, "SET_OSG_WIN width 8256", EINVAL);
+	osg.st_osg_win.st_grap.width = 64;
+	/* a mask window (mode 1) reads no picture: no address needed */
+	osg.st_osg_win.st_grap.pa_addr = 0;
+	osg.st_osg_win.st_disp.mode = 1;
+	io(dev, H26X_ENC_IOC_SET_OSG_WIN, &osg, "SET_OSG_WIN mask, no picture", 0);
+	osg.st_osg_win.st_disp.mode = 0;
+	osg.st_osg_win.st_grap.pa_addr = hdal_base + 0x100000;
 	io(dev, H26X_ENC_IOC_SET_OSG_WIN, &osg, "SET_OSG_WIN 1", 0);
 	memset(&osg2, 0, sizeof(osg2));
 	osg2.fd = fd;

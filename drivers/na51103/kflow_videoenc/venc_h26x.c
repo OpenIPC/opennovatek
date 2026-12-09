@@ -415,15 +415,17 @@ static long osg_win_locked(int set, FD_H26XENC_OSG_WIN *o, KDRV_VDOENC_OSG_WIN *
 		o->st_osg_win = c->osg_win[o->st_osg_win.osg_idx];
 		return 0;
 	}
-	if (o->st_osg_win.enable) {
+	if (o->st_osg_win.enable && !o->st_osg_win.st_disp.mode) {
 		/*
-		 * the engine reads the picture by physical address: it has to
-		 * be HDAL memory (a pool), as libhdal checks its stamp images
+		 * a picture window (mode 0; a mask, mode 1, reads none): the
+		 * engine reads the picture by physical address, so it has to
+		 * be HDAL memory (a pool), as libhdal checks its stamp images,
+		 * and of a size the engine takes as given
 		 */
 		const H26XENC_OSG_GRAP *g = &o->st_osg_win.st_grap;
 		u64 len = venc_osg_graph_bytes(g->type, g->width, g->height, g->line_offset);
 
-		if (!g->pa_addr || !nvt_hdal_mem_ok(g->pa_addr, len ? len : 1)) {
+		if (!len || !g->pa_addr || !nvt_hdal_mem_ok(g->pa_addr, len)) {
 			venc_err(&venc_h26x, "h26x osg %d: picture at %#lx (%llu bytes) not in the HDAL memory\n",
 				 o->st_osg_win.osg_idx, (unsigned long)g->pa_addr, (unsigned long long)len);
 			*err = -EINVAL;

@@ -617,12 +617,17 @@ static void test_osg_graph(void)
 	CHECK_EQ(venc_osg_graph_bytes(4, 9, 1, 0), 2);
 	CHECK_EQ(venc_osg_graph_bytes(5, 9, 1, 0), 3);
 	CHECK_EQ(venc_osg_graph_bytes(6, 9, 1, 0), 5);
-	/* an unknown type: four bytes a pixel; nothing to read: 0 */
+	/* an unknown type: four bytes a pixel */
 	CHECK_EQ(venc_osg_graph_bytes(9, 3, 1, 0), 12);
+	/* the largest the engine takes, and no picture: 0 for none, nor one past its 13 bits */
+	CHECK_EQ(venc_osg_graph_bytes(1, 8191, 8191, 0xffff), 0xffffull * 8191);
 	CHECK_EQ(venc_osg_graph_bytes(0, 64, 0, 128), 0);
-	/* no wrap-around in 64 bits */
-	CHECK_EQ(venc_osg_graph_bytes(1, 0xffffffffu, 0xffffffffu, 0xffff),
-		 0xffffffffull * 4 * 0xffffffffull);
+	CHECK_EQ(venc_osg_graph_bytes(0, 0, 32, 128), 0);
+	CHECK_EQ(venc_osg_graph_bytes(1, 8192, 1, 0), 0);
+	CHECK_EQ(venc_osg_graph_bytes(1, 1, 8192, 0), 0);
+	/* sizes whose product would wrap 64 bits (and the engine would read narrowed) */
+	CHECK_EQ(venc_osg_graph_bytes(1, 0xffffffffu, 0xffffffffu, 0xffff), 0);
+	CHECK_EQ(venc_osg_graph_bytes(1, 0x2000 + 64, 0x2000 + 32, 128), 0);
 
 	/* the region check: inside, at either end, past them, wrapped, empty */
 	CHECK(nvt_hdal_range_in(0x65c9000, 0x19a37000, 0x10800000, 4096));
