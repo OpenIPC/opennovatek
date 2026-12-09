@@ -51,8 +51,8 @@ returns for most failures.
 | V1 | `VPD_SET_GRAPH` | graph description (72 header + body) | stores it in slot 1..8, writes the id back (App) |
 | V2 | `VPD_APPLY` | graph bit mask (4) | new gs versions of those graphs, applied together (App) |
 | V3 | `VPD_POLL` | 12 | implemented (App) |
-| V4 | `VPD_GET_COPY_MULTI_DOUT` | 8 | implemented (App) |
-| V5 | `VPD_PUT_COPY_MULTI_DIN` | 12 | implemented (App) |
+| V4 | `VPD_GET_COPY_MULTI_DOUT` | 8 | implemented (App); an entry whose bitstream or extra buffer is not the caller's user memory: its `retval` -EFAULT, its bitstream left queued, the ioctl -EFAULT |
+| V5 | `VPD_PUT_COPY_MULTI_DIN` | 12 | implemented (App); an entry whose bitstream is not the caller's user memory is not put, the ioctl -EFAULT |
 | V6 | `VPD_UPDATE_ENTITY_SETTING` | 568 + data | new parameters for capture/decoder/vpe/h26x of an applied graph (App) |
 | V20 | `VPD_REQUEST_KEYFRAME` | channel fd (20) | `em_signal(h26x fd, 'FKEY')` |
 | V22..25 | `VPD_GET/RELEASE_VG_BUFFER`, `PULL_OUT/RELEASE_OUT_BUFFER` | 256 | implemented (App; PULL_OUT copies 520 bytes) |
@@ -184,8 +184,11 @@ v2.133 numbers, V4 entries, V24 and V25) is first made the v2.133 image
 (`vpd_usr_from_v2132`, `vpd_enc_from_v2132`, `vpd_dout_from_v2132`) and
 then converted like that one, and back the same way. `vpd_compat.c` converts every command whose layout differs
 into the native structure in a kernel buffer, runs it through the native
-handler with the address limit raised (as NA51068's front does) and
-converts the result back; the layouts are segment lists in
+handler on that buffer (`vpd_kernel_ioctl()`, as NA51068's front does: the
+structure and the converted arrays of `VPD_POLL` and the multi copies are
+read and written in place, no address limit is raised) and converts the
+result back; pointers inside the structures still name the caller's user
+memory, reached with `copy_*_user()` under its own limit; the layouts are segment lists in
 `vpd_compat_lib.c` (both sizes checked at load and by the host test).
 Graph descriptions are rebuilt entity by entity (vpe data one word
 longer, the h26x parameter set 480 bytes, offsets remapped), accepting
@@ -195,9 +198,7 @@ dataout and datain lists are converted entry by entry; vpe job chains
 (p_next, or vpe_num consecutive entries as libhdal sends them) become one
 kernel array; `read()` hands a 32-bit caller the 64-byte
 notification. Result queue handles are small numbers for every caller.
-A pulled bitstream describes no wrapped second part there. It relies on
-`set_fs()` and on no PAN (CONFIG_ARM64_PAN off; the NA51103 Cortex-A53
-has none), checked at build time.
+A pulled bitstream describes no wrapped second part there.
 
 A refused 32-bit graph description or entity update logs the check that
 failed, with the caller's offset, the value and the limit. Only this

@@ -11,6 +11,11 @@ all: $(TESTS)
 %_test: %_test.c $(wildcard ../*/*.[ch]) host.h
 	$(CC) $(CFLAGS) -o $@ $<
 
+# vpd_uaccess_test: kernel headers from vpd_host/ (a simulated user/kernel
+# address space, no way to raise the limit)
+vpd_uaccess_test: CFLAGS += -Ivpd_host
+vpd_uaccess_test: $(wildcard vpd_host/*.h vpd_host/linux/*.h)
+
 clean:
 	rm -f $(TESTS)
 

@@ -120,14 +120,14 @@ static int pick_slot(int id)
 	return -1;
 }
 
-static long set_graph(void __user *arg)
+static long set_graph(vpd_arg_t arg)
 {
 	vpd_graph_t h;
 	struct vpd_slot *s;
 	void *desc;
 	int idx, n, id;
 
-	if (copy_from_user(&h, arg, sizeof(h)))
+	if (vpd_arg_in(&h, arg, sizeof(h)))
 		return -EFAULT;
 	/*
 	 * a converted 32-bit description was held to this limit at its own
@@ -135,14 +135,14 @@ static long set_graph(void __user *arg)
 	 * 32-bit caller's native-numbered VPD_SET_GRAPH is held to it here.
 	 */
 	if (h.len < (int)sizeof(h) ||
-	    (!vpd_converted_call() && (unsigned int)h.len >= vpd_graph_max_len(h.type))) {
+	    (!vpd_arg_converted(arg) && (unsigned int)h.len >= vpd_graph_max_len(h.type))) {
 		vpd_err("set_graph: size %d (max %u)\n", h.len, vpd_graph_max_len(h.type));
 		return -EINVAL;
 	}
 	desc = kvmalloc(h.len, GFP_KERNEL);
 	if (!desc)
 		return -ENOMEM;
-	if (copy_from_user(desc, arg, h.len)) {
+	if (vpd_arg_in(desc, arg, h.len)) {
 		kvfree(desc);
 		return -EFAULT;
 	}
@@ -171,7 +171,7 @@ static long set_graph(void __user *arg)
 	s->n = n;
 	mutex_unlock(&vpd_lock);
 	vpd_dbg("set_graph: graph %d type %u, %d entities\n", idx, h.type, n);
-	if (put_user(id, (int __user *)((char __user *)arg + offsetof(vpd_graph_t, id))))
+	if (vpd_arg_out(vpd_arg_at(arg, offsetof(vpd_graph_t, id)), &id, sizeof(id)))
 		return -EFAULT;
 	return 0;
 }
@@ -608,13 +608,13 @@ static void set_pool_layouts(void)
  * to (GS_OLD_VERSION_NOT_FINISH: the one before is still stopping) is
  * dropped and fails it too, so VPD's applied version stays the one gs runs.
  */
-static long apply(void __user *arg)
+static long apply(vpd_arg_t arg)
 {
 	vpd_graph_list_t list;
 	APPLY_LIST_HDL al;
 	int i, ret = 0, gret = GS_OK, dropped = 0;
 
-	if (copy_from_user(&list, arg, sizeof(list)))
+	if (vpd_arg_in(&list, arg, sizeof(list)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
 	al = gs_create_apply_list();
@@ -725,26 +725,27 @@ unsigned int vpd_channel_fd(int id, int line_idx, int which)
 	return line_fd(id, line_idx, types[which], NULL);	/* caller holds vpd_lock */
 }
 
-static long get_fd(void __user *arg)
+static long get_fd(vpd_arg_t arg)
 {
 	vpd_get_fd_t g;
 
-	if (copy_from_user(&g, arg, sizeof(g)))
+	if (vpd_arg_in(&g, arg, sizeof(g)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
 	g.get_fd = line_fd(g.channel_fd.id, g.channel_fd.line_idx, g.type, NULL);
 	mutex_unlock(&vpd_lock);
-	if (copy_to_user(arg, &g, sizeof(g)))
+	if (vpd_arg_out(arg, &g, sizeof(g)))
 		return -EFAULT;
 	return 0;
 }
 
-static long query_graph(void __user *arg)
+/* the ids go to g_array, the caller's user memory */
+static long query_graph(vpd_arg_t arg)
 {
 	vpd_query_graph_t q;
 	int i, v;
 
-	if (copy_from_user(&q, arg, sizeof(q)))
+	if (vpd_arg_in(&q, arg, sizeof(q)))
 		return -EFAULT;
 	if (VPD_GRAPH_ID(q.id))
 		return 0;
@@ -762,7 +763,7 @@ static long query_graph(void __user *arg)
 	return 0;
 }
 
-static long update_entity(void __user *arg)
+static long update_entity(vpd_arg_t arg)
 {
 	static struct vpd_em_data d;	/* under vpd_lock */
 	vpd_update_entity_t *u;
@@ -770,14 +771,14 @@ static long update_entity(void __user *arg)
 	int len, size, ver = 0, ret = 0;
 	unsigned int fd;
 
-	if (get_user(len, (int __user *)((char __user *)arg + offsetof(vpd_update_entity_t, len))))
+	if (vpd_arg_in(&len, vpd_arg_at(arg, offsetof(vpd_update_entity_t, len)), sizeof(len)))
 		return -EFAULT;
 	if (len < (int)sizeof(*u) || len > (int)VPD_UPDATE_MAX)
 		return -EINVAL;
 	u = kmalloc(len, GFP_KERNEL);
 	if (!u)
 		return -ENOMEM;
-	if (copy_from_user(u, arg, len)) {
+	if (vpd_arg_in(u, arg, len)) {
 		ret = -EFAULT;
 		goto out_free;
 	}
@@ -820,12 +821,12 @@ out_free:
 	return ret;
 }
 
-static long request_keyframe(void __user *arg)
+static long request_keyframe(vpd_arg_t arg)
 {
 	vpd_channel_fd_t c;
 	unsigned int fd;
 
-	if (copy_from_user(&c, arg, sizeof(c)))
+	if (vpd_arg_in(&c, arg, sizeof(c)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
 	fd = line_fd(c.id, c.line_idx, VPD_H26X_ENC_ENTITY_TYPE, NULL);
@@ -837,18 +838,18 @@ static long request_keyframe(void __user *arg)
 	return em_signal(fd, SIG_FORCE_KEYFRAME, NULL) < 0 ? -1 : 0;
 }
 
-static long alloc_usr_proc_fd(void __user *arg)
+static long alloc_usr_proc_fd(vpd_arg_t arg)
 {
 	vpd_usr_proc_fd_t u;
 	unsigned int t;
 
-	if (copy_from_user(&u, arg, sizeof(u)))
+	if (vpd_arg_in(&u, arg, sizeof(u)))
 		return -EFAULT;
 	t = vpd_em_type(u.type);
 	mutex_lock(&vpd_lock);
 	u.fd = t ? vpd_em_fd(t, u.chip, u.engine, u.minor) : 0;
 	mutex_unlock(&vpd_lock);
-	if (copy_to_user(arg, &u, sizeof(u)))
+	if (vpd_arg_out(arg, &u, sizeof(u)))
 		return -EFAULT;
 	/*
 	 * The vendor returns the fd; but an audio entity's (types 0x80, 0x81)
@@ -859,7 +860,7 @@ static long alloc_usr_proc_fd(void __user *arg)
 	return (int)u.fd < 0 ? 0 : u.fd;
 }
 
-long vpd_ioctl_graph(unsigned int cmd, void __user *arg)
+long vpd_ioctl_graph(unsigned int cmd, vpd_arg_t arg)
 {
 	switch (cmd) {
 	case VPD_SET_GRAPH:		return set_graph(arg);

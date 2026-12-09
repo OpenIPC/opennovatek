@@ -78,26 +78,26 @@ static struct vg_slot *find_pa(unsigned int pa)
 #define VPD_RELEASE_VG_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 23, 248)
 static const unsigned short vg_bufs[] = { offsetof(vpd_vg_buffer_t, buffer_info) };
 
-static int vg_get_user(vpd_vg_buffer_t *v, void __user *arg, int v2132)
+static int vg_get_user(vpd_vg_buffer_t *v, vpd_arg_t arg, int v2132)
 {
 	unsigned char u[248];
 
 	if (!v2132)
-		return copy_from_user(v, arg, sizeof(*v)) ? -1 : 0;
-	if (copy_from_user(u, arg, sizeof(u)))
+		return vpd_arg_in(v, arg, sizeof(*v)) ? -1 : 0;
+	if (vpd_arg_in(u, arg, sizeof(u)))
 		return -1;
 	vpd_usr_from_v2132(v, sizeof(*v), u, sizeof(u), vg_bufs, 1);
 	return 0;
 }
 
-static int vg_put_user(void __user *arg, const vpd_vg_buffer_t *v, int v2132)
+static int vg_put_user(vpd_arg_t arg, const vpd_vg_buffer_t *v, int v2132)
 {
 	unsigned char u[248];
 
 	if (!v2132)
-		return copy_to_user(arg, v, sizeof(*v)) ? -1 : 0;
+		return vpd_arg_out(arg, v, sizeof(*v)) ? -1 : 0;
 	vpd_usr_to_v2132(u, sizeof(u), v, sizeof(*v), vg_bufs, 1);
-	return copy_to_user(arg, u, sizeof(u)) ? -1 : 0;
+	return vpd_arg_out(arg, u, sizeof(u)) ? -1 : 0;
 }
 
 static int is_varlen(unsigned int t)
@@ -273,7 +273,7 @@ static int release_buf(unsigned int fd, const struct vpd_vgbuf *b)
 }
 
 /* the vendor registers both as postprocess hooks; the "pre" one reads the input buffer */
-static long get_vg_buffer(void __user *arg, int v2132)
+static long get_vg_buffer(vpd_arg_t arg, int v2132)
 {
 	vpd_vg_buffer_t v;
 	struct vg_slot *s = NULL;
@@ -367,7 +367,7 @@ static long get_vg_buffer(void __user *arg, int v2132)
 	return -EFAULT;
 }
 
-static long release_vg_buffer(void __user *arg, int v2132)
+static long release_vg_buffer(vpd_arg_t arg, int v2132)
 {
 	vpd_vg_buffer_t v;
 	struct vg_slot *s;
@@ -405,7 +405,7 @@ static long release_vg_buffer(void __user *arg, int v2132)
 #define VPD_PULL_OUT_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 24, 248)
 #define VPD_RELEASE_OUT_BUFFER_V2132	_IOC(_IOC_READ | _IOC_WRITE, 'V', 25, 248)
 
-static int pull_to_v2132(void __user *arg, const vpd_pull_t *p, const vpd_dout_bs_t *bs)
+static int pull_to_v2132(vpd_arg_t arg, const vpd_pull_t *p, const vpd_dout_bs_t *bs)
 {
 	unsigned char *u = kzalloc(VPD_V2132_PULL_SIZE, GFP_KERNEL);
 	vpd_get_copy_dout_t d;
@@ -429,12 +429,12 @@ static int pull_to_v2132(void __user *arg, const vpd_pull_t *p, const vpd_dout_b
 	d.channel_fd = p->channel_fd;
 	d.bs = *bs;
 	vpd_dout_to_v2132(u + 224, &d);
-	r = copy_to_user(arg, u, VPD_V2132_PULL_SIZE) ? -EFAULT : 0;
+	r = vpd_arg_out(arg, u, VPD_V2132_PULL_SIZE) ? -EFAULT : 0;
 	kfree(u);
 	return r;
 }
 
-static long pull_out_buffer(void __user *arg, int v2132)
+static long pull_out_buffer(vpd_arg_t arg, int v2132)
 {
 	vpd_pull_t *p;
 	vpd_dout_bs_t bs;
@@ -446,12 +446,12 @@ static long pull_out_buffer(void __user *arg, int v2132)
 	if (!p)
 		return -1;
 	if (v2132) {
-		if (copy_from_user(&p->channel_fd, arg, sizeof(p->channel_fd)) ||
-		    copy_from_user(&p->timeout_ms, (char __user *)arg + 220, 4)) {
+		if (vpd_arg_in(&p->channel_fd, arg, sizeof(p->channel_fd)) ||
+		    vpd_arg_in(&p->timeout_ms, vpd_arg_at(arg, 220), 4)) {
 			kfree(p);
 			return 0;
 		}
-	} else if (copy_from_user(p, arg, sizeof(*p))) {
+	} else if (vpd_arg_in(p, arg, sizeof(*p))) {
 		kfree(p);
 		return 0;
 	}
@@ -485,7 +485,7 @@ static long pull_out_buffer(void __user *arg, int v2132)
 		 * A 32-bit caller's layout has one: its converted call keeps it
 		 * in bs's kernel-only words, for vpd_compat_pull_out().
 		 */
-		if (bs.bs2_len && !vpd_converted_call()) {
+		if (bs.bs2_len && !vpd_arg_converted(arg)) {
 			printm("VP", "pull out buffer: %u wrapped bytes not described (graph %#x line %d)\n",
 			       bs.bs2_len, p->channel_fd.id, p->channel_fd.line_idx);
 			bs.bs2_len = bs.bs2_pa = 0;
@@ -504,7 +504,7 @@ static long pull_out_buffer(void __user *arg, int v2132)
 		p->dout.bs = bs;
 		if (v2132)
 			ret = pull_to_v2132(arg, p, &bs);
-		else if (copy_to_user(arg, p, sizeof(*p)))
+		else if (vpd_arg_out(arg, p, sizeof(*p)))
 			ret = -EFAULT;
 	} else if (ret == -4) {
 		printm("VP", "pull out buffer: timeout (graph %#x line %d)\n", p->channel_fd.id,
@@ -515,7 +515,7 @@ static long pull_out_buffer(void __user *arg, int v2132)
 }
 
 /* finishes the oldest pulled bitstream of the channel */
-static long release_out_buffer(void __user *arg, int v2132)
+static long release_out_buffer(vpd_arg_t arg, int v2132)
 {
 	vpd_get_copy_dout_t d;
 	unsigned int fd;
@@ -523,10 +523,10 @@ static long release_out_buffer(void __user *arg, int v2132)
 	if (v2132) {
 		unsigned char u[VPD_V2132_DOUT_SIZE];
 
-		if (copy_from_user(u, arg, sizeof(u)))
+		if (vpd_arg_in(u, arg, sizeof(u)))
 			return 0;
 		vpd_dout_from_v2132(&d, u);
-	} else if (copy_from_user(&d, arg, sizeof(d))) {
+	} else if (vpd_arg_in(&d, arg, sizeof(d))) {
 		return 0;
 	}
 	mutex_lock(&vpd_lock);
@@ -538,7 +538,7 @@ static long release_out_buffer(void __user *arg, int v2132)
 	return dt_put(fd, &d.bs, 1);
 }
 
-long vpd_ioctl_vgbuf(unsigned int cmd, void __user *arg)
+long vpd_ioctl_vgbuf(unsigned int cmd, vpd_arg_t arg)
 {
 	switch (cmd) {
 	case VPD_GET_VG_BUFFER:		return get_vg_buffer(arg, 0);

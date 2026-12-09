@@ -396,13 +396,14 @@ void vpd_disp_applied(void)
 		}
 }
 
-static long clear_window(void __user *arg)
+/* the picture comes from in_buf, the caller's user memory */
+static long clear_window(vpd_arg_t arg)
 {
 	struct clrwin_req r;
 	const vpd_lcd_sys_info_t *li;
 	unsigned int size, lcd, waited;
 
-	if (copy_from_user(&r.c, arg, sizeof(r.c)))
+	if (vpd_arg_in(&r.c, arg, sizeof(r.c)))
 		return -EFAULT;
 	if (r.c.in_fmt != VPD_CLRWIN_YUV420 && r.c.in_fmt != VPD_CLRWIN_YUV422) {
 		vpd_err("clear window: format %#x not supported\n", r.c.in_fmt);
@@ -482,11 +483,11 @@ static long clear_window(void __user *arg)
 	return 0;
 }
 
-static long get_clear_state(void __user *arg)
+static long get_clear_state(vpd_arg_t arg)
 {
 	vpd_get_clr_win_t g;
 
-	if (copy_from_user(&g, arg, sizeof(g)))
+	if (vpd_arg_in(&g, arg, sizeof(g)))
 		return -5;
 	if ((unsigned int)g.lcd_vch > 2)
 		return -EFAULT;
@@ -495,15 +496,16 @@ static long get_clear_state(void __user *arg)
 	/* 2: waiting for an apply, 0: being painted (as the vendor's while its jobs run), 1: ready */
 	g.clrwin_stat = clrwin[g.lcd_vch].n ? 2 : clrwin_todo[g.lcd_vch].n ? 0 : 1;
 	mutex_unlock(&vpd_lock);
-	return copy_to_user(arg, &g, sizeof(g)) ? -5 : 0;
+	return vpd_arg_out(arg, &g, sizeof(g)) ? -5 : 0;
 }
 
-static long draw_lines(void __user *arg)
+/* the lines come from (and go back to) d.lines, the caller's user memory */
+static long draw_lines(vpd_arg_t arg)
 {
 	vpd_draw_lines_t d;
 	void *p = NULL;
 
-	if (copy_from_user(&d, arg, sizeof(d)))
+	if (vpd_arg_in(&d, arg, sizeof(d)))
 		return -5;
 	if (d.lcd_id >= VPD_LCD_LINES || d.line_nu > VPD_MAX_LINES)
 		return -EFAULT;
@@ -527,13 +529,13 @@ static long draw_lines(void __user *arg)
 }
 
 /* the stored lines (as many as fit) and their count */
-static long get_draw_lines(void __user *arg)
+static long get_draw_lines(vpd_arg_t arg)
 {
 	vpd_draw_lines_t d;
 	unsigned int n;
 	long ret = 0;
 
-	if (copy_from_user(&d, arg, sizeof(d)))
+	if (vpd_arg_in(&d, arg, sizeof(d)))
 		return -5;
 	if (d.lcd_id >= VPD_LCD_LINES)
 		return -EFAULT;
@@ -544,12 +546,13 @@ static long get_draw_lines(void __user *arg)
 					   min(n, d.line_nu) * VPD_LINE_PARAM_SIZE))
 		ret = -5;
 	mutex_unlock(&vpd_lock);
-	if (!ret && put_user(n, &((vpd_draw_lines_t __user *)arg)->line_nu))
+	if (!ret && vpd_arg_out(vpd_arg_at(arg, offsetof(vpd_draw_lines_t, line_nu)), &n,
+				sizeof(d.line_nu)))
 		ret = -5;
 	return ret;
 }
 
-long vpd_ioctl_disp(unsigned int cmd, void __user *arg)
+long vpd_ioctl_disp(unsigned int cmd, vpd_arg_t arg)
 {
 	switch (cmd) {
 	case VPD_CLEAR_WINDOW:		return clear_window(arg);

@@ -157,7 +157,7 @@ static int destroy_pools(void)
 	return 0;
 }
 
-static long set_mem_init(void __user *arg)
+static long set_mem_init(vpd_arg_t arg)
 {
 	vpd_mem_init_t *m;
 	int i, ret = 0;
@@ -169,7 +169,7 @@ static long set_mem_init(void __user *arg)
 	m = vmalloc(sizeof(*m));
 	if (!m)
 		return -ENOMEM;
-	if (copy_from_user(m, arg, sizeof(*m))) {
+	if (vpd_arg_in(m, arg, sizeof(*m))) {
 		vfree(m);
 		return -EFAULT;
 	}
@@ -225,12 +225,12 @@ static long set_mem_uninit(void)
 }
 
 /* in: ddr_id and type; out: the entry user space set (size 0 if none) */
-static long get_pool_info(void __user *arg)
+static long get_pool_info(vpd_arg_t arg)
 {
 	vpd_pool_size_info_t p;
 	int i;
 
-	if (copy_from_user(&p, arg, sizeof(p)))
+	if (vpd_arg_in(&p, arg, sizeof(p)))
 		return -EFAULT;
 	if (mem_init)
 		for (i = 0; i < VPD_MAX_POOL_NUM && mem_init->pool_info[i].size; i++)
@@ -242,10 +242,11 @@ static long get_pool_info(void __user *arg)
 	p.size = 0;
 	p.start_addr = 0;
 found:
-	return copy_to_user(arg, &p, sizeof(p)) ? -EFAULT : 0;
+	return vpd_arg_out(arg, &p, sizeof(p)) ? -EFAULT : 0;
 }
 
-static long clear_all_blk(void __user *arg)
+/* arg: a number (the vendor's), not a pointer */
+static long clear_all_blk(unsigned long arg)
 {
 	unsigned int *fds;
 	int n, i, ret;
@@ -260,19 +261,19 @@ static long clear_all_blk(void __user *arg)
 			usr_stop_fd(fds[i]);
 		kfree(fds);
 	}
-	ret = ms_clear_all_blk((unsigned long)arg);
+	ret = ms_clear_all_blk(arg);
 	if (ret < 0)
 		vpd_err("ms_clear_all_blk failed (%d)\n", ret);
 	return ret;
 }
 
-static long clear_blk_by_pool(void __user *arg)
+static long clear_blk_by_pool(vpd_arg_t arg)
 {
 	vpd_clear_pool_blk_t c;
 	unsigned int *fds;
 	int n, i, ret;
 
-	if (copy_from_user(&c, arg, sizeof(c)))
+	if (vpd_arg_in(&c, arg, sizeof(c)))
 		return -EFAULT;
 	c.pool_name[sizeof(c.pool_name) - 1] = 0;
 	n = ms_query_reserve_buf_fd_by_pool(0, NULL, c.pool_name, c.ddr_id);
@@ -291,7 +292,7 @@ static long clear_blk_by_pool(void __user *arg)
 	return ret;
 }
 
-long vpd_ioctl_mem(unsigned int cmd, void __user *arg)
+long vpd_ioctl_mem(unsigned int cmd, vpd_arg_t arg)
 {
 	long ret;
 	int state;
@@ -309,10 +310,10 @@ long vpd_ioctl_mem(unsigned int cmd, void __user *arg)
 		break;
 	case VPD_GET_MEM_INIT_STATE:
 		state = mem_init != NULL;
-		ret = put_user(state, (int __user *)arg) ? -EFAULT : 0;
+		ret = vpd_arg_out(arg, &state, sizeof(state)) ? -EFAULT : 0;
 		break;
 	case VPD_CLEAR_ALL_BLK:
-		ret = clear_all_blk(arg);
+		ret = clear_all_blk(vpd_arg_value(arg));
 		break;
 	case VPD_CLEAR_BLK_BY_POOL:
 		ret = clear_blk_by_pool(arg);
@@ -323,7 +324,7 @@ long vpd_ioctl_mem(unsigned int cmd, void __user *arg)
 			pr_info("vpd: HDAL mem not initialized\n");
 			ret = -EFAULT;
 		} else {
-			ret = copy_to_user(arg, mem_init->ddr_info, sizeof(mem_init->ddr_info)) ?
+			ret = vpd_arg_out(arg, mem_init->ddr_info, sizeof(mem_init->ddr_info)) ?
 			      -EFAULT : 0;
 		}
 		break;

@@ -563,12 +563,12 @@ static long not_implemented(unsigned int cmd)
 	return -1;
 }
 
-static long send_log(void __user *arg)
+static long send_log(vpd_arg_t arg)
 {
 	vpd_send_log_t l;
 	char *buf;
 
-	if (copy_from_user(&l, arg, sizeof(l)))
+	if (vpd_arg_in(&l, arg, sizeof(l)))
 		return -EFAULT;
 	if (l.length > 318) {
 		printm("VP", "log length %u over 319\n", l.length);
@@ -587,13 +587,13 @@ static long send_log(void __user *arg)
 	return 0;
 }
 
-static long set_qp_ratio(void __user *arg)
+static long set_qp_ratio(vpd_arg_t arg)
 {
 	vpd_codec_qp_ratio_t q;
 	void *dst;
 	size_t n;
 
-	if (copy_from_user(&q, arg, sizeof(q)))
+	if (vpd_arg_in(&q, arg, sizeof(q)))
 		return -EFAULT;
 	switch (q.codec_type) {
 	case 0:
@@ -615,12 +615,12 @@ static long set_qp_ratio(void __user *arg)
 	return copy_from_user(dst, (void __user *)(unsigned long)q.p_table, n) ? -EFAULT : 0;
 }
 
-static long usr_va_info(void __user *arg)
+static long usr_va_info(vpd_arg_t arg)
 {
 	vpd_get_usr_va_info_t u;
 	struct vm_area_struct *vma;
 
-	if (copy_from_user(&u, arg, sizeof(u)))
+	if (vpd_arg_in(&u, arg, sizeof(u)))
 		return -EFAULT;
 	u.pa = vos_cpu_get_phy_addr(u.va);
 	u.cached = 0;
@@ -631,17 +631,17 @@ static long usr_va_info(void __user *arg)
 	mmap_read_unlock(current->mm);
 	if (u.pa == VOS_ADDR_INVALID) {
 		u.pa = 0;
-		return copy_to_user(arg, &u, sizeof(u)) ? -EFAULT : -1;
+		return vpd_arg_out(arg, &u, sizeof(u)) ? -EFAULT : -1;
 	}
-	return copy_to_user(arg, &u, sizeof(u)) ? -EFAULT : 0;
+	return vpd_arg_out(arg, &u, sizeof(u)) ? -EFAULT : 0;
 }
 
-static long flush(void __user *arg)
+static long flush(vpd_arg_t arg)
 {
 	vpd_flush_data_t f;
 	int dir;
 
-	if (copy_from_user(&f, arg, sizeof(f)))
+	if (vpd_arg_in(&f, arg, sizeof(f)))
 		return -EFAULT;
 	dir = f.dir == VPD_FLUSH_DIR_DMA_TO_DEVICE ? VOS_DMA_TO_DEVICE :
 	      f.dir == VPD_FLUSH_DIR_DMA_FROM_DEVICE ? VOS_DMA_FROM_DEVICE : VOS_DMA_BIDIRECTIONAL;
@@ -650,11 +650,11 @@ static long flush(void __user *arg)
 	return 0;
 }
 
-static long hdal_module_info_set(void __user *arg)
+static long hdal_module_info_set(vpd_arg_t arg)
 {
 	vpd_hdal_module_info_t m;
 
-	if (copy_from_user(&m, arg, sizeof(m)))
+	if (vpd_arg_in(&m, arg, sizeof(m)))
 		return -EFAULT;
 	mutex_lock(&vpd_lock);
 	vpd_hdal_info_set(&hdal_module_info, &m);
@@ -662,11 +662,11 @@ static long hdal_module_info_set(void __user *arg)
 	return 0;
 }
 
-static long max_fps_ioctl(unsigned int cmd, void __user *arg)
+static long max_fps_ioctl(unsigned int cmd, vpd_arg_t arg)
 {
 	vpd_hdal_max_fps_t f;
 
-	if (copy_from_user(&f, arg, sizeof(f)))
+	if (vpd_arg_in(&f, arg, sizeof(f)))
 		return -EFAULT;
 	if (cmd == VPD_SET_HDAL_MAX_FPS) {
 		if (f.lcd_idx >= VPD_MAX_LCD_NUM || f.fps > 60)
@@ -675,14 +675,14 @@ static long max_fps_ioctl(unsigned int cmd, void __user *arg)
 		return 0;
 	}
 	f.fps = f.lcd_idx < VPD_MAX_LCD_NUM ? max_fps[f.lcd_idx] : 30;
-	return copy_to_user(arg, &f, sizeof(f)) ? -EFAULT : 0;
+	return vpd_arg_out(arg, &f, sizeof(f)) ? -EFAULT : 0;
 }
 
-static long chk_buf_ioctl(unsigned int cmd, void __user *arg)
+static long chk_buf_ioctl(unsigned int cmd, vpd_arg_t arg)
 {
 	vpd_chk_trigger_buf_t c;
 
-	if (copy_from_user(&c, arg, sizeof(c)))
+	if (vpd_arg_in(&c, arg, sizeof(c)))
 		return -EFAULT;
 	if (c.type >= ARRAY_SIZE(chk_buf))
 		return -1;
@@ -695,17 +695,25 @@ static long chk_buf_ioctl(unsigned int cmd, void __user *arg)
 	}
 	c.chk_in_buf = chk_buf[c.type].chk_in;
 	c.chk_out_buf = chk_buf[c.type].chk_out;
-	return copy_to_user(arg, &c, sizeof(c)) ? -EFAULT : 0;
+	return vpd_arg_out(arg, &c, sizeof(c)) ? -EFAULT : 0;
 }
 
-static long put_u64(void __user *arg, u64 v)
+static long put_u64(vpd_arg_t arg, u64 v)
 {
-	return copy_to_user(arg, &v, sizeof(v)) ? -EFAULT : 0;
+	return vpd_arg_out(arg, &v, sizeof(v)) ? -EFAULT : 0;
 }
 
-static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
+static long put_int(vpd_arg_t arg, int v)
 {
-	void __user *arg = (void __user *)uarg;
+	return vpd_arg_out(arg, &v, sizeof(v)) ? -EFAULT : 0;
+}
+
+/*
+ * Every command on its argument (vpd_arg_t): the caller's (vpd_ioctl()) or
+ * one a front converted into kernel memory (vpd_kernel_ioctl()).
+ */
+static long vpd_ioctl_arg(struct file *file, unsigned int cmd, vpd_arg_t arg)
+{
 	vpd_gmlib_dbg_t dbg;
 	vpd_sig_info_t sig;
 	unsigned long ts[2];	/* VPD_GET_TIMESTAMP2: two longs */
@@ -734,13 +742,13 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 		dbg.dbg_level = gmlib_dbglevel;
 		dbg.dbg_mode = gmlib_dbgmode;
 		dbg.dbg_quiet = quiet;
-		return copy_to_user(arg, &dbg, sizeof(dbg)) ? -EFAULT : 0;
+		return vpd_arg_out(arg, &dbg, sizeof(dbg)) ? -EFAULT : 0;
 	case VPD_SEND_LOGMSG:
 		return send_log(arg);
 	case VPD_GET_PLATFORM_INFO:
-		return copy_to_user(arg, sys_info, sizeof(*sys_info)) ? -1 : 0;
+		return vpd_arg_out(arg, sys_info, sizeof(*sys_info)) ? -1 : 0;
 	case VPD_UPDATE_PLATFORM_INFO:
-		return copy_from_user(sys_info, arg, sizeof(*sys_info)) ? -1 : 0;
+		return vpd_arg_in(sys_info, arg, sizeof(*sys_info)) ? -1 : 0;
 	case VPD_ENV_UPDATE:
 		/*
 		 * The vendor rebuilds the platform info from nvtmem and the
@@ -766,25 +774,25 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 		}
 		return 0;
 	case VPD_GET_PLATFORM_VERSION:
-		return copy_to_user(arg, &version, sizeof(version)) ? -1 : 0;
+		return vpd_arg_out(arg, &version, sizeof(version)) ? -1 : 0;
 	case VPD_GET_SYS_SPEC_INFO:
-		return copy_to_user(arg, &spec_info, sizeof(spec_info)) ? -1 : 0;
+		return vpd_arg_out(arg, &spec_info, sizeof(spec_info)) ? -1 : 0;
 	case VPD_SET_ENC_QP_RATIO:
 		return set_qp_ratio(arg);
 	case VPD_GET_SIG_INFO:
 		memset(&sig, 0, sizeof(sig));
 		sig_take(&sig);
-		return copy_to_user(arg, &sig, sizeof(sig)) ? -EFAULT : 0;
+		return vpd_arg_out(arg, &sig, sizeof(sig)) ? -EFAULT : 0;
 	case VPD_GET_SIG_NR:
-		return put_user(sig_nr, (int __user *)arg) ? -EFAULT : 0;
+		return put_int(arg, sig_nr);
 	case VPD_SET_SIG_NR:
-		return get_user(sig_nr, (int __user *)arg) ? -EFAULT : 0;
+		return vpd_arg_in(&sig_nr, arg, sizeof(sig_nr)) ? -EFAULT : 0;
 	case VPD_GET_TIMESTAMP:
-		return put_user((unsigned int)get_nvt_jiffies(), (unsigned int __user *)arg) ? -1 : 0;
+		return put_int(arg, (unsigned int)get_nvt_jiffies()) ? -1 : 0;
 	case VPD_GET_TIMESTAMP2:
 		ts[0] = get_nvt_jiffies();
 		ts[1] = jiffies;
-		return copy_to_user(arg, ts, sizeof(ts)) ? -1 : 0;
+		return vpd_arg_out(arg, ts, sizeof(ts)) ? -1 : 0;
 	case VPD_GET_JIFFIES_U64:
 		return put_u64(arg, hwclock_get_longcounter());
 	case VPD_FLUSH:
@@ -792,14 +800,14 @@ static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long uarg)
 	case VPD_GET_USR_VA_INFO:
 		return usr_va_info(arg);
 	case VPD_MODULE_INIT_DONE:
-		if (get_user(v, (int __user *)arg))
+		if (vpd_arg_in(&v, arg, sizeof(v)))
 			return -EFAULT;
 		lcd_ready = v;
 		return 0;
 	case VPD_SET_HDAL_MODULE_INFO:
 		return hdal_module_info_set(arg);
 	case VPD_GET_HDAL_MODULE_INFO:
-		return copy_to_user(arg, &hdal_module_info, sizeof(hdal_module_info)) ? -1 : 0;
+		return vpd_arg_out(arg, &hdal_module_info, sizeof(hdal_module_info)) ? -1 : 0;
 	case VPD_SET_HDAL_MAX_FPS:
 	case VPD_GET_HDAL_MAX_FPS:
 		return max_fps_ioctl(cmd, arg);
@@ -949,9 +957,24 @@ static int vpd_mmap(struct file *file, struct vm_area_struct *vma)
 			       vma->vm_page_prot);
 }
 
+static long vpd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	return vpd_ioctl_arg(file, cmd, vpd_uarg((void __user *)arg));
+}
+
 long vpd_native_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	return vpd_ioctl(file, cmd, arg);
+}
+
+/*
+ * A front's converted structure (k) and, for VPD_POLL and the multi copies,
+ * its converted array: no address limit is raised, the pointers inside
+ * still name the caller's user memory (vpd_arg_t).
+ */
+long vpd_kernel_ioctl(struct file *file, unsigned int cmd, void *k, void *array)
+{
+	return vpd_ioctl_arg(file, cmd, vpd_karg(k, array));
 }
 
 /* another chip's user ABI can be put in front of vpd_ioctl() (NA51068) */
