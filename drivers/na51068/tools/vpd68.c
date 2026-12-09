@@ -11,6 +11,12 @@
  *	vpd68 graph	a datain (24-byte SDK data) -> dataout graph: set, apply,
  *			query, get fd, release; GS_IOC_GET_LEFT_FRAMES on it
  *	vpd68 queue	result queue: status, an empty VPE receive, a refused trigger
+ *	vpd68 ptr	pointers inside the structures that name kernel memory
+ *			(KADDR, the kernel's text) are refused with EFAULT and
+ *			neither read nor written: the datain / dataout copies (the
+ *			front's converted entries), flush, VA info, log, graph
+ *			query, QP table, clear window; a datain -> dataout graph
+ *			still carries the caller's own bitstream through
  *	vpd68 cap	capture -> mjpege (64-byte SDK data) over a capture pool
  *			(needs entities for capture 0x10 engine 1 and jpeg 0x33
  *			minor 2, e.g. em_selftest.ko), 2 s, released
@@ -30,6 +36,8 @@
 #include <kflow_common/em.h>
 
 #define POOL_PA		0x10800000
+/* a kernel address: the 2G/2G split's linear map, the kernel's text (mapped, read-only) */
+#define KADDR		0x80008000u
 
 static int fd = -1;
 static int failures;
@@ -70,7 +78,7 @@ static void test_info(void)
 	CHECK(ioctl(fd, VPD68_ADJUST_TIMESTAMP, &at) == 0);
 }
 
-static void mem_init(unsigned int type, unsigned int size)
+static void mem_init_at(unsigned int type, unsigned int size, unsigned int pa)
 {
 	static vpd68_mem_init_t m;
 	int i;
@@ -78,11 +86,31 @@ static void mem_init(unsigned int type, unsigned int size)
 	memset(&m, 0, sizeof(m));
 	m.pool_info[0].type = type;
 	m.pool_info[0].size = size;
-	m.pool_info[0].start_addr = POOL_PA;
+	m.pool_info[0].start_addr = pa;
 	m.pool_info[0].add_to_ms = 1;
 	for (i = 0; i < VPD68_SHARED_POOL_NUM; i++)
 		m.pool_info[0].shared_pool[i] = VPD_END_POOL;
 	CHECK(ioctl(fd, VPD68_SET_MEM_INIT, &m) == 0);
+}
+
+static void mem_init(unsigned int type, unsigned int size)
+{
+	mem_init_at(type, size, POOL_PA);
+}
+
+/* the tree's HDAL area (hdal-memory/media: reg = <base size>), memory on every board; POOL_PA if none */
+static unsigned int hdal_base(void)
+{
+	unsigned char c[8];
+	unsigned int b = POOL_PA;
+	FILE *f = fopen("/proc/device-tree/hdal-memory/media/reg", "rb");
+
+	if (!f)
+		return b;
+	if (fread(c, 1, sizeof(c), f) == sizeof(c))
+		b = (unsigned int)c[0] << 24 | c[1] << 16 | c[2] << 8 | c[3];
+	fclose(f);
+	return b;
 }
 
 /* VPD_SET_MEM_UNINIT fails while an old graph version still uses a pool */
@@ -289,6 +317,142 @@ static void test_queue(void)
 	CHECK(ioctl(fd, USR_PROC_DESTROY_CB_QUEUE, &qi) == 0);
 }
 
+/* ioctl(cmd, arg) is refused with EFAULT */
+static int efault(unsigned long cmd, void *arg)
+{
+	errno = 0;
+	return ioctl(fd, cmd, arg) == -1 && errno == EFAULT;
+}
+
+static void test_ptr(void)
+{
+	vpd_graph_t *h = (vpd_graph_t *)g;
+	vpd68_din_entity_t *din;
+	vpd_dout_entity_t *dout;
+	vpd_entity_t *e;
+	vpd_graph_list_t list;
+	static vpd68_multi_din_t mi;
+	static vpd68_multi_dout_t mo;
+	static unsigned char bs[64], out[4096];
+	vpd_put_copy_multi_bs_t pc;
+	vpd_get_copy_multi_bs_t gc;
+	vpd68_poll_obj_t po;
+	vpd_poll_t pl;
+	unsigned int len = sizeof(*h), prev = 0, a, b, i;
+	int id, r, same;
+
+	/* KADDR is the kernel's under the 4.9 kernel's 2G/2G split, where the stack lies below it */
+	if ((unsigned long)&pl >= KADDR) {
+		printf("ptr: skipped (no 2G/2G split)\n");
+		return;
+	}
+	/* the pool where the board has memory: the bitstream goes through it */
+	mem_init_at(VPD_COMMON_POOL, 0x100000, hdal_base());
+	memset(g, 0, sizeof(g));
+	strcpy(h->name, "vpd68 ptr");
+	h->type = GRAPH_FILE_ENC;
+	a = add_entity(&len, &prev, VPD_DIN_ENTITY_TYPE, SN68(TYPE_DATAIN, 0, 0, 2));
+	e = (vpd_entity_t *)(g + a + VPD_ENTITY_HEAD_LEN);
+	e->pool[0].enable = 1;
+	e->pool[0].type = VPD_COMMON_POOL;
+	strcpy(e->pool[0].name, "vpd68_ptr");
+	e->pool[0].dst_fmt = VPD_BUFTYPE_DATA;
+	e->pool[0].size = 4096;
+	e->pool[0].count_decuple = 20;
+	din = edata(a);
+	din->fmt = VPD_BUFTYPE_DATA;
+	din->buf_dim.w = 64;
+	din->buf_dim.h = 64;
+	b = add_entity(&len, &prev, VPD_DOUT_ENTITY_TYPE, SN68(TYPE_DATAOUT, 0, 0, 2));
+	dout = edata(b);
+	dout->id = 2;
+	h->entity_nr = 2;
+	add_line(&len, 0, a, b);
+	CHECK(ioctl(fd, VPD_SET_GRAPH, g) == 0);
+	id = h->id;
+	list.array[0] = 1 << VPD_GRAPH_ID(id);
+	CHECK(ioctl(fd, VPD_APPLY, &list) == 0);
+
+	/* datain: a kernel address for the bitstream is not read */
+	memset(&mi, 0, sizeof(mi));
+	mi.din.channel_fd.id = id;
+	mi.din.bs_len = sizeof(bs);
+	mi.din.bs_buf = KADDR;
+	pc.nr_bs = 1;
+	pc.timeout_ms = 1000;
+	pc.multi_bs = (unsigned int)(unsigned long)&mi;
+	CHECK(efault(VPD_PUT_COPY_MULTI_DIN, &pc));
+	/* the caller's own bitstream goes in */
+	for (i = 0; i < sizeof(bs); i++)
+		bs[i] = (unsigned char)(0xa0 + i);
+	mi.din.bs_buf = (unsigned int)(unsigned long)bs;
+	r = ioctl(fd, VPD_PUT_COPY_MULTI_DIN, &pc);
+	printf("ptr: put the caller's bitstream: %d\n", r);
+	CHECK(r == 0);
+
+	/* dataout: a kernel address for the copy is not written, the bitstream stays */
+	memset(&po, 0, sizeof(po));
+	po.channel_fd.id = id;
+	po.event = VPD_POLL_READ;
+	pl.timeout_ms = 1000;
+	pl.nr_poll = 1;
+	pl.poll_objs = (unsigned int)(unsigned long)&po;
+	r = ioctl(fd, VPD_POLL, &pl);
+	printf("ptr: dataout poll %d, %u bytes\n", r, po.revent.bs_len);
+	memset(&mo, 0, sizeof(mo));
+	mo.dout.channel_fd.id = id;
+	mo.dout.bs_buf = KADDR;
+	mo.dout.bs_buf_len = sizeof(out);
+	gc.nr_bs = 1;
+	gc.multi_bs = (unsigned int)(unsigned long)&mo;
+	CHECK(efault(VPD_GET_COPY_MULTI_DOUT, &gc));
+	CHECK(mo.dout.priv[0] == -EFAULT);	/* NA51103's retval */
+	mo.dout.bs_buf = (unsigned int)(unsigned long)out;
+	mo.dout.extra_buf = KADDR;
+	mo.dout.extra_buf_len = 64;
+	CHECK(efault(VPD_GET_COPY_MULTI_DOUT, &gc));
+	mo.dout.extra_buf = 0;
+	mo.dout.extra_buf_len = 0;
+	memset(out, 0, sizeof(out));
+	r = ioctl(fd, VPD_GET_COPY_MULTI_DOUT, &gc);
+	same = mo.dout.dout_buf.bs.bs_len >= sizeof(bs) && !memcmp(out, bs, sizeof(bs));
+	printf("ptr: copied out %d, retval %d, %u bytes, the caller's bitstream %s\n", r,
+	       mo.dout.priv[0], mo.dout.dout_buf.bs.bs_len, same ? "back" : "not back");
+	CHECK(r == 1 && mo.dout.priv[0] == 0 && same);
+
+	/* the rest of the pointers in structures */
+	{
+		vpd68_flush_data_by_cpu_t fc = { VPD_FLUSH_DIR_DMA_FROM_DEVICE, KADDR, 4096, 0, 1 };
+		vpd_flush_data_t fl = { VPD_FLUSH_DIR_DMA_FROM_DEVICE, KADDR, 4096 };
+		vpd_get_usr_va_info_t va = { KADDR, 0, 0 };
+		vpd_send_log_t lg = { 16, KADDR };
+		vpd_codec_qp_ratio_t qp = { 1, KADDR };
+		vpd_query_graph_t q = { 0, KADDR };
+		vpd68_clr_win_t cw;
+
+		CHECK(efault(VPD68_FLUSH_BY_CPU, &fc));
+		CHECK(efault(VPD_FLUSH, &fl));
+		fl.addr_va = (unsigned int)(unsigned long)out;
+		fl.size = sizeof(out);
+		CHECK(ioctl(fd, VPD_FLUSH, &fl) == 0);	/* the caller's memory */
+		CHECK(efault(VPD_GET_USR_VA_INFO, &va) && va.pa == 0);
+		CHECK(efault(VPD_SEND_LOGMSG, &lg));
+		CHECK(efault(VPD_SET_ENC_QP_RATIO, &qp));
+		CHECK(efault(VPD_QUERY_GRAPH, &q));
+		memset(&cw, 0, sizeof(cw));
+		cw.in_fmt = 0x10;	/* YUV420 */
+		cw.in_width = cw.in_height = 16;
+		cw.in_buf = KADDR;
+		cw.out_width = cw.out_height = 16;
+		errno = 0;
+		r = ioctl(fd, VPD_CLEAR_WINDOW, &cw);
+		printf("ptr: clear window from KADDR: %d errno %d\n", r, errno);
+		CHECK(r == -1 && errno == EFAULT);
+	}
+	release(id);
+	CHECK(mem_uninit_wait() == 0);
+}
+
 static void test_cap(void)
 {
 	vpd_graph_t *h = (vpd_graph_t *)g;
@@ -366,6 +530,8 @@ int main(int argc, char **argv)
 		test_graph();
 	if (all || !strcmp(what, "queue"))
 		test_queue();
+	if (all || !strcmp(what, "ptr"))
+		test_ptr();
 	if (!strcmp(what, "cap"))
 		test_cap();
 	close(fd);

@@ -1591,65 +1591,131 @@ static int is_user_tag(unsigned int tag)
 	return tag == MS_USR || tag == MS_LIB;
 }
 
-static long ioc_alloc(void __user *u, bool c)
+/*
+ * USR_MS_ALLOC_BUFFER on a request in the kernel (the ioctl's copy, or
+ * NA51068's converted one): 0 and info.addr_pa the buffer's, or an error
+ * (-ENOMEM: none free, info.addr_pa 0). ms_pool_unalloc() gives it back.
+ */
+long ms_pool_alloc(ms_usr_alloc_info_t *a)
 {
-	ms_usr_alloc_info_t a;
 	unsigned long flags;
 	struct msp_pool *p;
 	struct msp_buf *b = NULL;
-	unsigned int pa;
 	long ret = 0;
 
-	if (alloc_in(&a, u, c))
-		return -EFAULT;
-	a.info.pool_name[MAX_POOL_NAME_LEN] = 0;
-	a.user_name[sizeof(a.user_name) - 1] = 0;
-	if (a.info.size <= 0 || (unsigned int)a.info.ddr_id >= MSP_MAX_DDR) {
-		ms_err("%s:Check alloc param fail,size(%d), ddrid(%d)\n", __func__, a.info.size,
-		       a.info.ddr_id);
+	a->info.pool_name[MAX_POOL_NAME_LEN] = 0;
+	a->user_name[sizeof(a->user_name) - 1] = 0;
+	if (a->info.size <= 0 || (unsigned int)a->info.ddr_id >= MSP_MAX_DDR) {
+		ms_err("%s:Check alloc param fail,size(%d), ddrid(%d)\n", __func__, a->info.size,
+		       a->info.ddr_id);
 		return -EINVAL;
 	}
-	if (!is_user_tag(a.info.alloc_tag)) {
-		ms_err("%s:Check alloc tag fail, alloc_tag=%d\n", __func__, a.info.alloc_tag);
+	if (!is_user_tag(a->info.alloc_tag)) {
+		ms_err("%s:Check alloc tag fail, alloc_tag=%d\n", __func__, a->info.alloc_tag);
 		return -EINVAL;
 	}
 	spin_lock_irqsave(&msp_lock, flags);
-	p = msp_pool_by_name(&mgr, a.info.pool_name, a.info.ddr_id);
+	p = msp_pool_by_name(&mgr, a->info.pool_name, a->info.ddr_id);
 	if (!p)
 		ret = -EINVAL;
 	else if (p->type != MS_FIXED_BUF)
 		ret = -EACCES;
 	else
-		b = msp_user_alloc(p, a.info.size, a.info.alloc_tag, a.user_name);
+		b = msp_user_alloc(p, a->info.size, a->info.alloc_tag, a->user_name);
 	spin_unlock_irqrestore(&msp_lock, flags);
 	if (ret == -EINVAL)
-		ms_err("pool(%s) not exist\n", a.info.pool_name);
+		ms_err("pool(%s) not exist\n", a->info.pool_name);
 	if (ret)
 		return ret;
 	if (!b) {
-		ms_err("*alloc buf size(%d) from pool(%s) fail\n", a.info.size, a.info.pool_name);
-		if (alloc_put_pa(u, 0, c))
-			return -EFAULT;
+		ms_err("*alloc buf size(%d) from pool(%s) fail\n", a->info.size, a->info.pool_name);
+		a->info.addr_pa = 0;
 		return -ENOMEM;
 	}
-	ms_dbg(1, "%s:pool(%s) pa(%#x) sz(%d) caller(%#x)\n", __func__, a.info.pool_name, b->pa,
-	       a.info.size, a.info.alloc_tag);
+	ms_dbg(1, "%s:pool(%s) pa(%#x) sz(%d) caller(%#x)\n", __func__, a->info.pool_name, b->pa,
+	       a->info.size, a->info.alloc_tag);
 	/* as the vendor: only the address goes back (no mapping for user space) */
-	pa = b->pa;
-	if (alloc_put_pa(u, pa, c)) {
-		/* the caller never learns the address: the buffer goes back (if still there) */
-		int freed = 0;
+	a->info.addr_pa = b->pa;
+	return 0;
+}
 
-		spin_lock_irqsave(&msp_lock, flags);
-		b = msp_buf_by_pa(&mgr, pa, a.info.ddr_id);
-		p = b ? b->pool : NULL;
-		if (b && b->user_buf)
-			msp_buf_free(&mgr, b, a.info.alloc_tag, &freed);
-		if (freed && p)
-			after_free(p, a.info.alloc_tag, flags);
-		else
-			spin_unlock_irqrestore(&msp_lock, flags);
+/* the buffer ms_pool_alloc() gave, when the caller could not be told of it (if still there) */
+void ms_pool_unalloc(const ms_usr_alloc_info_t *a)
+{
+	unsigned long flags;
+	struct msp_pool *p;
+	struct msp_buf *b;
+	int freed = 0;
+
+	spin_lock_irqsave(&msp_lock, flags);
+	b = msp_buf_by_pa(&mgr, a->info.addr_pa, a->info.ddr_id);
+	p = b ? b->pool : NULL;
+	if (b && b->user_buf)
+		msp_buf_free(&mgr, b, a->info.alloc_tag, &freed);
+	if (freed && p)
+		after_free(p, a->info.alloc_tag, flags);
+	else
+		spin_unlock_irqrestore(&msp_lock, flags);
+}
+
+static long ioc_alloc(void __user *u, bool c)
+{
+	ms_usr_alloc_info_t a;
+	long ret;
+
+	if (alloc_in(&a, u, c))
 		return -EFAULT;
+	ret = ms_pool_alloc(&a);
+	if (ret && ret != -ENOMEM)
+		return ret;
+	if (alloc_put_pa(u, a.info.addr_pa, c)) {
+		/* the caller never learns the address: the buffer goes back */
+		if (!ret)
+			ms_pool_unalloc(&a);
+		return -EFAULT;
+	}
+	return ret;
+}
+
+/* USR_MS_FREE_BUFFER on a request in the kernel (the ioctl's copy, or NA51068's converted one) */
+long ms_pool_free(const ms_usr_alloc_info_t *a)
+{
+	unsigned long flags;
+	struct msp_pool *p = NULL;
+	struct msp_buf *b;
+	int ret, freed = 0;
+
+	if (!is_user_tag(a->info.alloc_tag))
+		return -EINVAL;
+	if ((unsigned int)a->info.ddr_id >= MSP_MAX_DDR || a->info.addr_pa > U32_MAX) {
+		ms_err("%s:Check alloc size(%d) ddrid(%d) fail\n", __func__, a->info.size,
+		       a->info.ddr_id);
+		return -EINVAL;
+	}
+	spin_lock_irqsave(&msp_lock, flags);
+	/* also a buffer of a destroyed pool (detached), still held */
+	b = msp_buf_by_pa(&mgr, a->info.addr_pa, a->info.ddr_id);
+	if (!b && !msp_fixed_pool_by_pa(&mgr, a->info.addr_pa, a->info.ddr_id)) {
+		spin_unlock_irqrestore(&msp_lock, flags);
+		ms_err("ms_ioctl_free_buf:pa(%#lx) ddrid(%d) fail\n", a->info.addr_pa, a->info.ddr_id);
+		return -ENOENT;
+	}
+	if (!b) {
+		spin_unlock_irqrestore(&msp_lock, flags);
+		ms_err("%s:Can't find buf(%#lx), ddrid(%d)\n", __func__, a->info.addr_pa,
+		       a->info.ddr_id);
+		return -ENOMEM;
+	}
+	p = b->pool;
+	ret = msp_buf_free(&mgr, b, a->info.alloc_tag, &freed);
+	if (freed && p)
+		after_free(p, a->info.alloc_tag, flags);
+	else
+		spin_unlock_irqrestore(&msp_lock, flags);
+	if (ret < 0) {
+		ms_err("ms_ioctl_free_buf:pa(%#lx) call(%#x) ret(%d) fail\n", a->info.addr_pa,
+		       a->info.alloc_tag, ret);
+		return -ENOMEM;
 	}
 	return 0;
 }
@@ -1657,46 +1723,10 @@ static long ioc_alloc(void __user *u, bool c)
 static long ioc_free(void __user *u, bool c)
 {
 	ms_usr_alloc_info_t a;
-	unsigned long flags;
-	struct msp_pool *p = NULL;
-	struct msp_buf *b;
-	int ret, freed = 0;
 
 	if (alloc_in(&a, u, c))
 		return -EFAULT;
-	if (!is_user_tag(a.info.alloc_tag))
-		return -EINVAL;
-	if ((unsigned int)a.info.ddr_id >= MSP_MAX_DDR || a.info.addr_pa > U32_MAX) {
-		ms_err("%s:Check alloc size(%d) ddrid(%d) fail\n", __func__, a.info.size,
-		       a.info.ddr_id);
-		return -EINVAL;
-	}
-	spin_lock_irqsave(&msp_lock, flags);
-	/* also a buffer of a destroyed pool (detached), still held */
-	b = msp_buf_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id);
-	if (!b && !msp_fixed_pool_by_pa(&mgr, a.info.addr_pa, a.info.ddr_id)) {
-		spin_unlock_irqrestore(&msp_lock, flags);
-		ms_err("ms_ioctl_free_buf:pa(%#lx) ddrid(%d) fail\n", a.info.addr_pa, a.info.ddr_id);
-		return -ENOENT;
-	}
-	if (!b) {
-		spin_unlock_irqrestore(&msp_lock, flags);
-		ms_err("%s:Can't find buf(%#lx), ddrid(%d)\n", __func__, a.info.addr_pa,
-		       a.info.ddr_id);
-		return -ENOMEM;
-	}
-	p = b->pool;
-	ret = msp_buf_free(&mgr, b, a.info.alloc_tag, &freed);
-	if (freed && p)
-		after_free(p, a.info.alloc_tag, flags);
-	else
-		spin_unlock_irqrestore(&msp_lock, flags);
-	if (ret < 0) {
-		ms_err("ms_ioctl_free_buf:pa(%#lx) call(%#x) ret(%d) fail\n", a.info.addr_pa,
-		       a.info.alloc_tag, ret);
-		return -ENOMEM;
-	}
-	return 0;
+	return ms_pool_free(&a);
 }
 
 static long ioc_query_size(void __user *u, bool c)

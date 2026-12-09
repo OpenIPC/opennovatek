@@ -4,12 +4,13 @@
  * kernel). Their ioctls carry the AArch32 numbers and layouts (vpd_abi.c's
  * 32-bit pins); each one that differs is converted (vpd_compat_lib.c) into
  * a kernel buffer in the native layout, run through the one native handler
- * with the address limit raised, so that its copy_{from,to}_user() reach
- * the kernel buffer, and converted back -- as NA51068's front does with
- * its own ABI (vpd_abi68.c). User pointers inside the structures still
- * name the caller's memory, which those copies reach as before (no PAN on
- * these Cortex-A53 kernels: CONFIG_ARM64_PAN is off, CONFIG_SET_FS on).
- * Commands laid out alike pass straight through.
+ * on that buffer (vpd_kernel_ioctl(): the structure, and the arrays of
+ * VPD_POLL and the multi copies, are read and written in place; no address
+ * limit is raised) and converted back -- as NA51068's front does with its
+ * own ABI (vpd_abi68.c). User pointers inside the structures still name
+ * the caller's memory: the handler reaches them with copy_{from,to}_user()
+ * under the caller's own limit, so a kernel address there fails as it
+ * does for a native caller. Commands laid out alike pass straight through.
  */
 #include <linux/kernel.h>
 #include <linux/compat.h>
@@ -24,10 +25,6 @@
 #include "vpd_compat_lib.h"
 
 #if NVT_HAVE_COMPAT
-
-#if defined(CONFIG_ARM64_PAN) || !defined(CONFIG_SET_FS)
-#error "the 32-bit front needs set_fs() and no PAN (see the top of this file)"
-#endif
 
 #define VPD32_MAX_MULTI		256	/* as the native handler */
 #define VPD32_VPE_GROUP		16
@@ -95,16 +92,14 @@ static_assert(VPD32_SET_GRAPH == 0xc0485601 && VPD32_POLL == 0xc00c5603 &&
 	      VPD32_UPDATE_ENTITY_SETTING == 0xc2385606 && VPD32_PULL_OUT_BUFFER == 0xc1005618 &&
 	      VPD32_GET_HDAL_DDR_INFO == 0xc0105657, "the AArch32 numbers (vpd_abi.c)");
 
-static long kcall(struct file *f, unsigned int cmd, void *k)
+/* the native handler on a converted structure (and its converted array) */
+static long kcall(struct file *f, unsigned int cmd, void *k, void *array)
 {
-	mm_segment_t fs = get_fs();
-	long r;
-
-	set_fs(KERNEL_DS);
-	r = vpd_native_ioctl(f, cmd, (unsigned long)k);
-	set_fs(fs);
-	return r;
+	return vpd_kernel_ioctl(f, cmd, k, array);
 }
+
+/* a vpe group: the native handler reads the converted entries in place, in order */
+static_assert(VPD32_VPE_GROUP == VPD_MAX_VPE_GROUP, "the native handler's group size");
 
 /* ---- one structure ---- */
 
@@ -166,7 +161,7 @@ static long conv_cmd(struct file *f, const struct vpd_compat_cmd *c,
 		}
 		for (groups = 0; groups < i; groups++)
 			t[groups].p_next = groups + 1 < i ? (unsigned long)&t[groups + 1] : 0;
-		r = kcall(f, c->cmd, b64);
+		r = kcall(f, c->cmd, b64, NULL);
 		failed(x ? vpd_compat_v2132_cmd32(x) : vpd_compat_cmd32(c), r, raw, nraw);	/* the last job read */
 		goto out;	/* nothing comes back */
 	}
@@ -176,7 +171,7 @@ static long conv_cmd(struct file *f, const struct vpd_compat_cmd *c,
 	if (x)
 		v2132_in(x, raw, b32, n32);
 	vpd_seg_in(c->seg, b32, b64);
-	r = kcall(f, c->cmd, b64);
+	r = kcall(f, c->cmd, b64, NULL);
 	failed(x ? vpd_compat_v2132_cmd32(x) : vpd_compat_cmd32(c), r, raw, nraw);	/* before it is overwritten */
 	if (x && (x->flags & VPD_CV_ENC)) {
 		/* the synchronous result only: bitstream length and slice type (as the AArch32 build) */
@@ -238,7 +233,7 @@ static long set_graph32(struct file *f, void __user *u)
 		refused("set_graph", &e, g32, len32);
 		goto out;
 	}
-	r = kcall(f, VPD_SET_GRAPH, g64);
+	r = kcall(f, VPD_SET_GRAPH, g64, NULL);
 	if (r && compat_dbg) {
 		/* the native check refused the converted form (its line says why) */
 		dump32("set_graph: the caller's description", g32, len32);
@@ -310,7 +305,7 @@ static long update_entity32(struct file *f, void __user *u)
 	vpd_compat_entity_in(type, u32 + offs, n + sizeof(vpd_update_entity_t));
 	((vpd_update_entity_t *)n)->len = nlen;
 	((vpd_update_entity_t *)n)->entity_offs = sizeof(vpd_update_entity_t);
-	r = kcall(f, VPD_UPDATE_ENTITY_SETTING, n);
+	r = kcall(f, VPD_UPDATE_ENTITY_SETTING, n, NULL);
 	failed(VPD32_UPDATE_ENTITY_SETTING, r, u32, len32);
 out:
 	kfree(n);
@@ -346,8 +341,8 @@ static long poll32(struct file *f, void __user *u)
 		vpd_seg_in(vpd_seg_pollobj, a32 + i * VPD32_POLL_OBJ, a64 + i * sizeof(vpd_poll_obj_t));
 	p.timeout_ms = (int)h[0];
 	p.nr_poll = h[1];
-	p.poll_objs = (unsigned long)a64;
-	r = kcall(f, VPD_POLL, &p);
+	p.poll_objs = 0;	/* the array goes alongside */
+	r = kcall(f, VPD_POLL, &p, a64);
 	for (i = 0; i < h[1]; i++)
 		vpd_seg_out(vpd_seg_pollobj, a64 + i * sizeof(vpd_poll_obj_t), a32 + i * VPD32_POLL_OBJ);
 	if (copy_to_user(compat_ptr(h[2]), a32, h[1] * VPD32_POLL_OBJ))
@@ -395,8 +390,8 @@ static long getcp32(struct file *f, void __user *u)
 		vpd_seg_in(vpd_seg_mdout, s32, a64 + i * sizeof(vpd_multi_dout_t));
 	}
 	g.nr_bs = h[0];
-	g.multi_bs = (unsigned long)a64;
-	r = kcall(f, VPD_GET_COPY_MULTI_DOUT, &g);
+	g.multi_bs = 0;
+	r = kcall(f, VPD_GET_COPY_MULTI_DOUT, &g, a64);
 	for (i = 0; i < h[0]; i++) {
 		unsigned char *d32 = a32 + i * es;
 
@@ -446,8 +441,8 @@ static long putcp32(struct file *f, void __user *u)
 		vpd_compat_din_in(a32 + i * es, vpd_compat_din_v2132, &a64[i]);
 	p.nr_bs = h[0];
 	p.timeout_ms = (int)h[1];
-	p.multi_bs = (unsigned long)a64;
-	r = kcall(f, VPD_PUT_COPY_MULTI_DIN, &p);
+	p.multi_bs = 0;
+	r = kcall(f, VPD_PUT_COPY_MULTI_DIN, &p, a64);
 	failed(VPD32_PUT_COPY_MULTI_DIN, r, a32, (size_t)h[0] * es);
 	for (i = 0; i < h[0]; i++)
 		vpd_compat_din_out(&a64[i], vpd_compat_din_v2132, a32 + i * es);
@@ -474,7 +469,7 @@ static long pull32(struct file *f, void __user *u)
 	if (copy_from_user(p32, u, VPD32_PULL))
 		goto out;
 	vpd_compat_pull_in(p32, n);
-	r = kcall(f, VPD_PULL_OUT_BUFFER, n);
+	r = kcall(f, VPD_PULL_OUT_BUFFER, n, NULL);
 	failed(VPD32_PULL_OUT_BUFFER, r, p32, VPD32_PULL);
 	vpd_compat_pull_out(n, p32);
 	if (copy_to_user(u, p32, VPD32_PULL))
@@ -510,7 +505,7 @@ static long pull32_v2132(struct file *f, void __user *u)
 		goto out;
 	vpd_compat_pull_from_v2132(o, p32);
 	vpd_compat_pull_in(p32, n);
-	r = kcall(f, VPD_PULL_OUT_BUFFER, n);
+	r = kcall(f, VPD_PULL_OUT_BUFFER, n, NULL);
 	failed(VPD32_PULL_OUT_BUFFER_V2132, r, p32, VPD32_PULL);
 	if (r)
 		goto out;
@@ -536,7 +531,7 @@ static long release32_v2132(struct file *f, void __user *u)
 	vpd_dout_from_v2132(d32, d132);
 	memset(&d, 0, sizeof(d));
 	vpd_seg_in(vpd_seg_dout, d32, &d);
-	r = kcall(f, VPD_RELEASE_OUT_BUFFER, &d);
+	r = kcall(f, VPD_RELEASE_OUT_BUFFER, &d, NULL);
 	failed(VPD32_RELEASE_OUT_BUFFER_V2132, r, d132, sizeof(d132));
 	return r;
 }
@@ -550,7 +545,7 @@ static long ddr_info32(struct file *f, void __user *u)
 	int i;
 
 	memset(w, 0, sizeof(w));
-	r = kcall(f, VPD_GET_HDAL_DDR_INFO, w);
+	r = kcall(f, VPD_GET_HDAL_DDR_INFO, w, NULL);
 	if (r)
 		return r;
 	for (i = 0; i < 32; i++)

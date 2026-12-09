@@ -96,6 +96,17 @@ static UINT32 osg_align(HD_OSG_ALIGN_TYPE a)
 	}
 }
 
+/*
+ * A stamp's picture: an address in the DDR it names, for the engine reads
+ * it by that address (else refused, and the one set before stays)
+ */
+static int stamp_img_ok(const HD_OSG_STAMP_IMG *img)
+{
+	unsigned int ddr;
+
+	return img->p_addr && hd_chip_ddr_of_pa(img->p_addr, &ddr) == 0 && ddr == img->ddr_id;
+}
+
 static int mosaic_blk_ok(UINT32 w, UINT32 h)
 {
 	return w == h && (w == 8 || w == 16 || w == 32 || w == 64);
@@ -313,14 +324,12 @@ HD_RESULT hd_osg_vout_set(HD_PATH_ID path, HD_VIDEOOUT_PARAM_ID id, void *p)
 	switch (id) {
 	case HD_VIDEOOUT_PARAM_OUT_STAMP_IMG: {
 		HD_OSG_STAMP_IMG *img = p;
-		unsigned int ddr;
 
 		if (!s) {
 			r = HD_ERR_NG;
 			break;
 		}
-		/* a picture not in the DDR it names is refused; the one set before stays */
-		if (!img->p_addr || hd_chip_ddr_of_pa(img->p_addr, &ddr) < 0 || ddr != img->ddr_id) {
+		if (!stamp_img_ok(img)) {
 			r = HD_ERR_PARAM;
 			break;
 		}
@@ -651,6 +660,10 @@ HD_RESULT hd_osg_venc_set(HD_PATH_ID path, HD_VIDEOENC_PARAM_ID id, void *p)
 	case HD_VIDEOENC_PARAM_IN_STAMP_IMG:
 		if (!s) {
 			r = HD_ERR_NG;
+			break;
+		}
+		if (!stamp_img_ok(p)) {
+			r = HD_ERR_PARAM;
 			break;
 		}
 		/* the encoder's OSD: widths a multiple of 4, heights even (as the vendor's) */

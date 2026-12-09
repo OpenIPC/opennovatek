@@ -10,6 +10,11 @@
  * A channel is the (graph id, line) of a datain/dataout entity, as user
  * space knows it from the graph it set; the em fd found is written back
  * in channel_fd.gs_ver_id, as the vendor does.
+ *
+ * The entries' bitstream and extra-data buffers are the caller's user
+ * memory, also when a front converted the entries (vpd_arg_t): each is
+ * checked to be user memory of its length before its job is looked at
+ * (a bad one: -EFAULT, the job stays), and copied with copy_*_user().
  */
 #include <linux/kernel.h>
 #include <linux/sched.h>
@@ -58,7 +63,7 @@ static int poll_scan(vpd_poll_obj_t *o, unsigned int n)
 }
 
 /* 0 when some channel is ready, -4 after timeout_ms without one */
-static long do_poll(void __user *arg)
+static long do_poll(vpd_arg_t arg)
 {
 	vpd_poll_t p;
 	vpd_poll_obj_t *o;
@@ -66,7 +71,7 @@ static long do_poll(void __user *arg)
 	long ret;
 	int ready;
 
-	if (copy_from_user(&p, arg, sizeof(p)))
+	if (vpd_arg_in(&p, arg, sizeof(p)))
 		return -1;
 	if (!p.nr_poll || p.nr_poll > VPD_MAX_MULTI)
 		return -1;
@@ -74,7 +79,7 @@ static long do_poll(void __user *arg)
 	o = kmalloc(size, GFP_KERNEL);
 	if (!o)
 		return -1;
-	if (copy_from_user(o, (void __user *)(unsigned long)p.poll_objs, size)) {
+	if (vpd_arg_in(o, vpd_arg_array(arg, p.poll_objs), size)) {
 		kfree(o);
 		return -1;
 	}
@@ -98,7 +103,7 @@ static long do_poll(void __user *arg)
 				break;
 		}
 	}
-	ret = copy_to_user((void __user *)(unsigned long)p.poll_objs, o, size) ? -1 : 0;
+	ret = vpd_arg_out(vpd_arg_array(arg, p.poll_objs), o, size) ? -1 : 0;
 	kfree(o);
 	if (!ret && !ready)
 		ret = -4;
@@ -125,7 +130,7 @@ static int copy_part(unsigned long user, unsigned long kva, unsigned int len, un
  */
 static int get_one(vpd_get_copy_dout_t *d, unsigned int fd)
 {
-	int bs, extra, key;
+	int bs, extra, key, ret = 0;
 
 	d->channel_fd.gs_ver_id = fd;
 	if (!fd) {
@@ -156,28 +161,44 @@ static int get_one(vpd_get_copy_dout_t *d, unsigned int fd)
 		return -4;
 	if (d->bs_buf_len) {
 		if (copy_part(d->bs_buf, d->bs.bs_va, d->bs.bs_len, d->bs.bs_pa) ||
-		    copy_part(d->bs_buf + d->bs.bs_len, d->bs.bs2_va, d->bs.bs2_len, d->bs.bs2_pa))
+		    copy_part(d->bs_buf + d->bs.bs_len, d->bs.bs2_va, d->bs.bs2_len, d->bs.bs2_pa)) {
 			vpd_err("dataout fd %#x: copy to user failed\n", fd);
+			ret = -EFAULT;
+		}
 	} else {
 		d->bs.bs_len = 0;
 	}
 	if (d->extra_buf_len && d->bs.extra_len) {
-		if (copy_part(d->extra_buf, d->bs.extra_va, d->bs.extra_len, 0))
+		if (copy_part(d->extra_buf, d->bs.extra_va, d->bs.extra_len, 0)) {
 			vpd_err("dataout fd %#x: copy of extra data failed\n", fd);
+			ret = -EFAULT;
+		}
 	} else {
 		d->bs.extra_len = 0;
 	}
 	dt_put(fd, &d->bs, 1);
 	/* no kernel addresses to user space */
 	d->bs.bs_va = d->bs.bs2_va = d->bs.extra_va = 0;
-	return 0;
+	return ret;
+}
+
+/* the entry's buffers are the caller's user memory, of the lengths it gave */
+static int dout_bufs_ok(const vpd_get_copy_dout_t *d)
+{
+	return (!d->bs_buf_len || vpd_user_ok(d->bs_buf, d->bs_buf_len)) &&
+	       (!d->extra_buf_len || vpd_user_ok(d->extra_buf, d->extra_buf_len));
 }
 
 /*
- * The number of bitstreams copied. Entries are vpd_multi_dout_t, or with
- * vendor_build v2.132 that build's 456-byte ones (vpd_dout_from_v2132).
+ * The number of bitstreams copied. An entry whose buffer is not the
+ * caller's user memory gets retval -EFAULT (its bitstream stays if the
+ * check found it before the copy); when no entry was copied, the ioctl
+ * returns -EFAULT then, else the count, so that the entries copied are
+ * read back. Entries are vpd_multi_dout_t,
+ * or with vendor_build v2.132 that build's 456-byte ones
+ * (vpd_dout_from_v2132).
  */
-static long do_getcp(void __user *arg)
+static long do_getcp(vpd_arg_t arg)
 {
 	int v2132 = !NVT_ABI_64 && vpd_build == VPD_BUILD_V2132;	/* AArch64: vpd_compat.c */
 	size_t stride = v2132 ? VPD_V2132_MULTI_DOUT : sizeof(vpd_multi_dout_t);
@@ -189,8 +210,9 @@ static long do_getcp(void __user *arg)
 	size_t size;
 	unsigned int i;
 	long n = 0;
+	int bad = 0;
 
-	if (copy_from_user(&g, arg, sizeof(g)))
+	if (vpd_arg_in(&g, arg, sizeof(g)))
 		return -1;
 	if (!g.nr_bs || g.nr_bs > VPD_MAX_MULTI)
 		return -1;
@@ -198,7 +220,7 @@ static long do_getcp(void __user *arg)
 	m = kvmalloc(size, GFP_KERNEL);
 	d = kcalloc(g.nr_bs, sizeof(*d), GFP_KERNEL);
 	fds = kcalloc(g.nr_bs, sizeof(*fds), GFP_KERNEL);
-	if (!m || !d || !fds || copy_from_user(m, (void __user *)(unsigned long)g.multi_bs, size)) {
+	if (!m || !d || !fds || vpd_arg_in(m, vpd_arg_array(arg, g.multi_bs), size)) {
 		kvfree(m);
 		kfree(d);
 		kfree(fds);
@@ -218,9 +240,11 @@ static long do_getcp(void __user *arg)
 	for (i = 0; i < g.nr_bs; i++) {
 		if (!d[i].channel_fd.id)
 			continue;
-		d[i].retval = get_one(&d[i], fds[i]);
+		d[i].retval = dout_bufs_ok(&d[i]) ? get_one(&d[i], fds[i]) : -EFAULT;
 		if (!d[i].retval)
 			n++;
+		else if (d[i].retval == -EFAULT)
+			bad = 1;
 		if (v2132)
 			vpd_dout_to_v2132(m + i * stride + dofs, &d[i]);
 		else
@@ -228,8 +252,10 @@ static long do_getcp(void __user *arg)
 	}
 	kfree(fds);
 	kfree(d);
-	if (copy_to_user((void __user *)(unsigned long)g.multi_bs, m, size))
+	if (vpd_arg_out(vpd_arg_array(arg, g.multi_bs), m, size))
 		n = -1;
+	else if (bad && !n)
+		n = -EFAULT;
 	kvfree(m);
 	return n;
 }
@@ -280,13 +306,16 @@ static int put_one(vpd_put_copy_din_t *d, unsigned int fd, unsigned int fail_fd)
 
 /*
  * Puts every entry with a graph id and a length, waiting up to timeout_ms
- * for datain jobs; 0 when all were put, -4 on timeout. fail_job_count and
+ * for datain jobs; 0 when all were put, -4 on timeout, -EFAULT when an
+ * entry's bitstream is not the caller's user memory (that entry is not
+ * put, the others are; it is reported before a timeout of another, which
+ * a retry would not mend). fail_job_count and
  * time_ofs of each entry are written back. The user's entries are those
  * of the vendor build in vendor_build (v2.132: 176 bytes, no second
  * fragment), converted to vpd_multi_din_t on the way in; the two words
  * go back at that build's offsets.
  */
-static long do_putcp(void __user *arg)
+static long do_putcp(vpd_arg_t arg)
 {
 	vpd_put_copy_multi_bs_t p;
 	vpd_multi_din_t *m;
@@ -297,8 +326,9 @@ static long do_putcp(void __user *arg)
 	unsigned int esize = vpd_din_entry_size(), off_fail, off_tofs;
 	unsigned int i, want = 0, got = 0;
 	long ret = 0;
+	int bad = 0;
 
-	if (copy_from_user(&p, arg, sizeof(p)))
+	if (vpd_arg_in(&p, arg, sizeof(p)))
 		return -1;
 	if (!p.nr_bs || p.nr_bs > VPD_MAX_MULTI)
 		return -1;
@@ -307,7 +337,7 @@ static long do_putcp(void __user *arg)
 	done = kzalloc(p.nr_bs, GFP_KERNEL);
 	fds = kcalloc(2 * p.nr_bs, sizeof(*fds), GFP_KERNEL);
 	if (!m || !raw || !done || !fds ||
-	    copy_from_user(raw, (void __user *)(unsigned long)p.multi_bs, p.nr_bs * esize)) {
+	    vpd_arg_in(raw, vpd_arg_array(arg, p.multi_bs), p.nr_bs * esize)) {
 		kvfree(m);
 		kvfree(raw);
 		kfree(done);
@@ -319,10 +349,15 @@ static long do_putcp(void __user *arg)
 	kvfree(raw);
 	vpd_din_out_offsets(&off_fail, &off_tofs);
 	for (i = 0; i < p.nr_bs; i++) {
-		if (m[i].din.channel_fd.id && m[i].din.bs_len)
+		if (m[i].din.channel_fd.id && m[i].din.bs_len &&
+		    !vpd_user_ok(m[i].din.bs_buf, m[i].din.bs_len)) {
+			done[i] = 1;	/* not the caller's: not put */
+			bad = 1;
+		} else if (m[i].din.channel_fd.id && m[i].din.bs_len) {
 			want++;
-		else
+		} else {
 			done[i] = 1;
+		}
 		m[i].din.din_buf.fail_job_count = 0;
 		m[i].din.din_buf.time_ofs = 0;
 	}
@@ -350,6 +385,8 @@ static long do_putcp(void __user *arg)
 			if (r) {
 				done[i] = 1;
 				got++;
+				if (r == -3)	/* the copy from the caller failed */
+					bad = 1;
 			}
 		}
 		if (got >= want)
@@ -365,14 +402,16 @@ static long do_putcp(void __user *arg)
 		}
 	}
 	for (i = 0; i < p.nr_bs; i++) {
-		unsigned char __user *u = (unsigned char __user *)(unsigned long)p.multi_bs + i * esize;
+		vpd_arg_t u = vpd_arg_at(vpd_arg_array(arg, p.multi_bs), i * esize);
 
-		if (put_user(m[i].din.din_buf.fail_job_count, (unsigned int __user *)(u + off_fail)) ||
-		    put_user(m[i].din.din_buf.time_ofs, (unsigned int __user *)(u + off_tofs))) {
+		if (vpd_arg_out(vpd_arg_at(u, off_fail), &m[i].din.din_buf.fail_job_count, 4) ||
+		    vpd_arg_out(vpd_arg_at(u, off_tofs), &m[i].din.din_buf.time_ofs, 4)) {
 			ret = -EFAULT;
 			break;
 		}
 	}
+	if (bad)
+		ret = -EFAULT;
 	kvfree(m);
 	kfree(done);
 	kfree(fds);
@@ -381,18 +420,18 @@ static long do_putcp(void __user *arg)
 
 /* ---- VPD_FREE_DATAOUT_JOB_BY_TIME ---- */
 
-static long do_free_by_time(void __user *arg)
+static long do_free_by_time(vpd_arg_t arg)
 {
 	vpd_free_dout_by_time_t f;
 
-	if (copy_from_user(&f, arg, sizeof(f)))
+	if (vpd_arg_in(&f, arg, sizeof(f)))
 		return -1;
 	if (EM_FD_TYPE(f.fd) != TYPE_DATAOUT)
 		return -1;
 	return vpd_dt_free_by_time(f.fd, f.timestamp);
 }
 
-long vpd_ioctl_data(unsigned int cmd, void __user *arg)
+long vpd_ioctl_data(unsigned int cmd, vpd_arg_t arg)
 {
 	switch (cmd) {
 	case VPD_POLL:				return do_poll(arg);

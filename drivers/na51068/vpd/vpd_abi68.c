@@ -3,8 +3,11 @@
  * open_vpd on NA51068: the NA51068 user ABI in front of the shared
  * /dev/vpd handler. Each ioctl whose structure differs from NA51103's is
  * converted (vpd68_conv.c) into a kernel buffer in NA51103 layout, run
- * through the shared handler (ABI68_KCALL) and converted back; the rest
- * passes straight through. See vpd/README.md for the list.
+ * through the shared handler on that buffer (vpd_kernel_ioctl(): no
+ * address limit is raised) and converted back; the rest passes straight
+ * through. Pointers inside the structures (bitstreams, pictures) are the
+ * caller's user memory, which the handler checks and copies under the
+ * caller's own limit. See vpd/README.md for the list.
  */
 #include <linux/kernel.h>
 #include <linux/fs.h>
@@ -18,9 +21,8 @@
 #include <nvt_drv_sys.h>
 #include <linux/module.h>
 #include <linux/math64.h>
-#include "../../na51103/vpd/vpd_lib.h"
+#include "../../na51103/vpd/vpd_int.h"
 #include <kflow_common/vpd68.h>
-#include <kflow_common/abi68_kcall.h>
 
 long vpd103_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 
@@ -29,9 +31,10 @@ long vpd103_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 #define VPD68_GRAPH_MAX		0x1000000
 #define VPD68_UPDATE_MAX	(sizeof(vpd_update_entity_t) + 8192)
 
-static long kcall(struct file *f, unsigned int cmd, void *k)
+/* the shared handler on a converted structure (and its converted array) */
+static long kcall(struct file *f, unsigned int cmd, void *k, void *array)
 {
-	return ABI68_KCALL(vpd103_ioctl(f, cmd, (unsigned long)k));
+	return vpd_kernel_ioctl(f, cmd, k, array);
 }
 
 #define UARG(a)	((void __user *)(a))
@@ -51,7 +54,7 @@ static long name(struct file *f, unsigned long arg)			\
 	if (!d)								\
 		return -ENOMEM;						\
 	to(&s, d);							\
-	r = kcall(f, cmd103, d);					\
+	r = kcall(f, cmd103, d, NULL);					\
 	kfree(d);							\
 	return r;							\
 }
@@ -81,7 +84,7 @@ static long trig_decode(struct file *f, unsigned long arg)
 	if (copy_from_user(s, UARG(arg), sizeof(*s)))
 		goto out;
 	usr68_to_decode(s, d);
-	r = kcall(f, USR_PROC_TRIGGER_DECODE, d);
+	r = kcall(f, USR_PROC_TRIGGER_DECODE, d, NULL);
 	usr68_from_decode(d, s);
 	if (copy_to_user(UARG(arg), s, sizeof(*s)))
 		r = -EFAULT;
@@ -105,7 +108,7 @@ static long trig_encode(struct file *f, unsigned long arg)
 	if (copy_from_user(s, UARG(arg), sizeof(*s)))
 		goto out;
 	usr68_to_encode(s, d);
-	r = kcall(f, USR_PROC_TRIGGER_ADV_ENCODE, d);
+	r = kcall(f, USR_PROC_TRIGGER_ADV_ENCODE, d, NULL);
 	usr68_from_encode(d, s);
 	if (copy_to_user(UARG(arg), s, sizeof(*s)))
 		r = -EFAULT;
@@ -118,8 +121,9 @@ out:
 /*
  * A vpe job group: the trigger and the ones its p_next chain names (at most
  * vpe_num of them for PUSH_LIST), converted into one kernel array chained
- * through kernel addresses.
+ * in order (the shared handler reads it in place).
  */
+static_assert(VPD68_VPE_GROUP == VPD_MAX_VPE_GROUP, "the shared handler's group size");
 static long trig_vpe(struct file *f, unsigned long arg, int push_list)
 {
 	usr68_proc_trigger_vpe_t *s;
@@ -143,7 +147,7 @@ static long trig_vpe(struct file *f, unsigned long arg, int push_list)
 	} while (src && n < VPD68_VPE_GROUP && (!push_list || n < (int)d[0].vpe_num));
 	for (i = 0; i < n; i++)
 		d[i].p_next = i + 1 < n ? (unsigned int)(unsigned long)&d[i + 1] : 0;
-	r = kcall(f, push_list ? USR_PROC_PUSH_LIST_VPE : USR_PROC_TRIGGER_VPE, d);
+	r = kcall(f, push_list ? USR_PROC_PUSH_LIST_VPE : USR_PROC_TRIGGER_VPE, d, NULL);
 out:
 	kfree(d);
 	kfree(s);
@@ -165,7 +169,7 @@ static long name(struct file *f, unsigned long arg)			\
 	d.queue_handle = s.queue_handle;				\
 	d.wait_ms = s.wait_ms;						\
 	d.fd = s.fd;							\
-	r = kcall(f, cmd103, &d);					\
+	r = kcall(f, cmd103, &d, NULL);					\
 	from(&d, &s);							\
 	if (copy_to_user(UARG(arg), &s, sizeof(s)))			\
 		return -EFAULT;						\
@@ -216,7 +220,7 @@ static long set_graph(struct file *f, unsigned long arg)
 	r = -EINVAL;
 	if (vpd68_to_graph(in, h.len, out, len, work) < 0)
 		goto out;
-	r = kcall(f, VPD_SET_GRAPH, out);
+	r = kcall(f, VPD_SET_GRAPH, out, NULL);
 	if (!r && put_user(((vpd_graph_t *)out)->id,
 			   (int __user *)((char __user *)UARG(arg) + offsetof(vpd_graph_t, id))))
 		r = -EFAULT;
@@ -229,9 +233,9 @@ out:
 
 /*
  * The SDK's layout (the channel last) into NA51103's. The shared handler
- * copies the picture from in_buf, under kcall()'s raised address limit:
- * the caller's picture is checked here, with the caller's limit, to be
- * user memory (no kernel address read as pixels).
+ * copies the picture from in_buf, the caller's user memory; a picture
+ * that is not user memory is refused here first (EFAULT, before the
+ * handler's display checks).
  */
 static long clear_window(struct file *f, unsigned long arg)
 {
@@ -244,9 +248,9 @@ static long clear_window(struct file *f, unsigned long arg)
 	vpd68_to_clr_win(&s, &d);
 	size = vpd_clrwin_size(d.in_fmt, d.in_width > 0 ? d.in_width & ~1 : 0,
 			       d.in_height > 0 ? d.in_height & ~1 : 0);
-	if (size && !access_ok(VERIFY_READ, UARG(d.in_buf), size))
+	if (size && !vpd_user_ok(d.in_buf, size))
 		return -EFAULT;
-	return kcall(f, VPD_CLEAR_WINDOW, &d);
+	return kcall(f, VPD_CLEAR_WINDOW, &d, NULL);
 }
 
 static long update_entity(struct file *f, unsigned long arg)
@@ -270,7 +274,7 @@ static long update_entity(struct file *f, unsigned long arg)
 	s68 = vpd68_entity_data_size(u->entity.type);
 	s = vpd_entity_data_size(u->entity.type);
 	if (s68 == s || s68 < 0 || s < 0) {
-		r = kcall(f, VPD_UPDATE_ENTITY_SETTING, u);
+		r = kcall(f, VPD_UPDATE_ENTITY_SETTING, u, NULL);
 		goto out;
 	}
 	r = -EINVAL;
@@ -285,7 +289,7 @@ static long update_entity(struct file *f, unsigned long arg)
 	vpd68_to_entity_data(u->entity.type, (char *)u + u->entity_offs, v + 1);
 	v->entity_offs = sizeof(*v);
 	v->len = sizeof(*v) + s;
-	r = kcall(f, VPD_UPDATE_ENTITY_SETTING, v);
+	r = kcall(f, VPD_UPDATE_ENTITY_SETTING, v, NULL);
 out:
 	kfree(v);
 	kfree(u);
@@ -348,15 +352,15 @@ static long platform_info(struct file *f, unsigned int cmd, unsigned long arg)
 		 * smaller than NA51068's) stays as it is: NA51068's are kept
 		 * here, in sys_info68
 		 */
-		r = kcall(f, VPD_GET_PLATFORM_INFO, k);
+		r = kcall(f, VPD_GET_PLATFORM_INFO, k, NULL);
 		if (r)
 			goto out;
 		memcpy(k, sys_info68, VPD68_SYS_INFO_SHARED);
 		memcpy(k->rest + sizeof(k->rest) - VPD68_SYS_INFO_TAIL,
 		       sys_info68 + VPD68_SYS_INFO_TAIL_OFF, VPD68_SYS_INFO_TAIL);
-		r = kcall(f, VPD_UPDATE_PLATFORM_INFO, k);
+		r = kcall(f, VPD_UPDATE_PLATFORM_INFO, k, NULL);
 	} else {
-		r = kcall(f, VPD_GET_PLATFORM_INFO, k);
+		r = kcall(f, VPD_GET_PLATFORM_INFO, k, NULL);
 		memcpy(sys_info68, k, VPD68_SYS_INFO_SHARED);
 		/* the common tail: chip_num and the rest NA51103's vpd keeps */
 		memcpy(sys_info68 + VPD68_SYS_INFO_TAIL_OFF,
@@ -390,7 +394,7 @@ static long sys_spec(struct file *f, unsigned long arg)
 	long r;
 
 	memset(&k, 0, sizeof(k));
-	r = kcall(f, VPD_GET_SYS_SPEC_INFO, &k);
+	r = kcall(f, VPD_GET_SYS_SPEC_INFO, &k, NULL);
 	vpd68_from_spec_info(&k, &s);
 	if (copy_to_user(UARG(arg), &s, sizeof(s)))
 		return -EFAULT;
@@ -413,7 +417,7 @@ static long set_mem_init68(struct file *f, unsigned long arg)
 		goto out;
 	for (i = 0; i < VPD_MAX_POOL_NUM; i++)
 		vpd68_to_pool_info(&s->pool_info[i], &d->pool_info[i]);
-	r = kcall(f, VPD_SET_MEM_INIT, d);
+	r = kcall(f, VPD_SET_MEM_INIT, d, NULL);
 out:
 	vfree(d);
 	vfree(s);
@@ -437,7 +441,7 @@ static long set_mem_init_sdk(struct file *f, unsigned long arg)
 		goto out;
 	for (i = 0; i < VPD_MAX_POOL_NUM; i++)
 		vpd68_sdk_to_pool_info(&s->pool_info[i], &d->pool_info[i]);
-	r = kcall(f, VPD_SET_MEM_INIT, d);
+	r = kcall(f, VPD_SET_MEM_INIT, d, NULL);
 out:
 	vfree(d);
 	vfree(s);
@@ -453,7 +457,7 @@ static long pool_info_sdk(struct file *f, unsigned long arg)
 	if (copy_from_user(&s, UARG(arg), sizeof(s)))
 		return -EFAULT;
 	vpd68_sdk_to_pool_info(&s, &d);
-	r = kcall(f, VPD_GET_POOL_INFO, &d);
+	r = kcall(f, VPD_GET_POOL_INFO, &d, NULL);
 	vpd68_sdk_from_pool_info(&d, &s);
 	if (copy_to_user(UARG(arg), &s, sizeof(s)))
 		return -EFAULT;
@@ -469,7 +473,7 @@ static long pool_info(struct file *f, unsigned long arg)
 	if (copy_from_user(&s, UARG(arg), sizeof(s)))
 		return -EFAULT;
 	vpd68_to_pool_info(&s, &d);
-	r = kcall(f, VPD_GET_POOL_INFO, &d);
+	r = kcall(f, VPD_GET_POOL_INFO, &d, NULL);
 	vpd68_from_pool_info(&d, &s);
 	if (copy_to_user(UARG(arg), &s, sizeof(s)))
 		return -EFAULT;
@@ -500,8 +504,8 @@ static long poll68(struct file *f, unsigned long arg)
 		goto out;
 	for (i = 0; i < p.nr_poll; i++)
 		vpd68_to_poll_obj(&s[i], &d[i]);
-	p.poll_objs = (unsigned int)(unsigned long)d;
-	r = kcall(f, VPD_POLL, &p);
+	p.poll_objs = 0;	/* the array goes alongside */
+	r = kcall(f, VPD_POLL, &p, d);
 	for (i = 0; i < p.nr_poll; i++)
 		vpd68_from_poll_obj(&d[i], &s[i]);
 	if (copy_to_user(UARG(user), s, p.nr_poll * sizeof(*s)))
@@ -536,8 +540,8 @@ static long multi_dout(struct file *f, unsigned long arg)
 		memcpy(d[i].user_private, s[i].user_private, sizeof(s[i].user_private));
 		vpd68_to_get_copy_dout(&s[i].dout, &d[i].dout);
 	}
-	g.multi_bs = (unsigned int)(unsigned long)d;
-	r = kcall(f, VPD_GET_COPY_MULTI_DOUT, &g);
+	g.multi_bs = 0;		/* the entries go alongside; their buffers are the caller's */
+	r = kcall(f, VPD_GET_COPY_MULTI_DOUT, &g, d);
 	for (i = 0; i < g.nr_bs; i++)
 		vpd68_from_get_copy_dout(&d[i].dout, &s[i].dout);
 	if (copy_to_user(UARG(user), s, g.nr_bs * sizeof(*s)))
@@ -572,8 +576,8 @@ static long multi_din(struct file *f, unsigned long arg)
 		memcpy(d[i].user_private, s[i].user_private, sizeof(s[i].user_private));
 		vpd68_to_put_copy_din(&s[i].din, &d[i].din);
 	}
-	p.multi_bs = (unsigned int)(unsigned long)d;
-	r = kcall(f, VPD_PUT_COPY_MULTI_DIN, &p);
+	p.multi_bs = 0;		/* the entries go alongside; their bitstreams are the caller's */
+	r = kcall(f, VPD_PUT_COPY_MULTI_DIN, &p, d);
 	for (i = 0; i < p.nr_bs; i++)
 		vpd68_from_put_copy_din(&d[i].din, &s[i].din);
 	if (copy_to_user(UARG(user), s, p.nr_bs * sizeof(*s)))
@@ -608,7 +612,7 @@ static long vg_buffer(struct file *f, unsigned int cmd103, unsigned long arg)
 	em = fd ? vpd_sn_em_fd(fd) : 0;
 	if (em)
 		d.entity_fd = em;
-	r = kcall(f, cmd103, &d);
+	r = kcall(f, cmd103, &d, NULL);
 	d.entity_fd = fd;
 	vpd68_from_vg_buffer(&d, &s);
 	if (copy_to_user(UARG(arg), &s, sizeof(s)))
@@ -631,7 +635,7 @@ static long pull_out(struct file *f, unsigned long arg)
 		goto out;
 	}
 	vpd68_to_pull(s, d);
-	r = kcall(f, VPD_PULL_OUT_BUFFER, d);
+	r = kcall(f, VPD_PULL_OUT_BUFFER, d, NULL);
 	vpd68_from_pull(d, s);
 	if (copy_to_user(UARG(arg), s, sizeof(*s)))
 		r = -1;
@@ -650,7 +654,7 @@ static long release_out(struct file *f, unsigned long arg)
 	if (copy_from_user(&s, UARG(arg), sizeof(s)))
 		return -EFAULT;
 	vpd68_to_get_copy_dout(&s, &d);
-	return kcall(f, VPD_RELEASE_OUT_BUFFER, &d);
+	return kcall(f, VPD_RELEASE_OUT_BUFFER, &d, NULL);
 }
 
 /* ---- NA51068 only ---- */
@@ -666,7 +670,7 @@ static long flush_by_cpu(struct file *f, unsigned long arg)
 	d.dir = s.dir;
 	d.addr_va = s.addr_va;
 	d.size = s.size;
-	return kcall(f, VPD_FLUSH, &d);
+	return kcall(f, VPD_FLUSH, &d, NULL);
 }
 
 static long accepted(unsigned int cmd)

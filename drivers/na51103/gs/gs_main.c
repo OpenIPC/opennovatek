@@ -588,6 +588,27 @@ static long gs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long a
 }
 #endif
 
+/*
+ * GS_IOC_GET_LEFT_FRAMES on a structure in the kernel (the ioctl's copy,
+ * or NA51068's converted one): the counts asked for (not 0xffffffff)
+ */
+static long gs_left_frames(gs_left_frames_t *lf)
+{
+	int r1 = 0, r2 = 0, r3 = 0;
+
+	if (lf->left_frames != 0xffffffff)
+		r1 = sch_get_left_frames_by_entity(lf->entity_fd, &lf->left_frames);
+	if (lf->done_frames != 0xffffffff)
+		r2 = sch_get_done_frames_by_entity(lf->entity_fd, lf->path_fd, &lf->done_frames);
+	if (lf->head_buf_cnt != 0xffffffff)
+		r3 = sch_get_head_buf_cnt_by_entity(lf->entity_fd, &lf->head_buf_cnt);
+	if (r1 || r2 || r3) {
+		gsp_log(1, "ioctl(GS_IOC_GET_LEFT_FRAMES) fail, ret(%d,%d,%d)\n", r1, r2, r3);
+		return -EFAULT;		/* the vendor's -14 */
+	}
+	return 0;
+}
+
 static long gs_do_ioctl(unsigned int cmd, void __user *uarg, bool c)
 {
 	unsigned long flags;
@@ -596,23 +617,14 @@ static long gs_do_ioctl(unsigned int cmd, void __user *uarg, bool c)
 	switch (cmd) {
 	case GS_IOC_GET_LEFT_FRAMES: {
 		gs_left_frames_t lf;
-		int r1 = 0, r2 = 0, r3 = 0;
+		long r;
 
 		if (copy_from_user(&lf, uarg, sizeof(lf)))
 			return -EFAULT;
-		if (lf.left_frames != 0xffffffff)
-			r1 = sch_get_left_frames_by_entity(lf.entity_fd, &lf.left_frames);
-		if (lf.done_frames != 0xffffffff)
-			r2 = sch_get_done_frames_by_entity(lf.entity_fd, lf.path_fd, &lf.done_frames);
-		if (lf.head_buf_cnt != 0xffffffff)
-			r3 = sch_get_head_buf_cnt_by_entity(lf.entity_fd, &lf.head_buf_cnt);
+		r = gs_left_frames(&lf);
 		if (copy_to_user(uarg, &lf, sizeof(lf)))
 			return -EFAULT;
-		if (r1 || r2 || r3) {
-			gsp_log(1, "ioctl(GS_IOC_GET_LEFT_FRAMES) fail, ret(%d,%d,%d)\n", r1, r2, r3);
-			return -EFAULT;		/* the vendor's -14 */
-		}
-		return 0;
+		return r;
 	}
 	case GS_IOC_GET_NOT_CALL_EM_STOP:
 	case GS_IOC_SET_NOT_CALL_EM_STOP: {

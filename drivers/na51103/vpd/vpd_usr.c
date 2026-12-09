@@ -13,8 +13,6 @@
 #include <kflow_common/usr.h>
 #include "vpd_int.h"
 
-#define VPD_MAX_VPE_GROUP	16
-
 /*
  * The v2.132 build's trigger structures (60-byte usr_buffer_info_t, see
  * vpd_usr_from_v2132()): their ioctl numbers differ by size, except LCD
@@ -51,17 +49,17 @@ static const unsigned short one_buf[] = { 4 };	/* lcd, osg, capture: the buffer 
  * open_vpd works on: a v2.132 one (v2132, or a size other than v2.133's)
  * is expanded.
  */
-static int usr_get(void *t, size_t size, const void __user *arg, size_t usize,
+static int usr_get(void *t, size_t size, vpd_arg_t arg, size_t usize,
 		   const unsigned short *bufs, int nbuf, int v2132)
 {
 	void *u;
 
 	if (usize == size && !v2132)
-		return copy_from_user(t, arg, size) ? -EFAULT : 0;
+		return vpd_arg_in(t, arg, size);
 	u = kmalloc(usize, GFP_KERNEL);
 	if (!u)
 		return -ENOMEM;
-	if (copy_from_user(u, arg, usize)) {
+	if (vpd_arg_in(u, arg, usize)) {
 		kfree(u);
 		return -EFAULT;
 	}
@@ -210,7 +208,7 @@ static void drop_ctx(struct vpd_cb_ctx *c)
 }
 
 /* usize: the user's structure size (v2.132: 216) */
-static long trigger_capture(void __user *arg, size_t usize)
+static long trigger_capture(vpd_arg_t arg, size_t usize)
 {
 	usr_proc_trigger_capture_t t;
 	usr_param_cap_src_t src;
@@ -241,8 +239,11 @@ static long trigger_capture(void __user *arg, size_t usize)
  * or, as libhdal sends them (p_next 0, vpe_num > 1), the vpe_num entries
  * that follow it in user memory (the vendor vpd reads 16 entries at once
  * and links them itself). usize: the user's entry size (v2.132: 352).
+ * A group a front converted is one array of usize entries in kernel
+ * memory, linked through p_next in order (vpd_arg_t): read in place, the
+ * pointers not followed.
  */
-static long trigger_vpe(void __user *arg, int push_list, size_t usize)
+static long trigger_vpe(vpd_arg_t arg, int push_list, size_t usize)
 {
 	usr_proc_trigger_vpe_t *t;
 	usr_param_vpe_t *p;
@@ -259,8 +260,8 @@ static long trigger_vpe(void __user *arg, int push_list, size_t usize)
 		goto out;
 	}
 	for (;;) {
-		void __user *src = !n ? arg : consecutive ? (char __user *)arg + n * usize :
-					    (void __user *)(unsigned long)next;
+		vpd_arg_t src = !n ? arg : consecutive || arg.is_kernel ? vpd_arg_at(arg, n * usize) :
+					   vpd_uarg((void __user *)(unsigned long)next);
 
 		ret = usr_get(&t[n], sizeof(t[n]), src, usize, vpe_bufs, ARRAY_SIZE(vpe_bufs), 0);
 		if (ret)
@@ -336,7 +337,7 @@ out:
 	return ret;
 }
 
-static long trigger_osg(void __user *arg)
+static long trigger_osg(vpd_arg_t arg)
 {
 	usr_proc_trigger_osg_t t;
 	usr_osg_param_t op;
@@ -360,7 +361,7 @@ static long trigger_osg(void __user *arg)
 	return 0;
 }
 
-static long trigger_lcd(void __user *arg)
+static long trigger_lcd(vpd_arg_t arg)
 {
 	usr_proc_trigger_lcd_t t;
 	struct vpd_cb_ctx *c;
@@ -383,7 +384,7 @@ static long trigger_lcd(void __user *arg)
 	return 0;
 }
 
-static long trigger_au_grab(void __user *arg, size_t usize)
+static long trigger_au_grab(vpd_arg_t arg, size_t usize)
 {
 	usr_proc_trigger_au_grab_t t;
 	struct vpd_cb_ctx *c;
@@ -415,7 +416,7 @@ static long trigger_au_grab(void __user *arg, size_t usize)
 	return 0;
 }
 
-static long trigger_au_render(void __user *arg, size_t usize)
+static long trigger_au_render(vpd_arg_t arg, size_t usize)
 {
 	usr_proc_trigger_au_render_t t;
 	struct vpd_cb_ctx *c;
@@ -479,7 +480,7 @@ static unsigned long buf_va(usr_buffer_info_t *b)
 	return b->addr_va;
 }
 
-static long trigger_decode(void __user *arg, size_t usize)
+static long trigger_decode(vpd_arg_t arg, size_t usize)
 {
 	usr_proc_trigger_decode_t *t;
 	usr_video_frame_info_t info;
@@ -527,15 +528,15 @@ static long trigger_decode(void __user *arg, size_t usize)
 	/* synchronous: the decoded type and size go back */
 	t->decoded_out_frame_info.type = info.type;
 	t->decoded_out_frame_info.dim = info.dim;
-	if (copy_to_user((char __user *)arg + info_at, &t->decoded_out_frame_info,
-			 sizeof(t->decoded_out_frame_info)))
+	if (vpd_arg_out(vpd_arg_at(arg, info_at), &t->decoded_out_frame_info,
+			sizeof(t->decoded_out_frame_info)))
 		ret = -EFAULT;
 out:
 	kfree(t);
 	return ret;
 }
 
-static long trigger_encode(void __user *arg, int v2132)
+static long trigger_encode(vpd_arg_t arg, int v2132)
 {
 	unsigned int out_ofs = v2132 ? VPD_V2132_ENC_OUT_OFS :
 				       offsetof(usr_proc_trigger_adv_encode_t, out_bs_length);
@@ -553,14 +554,14 @@ static long trigger_encode(void __user *arg, int v2132)
 	if (v2132) {
 		void *u = kmalloc(VPD_V2132_ENC_SIZE, GFP_KERNEL);
 
-		if (!u || copy_from_user(u, arg, VPD_V2132_ENC_SIZE)) {
+		if (!u || vpd_arg_in(u, arg, VPD_V2132_ENC_SIZE)) {
 			kfree(u);
 			kfree(t);
 			return u ? -EFAULT : -ENOMEM;
 		}
 		vpd_enc_from_v2132(t, u);
 		kfree(u);
-	} else if (copy_from_user(t, arg, sizeof(*t))) {
+	} else if (vpd_arg_in(t, arg, sizeof(*t))) {
 		kfree(t);
 		return -EFAULT;
 	}
@@ -594,8 +595,8 @@ static long trigger_encode(void __user *arg, int v2132)
 		ret = -1;
 	}
 	/* synchronous: bitstream length and slice type */
-	if (put_user(out.out_bs_length, (int __user *)((char __user *)arg + out_ofs)) ||
-	    put_user(out.slice_type, (int __user *)((char __user *)arg + out_ofs + 4)))
+	if (vpd_arg_out(vpd_arg_at(arg, out_ofs), &out.out_bs_length, 4) ||
+	    vpd_arg_out(vpd_arg_at(arg, out_ofs + 4), &out.slice_type, 4))
 		ret = -EFAULT;
 out:
 	kfree(t);
@@ -603,14 +604,14 @@ out:
 }
 
 /* USR_PROC_RECV_DATA_*: wait for and copy out one result of the type */
-static long recv_data(void __user *arg, int type, size_t size, size_t wait_offs, int qerr)
+static long recv_data(vpd_arg_t arg, int type, size_t size, size_t wait_offs, int qerr)
 {
 	unsigned char out[sizeof(usr_proc_au_grab_cb_info_t)];
 	struct vpd_cb_item *it = NULL;
 	unsigned long queue;
 	int wait_ms, got = -1, r;
 
-	if (size > sizeof(out) || copy_from_user(out, arg, size))
+	if (size > sizeof(out) || vpd_arg_in(out, arg, size))
 		return -EFAULT;
 	memcpy(&queue, out, sizeof(queue));
 	memcpy(&wait_ms, out + wait_offs, sizeof(wait_ms));
@@ -624,16 +625,16 @@ static long recv_data(void __user *arg, int type, size_t size, size_t wait_offs,
 	}
 	vpd_usr_recv_fill(type, it->info, it->user_data, out);
 	kfree(it);
-	return copy_to_user(arg, out, size) ? -EFAULT : 0;
+	return vpd_arg_out(arg, out, size) ? -EFAULT : 0;
 }
 
-static long stop_trigger(void __user *arg)
+static long stop_trigger(vpd_arg_t arg)
 {
 	usr_proc_stop_trigger_t s;
 	unsigned int fd;
 	int i, r;
 
-	if (copy_from_user(&s, arg, sizeof(s)))
+	if (vpd_arg_in(&s, arg, sizeof(s)))
 		return -EFAULT;
 	fd = s.usr_proc_fd.fd;
 	if (!fd)
@@ -657,40 +658,40 @@ static long stop_trigger(void __user *arg)
 	return -1;
 }
 
-static long query_status(void __user *arg)
+static long query_status(vpd_arg_t arg)
 {
 	usr_proc_queue_status_t s;
 
-	if (copy_from_user(&s, arg, sizeof(s)))
+	if (vpd_arg_in(&s, arg, sizeof(s)))
 		return -EFAULT;
 	if (!s.usr_proc_fd.fd || !s.queue_handle)
 		return -1;
 	if (vg_get_count_of_queue(uq_get(s.queue_handle, false), &s.left_frames,
 				  &s.done_frames) < 0)
 		return -1;
-	return copy_to_user(arg, &s, sizeof(s)) ? -EFAULT : 0;
+	return vpd_arg_out(arg, &s, sizeof(s)) ? -EFAULT : 0;
 }
 
-static long fd_ioctl(unsigned int cmd, void __user *arg)
+static long fd_ioctl(unsigned int cmd, vpd_arg_t arg)
 {
 	usr_proc_fd_t f;
 
-	if (copy_from_user(&f, arg, sizeof(f)))
+	if (vpd_arg_in(&f, arg, sizeof(f)))
 		return -EFAULT;
 	if (cmd == USR_PROC_FREE_USER_FD)
 		return usr_free_fd(f.fd);
 	f.fd = usr_alloc_fd(f.type, f.chip, f.engine, f.minor);
-	if (copy_to_user(arg, &f, sizeof(f)))
+	if (vpd_arg_out(arg, &f, sizeof(f)))
 		return -EFAULT;
 	return f.fd ? 0 : -1;
 }
 
-static long queue_ioctl(unsigned int cmd, void __user *arg)
+static long queue_ioctl(unsigned int cmd, vpd_arg_t arg)
 {
 	usr_proc_queue_info_t q;
 	void *h;
 
-	if (copy_from_user(&q, arg, sizeof(q)))
+	if (vpd_arg_in(&q, arg, sizeof(q)))
 		return -EFAULT;
 	if (cmd == USR_PROC_DESTROY_CB_QUEUE) {
 		int r = vg_destroy_queue(uq_get(q.queue_handle, false));
@@ -703,7 +704,7 @@ static long queue_ioctl(unsigned int cmd, void __user *arg)
 	if (!h)
 		return -ENOMEM;
 	q.queue_handle = uq_add(h);
-	if (!q.queue_handle || copy_to_user(arg, &q, sizeof(q))) {
+	if (!q.queue_handle || vpd_arg_out(arg, &q, sizeof(q))) {
 		uq_get(q.queue_handle, true);
 		vg_destroy_queue(h);
 		return q.queue_handle ? -EFAULT : -ENOMEM;
@@ -711,7 +712,7 @@ static long queue_ioctl(unsigned int cmd, void __user *arg)
 	return 0;
 }
 
-long vpd_ioctl_usr(unsigned int cmd, void __user *arg)
+long vpd_ioctl_usr(unsigned int cmd, vpd_arg_t arg)
 {
 	switch (cmd) {
 	case USR_PROC_ALLOC_USER_FD:

@@ -14,6 +14,11 @@ all: $(TESTS)
 %_test: %_test.c $(wildcard ../*/*.[ch] ../include/*/*.h ../include/*.h) $(NA51103)/tests/host.h
 	$(CC) $(CFLAGS) -o $@ $<
 
+# vpd68_uaccess_test: kernel headers from NA51103's tests/vpd_host (a
+# simulated user/kernel address space, no way to raise the limit)
+vpd68_uaccess_test: CFLAGS += -I$(NA51103)/tests/vpd_host
+vpd68_uaccess_test: $(wildcard $(NA51103)/tests/vpd_host/*.h $(NA51103)/tests/vpd_host/linux/*.h $(NA51103)/vpd/*.[ch])
+
 clean:
 	rm -f $(TESTS)
 

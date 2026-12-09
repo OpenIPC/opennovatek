@@ -19,14 +19,18 @@ They are restated in [`include/kflow_common/vpd68.h`](../include/kflow_common/vp
 the shared handler (the `VPD_IOCTL_ENTRY` hook in NA51103's file). For an
 NA51068 structure it converts the user's data into NA51103's layout in
 kernel memory ([vpd68_conv.c](vpd68_conv.c)), runs the shared handler on it
-with the address limit raised (`ABI68_KCALL`, so its `copy_*_user()` reach
-the kernel buffer; pointers inside the structures still name user memory),
-and converts the result back. Anything else goes straight through, so the
+(`vpd_kernel_ioctl()`: the handler reads and writes that structure, and the
+converted arrays of `VPD_POLL` and the multi copies, in place; no address
+limit is raised), and converts the result back. Pointers inside the
+structures (bitstreams, pictures) still name the caller's user memory: the
+handler checks them (`access_ok`) and copies them with `copy_*_user()`
+under the caller's own limit, so a kernel address there fails with
+`-EFAULT` and is neither read nor written. Anything else goes straight through, so the
 NA51103 numbers keep working where they differ.
 
 | ioctl | NA51068 | NA51103 | conversion |
 |---|---|---|---|
-| `USR_PROC_TRIGGER_VPE` / `PUSH_LIST_VPE` | `0xC128550A` / `0x..0C`, 296 bytes | 360 | the `p_next` chain (at most 16, `vpe_num` for the list) into one kernel array chained by kernel addresses |
+| `USR_PROC_TRIGGER_VPE` / `PUSH_LIST_VPE` | `0xC128550A` / `0x..0C`, 296 bytes | 360 | the `p_next` chain (at most 16, `vpe_num` for the list) into one kernel array, read in place |
 | `USR_PROC_TRIGGER_DECODE` | `0xC1A0550B`, 416 | 464 | buffers 60 -> 64, frame info 40 -> 64; decoded type/size back |
 | `USR_PROC_TRIGGER_CAPTURE` | `0xC0C0550E`, 192 | 224 | `cap_method` 0 |
 | `USR_PROC_TRIGGER_OSG` / `LCD` | 120 / 160 | 144 / 192 | `is_cb_put_queue` 0 (LCD) |
@@ -77,8 +81,9 @@ front.
   header does not show. The ioctl sizes match the SDK; layouts inside equal
   sizes are the SDK's.
 
-`vpd_abi68.c` relies on `set_fs(KERNEL_DS)`, which this 4.9 ARMv7 kernel
-has (no `CPU_USE_DOMAINS`, so user accessors are plain loads and stores).
+Nothing here raises the address limit (`set_fs()`): the fronts of vpd, gs
+(`GS_IOC_GET_LEFT_FRAMES`) and ms (`USR_MS_ALLOC_BUFFER` / `FREE_BUFFER`)
+call the shared code's kernel-side functions on their converted copies.
 
 ## Tests
 
