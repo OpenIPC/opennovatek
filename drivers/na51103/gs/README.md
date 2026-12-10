@@ -119,7 +119,11 @@ Per running version:
   reference clock of the display they feed (the first node downstream
   with one; else the version's first clock), and repeat the last frame when nothing new
   came: every tick, so a display's video windows are all drawn again on
-  each display tick (the vendor's time-sync jobs). The clock
+  each display tick (the vendor's time-sync jobs). The frame kept only for
+  repeating does not count against its buffer node's count (`MAX_BUF_COUNT`),
+  as the vendor's permit to put a producer job counts the frames at the
+  producer, ready and at consumers: the App's decoder output (max 2, real 3)
+  has two pictures on the way while the display repeats a third. The clock
   (`gs_set_reference_clock(ver, fd, fps)`; vpd sets it on the display at
   its `src_frame_rate`): `em_register_clock(fd, clk)`, then the entity
   reports its time with `video_process_tick` (em calls gs's

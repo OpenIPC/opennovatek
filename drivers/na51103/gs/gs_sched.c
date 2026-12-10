@@ -302,6 +302,36 @@ static struct gs_rb *rb_join(struct gs_enode *e)
 	return NULL;
 }
 
+/*
+ * A frame its node's consumers are all done with, held only to be
+ * repeated by flow-by-tick nodes (a display's last frame of a window).
+ * The vendor's permit to put a producer job counts the frames waiting for
+ * the producer, ready, and at consumers (get_permit_count_to_put_job:
+ * max - (callback + ready + in-wait + out-wait) - jobs), not the one kept
+ * for repeating; its buffer is the pool's "real" count above max (the
+ * App's decoder output: max 2, real 3). Counting it held a decoder to one
+ * picture per display tick: a burst of bitstreams queued at the decoder
+ * until the App's 120 ms puts timed out.
+ */
+static int rb_parked(const struct gs_rb *rb)
+{
+	return rb->state == RB_READY && !rb->pending && rb->keeps > 0 && rb->users <= rb->keeps;
+}
+
+static int bn_live(struct gs_bnode *b)
+{
+	struct gs_list *l;
+	int n = b->nbuf;
+
+	gs_for_each(l, &b->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (!rb->dup_of && rb_parked(rb))
+			n--;
+	}
+	return n;
+}
+
 static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 {
 	struct gs_bnode *b = e->out;
@@ -317,7 +347,7 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	 * display's input) is the same buffer and does not take one more, as
 	 * the vendor counts the pool's buffers (ms_get_fixed_buf_nr)
 	 */
-	if (b->nbuf >= bn_limit(b))
+	if (bn_live(b) >= bn_limit(b))
 		return NULL;
 	rb = GS_ZALLOC(sizeof(*rb));
 	if (!rb) {
@@ -785,10 +815,13 @@ static void job_done_locked(struct gs_job *j)
 		if ((e->flags & EN_FLOW_BY_TICK) && ok && v->state == VS_RUNNING && e->keep != in &&
 		    !j->repeat) {
 			/* the frame shown last: repeated on ticks without a new one */
-			if (e->keep)
+			if (e->keep) {
+				e->keep->keeps--;
 				rb_put(e->keep);
+			}
 			e->keep = in;
 			in->users++;
+			in->keeps++;
 		}
 		rb_put(in);
 	}
@@ -1410,6 +1443,7 @@ void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
 			struct gs_rb *k = e->keep;
 
 			e->keep = NULL;
+			k->keeps--;
 			rb_put(k);
 		}
 		if ((!in_ver(nv, e->fd) || (e->flags & EN_STOP_WHEN_APPLY)) && !gs_no_stop(e->fd))
@@ -1468,6 +1502,7 @@ void gs_ver_check_finished_locked(struct gs_ver *v)
 			rb->bn = NULL;
 			rb->ver = NULL;
 			rb->users = 0;
+			rb->keeps = 0;
 			rb->pending = 0;
 			if (rb->dup_of) {
 				rb_put(rb->dup_of);
