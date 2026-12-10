@@ -90,6 +90,12 @@ jobs:
           make -C libraries CHIPARCH=${{ matrix.chiparch }} \
               KERNELDIR=$PWD/../linux CROSS_COMPILE=arm-linux-gnueabihf-
 
+      - name: Build drivers/
+        run: |
+          make -C drivers/${{ matrix.chiparch }} \
+              KERNELDIR=$PWD/../linux CROSS_COMPILE=arm-linux-gnueabihf-
+          test -f drivers/${{ matrix.chiparch }}/kwrap/open_kwrap.ko
+
       - name: One module per sensor directory
         run: |
           want=$(ls -d libraries/sensor/${{ matrix.chiparch }}/*/Kbuild | wc -l)
