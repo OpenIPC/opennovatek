@@ -315,21 +315,34 @@ static struct gs_rb *rb_join(struct gs_enode *e)
  */
 static int rb_parked(const struct gs_rb *rb)
 {
-	return rb->state == RB_READY && !rb->pending && rb->keeps > 0 && rb->users <= rb->keeps;
+	return rb->state == RB_READY && !rb->pending && !rb->tagged && rb->keeps > 0 &&
+	       rb->users <= rb->keeps;
 }
 
-static int bn_live(struct gs_bnode *b)
+/*
+ * Room for one more frame of b: fewer than its count, not counting frames
+ * kept only for repeating, and fewer buffers in all than its real count
+ * when that is set above the count (else the count bounds them all, as
+ * before). The list is walked only between the two, where a node with a
+ * real count above its max can be.
+ */
+static int bn_room(struct gs_bnode *b)
 {
+	int limit = bn_limit(b), total = b->real_cnt > limit ? b->real_cnt : limit;
 	struct gs_list *l;
 	int n = b->nbuf;
 
+	if (n < limit)
+		return 1;
+	if (n >= total)
+		return 0;
 	gs_for_each(l, &b->rbs) {
 		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
 
-		if (!rb->dup_of && rb_parked(rb))
-			n--;
+		if (!rb->dup_of && rb_parked(rb) && --n < limit)
+			return 1;
 	}
-	return n;
+	return 0;
 }
 
 static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
@@ -347,7 +360,7 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	 * display's input) is the same buffer and does not take one more, as
 	 * the vendor counts the pool's buffers (ms_get_fixed_buf_nr)
 	 */
-	if (bn_live(b) >= bn_limit(b))
+	if (!bn_room(b))
 		return NULL;
 	rb = GS_ZALLOC(sizeof(*rb));
 	if (!rb) {

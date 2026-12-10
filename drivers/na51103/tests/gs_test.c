@@ -1462,9 +1462,17 @@ static void test_tick(void)
  * count of 2, a producer has two frames on the way while the display
  * repeats a third (the App's decoder output: max 2, real 3).
  */
-static void test_tick_keep(void)
+/*
+ * a capture -> display graph whose buffer node "c" has max 2 and real REAL
+ * (0: none); frame A is shown (with RESERVE, reserved while on screen) and
+ * the display keeps it for repeating
+ */
+static unsigned int tick_keep_pa;
+
+static void tick_keep_graph(int real, int reserve)
 {
 	BUFFER_POOL_HDL pools[4] = { 0 };
+	struct video_entity_job_t *d;
 	GRAPH_HDL g;
 	int ms, id;
 
@@ -1475,18 +1483,42 @@ static void test_tick_keep(void)
 	init_tmpl();
 	CHECK_EQ(gs_add_link(id, CAP_FD, DISP_FD, pools, &tmpl, "c", NULL), GS_OK);
 	CHECK_EQ(gs_set_buffer_count(id, "c", 2, MAX_BUF_COUNT), GS_OK);
-	CHECK_EQ(gs_set_buffer_count(id, "c", 3, REAL_BUF_COUNT), GS_OK);
+	if (real)
+		CHECK_EQ(gs_set_buffer_count(id, "c", real, REAL_BUF_COUNT), GS_OK);
 	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
 	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
 	clock_ret = -1;
 	CHECK_EQ(apply_one(id), GS_OK);
 	CHECK_EQ(count_jobs(CAP_FD), 2);
-	/* frame A shown and done: kept for repeating, not counted */
 	complete_fd(CAP_FD, JOB_STATUS_FINISH);
 	now_ms += 40;
 	gs_service();
 	CHECK_EQ(count_jobs(DISP_FD), 1);
-	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	d = find_job(DISP_FD);
+	tick_keep_pa = d->in_buf.buf[0].addr_pa;
+	if (reserve)
+		CHECK_EQ(sch_set_reserve_tag(tick_keep_pa, 1), 0);
+	complete(d, JOB_STATUS_FINISH);
+}
+
+static void test_tick_keep(void)
+{
+	/* real equal to max, or none: the kept frame counts, as before */
+	tick_keep_graph(2, 0);
+	CHECK_EQ(count_jobs(CAP_FD), 1);
+	complete_all();
+	tick_keep_graph(0, 0);
+	CHECK_EQ(count_jobs(CAP_FD), 1);
+	complete_all();
+	/* a reserved kept frame counts until its reservation goes */
+	tick_keep_graph(3, 1);
+	CHECK_EQ(count_jobs(CAP_FD), 1);
+	CHECK_EQ(sch_set_reserve_tag(tick_keep_pa, 0), 0);
+	gs_kick();
+	CHECK_EQ(count_jobs(CAP_FD), 2);
+	complete_all();
+	/* max 2, real 3: the kept frame is the third */
+	tick_keep_graph(3, 0);
 	CHECK_EQ(count_jobs(CAP_FD), 2);
 	/* both on the way done: the count is reached (A kept, B and C ready) */
 	complete_fd(CAP_FD, JOB_STATUS_FINISH);
