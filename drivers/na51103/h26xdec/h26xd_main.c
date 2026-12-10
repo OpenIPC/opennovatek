@@ -312,6 +312,22 @@ static void run_callbacks(struct list_head *done)
 	}
 }
 
+/*
+ * The worker's callbacks (process context): with bottom halves off, so
+ * that the tasklet em completes the decoder's jobs in (and the scheduling
+ * it starts) runs here when they are turned back on, instead of waking
+ * ksoftirqd for each picture. The vendor's driver calls back from its
+ * tasklet and interrupt handler, where that is so anyway.
+ */
+static void run_callbacks_bh(struct list_head *done)
+{
+	if (list_empty(done))
+		return;
+	local_bh_disable();
+	run_callbacks(done);
+	local_bh_enable();
+}
+
 static void chn_free_tables(struct h26xd_chn *c)
 {
 	vfree(c->sps);
@@ -369,7 +385,7 @@ static void close_pending_locked(void)
 		if (READ_ONCE(c->used) != H26XD_CHN_CLOSING)
 			continue;
 		dpb_output(c, 0, &out);
-		run_callbacks(&out);
+		run_callbacks_bh(&out);
 		n = h264_dpb_flush(&c->dpb, rel);
 		release_refs(c, rel, n);
 		chn_free_tables(c);
@@ -1414,7 +1430,7 @@ static void h26xd_worker(struct work_struct *w)
 		if (ret)
 			list_add(&j->node, &done);	/* a failed job goes back first */
 		mutex_unlock(&h26xd_hw_mutex);
-		run_callbacks(&done);
+		run_callbacks_bh(&done);
 	}
 }
 
