@@ -186,6 +186,7 @@ struct gs_rb {				/* a run buffer: one frame of a buffer node */
 	int state;			/* RB_* */
 	unsigned long long pending;	/* consumers (dst index bits) still to take it */
 	int users;			/* jobs holding it as input, and display keeps */
+	int keeps;			/* of users: flow-by-tick nodes keeping it to repeat */
 	int tagged;			/* sch_set_reserve_tag */
 	int var;			/* from a variable-size pool */
 	ENTITY_FD producer;
