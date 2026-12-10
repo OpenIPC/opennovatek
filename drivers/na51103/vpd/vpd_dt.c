@@ -99,11 +99,19 @@ static void dtq_bump(int q)
 	wake_up_interruptible(&dtq[q].wq);
 }
 
-/* jobs of fds[0..n) arrived (datain jobs when in) */
+/*
+ * jobs of fds[0..n) arrived (datain jobs when in); n < 0: a chain longer
+ * than the fds noted, every fd queue is bumped
+ */
 static void dt_arrived(const unsigned int *fds, int n, bool in)
 {
 	int i, j;
 
+	if (n < 0) {
+		for (i = VPD_DTQ_FD0; i < ARRAY_SIZE(dtq); i++)
+			dtq_bump(i);
+		n = 0;
+	}
 	for (i = 0; i < n; i++) {
 		for (j = 0; j < i && fds[j] != fds[i]; j++)
 			;
@@ -208,7 +216,7 @@ static void dt_fail_fn(struct work_struct *w)
 
 /* ---- putjob ---- */
 
-#define DT_ARRIVED_MAX	8	/* fds woken one by one; a longer chain wakes the rest by type */
+#define DT_ARRIVED_MAX	8	/* fds woken one by one; a longer chain wakes every fd queue */
 
 static int dataout_putjob(void *data)
 {
@@ -226,8 +234,10 @@ static int dataout_putjob(void *data)
 			fail = 1;	/* lost: gs sees the job never complete */
 			continue;
 		}
-		if (n < DT_ARRIVED_MAX)
+		if (n >= 0 && n < DT_ARRIVED_MAX)
 			fds[n++] = job->fd;
+		else
+			n = -1;
 		j->job = job;
 		j->fd = job->fd;
 		j->state = DT_WAITING;
@@ -271,8 +281,10 @@ static int datain_putjob(void *data)
 		next = job->next_job;
 		if (!j)
 			continue;
-		if (n < DT_ARRIVED_MAX)
+		if (n >= 0 && n < DT_ARRIVED_MAX)
 			fds[n++] = job->fd;
+		else
+			n = -1;
 		j->job = job;
 		j->fd = job->fd;
 		j->state = DT_WAITING;
@@ -536,7 +548,8 @@ static unsigned long long dout_timestamp(struct dt_job *j)
  * Takes the oldest waiting job of fd. dataout: binfo is a vpd_dout_bs_t,
  * filled with the bitstream's kernel/physical addresses and description;
  * datain: a vpd_din_buf_t, filled with the buffer (after the entity's
- * preprocess). 0, or -1 when there is none (or datain preprocess failed).
+ * preprocess). 0; -1 when there is none (or a dataout's does not fit), -2
+ * when a datain job's preprocess failed (no buffer: the job fails).
  */
 int dt_get(unsigned int fd, void *binfo)
 {
@@ -595,7 +608,7 @@ int dt_get(unsigned int fd, void *binfo)
 			fail_locked(j);
 			spin_unlock_irqrestore(&dt_lock, flags);
 			schedule_work(&dt_fail_work);
-			return -1;
+			return -2;
 		}
 		memset(o, 0, sizeof(*o));
 		o->size = b->buf[0].size;

@@ -69,6 +69,10 @@ typedef struct { int counter; } atomic_t;
 #define atomic_read(a)			((a)->counter)
 #define atomic_inc(a)			((a)->counter++)
 #define atomic_add(n, a)		((a)->counter += (n))
+typedef struct { long long counter; } atomic64_t;
+#define atomic64_read(a)		((a)->counter)
+#define atomic64_inc(a)			((a)->counter++)
+#define atomic64_add(n, a)		((a)->counter += (n))
 
 typedef struct { int dummy; } wait_queue_head_t;
 
