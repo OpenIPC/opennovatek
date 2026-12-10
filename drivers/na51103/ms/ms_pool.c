@@ -245,7 +245,11 @@ static void wake_work_fn(struct work_struct *work)
 	} while (again);
 }
 
-/* a buffer of p went back: gs's own frees wake synchronously, others later */
+/*
+ * a buffer of p went back: gs's own frees wake synchronously, others later,
+ * and only when someone waits on p (as gs's scan looks at p only): not a
+ * kworker woken for every reference a decoder or scaler drops
+ */
 static void after_free(struct msp_pool *p, unsigned int tag, unsigned long flags)
 {
 	struct msp_wake w;
@@ -253,7 +257,7 @@ static void after_free(struct msp_pool *p, unsigned int tag, unsigned long flags
 
 	if (tag == MS_GS)
 		got = msp_wake_scan(&mgr, p, &w);
-	else
+	else if (!msp_list_empty(&p->waiters))
 		schedule_work(&wake_work);
 	spin_unlock_irqrestore(&msp_lock, flags);
 	if (got)
