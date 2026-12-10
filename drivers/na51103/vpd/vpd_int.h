@@ -199,8 +199,15 @@ int dt_put(unsigned int fd, void *binfo, int status);
 void dt_set_fps(unsigned int fd, int fps, int buf_nr);
 int vpd_dt_proc_show(struct seq_file *m, void *v);
 int vpd_dt_free_by_time(unsigned int fd, unsigned long long ts);
-extern wait_queue_head_t vpd_dt_wait;
-extern atomic_t vpd_dt_gen;
+/* arrival queues (vpd_dt.c): every job, datain / dataout ones, an fd's (hashed) */
+#define VPD_DTQ_ANY	0
+#define VPD_DTQ_IN	1
+#define VPD_DTQ_OUT	2
+#define VPD_DTQ_FD0	3
+void vpd_dt_waitq_init(void);
+int vpd_dtq_fd(unsigned int fd);
+unsigned int vpd_dtq_gen(int q);
+wait_queue_head_t *vpd_dtq_wq(int q);
 
 /* vpd_disp.c */
 long vpd_ioctl_disp(unsigned int cmd, vpd_arg_t arg);
@@ -215,6 +222,7 @@ void vpd_vgbuf_exit(void);
 
 /* vpd_data.c */
 long vpd_ioctl_data(unsigned int cmd, vpd_arg_t arg);
+void vpd_data_proc_show(struct seq_file *m);
 /* the em fd of a line's dataout (which 0), datain (1) or decoder (2); 0 if none */
 unsigned int vpd_channel_fd(int id, int line_idx, int which);
 

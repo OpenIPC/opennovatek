@@ -8,7 +8,9 @@ Load after `open_flcd300-common.ko`.
 Interface (to `open_flcd300-pip`, [`include/videoout/lcd310.h`](../include/videoout/lcd310.h)):
 `lcd310_get`, `lcd310_set_mode` (pixel clock, timing, desktop and output
 scaler), `lcd310_stop`, `lcd310_set_plane` / `lcd310_flip` (taken at the next
-frame), `lcd310_set_mixer`, `lcd310_set_blend`, `lcd310_set_ckey`,
+frame; a `lcd310_set_plane` that only moves the buffer writes the two
+addresses, as the vendor does per frame, not the plane's scaler, CSC and
+colour blocks again), `lcd310_set_mixer`, `lcd310_set_blend`, `lcd310_set_ckey`,
 `lcd310_set_vsync_cb` (called from the IRQ thread at each frame end),
 `lcd310_frame_count`, `lcd310_get_info`.
 

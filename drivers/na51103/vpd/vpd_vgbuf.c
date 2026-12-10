@@ -457,7 +457,7 @@ static long pull_out_buffer(vpd_arg_t arg, int v2132)
 	}
 	deadline = jiffies + msecs_to_jiffies(p->timeout_ms < 0 ? 8000 : p->timeout_ms);
 	for (;;) {
-		unsigned int gen = atomic_read(&vpd_dt_gen);
+		unsigned int gen = vpd_dtq_gen(VPD_DTQ_OUT);
 		long left;
 
 		mutex_lock(&vpd_lock);
@@ -471,8 +471,8 @@ static long pull_out_buffer(vpd_arg_t arg, int v2132)
 		left = (long)(deadline - jiffies);
 		if (!fd || left <= 0)
 			break;
-		if (wait_event_interruptible_timeout(vpd_dt_wait, atomic_read(&vpd_dt_gen) != gen,
-						     left) < 0)
+		if (wait_event_interruptible_timeout(*vpd_dtq_wq(VPD_DTQ_OUT),
+						     vpd_dtq_gen(VPD_DTQ_OUT) != gen, left) < 0)
 			break;
 	}
 	if (!ret) {

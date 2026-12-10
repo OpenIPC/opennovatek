@@ -1131,6 +1131,7 @@ static int __init vpd_init(void)
 	ret = proc_init();
 	if (ret)
 		goto fail_graph;
+	vpd_dt_waitq_init();
 	dt_init(DT_DATAIN_TYPE);
 	dt_init(DT_DATAOUT_TYPE);
 	em_register_vpd_ops(&vpd_ops);

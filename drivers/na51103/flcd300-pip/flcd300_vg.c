@@ -24,6 +24,7 @@
  * a display frame is drawn when the screen has just let one go. Without
  * this clock gs simulates one at the fps, at any phase of the frames.
  */
+#include <linux/bottom_half.h>
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/module.h>
@@ -205,8 +206,10 @@ static void vg_frame_end(struct pip *p)
 	ndone = vg_q_frame_end(&vgq, done, &job);
 	spin_unlock_irqrestore(&vg_lock, flags);
 
+	local_bh_disable();
 	for (i = 0; i < ndone; i++)
 		vg_finish(done[i], JOB_STATUS_FINISH);
+	local_bh_enable();
 	if (!job)
 		return;
 
@@ -226,15 +229,22 @@ static void vg_frame_end(struct pip *p)
 		vg_plane_off();		/* the stop left it to us (vg_stop) */
 	mutex_unlock(&p->lock);
 	/* the frames that stop left: off the screen now */
+	local_bh_disable();
 	for (i = 0; i < nheld; i++)
 		vg_finish(held[i], JOB_STATUS_FINISH);
 	if (!pending)
 		vg_finish(job, ret ? JOB_STATUS_FAIL : JOB_STATUS_FINISH);
+	local_bh_enable();
 }
 
 /*
  * frame end, from the LCD's interrupt thread; the clock is told last, once
- * the next frame is on plane 0 and the ones let go are on their way back
+ * the next frame is on plane 0 and the ones let go are on their way back.
+ * The completions and the tick run with bottom halves off (not around the
+ * plane update, which takes a mutex): em completes the display's jobs in
+ * a tasklet and gs puts the next jobs from the tick, and a tasklet raised
+ * in process context wakes ksoftirqd; this way it runs here, when bottom
+ * halves are on again, as in the vendor's tasklet-driven display.
  */
 void pip_vg_vsync(void *data)
 {
@@ -244,7 +254,9 @@ void pip_vg_vsync(void *data)
 	if (!vg_registered)
 		return;
 	vg_frame_end(p);
+	local_bh_disable();
 	vg_tick();
+	local_bh_enable();
 }
 
 void pip_vg_proc(struct seq_file *m)

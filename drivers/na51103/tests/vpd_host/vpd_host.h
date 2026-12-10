@@ -67,12 +67,19 @@ struct mutex { int held; };
 
 typedef struct { int counter; } atomic_t;
 #define atomic_read(a)			((a)->counter)
+#define atomic_inc(a)			((a)->counter++)
+#define atomic_add(n, a)		((a)->counter += (n))
+typedef struct { long long counter; } atomic64_t;
+#define atomic64_read(a)		((a)->counter)
+#define atomic64_inc(a)			((a)->counter++)
+#define atomic64_add(n, a)		((a)->counter += (n))
 
 typedef struct { int dummy; } wait_queue_head_t;
 
 static unsigned long jiffies = 100000;
 #define msecs_to_jiffies(ms)		((unsigned long)(ms))
 #define time_after(a, b)		((long)((b) - (a)) < 0)
+#define jiffies_to_msecs(j)		((unsigned int)(j))
 /* nothing arrives while a test waits: the time passes */
 #define wait_event_interruptible_timeout(wq, cond, t) ({ jiffies += (t); (cond) ? 1L : 0L; })
 
@@ -88,6 +95,7 @@ static inline int test_and_set_bit(unsigned int nr, unsigned long *a)
 
 struct file { int dummy; };
 struct seq_file;
+#define seq_printf(m, ...)		((void)(m))
 #define IS_ERR(p)			((unsigned long)(p) >= (unsigned long)-4095)
 #define ERR_PTR(e)			((void *)(long)(e))
 static inline struct file *filp_open(const char *n, int f, int m)

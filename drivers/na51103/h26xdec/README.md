@@ -51,7 +51,9 @@ Load (`Load_NT98332`):
 | `kdrv_videodec_h26x_get(handle, id, p)` | `4` chip info `{1, 1, max_total_cam_ch}`, `5` H.265 CABAC buffer size for `{size, w, h}` (the vendor's formula) |
 | `kdrv_videodec_h26x_trigger(handle, data)` | start the queued picture `data` |
 
-Started pictures are decoded in order by one worker (one engine). For each:
+Started pictures are decoded in order by one worker (one engine), which
+calls back with bottom halves off, so that em's completion tasklet runs in
+it rather than in a woken ksoftirqd. For each:
 the access unit's SPS/PPS update the channel's tables; the first slice
 header gives frame_num, POC, list modifications and marking; the
 picture goes to the caller's output buffer (Y at `addr_pa`, UV after

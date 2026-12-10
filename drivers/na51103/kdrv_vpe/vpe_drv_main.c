@@ -8,8 +8,8 @@
  * jobs of a group go in one list, up to VPE_BATCH of them, each job's end
  * a NEXT to the following one (the engine runs a job at each NEXT and at
  * the END), as the vendor chains the windows of a display frame. The list
- * is fired (CTRL bit 31); its end interrupt completes its jobs and the
- * interrupt thread fires the next list, then calls the group's callback
+ * is fired (CTRL bit 31); its end interrupt completes its jobs and a
+ * tasklet fires the next list, then calls the group's callback
  * once all its jobs are done. A list the engine does not finish within
  * VPE_JOB_TIMEOUT fails and the engine moves on.
  *
@@ -90,6 +90,7 @@ struct vpe_eng {
 	bool busy;				/* a list is in the engine */
 	unsigned int batch;			/* q_head's jobs in that list, from drv_cur */
 	bool done_pending;			/* hard IRQ saw the list end */
+	struct tasklet_struct done_tasklet;	/* completes the list (vpe_done) */
 	u32 last_sts;
 	unsigned int job_id;			/* 4-bit id in the list end */
 	struct vpe_prog prog;
@@ -324,12 +325,19 @@ static irqreturn_t vpe_isr(int irq, void *data)
 	if (sts & (VPE_INT_LL_END | VPE_INT_FRAME_END))
 		e->done_pending = true;
 	spin_unlock(&e->lock);
-	return IRQ_WAKE_THREAD;
+	tasklet_schedule(&e->done_tasklet);
+	return IRQ_HANDLED;
 }
 
-static irqreturn_t vpe_thread(int irq, void *data)
+/*
+ * The list's end, in a tasklet scheduled by the hard IRQ (as the vendor's
+ * kdrv_vpe): the jobs complete, the next list starts and the callbacks run
+ * (em completes VPE jobs in its own tasklet, gs puts the next ones). None
+ * of it sleeps; an interrupt thread cost a thread wake-up per list.
+ */
+static void vpe_done(struct tasklet_struct *t)
 {
-	struct vpe_eng *e = data;
+	struct vpe_eng *e = from_tasklet(e, t, done_tasklet);
 	unsigned long flags;
 	bool done;
 	u32 sts;
@@ -340,11 +348,10 @@ static irqreturn_t vpe_thread(int irq, void *data)
 	e->done_pending = false;
 	spin_unlock_irqrestore(&e->lock, flags);
 	if (!done)
-		return IRQ_HANDLED;
+		return;
 	cancel_delayed_work(&e->timeout);
 	vpe_finish_current(e, (sts & (VPE_INT_LL_ERR | VPE_INT_DMA0_ERR | VPE_INT_DMA1_ERR)) ?
 			   VPE_DRV_STS_ERROR : VPE_DRV_STS_DONE);
-	return IRQ_HANDLED;
 }
 
 static void vpe_timeout_work(struct work_struct *w)
@@ -742,7 +749,8 @@ static int vpe_probe(struct platform_device *pdev)
 	vpe_wr32(e, VPE_INT_EN, 0);
 	vpe_wr32(e, VPE_INT_STS, 0x1f);
 
-	ret = devm_request_threaded_irq(dev, e->irq, vpe_isr, vpe_thread, 0, "kdrv_vpe", e);
+	tasklet_setup(&e->done_tasklet, vpe_done);
+	ret = devm_request_irq(dev, e->irq, vpe_isr, 0, "kdrv_vpe", e);
 	if (ret) {
 		dev_err(dev, "irq %d: %d\n", e->irq, ret);
 		goto err_dma;
@@ -777,6 +785,7 @@ static int vpe_remove(struct platform_device *pdev)
 	vpe_wr32(e, VPE_INT_EN, 0);
 	vpe_wr32(e, VPE_INT_STS, 0x1f);
 	devm_free_irq(e->dev, e->irq, e);
+	tasklet_kill(&e->done_tasklet);
 	if (e->proc_dir)
 		proc_remove(e->proc_dir);
 	dma_free_coherent(e->dev, VPE_LL_BUF_SIZE, e->ll_va, e->ll_pa);

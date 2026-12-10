@@ -245,7 +245,27 @@ static void wake_work_fn(struct work_struct *work)
 	} while (again);
 }
 
-/* a buffer of p went back: gs's own frees wake synchronously, others later */
+/* msp_lock held: does any pool have a waiter (what wake_work_fn() looks for) */
+static bool any_waiters(void)
+{
+	int i;
+
+	for (i = 0; i < MSP_MAX_DDR; i++) {
+		struct msp_link *l;
+
+		for (l = mgr.ddr[i].pools.next; l != &mgr.ddr[i].pools; l = l->next)
+			if (!msp_list_empty(&msp_entry(l, struct msp_pool, node)->waiters))
+				return true;
+	}
+	return false;
+}
+
+/*
+ * a buffer of p went back: gs's own frees wake synchronously, others later,
+ * and only when some pool has a waiter (a waiter may borrow p's space as
+ * its spare or ratio pool): not a kworker woken for every reference a
+ * decoder or scaler drops while nobody waits
+ */
 static void after_free(struct msp_pool *p, unsigned int tag, unsigned long flags)
 {
 	struct msp_wake w;
@@ -253,7 +273,7 @@ static void after_free(struct msp_pool *p, unsigned int tag, unsigned long flags
 
 	if (tag == MS_GS)
 		got = msp_wake_scan(&mgr, p, &w);
-	else
+	else if (any_waiters())
 		schedule_work(&wake_work);
 	spin_unlock_irqrestore(&msp_lock, flags);
 	if (got)
