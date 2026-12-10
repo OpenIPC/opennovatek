@@ -650,5 +650,6 @@ int vpd_dt_proc_show(struct seq_file *m, void *v)
 			   EM_FD_TYPE(j->fd) == TYPE_DATAOUT ? j->info.bs_len : datain_size(j->job),
 			   j->info.slice_type);
 	spin_unlock_irqrestore(&dt_lock, flags);
+	vpd_data_proc_show(m);
 	return 0;
 }

@@ -215,6 +215,7 @@ void vpd_vgbuf_exit(void);
 
 /* vpd_data.c */
 long vpd_ioctl_data(unsigned int cmd, vpd_arg_t arg);
+void vpd_data_proc_show(struct seq_file *m);
 /* the em fd of a line's dataout (which 0), datain (1) or decoder (2); 0 if none */
 unsigned int vpd_channel_fd(int id, int line_idx, int which);
 

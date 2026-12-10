@@ -21,6 +21,7 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/mm.h>
+#include <linux/seq_file.h>
 #include <linux/wait.h>
 #include <kwrap/cpu.h>
 #include <nvt_drv_sys.h>
@@ -262,8 +263,40 @@ static long do_getcp(vpd_arg_t arg)
 
 /* ---- VPD_PUT_COPY_MULTI_DIN ---- */
 
-/* 1 when put, 0 not yet (no datain job), < 0 failed (counts as done) */
-static int put_one(vpd_put_copy_din_t *d, unsigned int fd, unsigned int fail_fd)
+/*
+ * Counters for /proc/videograph/vpd/dataout: calls, entries put (by how
+ * long they waited for their datain job), calls that timed out or were
+ * interrupted, and why the entries left over at a time-out were not put.
+ */
+enum { PW_NOW, PW_10, PW_50, PW_120, PW_MORE, PW_N };
+static atomic_t put_calls, put_tmo, put_intr, put_wait[PW_N];
+static atomic_t left_nojob, left_nobuf;
+
+void vpd_data_proc_show(struct seq_file *m)
+{
+	seq_printf(m, "datain puts: %d calls, %d timed out, %d interrupted\n",
+		   atomic_read(&put_calls), atomic_read(&put_tmo), atomic_read(&put_intr));
+	seq_printf(m, "  put after 0 / <10 / <50 / <120 / more ms: %d %d %d %d %d\n",
+		   atomic_read(&put_wait[PW_NOW]), atomic_read(&put_wait[PW_10]),
+		   atomic_read(&put_wait[PW_50]), atomic_read(&put_wait[PW_120]),
+		   atomic_read(&put_wait[PW_MORE]));
+	seq_printf(m, "  left at time-out: %d without a datain job, %d without a buffer\n",
+		   atomic_read(&left_nojob), atomic_read(&left_nobuf));
+}
+
+static void count_wait(unsigned long since)
+{
+	unsigned int ms = jiffies_to_msecs(jiffies - since);
+
+	atomic_inc(&put_wait[ms == 0 ? PW_NOW : ms < 10 ? PW_10 : ms < 50 ? PW_50 :
+			     ms < 120 ? PW_120 : PW_MORE]);
+}
+
+/*
+ * 1 when put, 0 not yet (no datain job: *why 1; its buffer not ready: 2),
+ * < 0 failed (counts as done)
+ */
+static int put_one(vpd_put_copy_din_t *d, unsigned int fd, unsigned int fail_fd, int *why)
 {
 	vpd_din_buf_t *b = &d->din_buf;
 	unsigned int first;
@@ -271,8 +304,10 @@ static int put_one(vpd_put_copy_din_t *d, unsigned int fd, unsigned int fail_fd)
 	d->channel_fd.gs_ver_id = fd;
 	if (!fd)
 		return -1;
+	*why = 1;
 	if (!dt_acquire(fd))
 		return 0;
+	*why = 2;
 	if (dt_get(fd, b))
 		return 0;
 	if (d->bs_len > b->total) {
@@ -322,7 +357,7 @@ static long do_putcp(vpd_arg_t arg)
 	unsigned char *raw;
 	unsigned int *fds;
 	unsigned char *done;
-	unsigned long deadline;
+	unsigned long deadline, start = jiffies;
 	unsigned int esize = vpd_din_entry_size(), off_fail, off_tofs;
 	unsigned int i, want = 0, got = 0;
 	long ret = 0;
@@ -361,9 +396,11 @@ static long do_putcp(vpd_arg_t arg)
 		m[i].din.din_buf.fail_job_count = 0;
 		m[i].din.din_buf.time_ofs = 0;
 	}
-	deadline = jiffies + msecs_to_jiffies(wait_ms_of(p.timeout_ms));
+	atomic_inc(&put_calls);
+	deadline = start + msecs_to_jiffies(wait_ms_of(p.timeout_ms));
 	for (;;) {
 		unsigned int gen = atomic_read(&vpd_dt_gen);
+		int nojob = 0, nobuf = 0;
 
 		/* fds under vpd_lock, the copies (into the job's buffer) without it */
 		mutex_lock(&vpd_lock);
@@ -377,26 +414,36 @@ static long do_putcp(vpd_arg_t arg)
 			}
 		mutex_unlock(&vpd_lock);
 		for (i = 0; i < p.nr_bs; i++) {
-			int r;
+			int r, why = 0;
 
 			if (done[i])
 				continue;
-			r = put_one(&m[i].din, fds[2 * i], fds[2 * i + 1]);
+			r = put_one(&m[i].din, fds[2 * i], fds[2 * i + 1], &why);
 			if (r) {
 				done[i] = 1;
 				got++;
+				if (r == 1)
+					count_wait(start);
 				if (r == -3)	/* the copy from the caller failed */
 					bad = 1;
+			} else if (why == 1) {
+				nojob++;
+			} else {
+				nobuf++;
 			}
 		}
 		if (got >= want)
 			break;
 		if (time_after(jiffies, deadline)) {
+			atomic_inc(&put_tmo);
+			atomic_add(nojob, &left_nojob);
+			atomic_add(nobuf, &left_nobuf);
 			ret = -4;
 			break;
 		}
 		if (wait_event_interruptible_timeout(vpd_dt_wait, atomic_read(&vpd_dt_gen) != gen,
 						     msecs_to_jiffies(10)) < 0) {
+			atomic_inc(&put_intr);
 			ret = -4;
 			break;
 		}

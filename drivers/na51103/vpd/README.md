@@ -275,7 +275,7 @@ then releases the graph and the pool; all modules unload cleanly.
 | `/proc/videograph/vpd/time_align` | present; time-align debug not implemented |
 | `/proc/videograph/vpd/graph` | slots, versions, entities with their em fds (this module's format) |
 | `/proc/videograph/vpd/pool` | pools made by `VPD_SET_MEM_INIT` |
-| `/proc/videograph/vpd/dataout` | datain/dataout jobs |
+| `/proc/videograph/vpd/dataout` | datain/dataout jobs; `VPD_PUT_COPY_MULTI_DIN` calls, time-outs and interruptions, how long the entries put waited for their datain job, and what the entries left at a time-out lacked (a datain job, or its buffer) |
 | `/proc/videograph/gmlib/dbglevel`, `dbg_mode` | what `VPD_GET_GMLIB_DBG_MODE` returns |
 | `/proc/videograph/chk_trigger_buf` | the per-type buffer check table |
 
