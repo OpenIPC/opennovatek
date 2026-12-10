@@ -56,6 +56,7 @@ struct lcd310 {
 	struct l3_timing t;
 	unsigned int desk_w, desk_h;
 	struct l3_plane plane[LCD300_PLANES];
+	unsigned int plane_set;		/* bit n: plane n's registers hold plane[n] in full */
 	struct l3_wb wb;
 	unsigned int frames, irqs;
 	void (*vsync_cb)(void *data);
@@ -260,6 +261,7 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 		l->desk_w = desk_w;
 		l->desk_h = desk_h;
 		l->running = 1;
+		l->plane_set = 0;
 		lcd310_write_iq_defaults(l);
 		for (n = 0; n < L3_IQ_PLANES; n++)
 			lcd310_write_iq(l, n);
@@ -298,6 +300,7 @@ void lcd310_stop(struct lcd310 *l)
 		l3_set(&l->io, L3_CH(n) + CH_CTRL, CH_EN, 0);
 	l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
 	l->running = 0;
+	l->plane_set = 0;
 	spin_unlock_irqrestore(&l->lock, flags);
 }
 EXPORT_SYMBOL(lcd310_stop);
@@ -308,6 +311,22 @@ int lcd310_is_running(struct lcd310 *l)
 }
 EXPORT_SYMBOL(lcd310_is_running);
 
+/* a and b show the same window of a buffer of the same kind, perhaps at another address */
+static bool same_but_pa(const struct l3_plane *a, const struct l3_plane *b)
+{
+	return a->enable == b->enable && a->fmt == b->fmt && a->bpp == b->bpp &&
+	       a->bg_w == b->bg_w && a->bg_h == b->bg_h && a->x == b->x && a->y == b->y &&
+	       a->w == b->w && a->h == b->h && a->dst_x == b->dst_x && a->dst_y == b->dst_y &&
+	       a->dst_w == b->dst_w && a->dst_h == b->dst_h && a->alpha0 == b->alpha0 &&
+	       a->alpha1 == b->alpha1 && a->global_alpha == b->global_alpha;
+}
+
+/*
+ * A plane's whole register set, or, when only the buffer moved (a new
+ * picture in the same window: every display frame of the video graph),
+ * its two addresses, as the vendor's driver writes per frame: the rest
+ * (scaler, CSC, colour blocks) stays as last written.
+ */
 int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 {
 	struct l3_plane_regs r;
@@ -327,6 +346,15 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 	if (ret)
 		return ret;
 	spin_lock_irqsave(&l->lock, flags);
+	if (q.enable && l->running && (l->plane_set & (1u << n)) &&
+	    same_but_pa(p, &l->plane[n])) {
+		l3_w(&l->io, L3_CH(n) + CH_ADDR0, r.addr0);
+		l3_w(&l->io, L3_CH(n) + CH_ADDR1, r.addr1);
+		l->plane[n].pa = p->pa;
+		l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
+		spin_unlock_irqrestore(&l->lock, flags);
+		return 0;
+	}
 	l3_write_plane(&l->io, n, &q, &r);
 	/* the vendor's dark level: plane 1's Y offset lowered */
 	if (n == 1 && q.enable)
@@ -334,6 +362,10 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 	l->plane[n] = *p;
 	if (n < L3_IQ_PLANES && l->running)
 		lcd310_write_iq(l, n);		/* contrast enhancement follows the size */
+	if (l->running && q.enable)
+		l->plane_set |= 1u << n;
+	else
+		l->plane_set &= ~(1u << n);
 	l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
 	spin_unlock_irqrestore(&l->lock, flags);
 	return 0;
