@@ -27,10 +27,10 @@ part, palette, sharpen, MRNR, TMNR, privacy masks, the four output
 blocks, interrupt enable; then each column's registers) and encoded as a
 link list in a DMA-coherent buffer, one segment per column joined by
 "next" commands; the list address goes to 0x300 and CTRL bit 31 fires
-it. The list-end interrupt (0x400 bit 2) completes the job in the IRQ
-thread, which fires the next one; when a group's last job is done its
-callback runs (from the IRQ thread, or a work item for groups whose jobs
-were all refused). A refused job gets `VPE_DRV_STS_ERROR`, a job with no
+it. The list-end interrupt (0x400 bit 2) schedules a tasklet, as the
+vendor's driver, which completes the job and fires the next one; when a
+group's last job is done its callback runs (from the tasklet, or a work
+item for groups whose jobs were all refused; callbacks must not sleep). A refused job gets `VPE_DRV_STS_ERROR`, a job with no
 interrupt within one second too (the fire bits are cleared and the engine
 goes on), and queued groups get `VPE_DRV_STS_FLUSH` at unload.
 
