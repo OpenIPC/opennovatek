@@ -51,8 +51,68 @@ struct dt_job {
 static LIST_HEAD(dt_jobs);
 static DEFINE_SPINLOCK(dt_lock);
 static unsigned int dt_next_id = 1;
-DECLARE_WAIT_QUEUE_HEAD(vpd_dt_wait);	/* a job arrived (POLL) */
-atomic_t vpd_dt_gen = ATOMIC_INIT(0);	/* counts arrivals */
+
+/*
+ * Waiting for jobs to arrive: a waiter sleeps on the queue of what it
+ * waits for and wakes when that queue's count of arrivals moves (or its
+ * own time-out passes). VPD_DTQ_ANY counts every arrival, VPD_DTQ_IN /
+ * VPD_DTQ_OUT the datain / dataout ones, and VPD_DTQ_FD(fd) those of the
+ * fds hashed with fd. A bitstream put for one channel thus no longer
+ * wakes the threads putting for the others on every job anywhere (the
+ * 64-bit NBD App has one per camera, and an audio grab at 50 jobs/s).
+ */
+#define DTQ_FDS		16
+struct dt_waitq {
+	wait_queue_head_t wq;
+	atomic_t gen;
+};
+static struct dt_waitq dtq[VPD_DTQ_FD0 + DTQ_FDS];
+
+void vpd_dt_waitq_init(void)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(dtq); i++) {
+		init_waitqueue_head(&dtq[i].wq);
+		atomic_set(&dtq[i].gen, 0);
+	}
+}
+
+int vpd_dtq_fd(unsigned int fd)
+{
+	return VPD_DTQ_FD0 + (fd ^ (fd >> 12) ^ (fd >> 24)) % DTQ_FDS;
+}
+
+unsigned int vpd_dtq_gen(int q)
+{
+	return atomic_read(&dtq[q].gen);
+}
+
+wait_queue_head_t *vpd_dtq_wq(int q)
+{
+	return &dtq[q].wq;
+}
+
+static void dtq_bump(int q)
+{
+	atomic_inc(&dtq[q].gen);
+	wake_up_interruptible(&dtq[q].wq);
+}
+
+/* jobs of fds[0..n) arrived (datain jobs when in) */
+static void dt_arrived(const unsigned int *fds, int n, bool in)
+{
+	int i, j;
+
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < i && fds[j] != fds[i]; j++)
+			;
+		if (j == i)
+			dtq_bump(vpd_dtq_fd(fds[i]));
+	}
+	dtq_bump(in ? VPD_DTQ_IN : VPD_DTQ_OUT);
+	dtq_bump(VPD_DTQ_ANY);
+}
 
 /* per dataout channel: settings seen, flags of dropped bitstreams, waiting for an I frame */
 struct dout_chan {
@@ -141,11 +201,14 @@ static void dt_fail_fn(struct work_struct *w)
 
 /* ---- putjob ---- */
 
+#define DT_ARRIVED_MAX	8	/* fds woken one by one; a longer chain wakes the rest by type */
+
 static int dataout_putjob(void *data)
 {
 	struct video_entity_job_t *job = data, *next;
+	unsigned int fds[DT_ARRIVED_MAX];
 	unsigned long flags;
-	int fail = 0;
+	int fail = 0, n = 0;
 
 	for (; job; job = next) {
 		struct dt_job *j = kzalloc(sizeof(*j), GFP_ATOMIC);
@@ -156,6 +219,8 @@ static int dataout_putjob(void *data)
 			fail = 1;	/* lost: gs sees the job never complete */
 			continue;
 		}
+		if (n < DT_ARRIVED_MAX)
+			fds[n++] = job->fd;
 		j->job = job;
 		j->fd = job->fd;
 		j->state = DT_WAITING;
@@ -182,15 +247,16 @@ static int dataout_putjob(void *data)
 	if (fail)
 		vpd_err("dataout: out of memory, a job is lost\n");
 	schedule_work(&dt_fail_work);
-	atomic_inc(&vpd_dt_gen);
-	wake_up_interruptible(&vpd_dt_wait);
+	dt_arrived(fds, n, false);
 	return 0;
 }
 
 static int datain_putjob(void *data)
 {
 	struct video_entity_job_t *job = data, *next;
+	unsigned int fds[DT_ARRIVED_MAX];
 	unsigned long flags;
+	int n = 0;
 
 	for (; job; job = next) {
 		struct dt_job *j = kzalloc(sizeof(*j), GFP_ATOMIC);
@@ -198,6 +264,8 @@ static int datain_putjob(void *data)
 		next = job->next_job;
 		if (!j)
 			continue;
+		if (n < DT_ARRIVED_MAX)
+			fds[n++] = job->fd;
 		j->job = job;
 		j->fd = job->fd;
 		j->state = DT_WAITING;
@@ -208,8 +276,7 @@ static int datain_putjob(void *data)
 		list_add_tail(&j->node, &dt_jobs);
 		spin_unlock_irqrestore(&dt_lock, flags);
 	}
-	atomic_inc(&vpd_dt_gen);
-	wake_up_interruptible(&vpd_dt_wait);
+	dt_arrived(fds, n, true);
 	return 0;
 }
 

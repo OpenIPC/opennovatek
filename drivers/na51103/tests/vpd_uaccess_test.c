@@ -28,8 +28,26 @@ unsigned int em_get_entity_fail_count(int fd);
 /* ---- the services vpd_data.c uses ---- */
 
 struct mutex vpd_lock;
-wait_queue_head_t vpd_dt_wait;
-atomic_t vpd_dt_gen;
+static wait_queue_head_t dtq_wq;
+
+/* nothing arrives while a test waits (vpd_host.h): one queue, no arrivals */
+int vpd_dtq_fd(unsigned int fd)
+{
+	(void)fd;
+	return VPD_DTQ_FD0;
+}
+
+unsigned int vpd_dtq_gen(int q)
+{
+	(void)q;
+	return 0;
+}
+
+wait_queue_head_t *vpd_dtq_wq(int q)
+{
+	(void)q;
+	return &dtq_wq;
+}
 unsigned int vpd_dbglevel;
 
 void printm(char *module, const char *fmt, ...)

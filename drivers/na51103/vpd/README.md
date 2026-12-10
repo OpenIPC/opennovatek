@@ -336,6 +336,10 @@ entry's `reserved[0..1]` and its flag `reserved[2]`: both vendor builds
 copy them into the datain buffer description before use),
 `VPD_PULL_OUT_BUFFER` hands a bitstream out by address. em calls
 putjob and stop with its lock held, so completions run from a work item.
+The waits wake on the arrivals they wait for (and after 10 ms, as the
+vendor's, which only polls every 10 ms): a put for one datain on that fd's
+jobs (16 hashed queues), a poll on datain or dataout jobs as its objects
+ask, `VPD_PULL_OUT_BUFFER` on dataout jobs; not every waiter on every job.
 Dataout jobs nobody takes fail after `dataout_video_timeout_ms` /
 `dataout_au_timeout_ms` (waiting for an I frame after a drop, with a key
 frame request upstream).

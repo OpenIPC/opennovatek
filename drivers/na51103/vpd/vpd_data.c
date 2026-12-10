@@ -86,9 +86,19 @@ static long do_poll(vpd_arg_t arg)
 	}
 	{
 		unsigned long deadline = jiffies + msecs_to_jiffies(wait_ms_of(p.timeout_ms));
+		unsigned int i, rd = 0, wr = 0;
+		int q;
 
+		/* the arrivals it waits for: dataouts' (READ), datains' (WRITE) or both */
+		for (i = 0; i < p.nr_poll; i++) {
+			if (o[i].event == VPD_POLL_WRITE)
+				wr = 1;
+			else
+				rd = 1;
+		}
+		q = rd && wr ? VPD_DTQ_ANY : wr ? VPD_DTQ_IN : VPD_DTQ_OUT;
 		for (;;) {
-			unsigned int gen = atomic_read(&vpd_dt_gen);
+			unsigned int gen = vpd_dtq_gen(q);
 			long left;
 
 			mutex_lock(&vpd_lock);
@@ -98,8 +108,7 @@ static long do_poll(vpd_arg_t arg)
 			if (ready || !p.timeout_ms || left <= 0)
 				break;
 			/* woken when a job arrives */
-			if (wait_event_interruptible_timeout(vpd_dt_wait,
-							     atomic_read(&vpd_dt_gen) != gen,
+			if (wait_event_interruptible_timeout(*vpd_dtq_wq(q), vpd_dtq_gen(q) != gen,
 							     left) < 0)
 				break;
 		}
@@ -399,8 +408,8 @@ static long do_putcp(vpd_arg_t arg)
 	atomic_inc(&put_calls);
 	deadline = start + msecs_to_jiffies(wait_ms_of(p.timeout_ms));
 	for (;;) {
-		unsigned int gen = atomic_read(&vpd_dt_gen);
-		int nojob = 0, nobuf = 0;
+		unsigned int gen, wait_fd = 0;
+		int nojob = 0, nobuf = 0, q;
 
 		/* fds under vpd_lock, the copies (into the job's buffer) without it */
 		mutex_lock(&vpd_lock);
@@ -413,6 +422,15 @@ static long do_putcp(vpd_arg_t arg)
 								d->channel_fd.line_idx, 2);
 			}
 		mutex_unlock(&vpd_lock);
+		/*
+		 * the arrivals to wait for, read before trying: those of the one
+		 * datain left (the usual single bitstream), else every datain's
+		 */
+		for (i = 0; i < p.nr_bs; i++)
+			if (!done[i])
+				wait_fd = wait_fd ? ~0u : fds[2 * i] ? fds[2 * i] : ~0u;
+		q = wait_fd && wait_fd != ~0u ? vpd_dtq_fd(wait_fd) : VPD_DTQ_IN;
+		gen = vpd_dtq_gen(q);
 		for (i = 0; i < p.nr_bs; i++) {
 			int r, why = 0;
 
@@ -441,7 +459,7 @@ static long do_putcp(vpd_arg_t arg)
 			ret = -4;
 			break;
 		}
-		if (wait_event_interruptible_timeout(vpd_dt_wait, atomic_read(&vpd_dt_gen) != gen,
+		if (wait_event_interruptible_timeout(*vpd_dtq_wq(q), vpd_dtq_gen(q) != gen,
 						     msecs_to_jiffies(10)) < 0) {
 			atomic_inc(&put_intr);
 			ret = -4;
