@@ -180,6 +180,13 @@ static void fail_locked(struct dt_job *j)
 	list_move_tail(&j->node, &dt_failed);
 }
 
+/* the failure work, when there is something for it (not on every job) */
+static void dt_fail_kick(void)
+{
+	if (!list_empty_careful(&dt_failed))
+		schedule_work(&dt_fail_work);
+}
+
 static void dt_fail_fn(struct work_struct *w)
 {
 	struct dt_job *j;
@@ -246,7 +253,7 @@ static int dataout_putjob(void *data)
 	}
 	if (fail)
 		vpd_err("dataout: out of memory, a job is lost\n");
-	schedule_work(&dt_fail_work);
+	dt_fail_kick();
 	dt_arrived(fds, n, false);
 	return 0;
 }
@@ -290,7 +297,7 @@ static int dt_stop(unsigned int fd)
 		if (j->fd == fd && j->state == DT_WAITING)
 			fail_locked(j);
 	spin_unlock_irqrestore(&dt_lock, flags);
-	schedule_work(&dt_fail_work);
+	dt_fail_kick();
 	return 0;
 }
 
@@ -337,7 +344,7 @@ static void dt_timeout_fn(struct work_struct *w)
 		fail_locked(j);
 	}
 	spin_unlock_irqrestore(&dt_lock, flags);
-	schedule_work(&dt_fail_work);
+	dt_fail_kick();
 	for (i = 0; i < nkey; i++) {
 		unsigned int up = 0;
 
@@ -691,7 +698,7 @@ int vpd_dt_free_by_time(unsigned int fd, unsigned long long ts)
 			cnt++;
 		}
 	spin_unlock_irqrestore(&dt_lock, flags);
-	schedule_work(&dt_fail_work);
+	dt_fail_kick();
 	return cnt;
 }
 
