@@ -506,21 +506,32 @@ static inline int l3_fmt_is_yuv(int fmt)
  */
 #define L3_PRELOAD_FIFO	1536
 
-static inline void l3_preload_split(const struct l3_plane p[LCD300_PLANES],
-				    unsigned int w0[LCD300_PLANES], unsigned int w1[LCD300_PLANES])
+/*
+ * Whether plane p is fetched on a desk_w x desk_h desktop: a window that
+ * starts past it is switched off (open_flcd300-drv's lcd310_set_plane),
+ * and takes no share of the line buffer. desk_w 0: no desktop yet.
+ */
+static inline int l3_plane_shown(const struct l3_plane *p, unsigned int desk_w, unsigned int desk_h)
+{
+	return p->enable && !(desk_w && desk_h && (p->dst_x >= desk_w || p->dst_y >= desk_h));
+}
+
+static inline void l3_preload_split(const struct l3_plane p[LCD300_PLANES], unsigned int desk_w,
+				    unsigned int desk_h, unsigned int w0[LCD300_PLANES],
+				    unsigned int w1[LCD300_PLANES])
 {
 	unsigned int sum = 0, unit, at = 0;
 	int i;
 
 	for (i = 0; i < LCD300_PLANES; i++)
-		if (p[i].enable)
+		if (l3_plane_shown(&p[i], desk_w, desk_h))
 			sum += p[i].bpp < 8 ? 8 : p[i].bpp;
 	unit = sum ? (L3_PRELOAD_FIFO / sum) & ~1u : L3_PRELOAD_FIFO;
 	for (i = 0; i < LCD300_PLANES; i++) {
 		unsigned int b = p[i].bpp < 8 ? 8 : p[i].bpp, n;
 
 		w0[i] = w1[i] = 0;
-		if (!p[i].enable)
+		if (!l3_plane_shown(&p[i], desk_w, desk_h))
 			continue;
 		if (p[i].fmt == L3_FMT_YUV420) {
 			n = (b >> 1) * unit;
@@ -532,6 +543,20 @@ static inline void l3_preload_split(const struct l3_plane p[LCD300_PLANES],
 			w0[i] = l3_pair(at, at + n - 1);
 			at += n;
 		}
+	}
+}
+
+/* the split written, every plane's window (an unused one 0..0) */
+static inline void l3_write_preload(const struct l3_io *io, const struct l3_plane p[LCD300_PLANES],
+				    unsigned int desk_w, unsigned int desk_h)
+{
+	unsigned int w0[LCD300_PLANES], w1[LCD300_PLANES];
+	int i;
+
+	l3_preload_split(p, desk_w, desk_h, w0, w1);
+	for (i = 0; i < LCD300_PLANES; i++) {
+		l3_w(io, L3_PRELOAD(i), w0[i]);
+		l3_w(io, L3_PRELOAD(i) + 4, w1[i]);
 	}
 }
 
@@ -579,9 +604,14 @@ static inline void l3_write_plane(const struct l3_io *io, int n, const struct l3
  * The output: desktop (background) size, the output scaler from the
  * desktop to the screen, the timing generator, its colour conversion.
  * The planes are programmed separately; the generator starts last.
+ * planes: the planes the caller shows (NA51103), whose line-buffer split
+ * on the new desktop is written before the generator starts, so that it
+ * never runs a frame with plane 0's default over another plane's window;
+ * NULL: the vendor's default, all of it to plane 0 (NA51068).
  */
 static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *t,
-				unsigned int desk_w, unsigned int desk_h)
+				unsigned int desk_w, unsigned int desk_h,
+				const struct l3_plane *planes)
 {
 	unsigned int w = t->w, h = t->h, size = l3_pair(h, w);
 	unsigned int htotal = w + t->hsync + t->hbp + t->hfp;
@@ -603,8 +633,12 @@ static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *
 	l3_w(io, L3_BG_Y, 0);
 	l3_w(io, L3_BG_CBCR, l3_pair(2048, 2048));
 	l3_w(io, L3_CBAR, 0);
-	l3_w(io, L3_PRELOAD(0), l3_pair(0, 511));
-	l3_w(io, L3_PRELOAD(0) + 4, l3_pair(512, 1023));
+	if (planes) {
+		l3_write_preload(io, planes, desk_w, desk_h);
+	} else {
+		l3_w(io, L3_PRELOAD(0), l3_pair(0, 511));
+		l3_w(io, L3_PRELOAD(0) + 4, l3_pair(512, 1023));
+	}
 	l3_w(io, L3_SDI_ALG0, 0);
 	l3_w(io, L3_SDI_ALG0 + 4, 0);
 

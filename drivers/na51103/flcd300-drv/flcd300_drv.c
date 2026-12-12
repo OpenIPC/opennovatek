@@ -255,7 +255,7 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 		dev_warn(l->dev, "pixel clock %d kHz for %u kHz\n", ret, t->pclk_khz);
 
 	spin_lock_irqsave(&l->lock, flags);
-	ret = l3_write_mode(&l->io, t, desk_w, desk_h);
+	ret = l3_write_mode(&l->io, t, desk_w, desk_h, L3_NA51068 ? NULL : l->plane);
 	if (!ret) {
 		l->t = *t;
 		l->desk_w = desk_w;
@@ -337,11 +337,8 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 	if (!l || n < 0 || n >= LCD300_PLANES || !p)
 		return -EINVAL;
 	q = *p;
-	/* a window past the desktop is cut to it */
-	if (q.enable && l->desk_w && l->desk_h) {
-		if (q.dst_x >= l->desk_w || q.dst_y >= l->desk_h)
-			q.enable = 0;
-	}
+	/* a window past the desktop is off (and has no line buffer) */
+	q.enable = l3_plane_shown(&q, l->desk_w, l->desk_h);
 	ret = l3_plane_regs(&q, &r);
 	if (ret)
 		return ret;
@@ -360,16 +357,8 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 	if (n == 1 && q.enable)
 		l3_set(&l->io, L3_CH_CSC(1) + 0x08, 0xffff, (0x100 - clamp(dark_level, 0, 255)) & 0xffff);
 	l->plane[n] = *p;
-	if (!L3_NA51068) {
-		unsigned int w0[LCD300_PLANES], w1[LCD300_PLANES];
-		int i;
-
-		l3_preload_split(l->plane, w0, w1);
-		for (i = 0; i < LCD300_PLANES; i++) {
-			l3_w(&l->io, L3_PRELOAD(i), w0[i]);
-			l3_w(&l->io, L3_PRELOAD(i) + 4, w1[i]);
-		}
-	}
+	if (!L3_NA51068)
+		l3_write_preload(&l->io, l->plane, l->desk_w, l->desk_h);
 	if (n < L3_IQ_PLANES && l->running)
 		lcd310_write_iq(l, n);		/* contrast enhancement follows the size */
 	if (l->running && q.enable)

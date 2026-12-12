@@ -105,7 +105,8 @@ down); horizontal averaging mask 0x18, 0x38/0x1C (exactly 3:1), 0x3C,
 (exactly 3:1) or 0x400, mask 6, 7/0xF. Up-scaling to 4×.
 
 Mode sequence (`l3_write_mode()`): interrupts off, timing generator off,
-background, preload, YUV-to-RGB CSC on, output scaler, H/V timing,
+background, preload (NA51068: all to plane 0; NA51103: the split for the
+planes already shown, on the new desktop), YUV-to-RGB CSC on, output scaler, H/V timing,
 BT.1120 timing, VTC_CTRL mode, CTRL bit 31, frame-end interrupt on, timing
 generator on. The planes are written separately (`l3_write_plane()`),
 followed by CTRL bit 31. `tests/flcd300_test.c` checks both against a fake
