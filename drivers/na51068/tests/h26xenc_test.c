@@ -95,6 +95,8 @@ static void test_image(void)
 			CHECK_EQ(venc_prepare(&c, &io, t, 28, &pi), 0);
 			/* h264/h265Enc_wrapSeqCfg: no frame time-out interrupt */
 			CHECK_EQ(*venc_img_reg(img, VENC_INT_EN), 0x10101301);
+			/* ... and the picture's time-out left 0 */
+			CHECK_EQ(*venc_img_reg(img, VENC_FRAME_TO) & 0xffffff, 0);
 			/* no "first pictures" bit (PIC_CFG 9) */
 			CHECK_EQ(*venc_img_reg(img, VENC_PIC) & (1u << 9), 0);
 			if (codec == VENC_CODEC_H264)	/* FUNC_CFG0 bit 26 stays 0 */

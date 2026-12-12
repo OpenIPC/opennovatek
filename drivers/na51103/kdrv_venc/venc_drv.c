@@ -63,7 +63,7 @@ module_param(h26x_enc_max_width, uint, 0444);
 MODULE_PARM_DESC(h26x_enc_max_width, "Max frame width");
 static unsigned int h26xe_clk;
 module_param(h26xe_clk, uint, 0444);
-MODULE_PARM_DESC(h26xe_clk, "h26xe_clk");
+MODULE_PARM_DESC(h26xe_clk, "encoder clock: MHz, or Hz above 100000 (380000000); 0: as set");
 
 int venc_log_level = 2;
 

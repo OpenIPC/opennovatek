@@ -329,6 +329,8 @@ static void test_h264_pictures(void)
 			CHECK_EQ(t, i % 3 ? VENC_P_SLICE : VENC_IDR_SLICE);
 			CHECK_EQ(venc_prepare(&c, &io, t, 20 + i, &pi), 0);
 			CHECK_EQ(pi.qp, 20 + i);
+			/* the picture's time-out: 4 x max(3600, 320 x 240 / 256) */
+			CHECK_EQ(*venc_img_reg(img, VENC_FRAME_TO) & 0xffffff, 4 * 3600);
 			CHECK_EQ(bsdma[0], 1);
 			CHECK_EQ(bsdma[1], io.ctl_pa + VENC_CTL_HDR);
 			CHECK_EQ(bsdma[2] & 0x0fffffff, pi.hdr_len);

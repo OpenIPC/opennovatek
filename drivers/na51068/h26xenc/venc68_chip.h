@@ -17,6 +17,11 @@
 /* h26x_open's interrupt enables, every picture's (no frame time-out) */
 #define INT_EN_OPEN		0x13101301u
 #define INT_EN_JOB		0x10101301u
+/*
+ * so the picture's time-out (0x09C) stays 0 as it was: NA51103's value
+ * (venc_prepare) is untried on this chip, whose interrupt is off anyway
+ */
+#define VENC_NO_FRAME_TO	1
 
 /* the register image, H26XRegSet: 0x020..0x1224 (h26x_getHwRegSize 0x1208) */
 #define VENC_IMG_END		0x1228
