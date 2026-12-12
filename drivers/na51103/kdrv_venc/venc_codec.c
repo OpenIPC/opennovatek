@@ -1510,6 +1510,16 @@ int venc_prepare(struct venc_ctx *c, const struct venc_io *io, u32 type,
 	/* registers */
 	recout = c->ord.rec != VENC_FB_NONREF;
 	img_seq(c, img);
+	/*
+	 * The picture's frame time-out, as the vendor's h26x_getHWFrameTOCnt:
+	 * 4 x max(3600, width x height / 256). Left 0, every picture ended at
+	 * once with INT_FRAME_TIMEOUT on silicon (qemu-bench ignores it).
+	 */
+	{
+		u32 to = (c->seq.width * c->seq.height) >> 8;
+
+		venc_setf(img, VENC_FRAME_TO, 4 * (to < 3600 ? 3600 : to), 0, 24);
+	}
 	*venc_img_reg(img, VENC_SRC_Y) = io->src_y;
 	*venc_img_reg(img, VENC_SRC_C) = io->src_c;
 	/* the reconstruction and the reference: the same buffer is updated in place */

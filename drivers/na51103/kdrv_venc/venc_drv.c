@@ -2118,6 +2118,7 @@ static int venc_probe(struct platform_device *pdev)
 {
 	struct venc_engine *e;
 	struct resource *res;
+	void __iomem *wrp;
 	char name[32];
 	u32 devid = 0;
 	unsigned int i;
@@ -2140,14 +2141,7 @@ static int venc_probe(struct platform_device *pdev)
 	e->base = devm_ioremap_resource(&pdev->dev, res);
 	if (IS_ERR(e->base))
 		return PTR_ERR(e->base);
-#ifdef VENC_CHIP_INIT
-	VENC_CHIP_INIT(e->base);	/* the chip's wrapper around the codec */
-#else
-	/* h26x_init_wrapper()'s values, before the codec is touched */
-	writel(0x1000, e->base + VENC_WRP_CODEC_EN);
-	writel(0x1f, e->base + VENC_WRP_1_CFG);
-	writel(0x1000, e->base + VENC_WRP_1_CACHE);
-#endif
+	wrp = e->base;
 	e->base += VENC_REG_OFS;
 	e->base_pa = res->start;
 	e->irq = platform_get_irq(pdev, 0);
@@ -2162,7 +2156,8 @@ static int venc_probe(struct platform_device *pdev)
 	INIT_WORK(&e->work, venc_work);
 	INIT_WORK(&e->stop_work, venc_stop_work);
 
-	/* the vendor's clock: "<base>.venc", h26xe_clk in MHz */
+	/* the vendor's clock: "<base>.venc"; h26xe_clk in MHz, or in Hz as the
+	 * boards' load scripts give it (380000000) */
 	snprintf(name, sizeof(name), "%08lx.venc", (unsigned long)res->start);
 #ifdef VENC_CHIP_CLOCKS
 	VENC_CHIP_CLOCKS(e, name);	/* the chip's own clocks */
@@ -2174,12 +2169,26 @@ static int venc_probe(struct platform_device *pdev)
 		dev_info(&pdev->dev, "no clock %s, running without\n", name);
 		e->clk = NULL;
 	} else if (h26xe_clk) {
-		if (clk_set_rate(e->clk, (unsigned long)h26xe_clk * 1000000))
-			dev_warn(&pdev->dev, "h26xe_clk %u MHz not set\n",
-				 h26xe_clk);
+		unsigned long hz = h26xe_clk > 100000 ? h26xe_clk : (unsigned long)h26xe_clk * 1000000;
+
+		if (clk_set_rate(e->clk, hz))
+			dev_warn(&pdev->dev, "h26xe_clk %lu Hz not set\n", hz);
 	}
 	venc_eng = e;
 	hw_clk(true);
+	/*
+	 * h26x_init_wrapper()'s values once the clock runs: the clock is off
+	 * at boot on NA51103 (its node has no do_enable), and written before
+	 * it the wrapper kept nothing, the codec stayed disabled (its window
+	 * read 0, version included) and no job ever ended on silicon.
+	 */
+#ifdef VENC_CHIP_INIT
+	VENC_CHIP_INIT(wrp);	/* the chip's wrapper around the codec */
+#else
+	writel(0x1000, wrp + VENC_WRP_CODEC_EN);
+	writel(0x1f, wrp + VENC_WRP_1_CFG);
+	writel(0x1000, wrp + VENC_WRP_1_CACHE);
+#endif
 
 	venc_max_chn = max_total_cam_ch ? max_total_cam_ch : h26x_enc_max_chn;
 	venc_chns = kcalloc(venc_max_chn, sizeof(*venc_chns), GFP_KERNEL);
@@ -2201,8 +2210,8 @@ static int venc_probe(struct platform_device *pdev)
 		goto err;
 	if (!hw_init())
 		dev_warn(&pdev->dev, "engine reset not acknowledged\n");
-	dev_info(&pdev->dev, "H.26x encoder at 0x%08lx irq %d, version 0x%08x, %u channels, %s mode\n",
-		 (unsigned long)res->start, e->irq, rd(VENC_VERSION),
+	dev_info(&pdev->dev, "H.26x encoder at 0x%08lx irq %d, version 0x%08x, clock %lu Hz, %u channels, %s mode\n",
+		 (unsigned long)res->start, e->irq, rd(VENC_VERSION), e->clk ? clk_get_rate(e->clk) : 0,
 		 venc_max_chn, h26x_enc_link_list ? "link-list" : "direct");
 	return 0;
 err:

@@ -88,6 +88,7 @@
 #define VENC_SRCOUT_LOFS	0x08C
 #define VENC_SIDE_LOFS		0x090
 #define VENC_QPMAP_LOFS		0x094		/* words */
+#define VENC_FRAME_TO		0x09C		/* [23:0] the picture's time-out (h26x_getHWFrameTOCnt) */
 #define VENC_FUNC0		0x0A0
 #define VENC_FUNC1		0x0A4
 #define VENC_SEQ0		0x0A8		/* display width [15:0], height [31:16] */
