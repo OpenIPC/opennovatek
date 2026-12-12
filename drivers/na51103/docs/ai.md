@@ -155,7 +155,12 @@ library".
   - `tools/kflow_ai` runs a three-layer network (NUE2 preprocessing, a 3x3
     and a 1x1 convolution) through `/dev/kflow_ai_net` and checks every
     output byte against its own reference; a broken list fails the run
-    and the next run works;
+    and the next run works. Its NUE2 reference is now the silicon's
+    ([NUE2 on silicon](#nue2-on-silicon)); qemu-bench's NUE2 model
+    (scaling worked out from the sizes, corner-to-corner bilinear, an
+    8-bit matrix, outputs B, G, R) differs, so under qemu-bench the NUE2
+    check and the two convolutions after it fail until the model follows
+    the measured rules;
   - `tools/ai_run` runs a model file on an NV12 picture: the stock person
     detector (75 layers, 200 CNN lists, 3.2 GMAC) takes about 1 s of host
     time a picture under TCG, the face detector about 0.55 s; their output
@@ -203,14 +208,52 @@ All of this needs the CNN's shared SRAM switched to the CNN
 on `cnn_sram_cpu`, where the kernel leaves it, every list still ends
 normally but the outputs are wrong and change from run to run.
 
+## NUE2 on silicon
+
+Measured on an NT98332 with `tools/nue2_run` (one NUE2 list through the
+user link-list commands; random NV12 pictures from 32x16 to 1920x1080,
+scaled down, up and mixed): the rules below reproduce every output byte
+(about five million).
+
+- **Order.** YUV to RGB at the input's size, each chroma sample for its
+  2x2 pixels (no chroma interpolation); then each of R, G, B scaled; then
+  the mean off. Outputs 0, 1, 2 are R, G, B (the stock models' means
+  agree: 123, 116, 103). `0x004` bit 21 (YUV mode 1) reads NV21.
+- **Matrix**, with u = U - 128 and v = V - 128 (signed), each of R, G, B
+  clamped to 0..255:
+  R = Y + ((12u + 5733v + 2048) >> 12),
+  G = Y + ((-1409u - 2938v + 2048) >> 12),
+  B = Y + ((7259u - 26v + 2048) >> 12).
+- **Scaling**, rows first (each row pass rounded to 8 bits), then
+  columns. Per axis the step is ((in - 1) << 16) / (out - 1); output o
+  takes p = o x step, i0 = p >> 16, i1 = min(i0 + 1, in - 1), w = (p &
+  0xFFFF) >> 8, and is (A x (256 - w) + B x w + 128) >> 8 -- except at w =
+  128, where it is s >> 1 with its low bit cleared when s = A + B is odd.
+- **Registers.** The engine does not work the rate out from the sizes:
+  `0x048` holds the down rate (the step's integer part less one; columns
+  bits 6..0, rows 14..8) and `0x04C` the step's 16-bit fraction (columns
+  15..0, rows 31..16), as the vendor's `vendor_ais_update_1st_layer_parm`
+  computes them. An upscale (output larger than input on an axis) sets
+  that axis's scale-mode bit in `0x004` (24 columns, 25 rows) with a down
+  rate of 0; without it the list never ends (the driver's timeout resets
+  the engine). `0x060` holds the means for outputs 0, 1, 2; with `0x004`
+  bit 1 they are subtracted, bit 14 makes the output signed (clamped to
+  -128..127, else 0..255).
+- **Speed.** 1920x1080 to 640x384 takes 3.6 ms of the engine, 704x576 to
+  640x384 0.75 ms; NUE2 runs beside the CNN, so a picture can be prepared
+  while the previous one's network runs.
+
+`tools/nue2_run PHYS IW IH OW OH IN OUT [-m R,G,B] [-s] [-21]` does this
+for a picture (the rates worked out as above) and writes the three
+planes; `tools/kflow_ai`'s reference implements the same rules.
+
 ## What is not covered
 
 - Under emulation the engines' arithmetic is the NA51089 CNN as measured
   on that die. On NA51103 silicon the CNN was checked with
-  nvtnpu-models networks (below), not with the stock models: NUE and NUE2
-  were not measured there. NUE2's output colour order (B, G, R to outputs 0, 1, 2) and
-  its scaling are taken from the models (their mean coefficients) and
-  NA51089's model, not measured.
+  nvtnpu-models networks (below), not with the stock models; NUE2 was
+  measured there ([NUE2 on silicon](#nue2-on-silicon)); NUE was not (no
+  test network or model run here uses it).
 - The App raised no "HumanDetect" alarm (NetIP alarm subscription) under
   emulation. What raises one (from the App's code): its alarm thread
   (every 200 ms) sets a channel's HumanDetect when
