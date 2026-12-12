@@ -71,6 +71,7 @@ its parameter structures) is not reproduced: the open modules use
 
 `tests/kflow_ai_test.c` (host: the ioctl numbers and structure sizes,
 the list format, the register table); `tools/kflow_ai` and `tools/ai_run`
-(on target / qemu-bench, through `open_kflow_ai`); `tools/nvtm_run` (on
-target, through the user link-list commands: see
-[docs/ai.md](../docs/ai.md#nvtnpu-models-networks-on-silicon)).
+(on target / qemu-bench, through `open_kflow_ai`); `tools/nvtm_run` and
+`tools/nue2_run` (on target, through the user link-list commands: see
+[docs/ai.md](../docs/ai.md#nvtnpu-models-networks-on-silicon) and
+[NUE2 on silicon](../docs/ai.md#nue2-on-silicon)).
