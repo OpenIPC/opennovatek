@@ -247,6 +247,39 @@ static void test_plane(void)
 	CHECK(r.bypass);
 }
 
+/* the line buffer's split: the vendor's dev_set_preload_fifo() */
+static void test_preload(void)
+{
+	struct l3_plane p[LCD300_PLANES] = { { 0 } };
+	unsigned int w0[LCD300_PLANES], w1[LCD300_PLANES];
+
+	/* video 4:2:0 alone: all 1536 entries, half luma, half chroma */
+	p[0].enable = 1;
+	p[0].fmt = L3_FMT_YUV420;
+	p[0].bpp = 12;
+	l3_preload_split(p, w0, w1);
+	CHECK_EQ(w0[0], l3_pair(0, 767));
+	CHECK_EQ(w1[0], l3_pair(768, 1535));
+	CHECK_EQ(w0[1], 0);
+	/* with the ARGB8888 GUI: 1536 / 44 = 34 a bit; 408 for the video, 1088 for the GUI */
+	p[1].enable = 1;
+	p[1].fmt = L3_FMT_ARGB8888;
+	p[1].bpp = 32;
+	l3_preload_split(p, w0, w1);
+	CHECK_EQ(w0[0], l3_pair(0, 203));
+	CHECK_EQ(w1[0], l3_pair(204, 407));
+	CHECK_EQ(w0[1], l3_pair(408, 1495));
+	CHECK_EQ(w1[1], 0);
+	CHECK_EQ(w0[2], 0);
+	/* a 1 bpp plane counts as 8 */
+	p[2].enable = 1;
+	p[2].fmt = L3_FMT_PAL1;
+	p[2].bpp = 1;
+	l3_preload_split(p, w0, w1);
+	CHECK_EQ(w0[0], l3_pair(0, 167));		/* 1536 / 52 = 29, even: 28; 6 * 28 luma */
+	CHECK_EQ(w0[2], l3_pair(1232, 1455));
+}
+
 static void test_mode(void)
 {
 	const struct l3_timing *t = l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x60, NULL);
@@ -477,6 +510,7 @@ int main(void)
 	test_indim_fmt_ids();
 	test_scaler();
 	test_plane();
+	test_preload();
 	test_mode();
 	test_write_plane();
 	test_writeback();

@@ -10,7 +10,9 @@ Interface (to `open_flcd300-pip`, [`include/videoout/lcd310.h`](../include/video
 scaler), `lcd310_stop`, `lcd310_set_plane` / `lcd310_flip` (taken at the next
 frame; a `lcd310_set_plane` that only moves the buffer writes the two
 addresses, as the vendor does per frame, not the plane's scaler, CSC and
-colour blocks again), `lcd310_set_mixer`, `lcd310_set_blend`, `lcd310_set_ckey`,
+colour blocks again; on NA51103 each plane change shares the line FIFO
+among the enabled planes again, as the vendor: with the GUI plane's window
+left empty an NT98332 at 1920x1080 wrote nothing back), `lcd310_set_mixer`, `lcd310_set_blend`, `lcd310_set_ckey`,
 `lcd310_set_vsync_cb` (called from the IRQ thread at each frame end),
 `lcd310_frame_count`, `lcd310_get_info`.
 

@@ -48,7 +48,7 @@ All 32 bits. "pair(hi, lo)" is `hi << 16 | lo`.
 | 0x010 + 0x28·n | channel n | n = 0..2, see below |
 | 0x0B0 + 0x28·n | CSC n | RGB-to-YUV for channel n: nine words of coefficients pair(c[2k+1], c[2k]), clip at +0x24 [2:0] |
 | 0x150 + 8·n | colour key n | two words (field layout unverified) |
-| 0x170 + 8·n | preload | FIFO split, pair(start, end) twice |
+| 0x170 + 8·n | preload | plane n's window in the 1536-entry line FIFO, pair(start, end) twice (luma, chroma); the enabled planes share it by bits per pixel (vendor `dev_set_preload_fifo`, `l3_preload_split`). With all of it on plane 0 the planes still show, but at 1920x1080 the write-back writes nothing |
 | 0x190 | MIXER | plane of layer 0/1/2 in [1:0] [3:2] [5:4] |
 | 0x194 + 4·n | blend n | layer n's blending (0..255 in [7:0]) |
 | 0x1A4 / 0x1A8 / 0x1AC | interrupt status / enable / clear | bit 5: frame end |

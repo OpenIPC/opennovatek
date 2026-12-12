@@ -360,6 +360,16 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 	if (n == 1 && q.enable)
 		l3_set(&l->io, L3_CH_CSC(1) + 0x08, 0xffff, (0x100 - clamp(dark_level, 0, 255)) & 0xffff);
 	l->plane[n] = *p;
+	if (!L3_NA51068) {
+		unsigned int w0[LCD300_PLANES], w1[LCD300_PLANES];
+		int i;
+
+		l3_preload_split(l->plane, w0, w1);
+		for (i = 0; i < LCD300_PLANES; i++) {
+			l3_w(&l->io, L3_PRELOAD(i), w0[i]);
+			l3_w(&l->io, L3_PRELOAD(i) + 4, w1[i]);
+		}
+	}
 	if (n < L3_IQ_PLANES && l->running)
 		lcd310_write_iq(l, n);		/* contrast enhancement follows the size */
 	if (l->running && q.enable)

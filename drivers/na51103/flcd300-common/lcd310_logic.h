@@ -495,6 +495,47 @@ static inline int l3_fmt_is_yuv(int fmt)
 }
 
 /*
+ * The line buffer the planes are fetched into, 1536 entries, shared by
+ * the enabled planes in proportion to their bits per pixel (8 at least),
+ * a 4:2:0 plane's share half for luma and half for chroma: the vendor's
+ * dev_set_preload_fifo(), redone whenever a plane changes. With all of it
+ * given to plane 0 (the mode's default below) and the GUI plane's window
+ * left at 0..0, an NT98332 at 1920x1080 showed the planes but its
+ * write-back wrote nothing; with this split it writes each frame.
+ * w0: start << 16 | end (luma, or the whole plane), w1: chroma's, or 0.
+ */
+#define L3_PRELOAD_FIFO	1536
+
+static inline void l3_preload_split(const struct l3_plane p[LCD300_PLANES],
+				    unsigned int w0[LCD300_PLANES], unsigned int w1[LCD300_PLANES])
+{
+	unsigned int sum = 0, unit, at = 0;
+	int i;
+
+	for (i = 0; i < LCD300_PLANES; i++)
+		if (p[i].enable)
+			sum += p[i].bpp < 8 ? 8 : p[i].bpp;
+	unit = sum ? (L3_PRELOAD_FIFO / sum) & ~1u : L3_PRELOAD_FIFO;
+	for (i = 0; i < LCD300_PLANES; i++) {
+		unsigned int b = p[i].bpp < 8 ? 8 : p[i].bpp, n;
+
+		w0[i] = w1[i] = 0;
+		if (!p[i].enable)
+			continue;
+		if (p[i].fmt == L3_FMT_YUV420) {
+			n = (b >> 1) * unit;
+			w0[i] = l3_pair(at, at + n - 1);
+			w1[i] = l3_pair(at + n, at + 2 * n - 1);
+			at += 2 * n;
+		} else {
+			n = b * unit;
+			w0[i] = l3_pair(at, at + n - 1);
+			at += n;
+		}
+	}
+}
+
+/*
  * One plane's registers and its input scaler. The caller sets L3_UPDATE
  * afterwards; the controller takes the set at the next frame.
  */
