@@ -43,6 +43,7 @@ static_assert(LCD300_IOC_WB_53_32 == 0x402c6735, "WB_53_32");
 static unsigned int regs[0x1000 / 4 * 4];	/* 16 KiB window */
 static unsigned int writes;
 static unsigned int preload_at_vtc[2];		/* plane 0's and 1's luma window when the generator started */
+static unsigned int ch1_at_vtc;			/* plane 1's CH_CTRL then */
 
 static void fw(void *ctx, unsigned int off, unsigned int val)
 {
@@ -50,6 +51,7 @@ static void fw(void *ctx, unsigned int off, unsigned int val)
 	if (off == L3_VTC_CTRL && (val & VTC_EN) && !(regs[off / 4] & VTC_EN)) {
 		preload_at_vtc[0] = regs[L3_PRELOAD(0) / 4];
 		preload_at_vtc[1] = regs[L3_PRELOAD(1) / 4];
+		ch1_at_vtc = regs[(L3_CH(1) + CH_CTRL) / 4];
 	}
 	regs[off / 4] = val;
 	writes++;
@@ -343,6 +345,18 @@ static void test_mode(void)
 		CHECK_EQ(preload_at_vtc[0], l3_pair(0, 203));
 		CHECK_EQ(preload_at_vtc[1], l3_pair(408, 1495));
 		CHECK_EQ(regs[L3_PRELOAD(0) / 4 + 1], l3_pair(204, 407));
+		/*
+		 * a smaller desktop that leaves the GUI's window out: the GUI
+		 * plane is off and has no window when the generator starts
+		 */
+		pl[1].dst_x = 1280;
+		regs[L3_CH(1) / 4 + CH_CTRL / 4] = CH_EN;
+		preload_at_vtc[0] = preload_at_vtc[1] = 0;
+		ch1_at_vtc = CH_EN;
+		CHECK_EQ(l3_write_mode(&io, t, 1280, 720, pl), 0);
+		CHECK_EQ(ch1_at_vtc & CH_EN, 0);
+		CHECK_EQ(preload_at_vtc[1], 0);
+		CHECK_EQ(preload_at_vtc[0], l3_pair(0, 767));
 	}
 	/* more than the scalers do */
 	CHECK_EQ(l3_write_mode(&io, t, 320, 200, NULL), -EINVAL);

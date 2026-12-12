@@ -606,7 +606,8 @@ static inline void l3_write_plane(const struct l3_io *io, int n, const struct l3
  * The planes are programmed separately; the generator starts last.
  * planes: the planes the caller shows (NA51103), whose line-buffer split
  * on the new desktop is written before the generator starts, so that it
- * never runs a frame with plane 0's default over another plane's window;
+ * never runs a frame with plane 0's default over another plane's window,
+ * nor with a plane the new desktop leaves out still on, its window gone;
  * NULL: the vendor's default, all of it to plane 0 (NA51068).
  */
 static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *t,
@@ -634,6 +635,12 @@ static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *
 	l3_w(io, L3_BG_CBCR, l3_pair(2048, 2048));
 	l3_w(io, L3_CBAR, 0);
 	if (planes) {
+		int i;
+
+		/* a plane the new desktop leaves out is off before its window goes */
+		for (i = 0; i < LCD300_PLANES; i++)
+			if (!l3_plane_shown(&planes[i], desk_w, desk_h))
+				l3_set(io, L3_CH(i) + CH_CTRL, CH_EN, 0);
 		l3_write_preload(io, planes, desk_w, desk_h);
 	} else {
 		l3_w(io, L3_PRELOAD(0), l3_pair(0, 511));
