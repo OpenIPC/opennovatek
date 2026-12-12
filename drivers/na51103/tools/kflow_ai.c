@@ -5,12 +5,12 @@
  * with binds, the run's input, push, pull -- and check what the engines
  * computed. The network is built here in the free HDAL memory at PHYS
  * (default 0x09600000, through /dev/mem), in the App's model format: a
- * NUE2 preprocessing layer (YUV 4:2:0 32x16 to signed BGR 16x8 less a
+ * NUE2 preprocessing layer (YUV 4:2:0 32x16 to signed RGB 16x8 less a
  * mean), a CNN 3x3 convolution (3 to 4 channels, bias, ReLU, int8 out)
  * and a CNN 1x1 convolution (4 to 2, int16 out). The outputs are checked
  * against a reference of the CNN rules measured on NA51089 silicon and
- * NUE2's assumptions (qemu-bench hw/misc/nvt-ai.c); then a second run
- * with another input, a run of a broken model (it must fail, not hang),
+ * NUE2's measured on NA51103 silicon (docs/ai.md); then a second run
+ * with another input, a run of a broken model (it must end, not hang),
  * and the tear-down. Exit status 0 when every check holds.
  *
  *   kflow_ai [PHYS]
@@ -154,6 +154,16 @@ static void build(void)
 	w64(at + 8 * n++, upd(0x038, OW));
 	w64(at + 8 * n++, upd(0x044, IW | IH << 16));
 	w64(at + 8 * n++, upd(0x058, OW | OH << 16));
+	/*
+	 * The scaling rate, as the vendor's vendor_ais_update_1st_layer_parm
+	 * (a downscale: the step's integer part less one, its 16-bit
+	 * fraction): the engine does not work it out from the sizes.
+	 */
+	w64(at + 8 * n++, upd(0x048, ((IW - 1) / (OW - 1) - 1) | ((IH - 1) / (OH - 1) - 1) << 8));
+	w64(at + 8 * n++, upd(0x04C, (((IW - 1) * 65536 / (OW - 1)) & 0xFFFF) |
+			      (((IH - 1) * 65536 / (OH - 1)) & 0xFFFF) << 16));
+	w64(at + 8 * n++, upd(0x050, 0));
+	w64(at + 8 * n++, upd(0x054, 0));
 	w64(at + 8 * n++, upd(0x05C, 1 | 1 << 16));
 	w64(at + 8 * n++, upd(0x060, (uint8_t)mean[0] | (uint8_t)mean[1] << 8 |
 			      (uint8_t)mean[2] << 16));
@@ -248,35 +258,69 @@ static int8_t ref_planes[3][OH][OW];
 static int8_t ref_c1[4][OH][OW];
 static int16_t ref_c2[2][OH][OW];
 
+/*
+ * NUE2's interpolation between two samples, as measured on NA51103: 8-bit
+ * weight, rounded; at exactly half way the sum halved with its low bit
+ * cleared when it is odd.
+ */
+static int nue2_lerp(int a, int b, int w)
+{
+	int s = a + b;
+
+	if (w == 128)
+		return (s >> 1) & ~(s & 1);
+	return (a * (256 - w) + b * w + 128) >> 8;
+}
+
+/* output o's source on an axis: index and weight (16.16 step, accumulated) */
+static void nue2_src(int o, int in, int out, int *i0, int *i1, int *w)
+{
+	uint32_t p = (uint32_t)o * (uint32_t)(((in - 1) << 16) / (out - 1));
+
+	*i0 = (int)(p >> 16) < in ? (int)(p >> 16) : in - 1;
+	*i1 = *i0 + 1 < in ? *i0 + 1 : in - 1;
+	*w = (p & 0xFFFF) >> 8;
+}
+
 static void reference(const uint8_t *y, const uint8_t *uv)
 {
-	static uint8_t rgb[IH][IW][3];
+	static int rgb[3][IH][IW], vert[OH][IW];
 	int c, s, oy, ox, ky, kx, i, j;
 
+	/*
+	 * NUE2 as measured on NA51103 silicon: RGB at the input's size (each
+	 * chroma sample for its 2x2 pixels, a 12-bit matrix), then each plane
+	 * scaled, rows first, then output c's mean off (0x060 byte c); outputs
+	 * 0, 1, 2 are R, G, B (the stock models' means agree: 123, 116, 103).
+	 */
 	for (i = 0; i < IH; i++)
 		for (j = 0; j < IW; j++) {
 			int Y = y[i * IW + j], u = uv[i / 2 * IW + (j & ~1)] - 128;
 			int v = uv[i / 2 * IW + (j | 1)] - 128;
 
-			rgb[i][j][0] = clamp(Y + ((359 * v + 128) >> 8), 0, 255);
-			rgb[i][j][1] = clamp(Y - ((88 * u + 183 * v + 128) >> 8), 0, 255);
-			rgb[i][j][2] = clamp(Y + ((454 * u + 128) >> 8), 0, 255);
+			rgb[0][i][j] = clamp(Y + ((12 * u + 5733 * v + 2048) >> 12), 0, 255);
+			rgb[1][i][j] = clamp(Y + ((-1409 * u - 2938 * v + 2048) >> 12), 0, 255);
+			rgb[2][i][j] = clamp(Y + ((7259 * u - 26 * v + 2048) >> 12), 0, 255);
 		}
-	/* NUE2 output oc: colour 2 - oc (B, G, R), bilinear corner to corner, less mean[oc] */
-	for (c = 0; c < 3; c++)
+	for (c = 0; c < 3; c++) {
+		int col = c;
+
+		for (oy = 0; oy < OH; oy++) {
+			int y0, y1, wy;
+
+			nue2_src(oy, IH, OH, &y0, &y1, &wy);
+			for (j = 0; j < IW; j++)
+				vert[oy][j] = nue2_lerp(rgb[col][y0][j], rgb[col][y1][j], wy);
+		}
 		for (oy = 0; oy < OH; oy++)
 			for (ox = 0; ox < OW; ox++) {
-				uint64_t fy = (uint64_t)oy * ((IH - 1) << 16) / (OH - 1);
-				uint64_t fx = (uint64_t)ox * ((IW - 1) << 16) / (OW - 1);
-				int y0 = fy >> 16, x0 = fx >> 16, y1 = y0 + 1 < IH ? y0 + 1 : IH - 1;
-				int x1 = x0 + 1 < IW ? x0 + 1 : IW - 1, col = 2 - c;
-				uint64_t ay = fy & 0xFFFF, ax = fx & 0xFFFF;
-				uint64_t top = rgb[y0][x0][col] * (0x10000 - ax) + rgb[y0][x1][col] * ax;
-				uint64_t bot = rgb[y1][x0][col] * (0x10000 - ax) + rgb[y1][x1][col] * ax;
-				int64_t v = (int64_t)((top * (0x10000 - ay) + bot * ay + (1ull << 31)) >> 32);
+				int x0, x1, wx;
 
-				ref_planes[c][oy][ox] = clamp(v - mean[c], -128, 127);
+				nue2_src(ox, IW, OW, &x0, &x1, &wx);
+				ref_planes[c][oy][ox] = clamp(nue2_lerp(vert[oy][x0], vert[oy][x1], wx) -
+							      mean[c], -128, 127);
 			}
+	}
 	/* conv 1 reads the planes from the buffer's start: outputs 2, 1, 0 */
 	for (s = 0; s < 4; s++)
 		for (oy = 0; oy < OH; oy++)
@@ -359,15 +403,25 @@ static int run(int fd, int expect_ok)
 		EXPECT(ioctl(fd, VENDOR_AIS_FLOW_IOC_PULL_JOB, &job) == 0 && job.rv == 0 &&
 		       job.info == KFLOW_AI_PULL_EOL && job.job_id == 2,
 		       "PULL: done, the last job 2 (rv %d info %d job %u)", job.rv, job.info, job.job_id);
-		ok &= compare("NUE2's BGR planes", mem + O_BUF + B_PLANES, ref_planes[2], 0x80) &&
+		ok &= compare("NUE2's RGB planes", mem + O_BUF + B_PLANES, ref_planes[2], 0x80) &&
 		      compare("", mem + O_BUF + B_PLANES + 0x80, ref_planes[1], 0x80) &&
 		      compare("", mem + O_BUF + B_PLANES + 0x100, ref_planes[0], 0x80);
 		ok &= compare("conv 3x3 + bias + ReLU (int8)", mem + O_BUF + B_C1, ref_c1, sizeof(ref_c1));
 		ok &= compare("conv 1x1 + bias (int16)", mem + O_BUF + B_C2, ref_c2, sizeof(ref_c2));
 	} else {
-		EXPECT(ioctl(fd, VENDOR_AIS_FLOW_IOC_PULL_JOB, &job) == 0 && job.rv == -3 &&
-		       job.info == KFLOW_AI_PULL_FAIL,
-		       "PULL: the broken network failed (rv %d info %d)", job.rv, job.info);
+		/*
+		 * qemu-bench always fails an unknown command (a list error); the
+		 * NA51103 CNN raises "illegal link list" for it in most runs and
+		 * runs on past it in the others (about one in five). Either way
+		 * the run must end, as a failure or done; the next run shows the
+		 * engine recovered.
+		 */
+		int r = ioctl(fd, VENDOR_AIS_FLOW_IOC_PULL_JOB, &job);
+
+		EXPECT(r == 0 && ((job.rv == -3 && job.info == KFLOW_AI_PULL_FAIL) ||
+				  (job.rv == 0 && job.info == KFLOW_AI_PULL_EOL)),
+		       "PULL: the broken network ended: %s (rv %d info %d)",
+		       job.rv ? "failed" : "the engine ran past the command", job.rv, job.info);
 	}
 	EXPECT(ioctl(fd, VENDOR_AIS_FLOW_IOC_INPUT_UNINIT, in) == 0, "INPUT_UNINIT");
 	return ok;
@@ -454,7 +508,7 @@ int main(int argc, char **argv)
 	input(2);
 	run(fd, 1);
 
-	/* a broken list in layer 1 (an unknown command): the run fails, the next one runs */
+	/* a broken list in layer 1 (an unknown command): the run ends, the next one runs */
 	w64(O_PARM + 0x600 + 8 * 7, 0xF000000000000000ull);
 	EXPECT(ioctl(fd, VENDOR_AIS_FLOW_IOC_PARS_MODEL, &map) == 0, "PARS_MODEL (broken)");
 	input(3);
