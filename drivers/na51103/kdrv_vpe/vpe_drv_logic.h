@@ -624,7 +624,14 @@ static inline unsigned int vpe_src_ctrl(const struct vpe_drv_job_cfg *c)
 		return v;
 	v |= (unsigned int)vpe_rot_reg[in->rot] << 4;
 	v |= (unsigned int)vpe_drt_reg[in->drt] << 20;
-	v |= (unsigned int)(in->uv_swap & 1) << 24;
+	/*
+	 * The decoder's compressed reduced copy reaches the engine with its
+	 * chroma the other way round from its 16x2 picture and the display
+	 * (NV21; NT98332 board: a world map's oceans orange in the tiles
+	 * that scale the copy, blue in those that scale the full picture),
+	 * so a SCE source has the swap turned over.
+	 */
+	v |= (unsigned int)((in->uv_swap ^ (in->fmt == VPE_DRV_YUV420_SCE)) & 1) << 24;
 	v |= (in->flip & VPE_DRV_FLIP_V ? 1u : 0u) << 27;
 	v |= (in->flip & VPE_DRV_FLIP_H ? 1u : 0u) << 28;
 	v |= (unsigned int)(c->shp.en && c->shp.tune_out) << 17;

@@ -192,7 +192,16 @@ static void test_options(void)
 	c.mrnr.nr_strength_c = 3;
 	CHECK_EQ(vpe_job_check(&c, msg, sizeof(msg)), 0);
 	program(&c, 2);
-	CHECK_EQ(R(VPE_SRC_CTRL), 3u << 10 | 3u << 20 | 1u << 24 | 1u << 28);
+	/* a SCE source has its chroma swap turned over (silicon): asked for, clear */
+	CHECK_EQ(R(VPE_SRC_CTRL), 3u << 10 | 3u << 20 | 1u << 28);
+	{
+		struct vpe_drv_job_cfg t = c;
+
+		t.in.uv_swap = 0;
+		CHECK_EQ(vpe_src_ctrl(&t) >> 24 & 1, 1);
+		t.in.fmt = VPE_DRV_YUV420_16X2;	/* the full picture: as asked */
+		CHECK_EQ(vpe_src_ctrl(&t) >> 24 & 1, 0);
+	}
 	CHECK_EQ(R(VPE_PROC_SIZE), 720 | 1280u << 16);
 	CHECK_EQ(R(VPE_PROC_YSTART), 8);
 	/* H-flipped: the crop's x in the mirrored source, 1920 - 64 - 1280 */
