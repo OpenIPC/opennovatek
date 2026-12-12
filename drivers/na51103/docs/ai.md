@@ -219,7 +219,8 @@ scaled down, up and mixed): the rules below reproduce every output byte
   2x2 pixels (no chroma interpolation); then each of R, G, B scaled; then
   the mean off. Outputs 0, 1, 2 are R, G, B (the stock models' means
   agree: 123, 116, 103). `0x004` bit 21 (YUV mode 1) reads NV21.
-- **Matrix**, with u = U - 128, v = V - 128, each clamped to 0..255:
+- **Matrix**, with u = U - 128 and v = V - 128 (signed), each of R, G, B
+  clamped to 0..255:
   R = Y + ((12u + 5733v + 2048) >> 12),
   G = Y + ((-1409u - 2938v + 2048) >> 12),
   B = Y + ((7259u - 26v + 2048) >> 12).

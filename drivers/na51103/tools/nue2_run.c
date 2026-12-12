@@ -48,13 +48,14 @@ static uint32_t align(uint32_t v, uint32_t a)
  * rate and its fraction in the factor; an upscale sets the scale-mode bit
  * and the step is the factor alone.
  */
-static void rate(unsigned in, unsigned out, uint32_t *dn, uint32_t *sf, int *up)
+static int rate(unsigned in, unsigned out, uint32_t *dn, uint32_t *sf, int *up)
 {
 	uint32_t step = out > 1 ? ((in - 1) << 16) / (out - 1) : 0x10000;
 
 	*up = out > in;
-	*dn = *up ? 0 : ((step >> 16) - 1) & 0x7F;
+	*dn = *up ? 0 : (step >> 16) - 1;
 	*sf = step & 0xFFFF;
+	return *dn > 0x7F ? -1 : 0;	/* the down rate has 7 bits: at most 1/128 */
 }
 
 static int num(const char *s, unsigned *v)
@@ -77,6 +78,7 @@ int main(int argc, char **argv)
 	size_t in_len;
 	volatile uint64_t *m;
 	FILE *f;
+	char *end;
 
 	if (argc < 8 || num(argv[2], &iw) || num(argv[3], &ih) || num(argv[4], &ow) ||
 	    num(argv[5], &oh)) {
@@ -84,7 +86,12 @@ int main(int argc, char **argv)
 			argv[0]);
 		return 2;
 	}
-	phys = strtoul(argv[1], NULL, 0);
+	errno = 0;
+	phys = strtoul(argv[1], &end, 0);
+	if (errno || end == argv[1] || *end || !phys) {
+		fprintf(stderr, "%s: not an address\n", argv[1]);
+		return 2;
+	}
 	if ((phys & 0xFFF) || phys > 0xFFFFFFFFul || iw < 2 || ih < 2 || (iw | ih) & 1 ||
 	    ow < 1 || oh < 1 || iw > MAX_DIM || ih > MAX_DIM || ow > MAX_DIM || oh > MAX_DIM) {
 		fprintf(stderr, "PHYS 0x%lx, %ux%u to %ux%u: refused\n", phys, iw, ih, ow, oh);
@@ -96,6 +103,10 @@ int main(int argc, char **argv)
 	o_out = o_uv + align(iw * ih / 2, 0x1000);
 	plane = align(ow * oh, 0x100);
 	total = align(o_out + 3 * plane, 0x1000);
+	if ((uint64_t)phys + total > 0x100000000ull) {	/* the engine's addresses are 32-bit */
+		fprintf(stderr, "PHYS 0x%lx + 0x%x passes 4 GiB\n", phys, total);
+		return 2;
+	}
 	img = calloc(1, total);
 	if (!img)
 		return 1;
@@ -107,8 +118,10 @@ int main(int argc, char **argv)
 	}
 	fclose(f);
 
-	rate(iw, ow, &hdn, &hsf, &hup);
-	rate(ih, oh, &vdn, &vsf, &vup);
+	if (rate(iw, ow, &hdn, &hsf, &hup) || rate(ih, oh, &vdn, &vsf, &vup)) {
+		fprintf(stderr, "%ux%u to %ux%u: more than NUE2's 1/128 a step\n", iw, ih, ow, oh);
+		return 2;
+	}
 	list[n++] = upd(0x008, phys + o_y);		/* luma */
 	list[n++] = upd(0x00C, phys + o_uv);		/* chroma */
 	list[n++] = upd(0x010, 0);
