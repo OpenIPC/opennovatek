@@ -44,6 +44,84 @@ typedef int32_t kai_s32;
 /* the arg is the caller's buffer for the version string (0xc0044d23) */
 #define AI_IOC_GET_VER			_VOS_IOWR(AI_IOC_COMMON_TYPE, 35, kai_u32)	/* a 32-bit pointer */
 
+/*
+ * Running a link-list program from user space, as the vendor's kdrv_ai
+ * does for a caller that builds its own (OpenIPC/nvtnpu-models' .nvtm
+ * networks: FORMAT.md there). The commands and structures of the GPL
+ * ai_ioctl.h / kdrv_ai.h (NT9856x SDK); every field a 32-bit word but
+ * SET_LL's head pointer. Engines: 0 CNN, 1 NUE, 2 NUE2 (3, CNN2, runs on
+ * the CNN). The flow, for net n:
+ *
+ *   SET_MAP_ADDR {user_pa, user_va, kerl_pa, kerl_va, n}: the buffer the
+ *     program lies in; the head's parm_addr is a kerl_va address in it
+ *   ENG_INIT / ENG_UNINIT, OPEN / CLOSE {engine}: accepted (the engines
+ *     are set up when the module binds)
+ *   SET_MODE {mode 1 (link list), engine, n}: the only mode
+ *   SET_LL {head pointer, 1 head, engine, n}: the head, read from the
+ *     caller's memory (the vendor turns the pointer into a kernel one
+ *     through the mapping; this driver copies it)
+ *   TRIGGER {0 (blocking), timeout ms, 0, engine, n}: runs the head's
+ *     program, at parm_addr - kerl_va + kerl_pa, on its engine and waits:
+ *     0, -EIO for a list error, -ETIMEDOUT
+ */
+#define AI_IOC_OPEN			_VOS_IOWR(AI_IOC_COMMON_TYPE, 7, kai_u32)	/* 0xc0044d07 */
+#define AI_IOC_CLOSE			_VOS_IOWR(AI_IOC_COMMON_TYPE, 8, kai_u32)
+#define AI_IOC_SET_MODE			_VOS_IOWR(AI_IOC_COMMON_TYPE, 10, kai_u32)
+#define AI_IOC_SET_LL			_VOS_IOWR(AI_IOC_COMMON_TYPE, 12, kai_u32)
+#define AI_IOC_TRIGGER			_VOS_IOWR(AI_IOC_COMMON_TYPE, 16, kai_u32)
+#define AI_IOC_SET_MAP_ADDR		_VOS_IOWR(AI_IOC_COMMON_TYPE, 19, kai_u32)
+#define AI_IOC_ENG_INIT			_VOS_IOWR(AI_IOC_COMMON_TYPE, 21, kai_u32)
+#define AI_IOC_ENG_UNINIT		_VOS_IOWR(AI_IOC_COMMON_TYPE, 22, kai_u32)
+
+#define AI_TRIG_MODE_LL			1
+
+typedef struct _AI_DRV_MAP_MEMINFO {
+	kai_u32 user_pa;
+	kai_u32 user_va;
+	kai_u32 kerl_pa;
+	kai_u32 kerl_va;
+	kai_u32 net_id;
+} AI_DRV_MAP_MEMINFO;
+
+typedef struct _AI_DRV_MODEINFO {
+	kai_u32 mode;
+	kai_u32 engine;
+	kai_u32 net_id;
+} AI_DRV_MODEINFO;
+
+/* KDRV_AI_LL_HEAD: what SET_LL's pointer points at */
+typedef struct _AI_DRV_LL_HEAD {
+	kai_u32 mode;			/* the first layer's AI mode (1, neural) */
+	kai_u32 parm_addr;		/* the program, in the SET_MAP_ADDR mapping's kerl_va */
+	kai_u32 parm_size;		/* its bytes */
+	kai_u32 eng;			/* the engine it runs on */
+} AI_DRV_LL_HEAD;
+
+/* SET_LL from 32-bit user space (and the vendor's own layout) */
+typedef struct _AI_DRV_LLINFO {
+	kai_u32 p_head;
+	kai_u32 head_cnt;
+	kai_u32 engine;
+	kai_u32 net_id;
+} AI_DRV_LLINFO;
+
+/* SET_LL from 64-bit user space: the pointer is 64 bits */
+typedef struct _AI_DRV_LLINFO64 {
+	unsigned long long p_head;
+	kai_u32 head_cnt;
+	kai_u32 engine;
+	kai_u32 net_id;
+	kai_u32 pad;
+} AI_DRV_LLINFO64;
+
+typedef struct _AI_DRV_TRIGINFO {
+	kai_u32 is_nonblock;		/* must be 0 */
+	kai_u32 time_out_ms;		/* 0: the module's default */
+	kai_u32 is_isr_trigger;
+	kai_u32 engine;
+	kai_u32 net_id;
+} AI_DRV_TRIGINFO;
+
 /* ---- /dev/kflow_ai_net ('f') ---- */
 
 typedef struct _VENDOR_AIS_FLOW_MEM_PARM {

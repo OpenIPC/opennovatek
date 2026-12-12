@@ -13,9 +13,11 @@
 #include <linux/cdev.h>
 #include <linux/compat.h>
 #include <linux/device.h>
+#include <linux/atomic.h>
 #include <linux/fs.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/proc_fs.h>
@@ -38,6 +40,16 @@ static struct {
 	unsigned int calls[256];
 	bool unknown_seen[256];
 	struct proc_dir_entry *proc;
+	/* user-space link lists (the vendor's SET_MAP_ADDR ... TRIGGER), per net */
+	struct mutex ll_lock;
+	struct kai_user_net {
+		bool mapped;
+		u32 kerl_pa, kerl_va;
+		bool ll_mode[KDRV_AI_ENG_MAX];
+		bool head_set[KDRV_AI_ENG_MAX];
+		AI_DRV_LL_HEAD head[KDRV_AI_ENG_MAX];
+	} net[KFLOW_AI_NET_MAX];
+	atomic64_t ll_runs, ll_errors;
 } kai;
 
 int kdrv_ai_drv_get_net_supported_num(void)
@@ -56,9 +68,147 @@ static int kdrv_ai_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static long kdrv_ai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+#define KAI_USER_TIMEOUT_MAX_MS	60000
+
+/* the vendor's engine number as this driver's (CNN2 runs on the CNN) */
+static int kai_user_eng(u32 e)
+{
+	if (e == KDRV_AI_ENG_CNN2)
+		return KDRV_AI_ENG_CNN;
+	if (e >= KDRV_AI_ENG_CNN2 || !kdrv_ai_eng_present(e))
+		return -EINVAL;
+	return e;
+}
+
+static struct kai_user_net *kai_user_net(u32 id)
+{
+	return id < (u32)min_t(int, ai_net_supported_num, KFLOW_AI_NET_MAX) ? &kai.net[id] : NULL;
+}
+
+/*
+ * The vendor's commands for a link-list program built in user space
+ * (kflow_ai_net_abi.h): the mapping, the mode and the head are kept per
+ * net and engine, TRIGGER runs the head's program with kdrv_ai_run() and
+ * waits. The program's own addresses are physical, as it was relocated
+ * against the buffer; only the head's parm_addr goes through the mapping.
+ * The engine fetches whatever the program names, as with the vendor's
+ * driver: the device is root's.
+ */
+static long kai_user_ll(unsigned int cmd, void __user *arg, bool ptr32)
+{
+	struct kai_user_net *n;
+	int eng, ret = 0;
+
+	switch (_IOC_NR(cmd)) {
+	case _IOC_NR(AI_IOC_ENG_INIT):
+	case _IOC_NR(AI_IOC_ENG_UNINIT):
+		return 0;		/* the engines are set up at probe */
+	case _IOC_NR(AI_IOC_OPEN):
+	case _IOC_NR(AI_IOC_CLOSE): {
+		u32 e;
+
+		if (get_user(e, (u32 __user *)arg))
+			return -EFAULT;
+		return kai_user_eng(e) < 0 ? -EINVAL : 0;
+	}
+	case _IOC_NR(AI_IOC_SET_MAP_ADDR): {
+		AI_DRV_MAP_MEMINFO m;
+
+		if (copy_from_user(&m, arg, sizeof(m)))
+			return -EFAULT;
+		n = kai_user_net(m.net_id);
+		if (!n)
+			return -EINVAL;
+		mutex_lock(&kai.ll_lock);
+		n->kerl_pa = m.kerl_pa;
+		n->kerl_va = m.kerl_va;
+		n->mapped = true;
+		mutex_unlock(&kai.ll_lock);
+		return 0;
+	}
+	case _IOC_NR(AI_IOC_SET_MODE): {
+		AI_DRV_MODEINFO m;
+
+		if (copy_from_user(&m, arg, sizeof(m)))
+			return -EFAULT;
+		n = kai_user_net(m.net_id);
+		eng = kai_user_eng(m.engine);
+		if (!n || eng < 0 || m.mode != AI_TRIG_MODE_LL)
+			return -EINVAL;	/* the link list is the only mode served */
+		mutex_lock(&kai.ll_lock);
+		n->ll_mode[eng] = true;
+		mutex_unlock(&kai.ll_lock);
+		return 0;
+	}
+	case _IOC_NR(AI_IOC_SET_LL): {
+		AI_DRV_LL_HEAD h;
+		u64 p;
+		u32 cnt, e, id;
+
+		if (ptr32) {
+			AI_DRV_LLINFO l;
+
+			if (copy_from_user(&l, arg, sizeof(l)))
+				return -EFAULT;
+			p = l.p_head, cnt = l.head_cnt, e = l.engine, id = l.net_id;
+		} else {
+			AI_DRV_LLINFO64 l;
+
+			if (copy_from_user(&l, arg, sizeof(l)))
+				return -EFAULT;
+			p = l.p_head, cnt = l.head_cnt, e = l.engine, id = l.net_id;
+		}
+		n = kai_user_net(id);
+		eng = kai_user_eng(e);
+		if (!n || eng < 0 || cnt != 1)
+			return -EINVAL;	/* one head: the program chains its layers itself */
+		if (ptr32)
+			p = (u32)p;	/* a 32-bit pointer, whatever the upper word held */
+		if (copy_from_user(&h, u64_to_user_ptr(p), sizeof(h)))
+			return -EFAULT;
+		if (!h.parm_size || (h.parm_size & 7))
+			return -EINVAL;
+		mutex_lock(&kai.ll_lock);
+		n->head[eng] = h;
+		n->head_set[eng] = true;
+		mutex_unlock(&kai.ll_lock);
+		return 0;
+	}
+	case _IOC_NR(AI_IOC_TRIGGER): {
+		AI_DRV_TRIGINFO t;
+		u64 pa;
+
+		if (copy_from_user(&t, arg, sizeof(t)))
+			return -EFAULT;
+		n = kai_user_net(t.net_id);
+		eng = kai_user_eng(t.engine);
+		if (!n || eng < 0 || t.is_nonblock || t.is_isr_trigger)
+			return -EINVAL;	/* blocking, no ISR callback: as nvtm runs */
+		mutex_lock(&kai.ll_lock);
+		if (!n->ll_mode[eng] || !n->head_set[eng]) {
+			mutex_unlock(&kai.ll_lock);
+			return -EINVAL;
+		}
+		pa = n->mapped ? (u64)(u32)(n->head[eng].parm_addr - n->kerl_va) + n->kerl_pa
+			       : n->head[eng].parm_addr;
+		mutex_unlock(&kai.ll_lock);
+		if (!pa || (pa & 3))
+			return -EINVAL;
+		/* the wait is not interruptible: at most a minute (0: the default) */
+		ret = kdrv_ai_run(eng, pa, min_t(u32, t.time_out_ms, KAI_USER_TIMEOUT_MAX_MS));
+		atomic64_inc(&kai.ll_runs);
+		if (ret)
+			atomic64_inc(&kai.ll_errors);
+		return ret;
+	}
+	}
+	return -ENOIOCTLCMD;
+}
+
+static long kai_ioctl(struct file *file, unsigned int cmd, unsigned long arg, bool ptr32)
 {
 	unsigned int nr = _IOC_NR(cmd);
+	long ret;
 
 	if (_IOC_TYPE(cmd) != AI_IOC_COMMON_TYPE)
 		return -ENOIOCTLCMD;
@@ -70,11 +220,17 @@ static long kdrv_ai_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 		return copy_to_user((void __user *)arg, ver,
 				    sizeof(KDRV_AI_IMPL_VERSION)) ? -EFAULT : 0;
 	}
+	if (cmd == AI_IOC_OPEN || cmd == AI_IOC_CLOSE || cmd == AI_IOC_SET_MODE ||
+	    cmd == AI_IOC_SET_LL || cmd == AI_IOC_TRIGGER || cmd == AI_IOC_SET_MAP_ADDR ||
+	    cmd == AI_IOC_ENG_INIT || cmd == AI_IOC_ENG_UNINIT) {
+		ret = kai_user_ll(cmd, (void __user *)arg, ptr32);
+		if (ret != -ENOIOCTLCMD)
+			return ret;
+	}
 	/*
-	 * The vendor's other commands drive the engines from user space
-	 * (open / set / trigger of a link list with its own structures);
-	 * libvendor_ai in the App does not use them: networks run through
-	 * /dev/kflow_ai_net.
+	 * The vendor's other commands (application mode, register access,
+	 * non-blocking triggers ...); libvendor_ai in the App does not use
+	 * them: its networks run through /dev/kflow_ai_net.
 	 */
 	if (!kai.unknown_seen[nr]) {
 		kai.unknown_seen[nr] = true;
@@ -82,6 +238,12 @@ static long kdrv_ai_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 			nr, cmd);
 	}
 	return -EIO;
+}
+
+static long kdrv_ai_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	/* a 32-bit kernel's user space has 32-bit pointers too */
+	return kai_ioctl(file, cmd, arg, sizeof(void *) == 4);
 }
 
 #ifdef CONFIG_COMPAT
@@ -92,7 +254,7 @@ static long kdrv_ai_ioctl(struct file *file, unsigned int cmd, unsigned long arg
  */
 static long kdrv_ai_ioctl_compat(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	return kdrv_ai_ioctl(file, cmd, (unsigned long)compat_ptr(arg));
+	return kai_ioctl(file, cmd, (unsigned long)compat_ptr(arg), true);
 }
 #endif
 
@@ -128,6 +290,8 @@ static int kdrv_ai_info_show(struct seq_file *m, void *v)
 			   e->resets, div_u64(e->busy_ns, 1000000), e->queued,
 			   e->cur ? "running" : "idle");
 	}
+	seq_printf(m, "user link lists: %lld runs, %lld failed\n",
+		   (long long)atomic64_read(&kai.ll_runs), (long long)atomic64_read(&kai.ll_errors));
 	seq_puts(m, "ioctl calls:");
 	for (i = 0; i < ARRAY_SIZE(kai.calls); i++)
 		if (kai.calls[i])
@@ -151,6 +315,8 @@ static const struct proc_ops kdrv_ai_info_ops = {
 static int kdrv_ai_probe(struct platform_device *pdev)
 {
 	int ret, i, up = 0;
+
+	mutex_init(&kai.ll_lock);
 
 	for (i = 0; i < KDRV_AI_ENG_CNN2; i++) {
 		ret = kai_eng_init(pdev, i);

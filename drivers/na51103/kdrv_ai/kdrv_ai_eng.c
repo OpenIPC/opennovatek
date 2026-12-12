@@ -25,7 +25,11 @@
  * board tree, named after its window ("f0400000.ai" for the CNN, ... on
  * AArch32, "2f0400000.ai" on AArch64) on PLL8 (600 MHz) and its
  * SRAM out of shutdown (nvt_disable_sram_shutdown) while the module is
- * loaded.
+ * loaded. The CNN's working SRAM sits behind a mux, the clock
+ * "cnn_shared_sram", that the kernel leaves on "cnn_sram_cpu": the CPU's.
+ * The vendor's cnn_init moves it to "cnn_sram_cnn" (cnn_pt_sram_switch).
+ * Without that the CNN still runs its lists, but with SRAM it does not
+ * own, so what it computes is wrong and differs from run to run.
  */
 #include <linux/clk.h>
 #include <linux/delay.h>
@@ -406,6 +410,22 @@ static void kai_clk_on(struct kai_eng *e)
 	}
 }
 
+/* the CNN's shared SRAM to the CNN, as the vendor's cnn_pt_sram_switch */
+static void kai_sram_to_cnn(void)
+{
+	struct clk *mux = clk_get(NULL, "cnn_shared_sram");
+	struct clk *cnn = clk_get(NULL, "cnn_sram_cnn");
+
+	if (IS_ERR(mux) || IS_ERR(cnn))
+		pr_warn("kdrv_ai: CNN: no clock cnn_shared_sram / cnn_sram_cnn\n");
+	else if (clk_set_parent(mux, cnn))
+		pr_warn("kdrv_ai: CNN: cannot give the shared SRAM to the CNN\n");
+	if (!IS_ERR(cnn))
+		clk_put(cnn);
+	if (!IS_ERR(mux))
+		clk_put(mux);
+}
+
 int kai_eng_init(struct platform_device *pdev, enum kdrv_ai_eng eng)
 {
 	struct kai_eng *e = &kai_engs[eng];
@@ -436,6 +456,8 @@ int kai_eng_init(struct platform_device *pdev, enum kdrv_ai_eng eng)
 		return -ENOMEM;
 	kai_clk_on(e);
 	nvt_disable_sram_shutdown(d->sram);
+	if (eng == KDRV_AI_ENG_CNN)
+		kai_sram_to_cnn();
 	kai_hw_reset(e);
 	ret = devm_request_threaded_irq(&pdev->dev, e->irq, kai_isr, kai_thread, 0,
 					d->name, e);
