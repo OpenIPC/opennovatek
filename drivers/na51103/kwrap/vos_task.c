@@ -367,21 +367,34 @@ static bool utask_mine(int id, unsigned long pthread_id)
 	       task_tbl[id].owner == task_tgid_nr(current);
 }
 
-/* nice for a user task: VOS 1 -> -20 ... VOS 30 -> 9 */
-static void utask_apply_prio(pid_t pid, int prio)
+/*
+ * nice for a user task: VOS 1 -> -20 ... VOS 30 -> 9. The thread id was
+ * checked when it was bound, but the thread may have exited and its id gone
+ * to another thread since. Unless priv, the thread found now must still be
+ * in the caller's process, and a raise is limited by RLIMIT_NICE as it is
+ * for setpriority(2).
+ */
+static int utask_apply_prio(pid_t pid, int prio, bool priv)
 {
 	struct task_struct *t;
 	struct pid *p;
+	int nice = prio - 21, ret = 0;
 
 	if (!pid || !prio_valid(prio))
-		return;
+		return 0;
 	p = find_get_pid(pid);
 	t = p ? get_pid_task(p, PIDTYPE_PID) : NULL;
 	put_pid(p);
-	if (t) {
-		set_user_nice(t, prio - 21);
-		put_task_struct(t);
-	}
+	if (!t)
+		return 0;
+	if (!priv && (!same_thread_group(t, current) ||
+		      (nice < task_nice(t) &&
+		       nice_to_rlimit(nice) > task_rlimit(t, RLIMIT_NICE))))
+		ret = -EPERM;
+	else
+		set_user_nice(t, nice);
+	put_task_struct(t);
+	return ret;
 }
 
 /* a thread the caller may bind to a registration: its own, or any if priv */
@@ -431,11 +444,12 @@ int vos_utask_set_uinfo(VOS_TASK_IOARG_UINFO *arg)
 int vos_utask_get_uinfo(VOS_TASK_IOARG_UINFO *arg)
 {
 	struct vos_task_cell *c;
+	bool priv = utask_priv();
 	unsigned long fl;
 	int ret = -EINVAL;
 
 	spin_lock_irqsave(&vtask_lock, fl);
-	c = utask_cell(arg->drv_task_id);
+	c = utask_cell_owned(arg->drv_task_id, priv);
 	if (c) {
 		arg->vos_prio = c->prio;
 		memcpy(arg->name, c->name, sizeof(arg->name));
@@ -477,8 +491,9 @@ int vos_utask_reg_n_run(VOS_TASK_IOARG_REG_N_RUN *arg)
 		ret = 0;
 	}
 	spin_unlock_irqrestore(&vtask_lock, fl);
-	if (!ret)
-		utask_apply_prio(pid, prio);
+	/* a priority the caller may not set leaves the thread at its nice */
+	if (!ret && utask_apply_prio(pid, prio, priv))
+		vos_err(rtos_task_debug_level, "thread %d: priority %d not permitted\n", pid, prio);
 	return ret;
 }
 
@@ -574,14 +589,21 @@ int vos_utask_set_priority(VOS_TASK_IOARG_PRIORITY *arg)
 	spin_lock_irqsave(&vtask_lock, fl);
 	c = utask_cell_owned(arg->drv_task_id, priv);
 	if (c) {
-		c->prio = arg->vos_prio;
 		pid = c->pid;
 		ret = 0;
 	}
 	spin_unlock_irqrestore(&vtask_lock, fl);
 	if (!ret)
-		utask_apply_prio(pid, arg->vos_prio);
-	return ret;
+		ret = utask_apply_prio(pid, arg->vos_prio, priv);
+	if (ret)
+		return ret;
+
+	spin_lock_irqsave(&vtask_lock, fl);
+	c = utask_cell_owned(arg->drv_task_id, priv);
+	if (c)
+		c->prio = arg->vos_prio;
+	spin_unlock_irqrestore(&vtask_lock, fl);
+	return 0;
 }
 
 int vos_task_init(unsigned int max)
