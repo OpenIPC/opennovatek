@@ -42,6 +42,16 @@
 #define VPE_SHP_CLIP		0x248	/* [7:0] coring, [15:8] blend, [23:16] bright, [31:24] dark */
 #define VPE_SHP_NOISE_CURVE	0x24C	/* 17 bytes, 0x24c..0x25c[7:0] */
 #define VPE_PALETTE(i)		(0x260 + 4 * (i))	/* [7:0] Y, [15:8] Cb, [23:16] Cr */
+/*
+ * The order of the optional stages (MRNR, TMNR, sharpen), a byte each
+ * in 0x3C0: [7:4] the stage's place (1..3), [3:0] that place - 1; 0xFF a
+ * stage that is not used. 0x3C4 [7:4]: how many are used. The vendor
+ * writes both in every job (vpe_drv_pipe_proc: 0x00FFFFFF and 0 without
+ * any stage); the engine's reset value 0 leaves it stalled in the first
+ * job on silicon (NT98332), with no interrupt (qemu-bench ignores them).
+ */
+#define VPE_PIPE1		0x3C0
+#define VPE_PIPE2		0x3C4
 #define VPE_DMA_LL		0x300	/* list address, 0x304 [3:0] bits 35:32 */
 #define VPE_DMA_LL_HI		0x304
 #define VPE_DMA_SRC		0x308	/* source Y, 0x30c [3:0] bits 35:32 */
@@ -614,7 +624,14 @@ static inline unsigned int vpe_src_ctrl(const struct vpe_drv_job_cfg *c)
 		return v;
 	v |= (unsigned int)vpe_rot_reg[in->rot] << 4;
 	v |= (unsigned int)vpe_drt_reg[in->drt] << 20;
-	v |= (unsigned int)(in->uv_swap & 1) << 24;
+	/*
+	 * The decoder's compressed reduced copy reaches the engine with its
+	 * chroma the other way round from its 16x2 picture and the display
+	 * (NV21; NT98332 board: a world map's oceans orange in the tiles
+	 * that scale the copy, blue in those that scale the full picture),
+	 * so a SCE source has the swap turned over.
+	 */
+	v |= (unsigned int)((in->uv_swap ^ (in->fmt == VPE_DRV_YUV420_SCE)) & 1) << 24;
 	v |= (in->flip & VPE_DRV_FLIP_V ? 1u : 0u) << 27;
 	v |= (in->flip & VPE_DRV_FLIP_H ? 1u : 0u) << 28;
 	v |= (unsigned int)(c->shp.en && c->shp.tune_out) << 17;
@@ -695,7 +712,10 @@ static inline void vpe_prog_out(struct vpe_prog *p, const struct vpe_drv_job_cfg
 	vpe_wr(p, VPE_RES(r, VPE_RES_DST_SIZE), vpe_pack(o->bg.w, 0x3fff, o->bg.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_OUT_V), vpe_pack(g.win.y, 0x1fff, g.win.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_RLT_V), vpe_pack(g.rlt.y, 0x1fff, g.rlt.h, 0x3fff));
-	vpe_wr(p, VPE_RES(r, VPE_RES_TC_CROP_V), 0);
+	/* the part of the result kept: all of it, as the vendor's lists
+	 * have it (the result's rows); 0 keeps nothing, and on silicon the
+	 * engine then ends its jobs without writing a pixel */
+	vpe_wr(p, VPE_RES(r, VPE_RES_TC_CROP_V), vpe_pack(g.rlt.y, 0x1fff, g.rlt.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_PIP_V), vpe_pack(g.pip.y, 0x1fff, g.pip.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_SCA_STEP), (hs & 0xffff) | (vs & 0xffff) << 16);
 	vpe_wr(p, VPE_RES(r, VPE_RES_SCA_HFAC), vpe_sca_div(hs) | vpe_sca_h_mask(hs) << 16);
@@ -770,7 +790,7 @@ static inline void vpe_prog_col(struct vpe_prog *p, const struct vpe_drv_job_cfg
 		vpe_wr(p, VPE_RES(r, VPE_RES_COL_OUT),
 		       vpe_pack(g.win.x + one.o0, 0x1fff, one.ow, 0xfff));
 		vpe_wr(p, VPE_RES(r, VPE_RES_COL_RLT), vpe_pack(rx, 0x7ff, rw, 0xfff));
-		vpe_wr(p, VPE_RES(r, VPE_RES_COL_TC_CROP), 0);
+		vpe_wr(p, VPE_RES(r, VPE_RES_COL_TC_CROP), vpe_pack(rx, 0x7ff, rw, 0xfff));
 		vpe_wr(p, VPE_RES(r, VPE_RES_COL_PIP), vpe_pack(px, 0x7ff, pw, 0xfff));
 	}
 }
@@ -900,6 +920,64 @@ static inline void vpe_prog_mask(struct vpe_prog *p, const struct vpe_drv_job_cf
  * list end interrupt is enabled at the end of the first. seed: the TMNR
  * dithering seed. Returns the number of writes, or -1 (too many).
  */
+/*
+ * VPE_PIPE1/2 for the stages on in func: places in the order MRNR, TMNR,
+ * sharpen. Only the order without stages is the vendor's as recorded;
+ * with stages it follows the vendor's code for the default pipe mode,
+ * not tried on silicon.
+ */
+/*
+ * Each column's writes in ascending register order, one per register
+ * (its last value), as the vendor emits them: it walks a dirty flag per
+ * register word (vpe_drv_flow_proc). In place; the segments move with
+ * the merged writes.
+ */
+static inline void vpe_prog_sort(struct vpe_prog *p)
+{
+	int k, i, j, out = 0;
+
+	for (k = 0; k < p->nseg; k++) {
+		int a = p->seg[k], b = k + 1 < p->nseg ? p->seg[k + 1] : p->n;
+		int start = out;
+
+		for (i = a + 1; i < b; i++) {	/* stable insertion sort */
+			struct vpe_reg_write t = p->w[i];
+
+			for (j = i; j > a && p->w[j - 1].off > t.off; j--)
+				p->w[j] = p->w[j - 1];
+			p->w[j] = t;
+		}
+		for (i = a; i < b; i++) {
+			if (out > start && p->w[out - 1].off == p->w[i].off)
+				p->w[out - 1].val = p->w[i].val;	/* the later value */
+			else
+				p->w[out++] = p->w[i];
+		}
+		p->seg[k] = start;
+	}
+	p->n = out;
+	p->seg[p->nseg] = out;
+}
+
+static inline void vpe_pipe_order(struct vpe_prog *p, unsigned int func)
+{
+	static const unsigned int stage[3] = { VPE_FUNC_MRNR, VPE_FUNC_TMNR, VPE_FUNC_SHP };
+	unsigned int v = 0, n = 0;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		unsigned int b = 0xff;
+
+		if (func & stage[i]) {
+			n++;
+			b = n << 4 | (n - 1);
+		}
+		v |= b << (8 * i);
+	}
+	vpe_wr(p, VPE_PIPE1, v);
+	vpe_wr(p, VPE_PIPE2, n << 4);
+}
+
 static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct vpe_plan *pl,
 				  struct vpe_prog *p, unsigned int seed)
 {
@@ -931,6 +1009,7 @@ static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct 
 	vpe_prog_mask(p, c, &mask_en);
 	func |= mask_en << 8;
 	vpe_wr(p, VPE_FUNC_EN, func);
+	vpe_pipe_order(p, func);
 	vpe_wr(p, VPE_SRC_CTRL, vpe_src_ctrl(c));
 	if (in->fmt == VPE_DRV_FMT_NONE)
 		vpe_wr(p, VPE_SRC_SIZE, vpe_pack(c->out[r].win.w, 0x3fff, ch, 0x3fff));
@@ -989,7 +1068,10 @@ static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct 
 		vpe_prog_col(p, c, pl, k);
 	}
 	p->seg[p->nseg] = p->n;
-	return p->overflow ? -1 : p->n;
+	if (p->overflow)
+		return -1;
+	vpe_prog_sort(p);
+	return p->n;
 }
 
 /* ---- link list encoding: buf holds (lo, hi) word pairs ---- */
