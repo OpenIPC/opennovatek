@@ -99,7 +99,7 @@ NV12 4, the decoder's compressed 4:2:0 ("SCE") 3, 16×2 tiles 7; output
 | +0x40 | "tc" crop: y, height |
 | +0x50 | column 0: [11:0] scaled width |
 | +0x54 | column 0 window: [12:0] x, [27:16] width |
-| +0x58 / +0x5C / +0x60 / +0x64 | column 0 result, hole, scaler crop, tc crop ([10:0] x, [27:16] width; +0x64 [31]) |
+| +0x58 / +0x5C / +0x60 / +0x64 | column 0 result, hole, scaler crop, tc crop ([10:0] x, [27:16] width; +0x64 [31]): the part of the result kept, the whole result in the vendor's lists (0: nothing is written on silicon) |
 | +0x68 | column 0 [17:0] initial phase |
 
 Scaling factors [bin, `vpe_eng_column_sca_config`]: step =

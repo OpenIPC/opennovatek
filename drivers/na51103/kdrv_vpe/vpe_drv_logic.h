@@ -705,7 +705,10 @@ static inline void vpe_prog_out(struct vpe_prog *p, const struct vpe_drv_job_cfg
 	vpe_wr(p, VPE_RES(r, VPE_RES_DST_SIZE), vpe_pack(o->bg.w, 0x3fff, o->bg.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_OUT_V), vpe_pack(g.win.y, 0x1fff, g.win.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_RLT_V), vpe_pack(g.rlt.y, 0x1fff, g.rlt.h, 0x3fff));
-	vpe_wr(p, VPE_RES(r, VPE_RES_TC_CROP_V), 0);
+	/* the part of the result kept: all of it, as the vendor's lists
+	 * have it (the result's rows); 0 keeps nothing, and on silicon the
+	 * engine then ends its jobs without writing a pixel */
+	vpe_wr(p, VPE_RES(r, VPE_RES_TC_CROP_V), vpe_pack(g.rlt.y, 0x1fff, g.rlt.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_PIP_V), vpe_pack(g.pip.y, 0x1fff, g.pip.h, 0x3fff));
 	vpe_wr(p, VPE_RES(r, VPE_RES_SCA_STEP), (hs & 0xffff) | (vs & 0xffff) << 16);
 	vpe_wr(p, VPE_RES(r, VPE_RES_SCA_HFAC), vpe_sca_div(hs) | vpe_sca_h_mask(hs) << 16);
@@ -780,7 +783,7 @@ static inline void vpe_prog_col(struct vpe_prog *p, const struct vpe_drv_job_cfg
 		vpe_wr(p, VPE_RES(r, VPE_RES_COL_OUT),
 		       vpe_pack(g.win.x + one.o0, 0x1fff, one.ow, 0xfff));
 		vpe_wr(p, VPE_RES(r, VPE_RES_COL_RLT), vpe_pack(rx, 0x7ff, rw, 0xfff));
-		vpe_wr(p, VPE_RES(r, VPE_RES_COL_TC_CROP), 0);
+		vpe_wr(p, VPE_RES(r, VPE_RES_COL_TC_CROP), vpe_pack(rx, 0x7ff, rw, 0xfff));
 		vpe_wr(p, VPE_RES(r, VPE_RES_COL_PIP), vpe_pack(px, 0x7ff, pw, 0xfff));
 	}
 }
@@ -916,6 +919,39 @@ static inline void vpe_prog_mask(struct vpe_prog *p, const struct vpe_drv_job_cf
  * with stages it follows the vendor's code for the default pipe mode,
  * not tried on silicon.
  */
+/*
+ * Each column's writes in ascending register order, one per register
+ * (its last value), as the vendor emits them: it walks a dirty flag per
+ * register word (vpe_drv_flow_proc). In place; the segments move with
+ * the merged writes.
+ */
+static inline void vpe_prog_sort(struct vpe_prog *p)
+{
+	int k, i, j, out = 0;
+
+	for (k = 0; k < p->nseg; k++) {
+		int a = p->seg[k], b = k + 1 < p->nseg ? p->seg[k + 1] : p->n;
+		int start = out;
+
+		for (i = a + 1; i < b; i++) {	/* stable insertion sort */
+			struct vpe_reg_write t = p->w[i];
+
+			for (j = i; j > a && p->w[j - 1].off > t.off; j--)
+				p->w[j] = p->w[j - 1];
+			p->w[j] = t;
+		}
+		for (i = a; i < b; i++) {
+			if (out > start && p->w[out - 1].off == p->w[i].off)
+				p->w[out - 1].val = p->w[i].val;	/* the later value */
+			else
+				p->w[out++] = p->w[i];
+		}
+		p->seg[k] = start;
+	}
+	p->n = out;
+	p->seg[p->nseg] = out;
+}
+
 static inline void vpe_pipe_order(struct vpe_prog *p, unsigned int func)
 {
 	static const unsigned int stage[3] = { VPE_FUNC_MRNR, VPE_FUNC_TMNR, VPE_FUNC_SHP };
@@ -1025,7 +1061,10 @@ static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct 
 		vpe_prog_col(p, c, pl, k);
 	}
 	p->seg[p->nseg] = p->n;
-	return p->overflow ? -1 : p->n;
+	if (p->overflow)
+		return -1;
+	vpe_prog_sort(p);
+	return p->n;
 }
 
 /* ---- link list encoding: buf holds (lo, hi) word pairs ---- */

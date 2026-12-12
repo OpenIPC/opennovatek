@@ -87,7 +87,11 @@ vendor's kflow_vpe cannot use this module (nor could it load on 5.10).
   rotation, range conversion, UV swap, outputs 1..3) is programmed from
   the documented registers but could not be tried: the model does none
   of it.
-- The "tc crop" registers are 0.
+- The "tc crop" (+0x40, and +0x64 per column) is the whole result, as
+  in the vendor's lists; left at 0 the engine ends every job on silicon
+  without writing a pixel (qemu-bench ignores it).
+- Each column's writes go into the list in ascending register order, one
+  per register, as the vendor emits them.
 - What a format-0 job without a source does on silicon (the fill job)
   is taken from qemu-bench's model; see docs/vpe.md.
 - Clock gating, the vendor's panic/printout notifiers and its timestamp

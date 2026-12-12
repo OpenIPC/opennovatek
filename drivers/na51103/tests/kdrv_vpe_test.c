@@ -145,6 +145,10 @@ static void test_scale(void)
 	/* the vendor's stage order without stages; 0 stalls the engine on silicon */
 	CHECK_EQ(R(VPE_PIPE1), 0x00FFFFFFu);
 	CHECK_EQ(R(VPE_PIPE2), 0);
+	/* the tc crop keeps the whole result; 0 writes nothing on silicon */
+	CHECK_EQ(R(VPE_RES(0, VPE_RES_TC_CROP_V)), R(VPE_RES(0, VPE_RES_RLT_V)));
+	CHECK_EQ(R(VPE_RES(0, VPE_RES_COL_TC_CROP)), R(VPE_RES(0, VPE_RES_COL_RLT)));
+	CHECK(R(VPE_RES(0, VPE_RES_TC_CROP_V)) >> 16 != 0);
 
 	/* 1920 -> 960: step 2.0 (rounded), averaging 2 pixels */
 	step = (1919u * 4096 + 479) / 959;
