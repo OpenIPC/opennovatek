@@ -42,10 +42,19 @@ static_assert(LCD300_IOC_WB_53_32 == 0x402c6735, "WB_53_32");
 
 static unsigned int regs[0x1000 / 4 * 4];	/* 16 KiB window */
 static unsigned int writes;
+static unsigned int preload_at_vtc[2][2];	/* plane 0's and 1's windows (both words) when the generator started */
+static unsigned int ch1_at_vtc;			/* plane 1's CH_CTRL then */
 
 static void fw(void *ctx, unsigned int off, unsigned int val)
 {
 	(void)ctx;
+	if (off == L3_VTC_CTRL && (val & VTC_EN) && !(regs[off / 4] & VTC_EN)) {
+		preload_at_vtc[0][0] = regs[L3_PRELOAD(0) / 4];
+		preload_at_vtc[0][1] = regs[L3_PRELOAD(0) / 4 + 1];
+		preload_at_vtc[1][0] = regs[L3_PRELOAD(1) / 4];
+		preload_at_vtc[1][1] = regs[L3_PRELOAD(1) / 4 + 1];
+		ch1_at_vtc = regs[(L3_CH(1) + CH_CTRL) / 4];
+	}
 	regs[off / 4] = val;
 	writes++;
 }
@@ -247,6 +256,47 @@ static void test_plane(void)
 	CHECK(r.bypass);
 }
 
+/* the line buffer's split: the vendor's dev_set_preload_fifo() */
+static void test_preload(void)
+{
+	struct l3_plane p[LCD300_PLANES] = { { 0 } };
+	unsigned int w0[LCD300_PLANES], w1[LCD300_PLANES];
+
+	/* video 4:2:0 alone: all 1536 entries, half luma, half chroma */
+	p[0].enable = 1;
+	p[0].fmt = L3_FMT_YUV420;
+	p[0].bpp = 12;
+	l3_preload_split(p, 1920, 1080, w0, w1);
+	CHECK_EQ(w0[0], l3_pair(0, 767));
+	CHECK_EQ(w1[0], l3_pair(768, 1535));
+	CHECK_EQ(w0[1], 0);
+	/* with the ARGB8888 GUI: 1536 / 44 = 34 a bit; 408 for the video, 1088 for the GUI */
+	p[1].enable = 1;
+	p[1].fmt = L3_FMT_ARGB8888;
+	p[1].bpp = 32;
+	l3_preload_split(p, 1920, 1080, w0, w1);
+	CHECK_EQ(w0[0], l3_pair(0, 203));
+	CHECK_EQ(w1[0], l3_pair(204, 407));
+	CHECK_EQ(w0[1], l3_pair(408, 1495));
+	CHECK_EQ(w1[1], 0);
+	CHECK_EQ(w0[2], 0);
+	/* a 1 bpp plane counts as 8 */
+	p[2].enable = 1;
+	p[2].fmt = L3_FMT_PAL1;
+	p[2].bpp = 1;
+	l3_preload_split(p, 1920, 1080, w0, w1);
+	CHECK_EQ(w0[0], l3_pair(0, 167));		/* 1536 / 52 = 29, even: 28; 6 * 28 luma */
+	CHECK_EQ(w0[2], l3_pair(1232, 1455));
+	/* a window past the desktop is off: no share, the others as without it */
+	p[2].dst_x = 1920;
+	l3_preload_split(p, 1920, 1080, w0, w1);
+	CHECK_EQ(w0[2], 0);
+	CHECK_EQ(w0[1], l3_pair(408, 1495));
+	/* ... and back on a desktop it is on */
+	l3_preload_split(p, 2560, 1440, w0, w1);
+	CHECK_EQ(w0[2], l3_pair(1232, 1455));
+}
+
 static void test_mode(void)
 {
 	const struct l3_timing *t = l3_otype_timing(LCD300_OTYPE_HDMI_1920x1080x60, NULL);
@@ -254,7 +304,7 @@ static void test_mode(void)
 
 	memset(regs, 0, sizeof(regs));
 	regs[L3_VTC_CTRL / 4] = VTC_EN;
-	CHECK_EQ(l3_write_mode(&io, t, 1280, 720), 0);
+	CHECK_EQ(l3_write_mode(&io, t, 1280, 720, NULL), 0);
 	CHECK_EQ(regs[L3_BG_SIZE / 4], 720u << 16 | 1280);
 	CHECK_EQ(regs[L3_VTC_H1 / 4], 148u << 16 | 88);
 	CHECK_EQ(regs[L3_VTC_H2 / 4], 44u << 16 | 1920);
@@ -270,11 +320,55 @@ static void test_mode(void)
 	/* the vendor's YUV-to-RGB coefficients, packed in pairs */
 	CHECK_EQ(regs[L3_VTC_CSC / 4], (unsigned int)(-2048 & 0xFFFF) << 16 | (unsigned int)(-256 & 0xFFFF));
 	CHECK_EQ(regs[L3_VTC_CSC_EN / 4], 3);
+	/* NA51068: the vendor's default, all of the line buffer to plane 0 */
+	CHECK_EQ(regs[L3_PRELOAD(0) / 4], l3_pair(0, 511));
+	CHECK_EQ(regs[L3_PRELOAD(0) / 4 + 1], l3_pair(512, 1023));
 	/* the desktop equal to the screen: bypass */
-	CHECK_EQ(l3_write_mode(&io, t, 1920, 1080), 0);
+	CHECK_EQ(l3_write_mode(&io, t, 1920, 1080, NULL), 0);
 	CHECK_EQ(regs[L3_SDO_BYPASS / 4], 1u << 8 | 3);
+	/*
+	 * NA51103 with the video and the GUI planes up: their split is in
+	 * place before the generator starts again (the GUI's window not
+	 * overlapped by plane 0's default)
+	 */
+	{
+		struct l3_plane pl[LCD300_PLANES] = { { 0 } };
+
+		pl[0].enable = 1;
+		pl[0].fmt = L3_FMT_YUV420;
+		pl[0].bpp = 12;
+		pl[1].enable = 1;
+		pl[1].fmt = L3_FMT_ARGB8888;
+		pl[1].bpp = 32;
+		memset(regs, 0, sizeof(regs));
+		/* an earlier layout, overlapping: all of it written again */
+		regs[L3_PRELOAD(0) / 4] = l3_pair(0, 511);
+		regs[L3_PRELOAD(0) / 4 + 1] = l3_pair(512, 1023);
+		regs[L3_PRELOAD(1) / 4] = l3_pair(100, 900);
+		regs[L3_PRELOAD(1) / 4 + 1] = l3_pair(1, 2);
+		memset(preload_at_vtc, 0, sizeof(preload_at_vtc));
+		CHECK_EQ(l3_write_mode(&io, t, 1920, 1080, pl), 0);
+		CHECK_EQ(preload_at_vtc[0][0], l3_pair(0, 203));
+		CHECK_EQ(preload_at_vtc[0][1], l3_pair(204, 407));
+		CHECK_EQ(preload_at_vtc[1][0], l3_pair(408, 1495));
+		CHECK_EQ(preload_at_vtc[1][1], 0);
+		/*
+		 * a smaller desktop that leaves the GUI's window out: the GUI
+		 * plane is off and has no window when the generator starts
+		 */
+		pl[1].dst_x = 1280;
+		regs[L3_CH(1) / 4 + CH_CTRL / 4] = CH_EN;
+		memset(preload_at_vtc, 0xff, sizeof(preload_at_vtc));
+		ch1_at_vtc = CH_EN;
+		CHECK_EQ(l3_write_mode(&io, t, 1280, 720, pl), 0);
+		CHECK_EQ(ch1_at_vtc & CH_EN, 0);
+		CHECK_EQ(preload_at_vtc[1][0], 0);
+		CHECK_EQ(preload_at_vtc[1][1], 0);
+		CHECK_EQ(preload_at_vtc[0][0], l3_pair(0, 767));
+		CHECK_EQ(preload_at_vtc[0][1], l3_pair(768, 1535));
+	}
 	/* more than the scalers do */
-	CHECK_EQ(l3_write_mode(&io, t, 320, 200), -EINVAL);
+	CHECK_EQ(l3_write_mode(&io, t, 320, 200, NULL), -EINVAL);
 	CHECK_EQ(l3_mixer(map), 0x24);
 }
 
@@ -477,6 +571,7 @@ int main(void)
 	test_indim_fmt_ids();
 	test_scaler();
 	test_plane();
+	test_preload();
 	test_mode();
 	test_write_plane();
 	test_writeback();

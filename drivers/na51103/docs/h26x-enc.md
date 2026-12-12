@@ -605,7 +605,7 @@ answer times the frame buffers, or the blocks' size where that is larger
 | `h26x_enc_set_info_pool` | 1 | info buffer pool (NBD: 0) |
 | `h26x_enc_auto_sleep_sram` | 1 | SRAM sleep |
 | `h26x_enc_auto_gating_clock` | 1 | clock gating between jobs |
-| `h26xe_clk` | 0 | clock rate, MHz (0: from the device tree) |
+| `h26xe_clk` | 0 | clock rate, MHz, or Hz when above 100000 (the boards' load scripts: `380000000`); 0: from the device tree |
 
 ## /proc/kdrv_venc
 

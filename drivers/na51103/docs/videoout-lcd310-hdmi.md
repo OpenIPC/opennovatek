@@ -48,7 +48,7 @@ All 32 bits. "pair(hi, lo)" is `hi << 16 | lo`.
 | 0x010 + 0x28·n | channel n | n = 0..2, see below |
 | 0x0B0 + 0x28·n | CSC n | RGB-to-YUV for channel n: nine words of coefficients pair(c[2k+1], c[2k]), clip at +0x24 [2:0] |
 | 0x150 + 8·n | colour key n | two words (field layout unverified) |
-| 0x170 + 8·n | preload | FIFO split, pair(start, end) twice |
+| 0x170 + 8·n | preload | plane n's window in the 1536-entry line FIFO, pair(start, end) twice (luma, chroma); the enabled planes share it by bits per pixel (vendor `dev_set_preload_fifo`, `l3_preload_split`). With all of it on plane 0 the planes still show, but at 1920x1080 the write-back writes nothing |
 | 0x190 | MIXER | plane of layer 0/1/2 in [1:0] [3:2] [5:4] |
 | 0x194 + 4·n | blend n | layer n's blending (0..255 in [7:0]) |
 | 0x1A4 / 0x1A8 / 0x1AC | interrupt status / enable / clear | bit 5: frame end |
@@ -105,7 +105,8 @@ down); horizontal averaging mask 0x18, 0x38/0x1C (exactly 3:1), 0x3C,
 (exactly 3:1) or 0x400, mask 6, 7/0xF. Up-scaling to 4×.
 
 Mode sequence (`l3_write_mode()`): interrupts off, timing generator off,
-background, preload, YUV-to-RGB CSC on, output scaler, H/V timing,
+background, preload (NA51068: all to plane 0; NA51103: the split for the
+planes already shown, on the new desktop), YUV-to-RGB CSC on, output scaler, H/V timing,
 BT.1120 timing, VTC_CTRL mode, CTRL bit 31, frame-end interrupt on, timing
 generator on. The planes are written separately (`l3_write_plane()`),
 followed by CTRL bit 31. `tests/flcd300_test.c` checks both against a fake

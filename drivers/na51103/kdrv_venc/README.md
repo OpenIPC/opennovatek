@@ -175,7 +175,7 @@ The vendor's, with its defaults: `h26x_enc_max_width` (1920),
 (1), `h26xenc_max_ll_num` (2, not used), `h26x_enc_set_info_pool` (1, not
 used: no info pool), `h26x_enc_auto_sleep_sram` (1, not used),
 `h26x_enc_auto_gating_clock` (1: the clock is enabled for coding),
-`h26xe_clk` (0; MHz, set on the `f0500000.venc` clock when given).
+`h26xe_clk` (0; MHz, or Hz when above 100000 as the boards' load scripts give it, `380000000`; set on the `f0500000.venc` clock when given).
 
 ## /proc/kdrv_venc
 
