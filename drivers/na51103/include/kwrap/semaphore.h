@@ -47,6 +47,7 @@ struct vk_semaphore {
 	unsigned int count;
 	unsigned int buf[30];
 };
+#define VK_SEMAPHORE_SIZE	128
 
 #define __VK_SEMAPHORE_INITIALIZER(name, n)	{ .init_tag = 0, .count = (n), .buf = { 0 } }
 #define VK_DEFINE_SEMAPHORE(name) \

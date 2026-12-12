@@ -1,7 +1,7 @@
 # kcompat: kernel API compatibility for shared module sources
 
 The open modules are written against Linux 5.10 (NA51103). Chips on older
-kernels (NA51068: 4.9.118) compile the same sources with
+kernels (NA51068: 4.9.118, NA51089: 4.19.91) compile the same sources with
 
     ccflags-y += -include .../kcompat/kcompat.h -I.../kcompat/include
 
@@ -23,7 +23,7 @@ introduced the interface, so on 5.10 it compiles to nothing:
 | `bitmap_zalloc()`, `bitmap_free()` | 4.19 | `kcalloc()` / `kfree()` |
 | `array_size()`, `struct_size()` | 4.18 | saturating helpers |
 | `proc_create_single()` | 4.17 | `proc_create_data()` + a seq_file open |
-| `sched_setattr_nocheck()` | 4.16 | `sched_setscheduler_nocheck()` (policy and priority only) |
+| `sched_setattr_nocheck()` | 4.16, not exported to modules in 4.19 | `sched_setscheduler_nocheck()` (policy and priority only) |
 | `timer_setup()`, `from_timer()` | 4.15 | `__setup_timer()` with the timer as data |
 | `kernel_read/write(f, buf, n, &pos)` | 4.14 | `vfs_read()` under `KERNEL_DS`, `__kernel_write()` |
 | `sched_show_task()` exported | 4.14 | `show_stack()` |

@@ -2,13 +2,21 @@
 /*
  * VOS semaphores (id table) and vk_semaphore (embedded Linux semaphore).
  *
+ * The id semaphores follow the algorithm of kernel/locking/semaphore.c: a
+ * count and a FIFO list of sleepers, and a signal that finds a sleeper hands
+ * the count to the first one. They are kept here because down() and
+ * down_timeout() sleep in TASK_UNINTERRUPTIBLE, which puts every task
+ * waiting for its next frame into the load average. These sleep in TASK_IDLE.
+ *
  * A destroyed id whose semaphore still has sleepers is not reused until
  * they have left, so re-initialising it can never corrupt a wait list;
  * vos_sem_sig() still works on such an id to release them.
  */
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/list.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/semaphore.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -18,11 +26,18 @@
 #include "kwrap_internal.h"
 #include "vos_logic.h"
 
+struct vos_sem_waiter {
+	struct list_head node;
+	struct task_struct *task;
+	bool up;		/* vos_sem_sig() gave this sleeper the count */
+};
+
 struct vos_sem_cell {
-	struct semaphore sem;
+	struct list_head waiters;	/* in arrival order */
+	unsigned int count;
 	bool used;
 	int init_cnt;
-	int sleepers;		/* tasks inside down*() */
+	int sleepers;		/* tasks on the list or just taken off it */
 	pid_t last_owner;	/* last task that took it, for dumps */
 	char name[VOS_SEM_NAME_SIZE];
 };
@@ -61,7 +76,8 @@ int vos_sem_create(ID *p_semid, int init_cnt, char *name)
 	if (id) {
 		struct vos_sem_cell *c = &sem_tbl[id];
 
-		sema_init(&c->sem, init_cnt);
+		INIT_LIST_HEAD(&c->waiters);
+		c->count = init_cnt;
 		c->used = true;
 		c->init_cnt = init_cnt;
 		c->last_owner = 0;
@@ -98,12 +114,48 @@ void vos_sem_destroy(ID semid)
 }
 EXPORT_SYMBOL(vos_sem_destroy);
 
+/*
+ * Sleep until vos_sem_sig() hands over the count, the timeout runs out or,
+ * for TASK_INTERRUPTIBLE, a signal arrives. Called with sem_lock held and
+ * interrupts off; a caller that may sleep had them on.
+ */
+static int sem_sleep(struct vos_sem_cell *c, long state, long timeout)
+{
+	struct vos_sem_waiter me = { .task = current };
+	int ret;
+
+	list_add_tail(&me.node, &c->waiters);
+	c->sleepers++;
+	for (;;) {
+		if (signal_pending_state(state, current)) {
+			ret = E_RLWAI;
+			break;
+		}
+		if (timeout <= 0) {
+			ret = E_TMOUT;
+			break;
+		}
+		__set_current_state(state);
+		spin_unlock_irq(&sem_lock);
+		timeout = schedule_timeout(timeout);
+		spin_lock_irq(&sem_lock);
+		if (me.up) {
+			ret = 0;
+			break;
+		}
+	}
+	if (!me.up)
+		list_del(&me.node);
+	c->sleepers--;
+	return ret;
+}
+
 /* timeout_tick < 0: forever; interruptible waits ignore the timeout */
 int vos_sem_wait_common(ID semid, int timeout_tick, bool interruptible)
 {
 	struct vos_sem_cell *c = sem_cell(semid);
 	unsigned long fl;
-	int ret;
+	int ret = 0;
 
 	if (!c)
 		goto bad_id;
@@ -112,21 +164,12 @@ int vos_sem_wait_common(ID semid, int timeout_tick, bool interruptible)
 		spin_unlock_irqrestore(&sem_lock, fl);
 		goto bad_id;
 	}
-	c->sleepers++;
-	spin_unlock_irqrestore(&sem_lock, fl);
-
-	ret = 0;
-	if (interruptible) {
-		if (down_interruptible(&c->sem))
-			ret = E_RLWAI;
-	} else if (timeout_tick < 0) {
-		down(&c->sem);
-	} else if (down_timeout(&c->sem, timeout_tick)) {
-		ret = E_TMOUT;
-	}
-
-	spin_lock_irqsave(&sem_lock, fl);
-	c->sleepers--;
+	if (c->count > 0)
+		c->count--;
+	else
+		ret = sem_sleep(c, interruptible ? TASK_INTERRUPTIBLE : TASK_IDLE,
+				interruptible || timeout_tick < 0 ?
+				MAX_SCHEDULE_TIMEOUT : timeout_tick);
 	if (!ret)
 		c->last_owner = task_pid_nr(current);
 	spin_unlock_irqrestore(&sem_lock, fl);
@@ -163,11 +206,17 @@ void vos_sem_sig(ID semid)
 
 	if (!c)
 		goto bad_id;
-	/* up() under sem_lock: the slot cannot be freed and re-created meanwhile */
 	spin_lock_irqsave(&sem_lock, fl);
 	ok = c->used || c->sleepers;
-	if (ok)
-		up(&c->sem);
+	if (ok && !list_empty(&c->waiters)) {
+		struct vos_sem_waiter *w = list_first_entry(&c->waiters, struct vos_sem_waiter, node);
+
+		list_del(&w->node);
+		w->up = true;
+		wake_up_process(w->task);
+	} else if (ok) {
+		c->count++;
+	}
 	spin_unlock_irqrestore(&sem_lock, fl);
 	if (!ok)
 		goto bad_id;
@@ -214,6 +263,7 @@ void vos_sem_dump(int (*dump)(const char *fmt, ...), int level)
 		in_use = c->used;
 		sleepers = c->sleepers;
 		init = c->init_cnt;
+		count = c->count;
 		owner = c->last_owner;
 		memcpy(name, c->name, sizeof(name));
 		spin_unlock_irqrestore(&sem_lock, fl);
@@ -222,7 +272,6 @@ void vos_sem_dump(int (*dump)(const char *fmt, ...), int level)
 		used++;
 		if (!level && !sleepers)
 			continue;
-		count = READ_ONCE(c->sem.count);
 		dump("Sem[%.3d, %32s] -> count %u/%d waiters %d last owner %d\n",
 		     id, name, count, init, sleepers, owner);
 	}
@@ -271,7 +320,7 @@ static DEFINE_RAW_SPINLOCK(vk_init_lock);
 static struct semaphore *vk_sem(struct vk_semaphore *p)
 {
 	BUILD_BUG_ON(sizeof(struct semaphore) > sizeof(p->buf));
-	BUILD_BUG_ON(sizeof(struct vk_semaphore) != 128);
+	BUILD_BUG_ON(sizeof(struct vk_semaphore) != VK_SEMAPHORE_SIZE);
 	return (struct semaphore *)p->buf;
 }
 

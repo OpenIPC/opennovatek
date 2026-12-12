@@ -49,15 +49,19 @@ which no open module uses; not provided):
   signal; `_timeout` returns `E_TMOUT`, with 0 meaning poll and -1 forever.
   Destroying a flag wakes its waiters with `E_DLT` (the vendor zeroed the
   cell under them).
-- **Semaphores.** `vos_sem_wait*` return 0, `E_TMOUT`, `E_RLWAI` or -1. A
+- **Semaphores.** `vos_sem_wait*` return 0, `E_TMOUT`, `E_RLWAI` or -1.
+  Sleepers are served in arrival order, and `vos_sem_sig` hands the count
+  to the first one, as the kernel's semaphore does. `vos_sem_wait` and
+  `_timeout` sleep in `TASK_IDLE`, so they do not count as load. A
   destroyed semaphore with sleepers keeps its slot until they are gone, and
-  `vos_sem_sig` still releases them.
+  `vos_sem_sig` still releases them. `vk_down*` are the kernel's calls.
 - **Tasks.** `vos_task_create` makes a stopped kthread (`vos_task_resume`
   starts it); priority 0 leaves SCHED_NORMAL, 1..30 give SCHED_RR 98..69.
   `vos_task_destroy` stops the thread unless it has already left through
   `vos_task_return`. The handle is the `struct task_struct *`.
 - **Containers.** `vk_spinlock_t` is 96 bytes and `struct vk_semaphore`
-  128 bytes in either width, as in the vendor builds; zeroed (statically defined) ones are
+  128 bytes in either width, as in the vendor builds (64 bytes each on
+  NA51089); zeroed (statically defined) ones are
   set up on first use. `struct vos_tasklet_struct` is the kernel's
   `struct tasklet_struct` (24 bytes on 5.10, it was 20 on 4.19).
 - **Widths.** `VOS_ADDR`, `VOS_FILE` and `MEM_RANGE` are 32 bits in the

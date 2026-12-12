@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * vk_spinlock_t: spinlock_t inside a 96-byte container. The first word of
- * init_tag says whether the embedded lock has been set up; a zeroed
+ * vk_spinlock_t: spinlock_t inside a fixed-size container (96 bytes, 64 on
+ * NA51089). The first two words are a tag that says whether the embedded
+ * lock, which follows them, has been set up; a zeroed
  * (statically defined) lock is initialised on first lock, under a global
  * raw lock so that two CPUs cannot both do it.
  */
@@ -18,14 +19,14 @@ static DEFINE_RAW_SPINLOCK(vk_spin_init_lock);
 
 static u32 *tag_words(vk_spinlock_t *l)
 {
-	return (u32 *)&l->init_tag;
+	return (u32 *)l;
 }
 
 static spinlock_t *raw_lock_of(vk_spinlock_t *l)
 {
-	BUILD_BUG_ON(sizeof(spinlock_t) > sizeof(l->buf));
-	BUILD_BUG_ON(sizeof(vk_spinlock_t) != 96);
-	return (spinlock_t *)l->buf;
+	BUILD_BUG_ON(sizeof(spinlock_t) > sizeof(*l) - 2 * sizeof(u32));
+	BUILD_BUG_ON(sizeof(vk_spinlock_t) != VK_SPINLOCK_SIZE);
+	return (spinlock_t *)(tag_words(l) + 2);
 }
 
 /* pairs with the release in vk_spin_setup(): the lock is set up before the tag */

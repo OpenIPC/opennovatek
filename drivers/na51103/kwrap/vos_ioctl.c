@@ -347,7 +347,11 @@ static long ioc_flag(unsigned int cmd, void __user *uarg, bool compat)
 		if (ret)
 			return ret;
 		a.id = id;
-		break;
+		if (arg_out(uarg, &a, sizeof(a), K_FLAG, compat)) {
+			vos_flag_destroy(id);
+			return -EFAULT;
+		}
+		return 0;
 	case VOS_FLAG_IOCMD_SET:
 		return vos_flag_set(a.id, a.bits);
 	case VOS_FLAG_IOCMD_CLR:
@@ -389,7 +393,11 @@ static long ioc_sem(unsigned int cmd, void __user *uarg)
 		if (vos_sem_create(&id, a.init_cnt, a.name))
 			return -ENOMEM;
 		a.semid = id;
-		return copy_to_user(uarg, &a, sizeof(a)) ? -EFAULT : 0;
+		if (copy_to_user(uarg, &a, sizeof(a))) {
+			vos_sem_destroy(id);
+			return -EFAULT;
+		}
+		return 0;
 	case VOS_SEM_IOCMD_WAIT:
 		return wait_result(vos_sem_wait_common(a.semid, vos_util_msec_to_tick(a.timeout_tick),
 						       a.interruptible));
@@ -468,7 +476,14 @@ static long ioc_task(unsigned int cmd, void __user *uarg, bool compat)
 	}
 	if (ret)
 		return ret;
-	return out ? arg_out(uarg, &a, sz, kind, compat) : 0;
+	if (!out || !arg_out(uarg, &a, sz, kind, compat))
+		return 0;
+	if (cmd == VOS_TASK_IOCMD_SET_UINFO) {
+		VOS_TASK_IOARG t = { .drv_task_id = a.u.drv_task_id };
+
+		vos_utask_destroy(&t);
+	}
+	return -EFAULT;
 }
 
 static long ioc_perf(unsigned int cmd, void __user *uarg, bool compat)
