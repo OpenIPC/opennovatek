@@ -92,21 +92,26 @@ static inline void wr(u32 off, u32 v)
 	writel(v, venc_eng->base + off);
 }
 
-static void hw_clk(bool on)
+/* 0, or clk_prepare_enable()'s error: no clock handle is not one */
+static int hw_clk(bool on)
 {
 	struct venc_engine *e = venc_eng;
+	int ret;
 
 	if (IS_ERR_OR_NULL(e->clk) || e->clk_on == on)
-		return;
+		return 0;
 	if (on) {
-		if (clk_prepare_enable(e->clk))
+		ret = clk_prepare_enable(e->clk);
+		if (ret) {
 			venc_err("clock enable failed\n");
-		else
-			e->clk_on = true;
+			return ret;
+		}
+		e->clk_on = true;
 	} else {
 		clk_disable_unprepare(e->clk);
 		e->clk_on = false;
 	}
+	return 0;
 }
 
 static bool int_pending(u32 mask)
@@ -2175,13 +2180,16 @@ static int venc_probe(struct platform_device *pdev)
 			dev_warn(&pdev->dev, "h26xe_clk %lu Hz not set\n", hz);
 	}
 	venc_eng = e;
-	hw_clk(true);
 	/*
 	 * h26x_init_wrapper()'s values once the clock runs: the clock is off
 	 * at boot on NA51103 (its node has no do_enable), and written before
 	 * it the wrapper kept nothing, the codec stayed disabled (its window
-	 * read 0, version included) and no job ever ended on silicon.
+	 * read 0, version included) and no job ever ended on silicon. So a
+	 * clock that does not start fails the probe.
 	 */
+	ret = hw_clk(true);
+	if (ret)
+		goto err;
 #ifdef VENC_CHIP_INIT
 	VENC_CHIP_INIT(wrp);	/* the chip's wrapper around the codec */
 #else
