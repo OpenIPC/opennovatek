@@ -86,9 +86,12 @@ buffer has that room, for B-frame temporal direct), `hw_timeout_delay`
 clocks, scaled as the vendor's for large pictures and access units; a
 stage that stalls, on a keyframe its camera cut short, stops within some
 25 ms and the picture fails at once, instead of the list's 500 ms timeout
-holding up every channel; 0: none) with `real_pclk_rate` (150000000).
-The list timeout's message gives the stages' state and the picture
-(channel, size, NAL type, length). Accepted and not
+holding up every channel; 0: none; a large value saturates) with
+`real_pclk_rate` (150000000), both not offered on NA51068, whose FIFO
+flow keeps its fixed load. A watchdog stop counts as a hardware error in
+`/proc` and is logged with the picture (channel, size, NAL type, length),
+as a list timeout is with the stages' state. The truncated keyframe is
+still lost; only the stall is gone. Accepted and not
 used: `h26xd_max_buf_num`, `h265_max_support_vps`, `h265_max_support_st`, `h26xd_dbgpos`,
 `h26xd_dbg_mode`, `h26xd_hw_gate`, `h26xd_err_count_thd`,
 `address_check`, `lose_pic_handle_flags`, `save_bs_cnt`,
