@@ -555,7 +555,7 @@ header, `0x20e4` read-back, BIN, start, end), with these choices:
 | list start | no leading job header, as the vendor's H.265 path |
 | bitstream table | the vendor's form: entries of 0x80000 from the first slice's start code (offset rounded down to 4); a wrapped ring buffer gets two entries with their real lengths (**unverified**) |
 | `0x0cc` (AD) | the previous picture's BIN value with bit 19 clear, 0 at first |
-| watchdog (`0x08c` AD, `0x0e0` BIN) | 0 |
+| watchdog (`0x08c` AD, `0x0e0` BIN) | the vendor's value (§3.5, `hw_timeout_delay` 3750000 at `real_pclk_rate` 150 MHz); an AD timeout (bit 22) ends the job at once, BIN never running |
 | best-reference words (`0x104`..`0x10c` BIN) | the reference with the nearest POC |
 | `0x008` bit 28, `0x1e0`, `0x1d0` bit 4 | 0 |
 | CABAC buffer split | X from the picture's 64-aligned height (the vendor's configured height is UNKNOWN) |

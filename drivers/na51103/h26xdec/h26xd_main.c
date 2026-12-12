@@ -80,6 +80,21 @@ MODULE_PARM_DESC(h26xd_max_width, "Max Width");
 static uint h26xd_max_height = 4096;
 module_param(h26xd_max_height, uint, 0444);
 MODULE_PARM_DESC(h26xd_max_height, "Max Height");
+/*
+ * The H.265 stages' hardware watchdog (AD 0x08c, BIN 0x0e0), as the
+ * vendor's H265Dec_SetHwTimeout: hw_timeout_delay core clocks, more for a
+ * picture over 1920x1088 and an access unit over 100 KiB. A stage that
+ * stalls (a keyframe cut short by its camera, on which the parser never
+ * ends) then stops with its timeout status within some 25 ms, instead of
+ * the list waiting out hw_run's 500 ms with every channel held up. 0 turns
+ * it off (the list's own timeout only).
+ */
+static uint hw_timeout_delay = 3750000;
+module_param(hw_timeout_delay, uint, 0644);
+MODULE_PARM_DESC(hw_timeout_delay, "H.265 stage watchdog in core clocks (0: none)");
+static uint real_pclk_rate = 150000000;
+module_param(real_pclk_rate, uint, 0644);
+MODULE_PARM_DESC(real_pclk_rate, "core clock rate the watchdog's access-unit allowance is reckoned in");
 static int h26xd_max_buf_num = 0;
 module_param(h26xd_max_buf_num, int, 0444);
 MODULE_PARM_DESC(h26xd_max_buf_num, "Max Total Buffer Number of KDRV can be used to decoder (unused)");
@@ -612,7 +627,8 @@ static irqreturn_t h26xd_isr(int irq, void *arg)
 	wr(H265_BIN_BASE, bin);
 	hd->h265_ad |= ad;
 	hd->h265_bin |= bin;
-	if (bin) {
+	/* the parser's watchdog: BIN never runs, the picture is lost now */
+	if (bin || (ad & H265_STS_TIMEOUT)) {
 		wr(H265_AD_BASE + 0xdc, 0);
 		wr(H265_BIN_BASE + 0xdc, 0);
 		complete(&hd->done);
@@ -672,8 +688,11 @@ static int hw_run(u32 ll_pa)
 	busy_ns += ktime_get_ns() - t0;
 	if (!left) {
 		stat_timeout++;
-		pr_err_ratelimited(DRV_NAME ": hardware timeout (list end 0x%08x, flags 0x%x)\n",
-				   rd(H26XD_LL_LAST_VAL), rd(H264D_INT_FLG));
+		/* the stages' state as the list left them, before the reset */
+		pr_err_ratelimited(DRV_NAME ": hardware timeout (list end 0x%08x, flags 0x%x; H.265 AD 0x%08x "
+				   "BIN 0x%08x err 0x%x bins %u)\n",
+				   rd(H26XD_LL_LAST_VAL), rd(H264D_INT_FLG), rd(H265_AD_BASE),
+				   rd(H265_BIN_BASE), rd(H265_AD_ERR), rd(H265_AD_BIN_LEN));
 		wr(H264D_CTRL, 1);
 		hw_reset_ll();
 		return -ETIMEDOUT;
@@ -1001,6 +1020,20 @@ out:
 
 /* ---- H.265 picture ---- */
 
+/* The stages' watchdog value for a w x h picture of `len` bytes (0: none). */
+static u32 h265_wd_load(u32 w, u32 h, u32 len)
+{
+	u32 area = ALIGN(w, 64) * ALIGN(h, 64), v = hw_timeout_delay;
+
+	if (!v)
+		return 0;
+	if (area > 0x1fdfff)
+		v *= area / 0x1fe000;
+	if (len > 0x18fff)
+		v += len / 0x19000 * (real_pclk_rate / 200);
+	return v;
+}
+
 /*
  * The FIFO flow's buffers (H26XD_CHIP_H265_FIFO): the AD -> BIN command
  * area and the three work areas in the driver's own buffer, all 32-byte
@@ -1211,6 +1244,7 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 		cfg.cmd_pa = (u32)cmd;
 		cfg.bin_pa = (u32)bin;
 		cfg.bin_size = (u32)(end - bin - x);
+		cfg.wd_load = h265_wd_load(sps->width, sps->height, len);
 	}
 
 	poc = h265_poc(&c->hst, sps, sh);
@@ -1339,6 +1373,13 @@ static int h265_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	hd->h265_running = 1;
 	ret = hw_run(ll.pa);
 	hd->h265_running = 0;
+	if (ret == -ETIMEDOUT)
+		/* which picture the core stopped on: what to look for in its stream */
+		pr_err_ratelimited(DRV_NAME ": job %u (channel 0x%x): H.265 %ux%u NAL %u slice %u, %u bytes "
+				   "(%u + %u, slice at %u)%s\n",
+				   p->frame_id, c->handle, sps->width, sps->height, sh->nal_type,
+				   sh->slice_type, len, len1, len2, slice_off,
+				   pps->tiles_enabled ? ", tiles" : "");
 	if (!ret && (!(hd->h265_bin & H265_STS_DONE) || (hd->h265_ad & ~H265_STS_DONE) ||
 		     (hd->h265_bin & ~H265_STS_DONE) || rd(H265_AD_ERR))) {
 		stat_hw_err++;

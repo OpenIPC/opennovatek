@@ -81,7 +81,14 @@ All of the vendor's are accepted. Used: `max_total_cam_ch` (1..128),
 `REC_COL` 0 and `0x10d8` bit 3 set, so an output buffer needs to hold
 the frame alone; 0: each picture writes its 80 bytes a macroblock at
 the flow's MB info address after the frame, when the flow says the
-buffer has that room, for B-frame temporal direct). Accepted and not
+buffer has that room, for B-frame temporal direct), `hw_timeout_delay`
+(3750000, the vendor's: the H.265 stages' hardware watchdog in core
+clocks, scaled as the vendor's for large pictures and access units; a
+stage that stalls, on a keyframe its camera cut short, stops within some
+25 ms and the picture fails at once, instead of the list's 500 ms timeout
+holding up every channel; 0: none) with `real_pclk_rate` (150000000).
+The list timeout's message gives the stages' state and the picture
+(channel, size, NAL type, length). Accepted and not
 used: `h26xd_max_buf_num`, `h265_max_support_vps`, `h265_max_support_st`, `h26xd_dbgpos`,
 `h26xd_dbg_mode`, `h26xd_hw_gate`, `h26xd_err_count_thd`,
 `address_check`, `lose_pic_handle_flags`, `save_bs_cnt`,
