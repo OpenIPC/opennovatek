@@ -242,6 +242,8 @@ int lcd310_cursor_image(struct lcd310 *l, const unsigned int font[512])
 }
 EXPORT_SYMBOL(lcd310_cursor_image);
 
+static int set_plane_locked(struct lcd310 *l, int n, const struct l3_plane *p);
+
 int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 		    unsigned int desk_w, unsigned int desk_h)
 {
@@ -271,19 +273,19 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 	if (ret)
 		return ret;
 	/*
-	 * the planes and the write-back again, on the new desktop; each from a
-	 * copy taken under the lock, not &l->plane[n]: a plane change meanwhile
-	 * (the video graph stopping) rewrites that entry, and the channel and
-	 * the line-buffer split must come from one and the same request
+	 * the planes and the write-back again, on the new desktop; each saved
+	 * request read and programmed under one hold of the lock, so a plane
+	 * the video graph stops meanwhile is either off before it is read or
+	 * switched off after it is written, never put back
 	 */
 	for (n = 0; n < LCD300_PLANES; n++) {
 		struct l3_plane p;
 
 		spin_lock_irqsave(&l->lock, flags);
 		p = l->plane[n];
-		spin_unlock_irqrestore(&l->lock, flags);
 		if (p.enable)
-			lcd310_set_plane(l, n, &p);
+			set_plane_locked(l, n, &p);
+		spin_unlock_irqrestore(&l->lock, flags);
 	}
 	if (l->wb.enable && lcd310_set_writeback(l, &l->wb)) {
 		dev_warn(l->dev, "write-back %ux%u does not fit the desktop: off\n",
@@ -336,37 +338,28 @@ static bool same_but_pa(const struct l3_plane *a, const struct l3_plane *b)
  * A plane's whole register set, or, when only the buffer moved (a new
  * picture in the same window: every display frame of the video graph),
  * its two addresses, as the vendor's driver writes per frame: the rest
- * (scaler, CSC, colour blocks) stays as last written.
+ * (scaler, CSC, colour blocks) stays as last written. Under l->lock: the
+ * request, the desktop, the channel and the line-buffer split are one
+ * state (the mode change's replay holds it from reading the saved request
+ * on, so a plane stopped meanwhile is never put back).
  */
-int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
+static int set_plane_locked(struct lcd310 *l, int n, const struct l3_plane *p)
 {
 	struct l3_plane_regs r;
-	struct l3_plane q;
-	unsigned long flags;
+	struct l3_plane q = *p;
 	int ret;
 
-	if (!l || n < 0 || n >= LCD300_PLANES || !p)
-		return -EINVAL;
-	/*
-	 * the request and the desktop read under the lock, so the channel and
-	 * the line-buffer split below come from one state
-	 */
-	spin_lock_irqsave(&l->lock, flags);
-	q = *p;
 	/* a window past the desktop is off (and has no line buffer) */
 	q.enable = l3_plane_shown(&q, l->desk_w, l->desk_h);
 	ret = l3_plane_regs(&q, &r);
-	if (ret) {
-		spin_unlock_irqrestore(&l->lock, flags);
+	if (ret)
 		return ret;
-	}
 	if (q.enable && l->running && (l->plane_set & (1u << n)) &&
 	    same_but_pa(p, &l->plane[n])) {
 		l3_w(&l->io, L3_CH(n) + CH_ADDR0, r.addr0);
 		l3_w(&l->io, L3_CH(n) + CH_ADDR1, r.addr1);
 		l->plane[n].pa = p->pa;
 		l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
-		spin_unlock_irqrestore(&l->lock, flags);
 		return 0;
 	}
 	l3_write_plane(&l->io, n, &q, &r);
@@ -383,8 +376,20 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 	else
 		l->plane_set &= ~(1u << n);
 	l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
-	spin_unlock_irqrestore(&l->lock, flags);
 	return 0;
+}
+
+int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
+{
+	unsigned long flags;
+	int ret;
+
+	if (!l || n < 0 || n >= LCD300_PLANES || !p)
+		return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	ret = set_plane_locked(l, n, p);
+	spin_unlock_irqrestore(&l->lock, flags);
+	return ret;
 }
 EXPORT_SYMBOL(lcd310_set_plane);
 

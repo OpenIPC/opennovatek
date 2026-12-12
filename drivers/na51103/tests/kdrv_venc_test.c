@@ -1583,6 +1583,8 @@ static void test_sce(void)
 		CHECK_EQ(*venc_img_reg(img, VENC_SRC_LOFS), (180 << 16) | 180);
 		CHECK_EQ(*venc_img_reg(img, VENC_REC_LOFS), (240 << 16) | 240);
 		CHECK_EQ(*venc_img_reg(img, VENC_SEQ0), (1080 << 16) | 960);
+		/* the picture's time-out above its floor: 4 x 960 x 1080 / 256 */
+		CHECK_EQ(*venc_img_reg(img, VENC_FRAME_TO) & 0xffffff, 16200);
 		venc_done(&c, t, 1);
 		/* the next plain picture clears them, the rest as before */
 		io.src_cmpr = 0;

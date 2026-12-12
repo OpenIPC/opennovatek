@@ -42,15 +42,17 @@ static_assert(LCD300_IOC_WB_53_32 == 0x402c6735, "WB_53_32");
 
 static unsigned int regs[0x1000 / 4 * 4];	/* 16 KiB window */
 static unsigned int writes;
-static unsigned int preload_at_vtc[2];		/* plane 0's and 1's luma window when the generator started */
+static unsigned int preload_at_vtc[2][2];	/* plane 0's and 1's windows (both words) when the generator started */
 static unsigned int ch1_at_vtc;			/* plane 1's CH_CTRL then */
 
 static void fw(void *ctx, unsigned int off, unsigned int val)
 {
 	(void)ctx;
 	if (off == L3_VTC_CTRL && (val & VTC_EN) && !(regs[off / 4] & VTC_EN)) {
-		preload_at_vtc[0] = regs[L3_PRELOAD(0) / 4];
-		preload_at_vtc[1] = regs[L3_PRELOAD(1) / 4];
+		preload_at_vtc[0][0] = regs[L3_PRELOAD(0) / 4];
+		preload_at_vtc[0][1] = regs[L3_PRELOAD(0) / 4 + 1];
+		preload_at_vtc[1][0] = regs[L3_PRELOAD(1) / 4];
+		preload_at_vtc[1][1] = regs[L3_PRELOAD(1) / 4 + 1];
 		ch1_at_vtc = regs[(L3_CH(1) + CH_CTRL) / 4];
 	}
 	regs[off / 4] = val;
@@ -339,24 +341,31 @@ static void test_mode(void)
 		pl[1].fmt = L3_FMT_ARGB8888;
 		pl[1].bpp = 32;
 		memset(regs, 0, sizeof(regs));
-		regs[L3_PRELOAD(1) / 4] = l3_pair(408, 1495);
-		preload_at_vtc[0] = preload_at_vtc[1] = 0;
+		/* an earlier layout, overlapping: all of it written again */
+		regs[L3_PRELOAD(0) / 4] = l3_pair(0, 511);
+		regs[L3_PRELOAD(0) / 4 + 1] = l3_pair(512, 1023);
+		regs[L3_PRELOAD(1) / 4] = l3_pair(100, 900);
+		regs[L3_PRELOAD(1) / 4 + 1] = l3_pair(1, 2);
+		memset(preload_at_vtc, 0, sizeof(preload_at_vtc));
 		CHECK_EQ(l3_write_mode(&io, t, 1920, 1080, pl), 0);
-		CHECK_EQ(preload_at_vtc[0], l3_pair(0, 203));
-		CHECK_EQ(preload_at_vtc[1], l3_pair(408, 1495));
-		CHECK_EQ(regs[L3_PRELOAD(0) / 4 + 1], l3_pair(204, 407));
+		CHECK_EQ(preload_at_vtc[0][0], l3_pair(0, 203));
+		CHECK_EQ(preload_at_vtc[0][1], l3_pair(204, 407));
+		CHECK_EQ(preload_at_vtc[1][0], l3_pair(408, 1495));
+		CHECK_EQ(preload_at_vtc[1][1], 0);
 		/*
 		 * a smaller desktop that leaves the GUI's window out: the GUI
 		 * plane is off and has no window when the generator starts
 		 */
 		pl[1].dst_x = 1280;
 		regs[L3_CH(1) / 4 + CH_CTRL / 4] = CH_EN;
-		preload_at_vtc[0] = preload_at_vtc[1] = 0;
+		memset(preload_at_vtc, 0xff, sizeof(preload_at_vtc));
 		ch1_at_vtc = CH_EN;
 		CHECK_EQ(l3_write_mode(&io, t, 1280, 720, pl), 0);
 		CHECK_EQ(ch1_at_vtc & CH_EN, 0);
-		CHECK_EQ(preload_at_vtc[1], 0);
-		CHECK_EQ(preload_at_vtc[0], l3_pair(0, 767));
+		CHECK_EQ(preload_at_vtc[1][0], 0);
+		CHECK_EQ(preload_at_vtc[1][1], 0);
+		CHECK_EQ(preload_at_vtc[0][0], l3_pair(0, 767));
+		CHECK_EQ(preload_at_vtc[0][1], l3_pair(768, 1535));
 	}
 	/* more than the scalers do */
 	CHECK_EQ(l3_write_mode(&io, t, 320, 200, NULL), -EINVAL);
