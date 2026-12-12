@@ -539,9 +539,8 @@ static void venc_work(struct work_struct *w)
 		ch = &venc_chns[job->chn];
 		mutex_lock(&ch->lock);
 		chn_apply_stop(ch);	/* a stop asked before this picture */
-		if (h26x_enc_auto_gating_clock)
-			hw_clk(true);
-		if (ch->closing)
+		/* a clock that did not start again: the picture fails, not times out */
+		if (ch->closing || (h26x_enc_auto_gating_clock && hw_clk(true)))
 			job_fail(ch, job->frame);
 		else
 			job_code(ch, job->frame);

@@ -270,10 +270,21 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 	spin_unlock_irqrestore(&l->lock, flags);
 	if (ret)
 		return ret;
-	/* the planes and the write-back again, on the new desktop */
-	for (n = 0; n < LCD300_PLANES; n++)
-		if (l->plane[n].enable)
-			lcd310_set_plane(l, n, &l->plane[n]);
+	/*
+	 * the planes and the write-back again, on the new desktop; each from a
+	 * copy taken under the lock, not &l->plane[n]: a plane change meanwhile
+	 * (the video graph stopping) rewrites that entry, and the channel and
+	 * the line-buffer split must come from one and the same request
+	 */
+	for (n = 0; n < LCD300_PLANES; n++) {
+		struct l3_plane p;
+
+		spin_lock_irqsave(&l->lock, flags);
+		p = l->plane[n];
+		spin_unlock_irqrestore(&l->lock, flags);
+		if (p.enable)
+			lcd310_set_plane(l, n, &p);
+	}
 	if (l->wb.enable && lcd310_set_writeback(l, &l->wb)) {
 		dev_warn(l->dev, "write-back %ux%u does not fit the desktop: off\n",
 			 l->wb.w, l->wb.h);
