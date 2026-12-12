@@ -142,6 +142,9 @@ static void test_scale(void)
 	CHECK_EQ(R(VPE_RES(1, VPE_RES_CTRL)), 0);
 	CHECK_EQ(R(VPE_PALETTE(0)), 0x808010);
 	CHECK_EQ(R(VPE_FUNC_EN), 0);
+	/* the vendor's stage order without stages; 0 stalls the engine on silicon */
+	CHECK_EQ(R(VPE_PIPE1), 0x00FFFFFFu);
+	CHECK_EQ(R(VPE_PIPE2), 0);
 
 	/* 1920 -> 960: step 2.0 (rounded), averaging 2 pixels */
 	step = (1919u * 4096 + 479) / 959;
@@ -194,6 +197,9 @@ static void test_options(void)
 	CHECK_EQ(R(VPE_RES(0, VPE_RES_LPF_H)), 0x3fd);
 	CHECK_EQ(R(VPE_RES(0, VPE_RES_LPF_H + 4)), 64u << 16);
 	CHECK_EQ(R(VPE_FUNC_EN), VPE_FUNC_SHP | VPE_FUNC_MRNR);
+	/* MRNR first, then sharpen; TMNR unused */
+	CHECK_EQ(R(VPE_PIPE1), 0x0021FF10u);
+	CHECK_EQ(R(VPE_PIPE2), 0x20);
 	CHECK_EQ(R(VPE_SHP_EDGE_WEIGHT), 175u << 16);
 	CHECK_EQ(R(VPE_SHP_NOISE_CURVE + 16), 35);
 	CHECK_EQ(R(VPE_MRNR_NR_STR), 7u << 4 | 3u << 20);

@@ -74,8 +74,15 @@ vendor's kflow_vpe cannot use this module (nor could it load on 5.10).
 - TMNR reference write (the engine writing its filtered picture as the
   next reference) is supported by the job structure but kflow does not
   use it; the motion map output is programmed but not read by anyone.
-- The pipe order registers (0x3C0/0x3C4), MRNR edge detection and the
+- The stage order (0x3C0/0x3C4) is written in every job: without MRNR,
+  TMNR or sharpen as the vendor writes it (0x00FFFFFF, 0; left at its
+  reset value 0 the engine stalls in the first job on an NT98332 board);
+  with them in the order MRNR, TMNR, sharpen, which follows the vendor's
+  code for the default pipe mode but has not run on silicon. The per-fd
+  pipe mode is not passed down. MRNR edge detection and the
   motion-detection windows (0x80C/0x81C) are not programmed.
+- A list given up on (1 s) resets the engine: CTRL [0], and from the
+  second in a row also its reset line in the clock controller.
 - Everything beyond plain scale/fill (sharpen, MRNR, TMNR, masks, flip,
   rotation, range conversion, UV swap, outputs 1..3) is programmed from
   the documented registers but could not be tried: the model does none

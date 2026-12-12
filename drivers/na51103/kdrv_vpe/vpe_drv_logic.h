@@ -42,6 +42,16 @@
 #define VPE_SHP_CLIP		0x248	/* [7:0] coring, [15:8] blend, [23:16] bright, [31:24] dark */
 #define VPE_SHP_NOISE_CURVE	0x24C	/* 17 bytes, 0x24c..0x25c[7:0] */
 #define VPE_PALETTE(i)		(0x260 + 4 * (i))	/* [7:0] Y, [15:8] Cb, [23:16] Cr */
+/*
+ * The order of the optional stages (MRNR, TMNR, sharpen), a byte each
+ * in 0x3C0: [7:4] the stage's place (1..3), [3:0] that place - 1; 0xFF a
+ * stage that is not used. 0x3C4 [7:4]: how many are used. The vendor
+ * writes both in every job (vpe_drv_pipe_proc: 0x00FFFFFF and 0 without
+ * any stage); the engine's reset value 0 leaves it stalled in the first
+ * job on silicon (NT98332), with no interrupt (qemu-bench ignores them).
+ */
+#define VPE_PIPE1		0x3C0
+#define VPE_PIPE2		0x3C4
 #define VPE_DMA_LL		0x300	/* list address, 0x304 [3:0] bits 35:32 */
 #define VPE_DMA_LL_HI		0x304
 #define VPE_DMA_SRC		0x308	/* source Y, 0x30c [3:0] bits 35:32 */
@@ -900,6 +910,31 @@ static inline void vpe_prog_mask(struct vpe_prog *p, const struct vpe_drv_job_cf
  * list end interrupt is enabled at the end of the first. seed: the TMNR
  * dithering seed. Returns the number of writes, or -1 (too many).
  */
+/*
+ * VPE_PIPE1/2 for the stages on in func: places in the order MRNR, TMNR,
+ * sharpen. Only the order without stages is the vendor's as recorded;
+ * with stages it follows the vendor's code for the default pipe mode,
+ * not tried on silicon.
+ */
+static inline void vpe_pipe_order(struct vpe_prog *p, unsigned int func)
+{
+	static const unsigned int stage[3] = { VPE_FUNC_MRNR, VPE_FUNC_TMNR, VPE_FUNC_SHP };
+	unsigned int v = 0, n = 0;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		unsigned int b = 0xff;
+
+		if (func & stage[i]) {
+			n++;
+			b = n << 4 | (n - 1);
+		}
+		v |= b << (8 * i);
+	}
+	vpe_wr(p, VPE_PIPE1, v);
+	vpe_wr(p, VPE_PIPE2, n << 4);
+}
+
 static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct vpe_plan *pl,
 				  struct vpe_prog *p, unsigned int seed)
 {
@@ -931,6 +966,7 @@ static inline int vpe_job_program(const struct vpe_drv_job_cfg *c, const struct 
 	vpe_prog_mask(p, c, &mask_en);
 	func |= mask_en << 8;
 	vpe_wr(p, VPE_FUNC_EN, func);
+	vpe_pipe_order(p, func);
 	vpe_wr(p, VPE_SRC_CTRL, vpe_src_ctrl(c));
 	if (in->fmt == VPE_DRV_FMT_NONE)
 		vpe_wr(p, VPE_SRC_SIZE, vpe_pack(c->out[r].win.w, 0x3fff, ch, 0x3fff));

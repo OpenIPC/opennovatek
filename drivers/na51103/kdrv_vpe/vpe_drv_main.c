@@ -27,6 +27,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/prandom.h>
 #include <linux/proc_fs.h>
@@ -80,6 +81,9 @@ struct vpe_eng {
 	void __iomem *base;
 	int irq;
 	struct clk *clk;
+	void __iomem *cg;			/* the clock controller, mapped; NULL: none */
+	void __iomem *rst;			/* its word with the engine's reset line */
+	u32 rst_bit;
 
 	unsigned int *ll_va;			/* the list of the jobs in the engine */
 	dma_addr_t ll_pa;
@@ -100,6 +104,7 @@ struct vpe_eng {
 	struct vpe_drv_job_head *refused;	/* newest first */
 	u64 fire_ns, busy_ns, busy_ns_shown, shown_ns;
 	unsigned int put_cnt, done_cnt, err_cnt, timeout_cnt, cb_cnt, jobs_shown;
+	unsigned int timeouts_in_row;		/* lists given up on since the last done */
 	bool gating_en;
 
 	struct vpe_log_ent log[VPE_LOG_NUM];
@@ -350,8 +355,39 @@ static void vpe_done(struct tasklet_struct *t)
 	if (!done)
 		return;
 	cancel_delayed_work(&e->timeout);
+	WRITE_ONCE(e->timeouts_in_row, 0);
 	vpe_finish_current(e, (sts & (VPE_INT_LL_ERR | VPE_INT_DMA0_ERR | VPE_INT_DMA1_ERR)) ?
 			   VPE_DRV_STS_ERROR : VPE_DRV_STS_DONE);
+}
+
+/*
+ * A list that never ends leaves the engine stalled for every later one
+ * (NT98332: no interrupt, status 0, until reset). Under e->lock: the
+ * engine's own reset (CTRL [0]); the second list in a row given up on
+ * also pulses its reset line in the clock controller, which brought a
+ * stalled engine back on the board when [0] alone did not. The clock
+ * driver resets it only when the clock is first prepared, and keeps it
+ * prepared itself, so the word is written here (a read-modify-write
+ * outside the clock driver's lock: the word is shared with other
+ * engines' resets, which their drivers touch at probe only).
+ */
+static void vpe_hw_reset(struct vpe_eng *e, bool line)
+{
+	u32 ctrl = vpe_rd32(e, VPE_CTRL) & ~(VPE_CTRL_LL_FIRE | VPE_CTRL_START);
+
+	vpe_wr32(e, VPE_CTRL, ctrl | 1u);
+	udelay(10);
+	vpe_wr32(e, VPE_CTRL, ctrl & ~1u);
+	if (line && e->rst) {
+		u32 v = readl(e->rst);
+
+		writel(v & ~BIT(e->rst_bit), e->rst);
+		udelay(10);
+		writel(v | BIT(e->rst_bit), e->rst);
+		udelay(10);
+	}
+	vpe_wr32(e, VPE_INT_EN, 0);
+	vpe_wr32(e, VPE_INT_STS, 0x1f);
 }
 
 static void vpe_timeout_work(struct work_struct *w)
@@ -367,9 +403,7 @@ static void vpe_timeout_work(struct work_struct *w)
 		vpe_err("job of head %#x: no interrupt in %u ms (sts %#x), dropped\n",
 			e->q_head ? e->q_head->id : 0, jiffies_to_msecs(VPE_JOB_TIMEOUT),
 			vpe_rd32(e, VPE_INT_STS));
-		/* stop the list: clear the fire bits */
-		vpe_wr32(e, VPE_CTRL, vpe_rd32(e, VPE_CTRL) & ~(VPE_CTRL_LL_FIRE | VPE_CTRL_START));
-		vpe_wr32(e, VPE_INT_STS, 0x1f);
+		vpe_hw_reset(e, ++e->timeouts_in_row > 1);
 	}
 	spin_unlock_irqrestore(&e->lock, flags);
 	if (busy)
@@ -697,6 +731,39 @@ static struct miscdevice vpe_misc = {
 
 /* ---- platform driver ---- */
 
+/*
+ * The engine's reset line: the clock node's reset_reg_offset /
+ * reset_bit_idx in the clock controller ("nvt,core_clk"), as Novatek's
+ * device trees describe each engine clock. Without them only the
+ * engine's own reset is used.
+ */
+static void vpe_map_reset(struct vpe_eng *e)
+{
+	struct device_node *ck, *cg;
+	u32 off, bit;
+	void __iomem *base;
+
+	ck = of_parse_phandle(e->dev->of_node, "clocks", 0);
+	if (!ck)
+		return;
+	if (of_property_read_u32(ck, "reset_reg_offset", &off) ||
+	    of_property_read_u32(ck, "reset_bit_idx", &bit) || !off || bit > 31) {
+		of_node_put(ck);
+		return;
+	}
+	of_node_put(ck);
+	cg = of_find_compatible_node(NULL, NULL, "nvt,core_clk");
+	if (!cg)
+		return;
+	base = of_iomap(cg, 0);	/* the clock driver's region: not requested again */
+	of_node_put(cg);
+	if (!base)
+		return;
+	e->cg = base;
+	e->rst = base + off;
+	e->rst_bit = bit;
+}
+
 static int vpe_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -736,6 +803,8 @@ static int vpe_probe(struct platform_device *pdev)
 		}
 	}
 
+	vpe_map_reset(e);
+
 	ret = dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
 	if (ret)
 		goto err_clk;
@@ -765,12 +834,15 @@ static int vpe_probe(struct platform_device *pdev)
 	}
 	platform_set_drvdata(pdev, e);
 	WRITE_ONCE(vpe, e);
-	dev_info(dev, "VPE at %pa, irq %d, list buffer %pad\n", &res->start, e->irq, &e->ll_pa);
+	dev_info(dev, "VPE at %pa, irq %d, list buffer %pad, reset line %s\n", &res->start, e->irq,
+		 &e->ll_pa, e->rst ? "found" : "not found");
 	return 0;
 
 err_dma:
 	dma_free_coherent(dev, VPE_LL_BUF_SIZE, e->ll_va, e->ll_pa);
 err_clk:
+	if (e->cg)
+		iounmap(e->cg);
 	if (e->clk)
 		clk_disable_unprepare(e->clk);
 	return ret;
@@ -789,6 +861,8 @@ static int vpe_remove(struct platform_device *pdev)
 	if (e->proc_dir)
 		proc_remove(e->proc_dir);
 	dma_free_coherent(e->dev, VPE_LL_BUF_SIZE, e->ll_va, e->ll_pa);
+	if (e->cg)
+		iounmap(e->cg);
 	if (e->clk)
 		clk_disable_unprepare(e->clk);
 	return 0;
