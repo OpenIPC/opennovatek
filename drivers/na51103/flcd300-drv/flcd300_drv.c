@@ -347,13 +347,19 @@ int lcd310_set_plane(struct lcd310 *l, int n, const struct l3_plane *p)
 
 	if (!l || n < 0 || n >= LCD300_PLANES || !p)
 		return -EINVAL;
+	/*
+	 * the request and the desktop read under the lock, so the channel and
+	 * the line-buffer split below come from one state
+	 */
+	spin_lock_irqsave(&l->lock, flags);
 	q = *p;
 	/* a window past the desktop is off (and has no line buffer) */
 	q.enable = l3_plane_shown(&q, l->desk_w, l->desk_h);
 	ret = l3_plane_regs(&q, &r);
-	if (ret)
+	if (ret) {
+		spin_unlock_irqrestore(&l->lock, flags);
 		return ret;
-	spin_lock_irqsave(&l->lock, flags);
+	}
 	if (q.enable && l->running && (l->plane_set & (1u << n)) &&
 	    same_but_pa(p, &l->plane[n])) {
 		l3_w(&l->io, L3_CH(n) + CH_ADDR0, r.addr0);
