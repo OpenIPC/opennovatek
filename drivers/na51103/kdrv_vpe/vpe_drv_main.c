@@ -351,11 +351,14 @@ static void vpe_done(struct tasklet_struct *t)
 	done = e->done_pending;
 	sts = e->last_sts;
 	e->done_pending = false;
+	/* a list that ended while still the engine's: the stall streak is over
+	 * (one the timeout already took keeps its count) */
+	if (done && e->busy)
+		e->timeouts_in_row = 0;
 	spin_unlock_irqrestore(&e->lock, flags);
 	if (!done)
 		return;
 	cancel_delayed_work(&e->timeout);
-	WRITE_ONCE(e->timeouts_in_row, 0);
 	vpe_finish_current(e, (sts & (VPE_INT_LL_ERR | VPE_INT_DMA0_ERR | VPE_INT_DMA1_ERR)) ?
 			   VPE_DRV_STS_ERROR : VPE_DRV_STS_DONE);
 }
@@ -740,6 +743,7 @@ static struct miscdevice vpe_misc = {
 static void vpe_map_reset(struct vpe_eng *e)
 {
 	struct device_node *ck, *cg;
+	struct resource r;
 	u32 off, bit;
 	void __iomem *base;
 
@@ -755,6 +759,12 @@ static void vpe_map_reset(struct vpe_eng *e)
 	cg = of_find_compatible_node(NULL, NULL, "nvt,core_clk");
 	if (!cg)
 		return;
+	/* the word inside the controller's region, or no reset line */
+	if (of_address_to_resource(cg, 0, &r) || (off & 3) || off + 4 > resource_size(&r)) {
+		dev_warn(e->dev, "reset word 0x%x outside the clock controller: not used\n", off);
+		of_node_put(cg);
+		return;
+	}
 	base = of_iomap(cg, 0);	/* the clock driver's region: not requested again */
 	of_node_put(cg);
 	if (!base)
