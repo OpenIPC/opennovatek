@@ -17,7 +17,12 @@ Load order (`Load_NT98331`): after the media drivers, before
 - Each engine: its clock from the tree (`f0400000.ai` ...) on `pll8`
   (600 MHz, as the vendor's `cnn_pt_set_clock_rate`), its SRAM out of
   shutdown (`nvt_disable_sram_shutdown`, ids 13 / 14 / 15), a reset, its
-  interrupt (`kdrv_ai_eng.c`).
+  interrupt (`kdrv_ai_eng.c`). The CNN also gets the shared SRAM: the
+  clock mux `cnn_shared_sram` boots on `cnn_sram_cpu` and is moved to
+  `cnn_sram_cnn`, as the vendor's `cnn_init` does (`cnn_pt_sram_switch`).
+  Without that the CNN still finishes its lists, but its results are
+  wrong and differ from run to run, so a CNN that cannot have it is not
+  set up (the other engines are); unloaded, the mux goes back.
 - Jobs (`include/kdrv_ai/kdrv_ai.h`): `kdrv_ai_submit()` queues a link
   list on an engine; the engine runs them in order, one at a time: the
   list's address (NA51103's bits 35:32 too), the list interrupts on, list
@@ -36,11 +41,27 @@ Load order (`Load_NT98331`): after the media drivers, before
 - `AI_IOC_GET_VER` (`'M'` 35, `0xc0044d23`): the vendor's version string,
   `"01.04.2212210"`, into the caller's buffer (libvendor_ai parses it as
   hex `major.minor` and wants major 1, minor 2 or more).
-- The vendor's other `'M'` commands (user-space list triggering with its
-  own structures) are not implemented (`-EIO`, logged once): libvendor_ai
-  runs its networks through `/dev/kflow_ai_net`.
+- The vendor's user-space link-list commands (`include/kflow_ai/kflow_ai_net_abi.h`,
+  the structures of the GPL NT9856x `ai_ioctl.h`), for a program that
+  builds its own lists in memory it owns, such as `tools/nvtm_run`:
+  `AI_IOC_SET_MAP_ADDR` (the caller's mapping of its memory: list
+  addresses are translated through it), `AI_IOC_ENG_INIT` / `UNINIT`
+  and `OPEN` / `CLOSE` (accepted; the engines are always set up),
+  `AI_IOC_SET_MODE` (link-list mode only), `AI_IOC_SET_LL` (one list
+  head: its address, a size that is a multiple of 8, its engine; the
+  head array is read through a 32-bit pointer from AArch32 callers and a
+  64-bit one from AArch64 ones) and `AI_IOC_TRIGGER` (blocking only: the
+  list runs as a `kdrv_ai_run()` job with the caller's timeout, at most
+  60 s from when the engine starts it, after any jobs queued before it,
+  and its status is returned). CNN2 is the CNN. The set-up is each open
+  file's own, per network id (up to `ai_net_supported_num`) and engine.
+  These commands need `CAP_SYS_RAWIO`: the engine fetches and writes
+  whatever memory the list names. Other `'M'` commands
+  return `-EIO` (logged once). libvendor_ai does not use these; it runs
+  its networks through `/dev/kflow_ai_net`.
 - `/proc/kdrv_ai/info`: per engine its window, interrupt, clock, lists
-  run, errors, timeouts, resets, busy time, queue, state; the ioctl calls.
+  run, errors, timeouts, resets, busy time, queue, state; the ioctl calls;
+  the user link lists run and failed.
 
 The vendor's in-kernel interface (`kdrv_ai_open/set/trigger/waitdone` with
 its parameter structures) is not reproduced: the open modules use
@@ -48,6 +69,8 @@ its parameter structures) is not reproduced: the open modules use
 
 ## Tests
 
-`tests/kflow_ai_test.c` (host: the list format, the register table);
-`tools/kflow_ai` and `tools/ai_run` (on target / qemu-bench, through
-`open_kflow_ai`).
+`tests/kflow_ai_test.c` (host: the ioctl numbers and structure sizes,
+the list format, the register table); `tools/kflow_ai` and `tools/ai_run`
+(on target / qemu-bench, through `open_kflow_ai`); `tools/nvtm_run` (on
+target, through the user link-list commands: see
+[docs/ai.md](../docs/ai.md#nvtnpu-models-networks-on-silicon)).

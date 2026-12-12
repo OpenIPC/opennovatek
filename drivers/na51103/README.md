@@ -281,9 +281,9 @@ them the slice data is a filler NAL.
 
 `open_kdrv_ai` and `open_kflow_ai` replace `hdal/kdrv_ai/kdrv_ai.ko` and
 `hdal/kflow_ai/kflow_ai.ko` (the NPU) as far as user space sees them, in
-`Load_NT98331`'s order after the media drivers: the App's AI set-up
-succeeds, but the NPU engines are not implemented, so every network it
-runs is reported failed; see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB
+`Load_NT98331`'s order after the media drivers: the App opens and runs
+its networks on the CNN, NUE and NUE2, and nvtnpu-models' `.nvtm`
+networks run through `tools/nvtm_run`; see [docs/ai.md](docs/ai.md). `mt7601Usta.ko` (the MT7601U USB
 Wi-Fi driver) is not replaced either: mainline's `mt7601u` driver serves the
 same chip (`CONFIG_MT7601U` and its firmware), and `open_mtprealloc` only
 exists for the vendor driver's preallocation.

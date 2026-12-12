@@ -25,7 +25,12 @@
  * board tree, named after its window ("f0400000.ai" for the CNN, ... on
  * AArch32, "2f0400000.ai" on AArch64) on PLL8 (600 MHz) and its
  * SRAM out of shutdown (nvt_disable_sram_shutdown) while the module is
- * loaded.
+ * loaded. The CNN's working SRAM sits behind a mux, the clock
+ * "cnn_shared_sram", that the kernel leaves on "cnn_sram_cpu": the CPU's.
+ * The vendor's cnn_init moves it to "cnn_sram_cnn" (cnn_pt_sram_switch).
+ * Without that the CNN still runs its lists, but with SRAM it does not
+ * own, so what it computes is wrong and differs from run to run: a CNN
+ * that cannot have it is left out; unloaded, the mux goes back.
  */
 #include <linux/clk.h>
 #include <linux/delay.h>
@@ -406,6 +411,52 @@ static void kai_clk_on(struct kai_eng *e)
 	}
 }
 
+/* the shared SRAM's mux while the CNN has it, and its parent before */
+static struct clk *kai_sram_mux, *kai_sram_prev;
+
+/*
+ * The CNN's shared SRAM to the CNN, as the vendor's cnn_pt_sram_switch.
+ * Without it the CNN computes wrong results, so a CNN that cannot have
+ * it is not set up at all.
+ */
+static int kai_sram_to_cnn(struct device *dev)
+{
+	struct clk *mux = clk_get(NULL, "cnn_shared_sram");
+	struct clk *cnn = clk_get(NULL, "cnn_sram_cnn");
+	int ret = -ENODEV;
+
+	if (IS_ERR(mux) || IS_ERR(cnn)) {
+		dev_err(dev, "CNN: no clock cnn_shared_sram / cnn_sram_cnn\n");
+	} else {
+		kai_sram_prev = clk_get_parent(mux);
+		ret = clk_set_parent(mux, cnn);
+		if (ret)
+			dev_err(dev, "CNN: cannot give the shared SRAM to the CNN: %d\n", ret);
+	}
+	if (!IS_ERR(cnn))
+		clk_put(cnn);
+	if (ret) {
+		kai_sram_prev = NULL;
+		if (!IS_ERR(mux))
+			clk_put(mux);
+		return ret;
+	}
+	kai_sram_mux = mux;
+	return 0;
+}
+
+/* and back to whoever had it before */
+static void kai_sram_back(void)
+{
+	if (!kai_sram_mux)
+		return;
+	if (kai_sram_prev && clk_set_parent(kai_sram_mux, kai_sram_prev))
+		pr_warn("kdrv_ai: CNN: cannot give the shared SRAM back\n");
+	clk_put(kai_sram_mux);
+	kai_sram_mux = NULL;
+	kai_sram_prev = NULL;
+}
+
 int kai_eng_init(struct platform_device *pdev, enum kdrv_ai_eng eng)
 {
 	struct kai_eng *e = &kai_engs[eng];
@@ -436,26 +487,35 @@ int kai_eng_init(struct platform_device *pdev, enum kdrv_ai_eng eng)
 		return -ENOMEM;
 	kai_clk_on(e);
 	nvt_disable_sram_shutdown(d->sram);
+	if (eng == KDRV_AI_ENG_CNN) {
+		ret = kai_sram_to_cnn(&pdev->dev);
+		if (ret)
+			goto undo;
+	}
 	kai_hw_reset(e);
 	ret = devm_request_threaded_irq(&pdev->dev, e->irq, kai_isr, kai_thread, 0,
 					d->name, e);
 	if (ret) {
 		dev_err(&pdev->dev, "%s: irq %d: %d\n", d->name, e->irq, ret);
-		/* what was turned on above, off again */
-		nvt_enable_sram_shutdown(d->sram);
-		if (e->clk) {
-			clk_disable_unprepare(e->clk);
-			clk_put(e->clk);
-			e->clk = NULL;
-		}
-		e->base = NULL;
-		return ret;
+		goto undo;
 	}
 	/* only now may jobs come */
 	spin_lock_irqsave(&e->lock, flags);
 	e->ready = true;
 	spin_unlock_irqrestore(&e->lock, flags);
 	return 0;
+
+undo:	/* what was turned on above, off again */
+	if (eng == KDRV_AI_ENG_CNN)
+		kai_sram_back();
+	nvt_enable_sram_shutdown(d->sram);
+	if (e->clk) {
+		clk_disable_unprepare(e->clk);
+		clk_put(e->clk);
+		e->clk = NULL;
+	}
+	e->base = NULL;
+	return ret;
 }
 
 /*
@@ -484,6 +544,8 @@ void kai_eng_exit(enum kdrv_ai_eng eng)
 	kai_fail_list(&gone, -ENODEV);
 	cancel_delayed_work_sync(&e->timeout);
 	kai_hw_stop(e);
+	if (eng == KDRV_AI_ENG_CNN)
+		kai_sram_back();
 	nvt_enable_sram_shutdown(e->d->sram);
 	if (e->clk) {
 		clk_disable_unprepare(e->clk);

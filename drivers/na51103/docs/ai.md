@@ -174,11 +174,41 @@ library".
   about 7 s of host time under TCG with the App's other work (4.5 s the
   face detector, 0.6 s the face blur).
 
+## nvtnpu-models networks on silicon
+
+[OpenIPC/nvtnpu-models](https://github.com/OpenIPC/nvtnpu-models) compiles
+ONNX networks into `.nvtm` files: a CNN link-list program, its weights and
+the tensors' places in one memory area (the arena), with relocations
+against the arena's address (its `FORMAT.md`). `tools/nvtm_run` runs one
+through `/dev/nvt_ai_module0`'s user link-list commands
+([kdrv_ai/README.md](../kdrv_ai/README.md)):
+
+    nvtm_run MODEL PHYS [INPUT [RUNS [OUTDIR]]]
+
+It builds the arena at physical address `PHYS` (memory nothing else uses,
+4 KiB aligned) through `/dev/mem`, puts `INPUT` (the input tensor's raw
+bytes) in, runs the program `RUNS` times with each run's time, and writes
+every output tensor to `OUTDIR/<name>.bin` (int16, little endian, as
+nvtnpu-models' simulator `nvtc/sim.py` writes them).
+
+Checked on an NT98332 board (AArch64 kernel, open modules): the release
+`yolov8n.nvtm` (640x384) on two COCO pictures gives all six output tensors
+byte-identical to the simulator's, from the 64-bit and the 32-bit
+`nvtm_run`, the same on every run, 15.26 ms an inference (the CNN on
+PLL8, 600 MHz); single-convolution networks (3x3 stride 1 and 2, with and
+without leaky ReLU) match too. The stock face detector through
+`/dev/kflow_ai_net` (`tools/ai_run`) gives the same output on every run.
+All of this needs the CNN's shared SRAM switched to the CNN
+(`cnn_shared_sram` on `cnn_sram_cnn`, done by open_kdrv_ai at load):
+on `cnn_sram_cpu`, where the kernel leaves it, every list still ends
+normally but the outputs are wrong and change from run to run.
+
 ## What is not covered
 
-- The engines' arithmetic is the NA51089 CNN as measured on that die
-  (NA51103's CNN shares its registers); NA51103 silicon itself was not
-  measured. NUE2's output colour order (B, G, R to outputs 0, 1, 2) and
+- Under emulation the engines' arithmetic is the NA51089 CNN as measured
+  on that die. On NA51103 silicon the CNN was checked with
+  nvtnpu-models networks (below), not with the stock models: NUE and NUE2
+  were not measured there. NUE2's output colour order (B, G, R to outputs 0, 1, 2) and
   its scaling are taken from the models (their mean coefficients) and
   NA51089's model, not measured.
 - The App raised no "HumanDetect" alarm (NetIP alarm subscription) under
@@ -197,9 +227,6 @@ library".
   `HD_VIDEO_PXLFMT_YUV420` is NV21 there; the SDK's own NUE2 code sets
   mode 1 for it). qemu-bench's capture, VPE, display and codec models keep
   YUV420 as NV12, so under emulation the detector sees U and V swapped.
-- The vendor's `/dev/nvt_ai_module0` commands other than the version
-  (user-space LL triggering) are not implemented; libvendor_ai does not
-  use them.
 - AArch64: 32-bit libvendor_ai on the AArch64 kernel is served through
   `compat_ioctl` (the AArch32 layouts above). Checked with the 32-bit
   `tools/ai_run` (the stock face detector) on the AArch64 kernel and
