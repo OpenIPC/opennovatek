@@ -13,7 +13,11 @@ kept).
 
 NA51068 difference: the e-fuse has no CVBS ability bit and the vendor
 module does not ask; every package has CVBS (`TVE_CVBS_AVAILABLE()` is 1
-here). The trims come from `EFUSE_CVBS_VGA_TRIM_DATA` as on NA51103.
+here). The trims come from `EFUSE_CVBS_VGA_TRIM_DATA` as on NA51103, but
+without a valid CVBS trim there (an NT98321's e-fuse reads 0x271) the
+DAC gets 0xf0, the block's reset value and U-Boot's, not NA51103's 0x20:
+on an AHB8008R-LME-NVT 0x20 left the composite out with sync and no
+picture, 0xf0 shows it (a decoder looped back to BNC 1).
 
 Tested: loads, registers the TV and VGA codecs, `/dev/tve100` and
 `/proc/tve100` answer, unloads; in qemu-bench (`nvt-tve100`) the TV
