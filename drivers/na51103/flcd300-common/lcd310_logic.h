@@ -399,6 +399,18 @@ struct l3_plane_regs {
 	int bypass;
 };
 
+/*
+ * The scalers' step (the planes' input scalers, SDO, SDO1): source over
+ * destination in fixed point, 10 fraction bits on NA51068 (its vendor's
+ * dev_output_scaler1(): (src << 10) / dst; with 12, an NT98321's
+ * write-back held the desktop at a quarter of its size), 12 on NA51103.
+ */
+#ifdef CHIP_NA51068
+#define L3_STEP_FRAC	10
+#else
+#define L3_STEP_FRAC	12
+#endif
+
 /* 0, or -EINVAL for a window the hardware cannot show */
 static inline int l3_plane_regs(const struct l3_plane *p, struct l3_plane_regs *r)
 {
@@ -443,7 +455,7 @@ static inline int l3_plane_regs(const struct l3_plane *p, struct l3_plane_regs *
 	r->bypass = (p->w == dw && p->h == dh);
 	r->sdi_src = l3_pair(p->h, p->w);
 	r->sdi_dst = l3_pair(dh, dw);
-	r->sdi_step = l3_pair((p->h << 12) / dh, (p->w << 12) / dw);
+	r->sdi_step = l3_pair((p->h << L3_STEP_FRAC) / dh, (p->w << L3_STEP_FRAC) / dw);
 	r->sdi_div = l3_pair(vd, hd);
 	r->sdi_avg = 0x300u << 16 | (va & 0xFF) << 8 | (ha & 0xFF);
 	r->crop0 = l3_pair(p->w, 0);
@@ -501,7 +513,9 @@ static inline int l3_fmt_is_yuv(int fmt)
  * dev_set_preload_fifo(), redone whenever a plane changes. With all of it
  * given to plane 0 (the mode's default below) and the GUI plane's window
  * left at 0..0, an NT98332 at 1920x1080 showed the planes but its
- * write-back wrote nothing; with this split it writes each frame.
+ * write-back wrote nothing; with this split it writes each frame. The same
+ * on an NT98321 (NA51068, whose vendor driver splits it too: 256 + 256 for
+ * a 4:2:0 plane 0, 1024 for the GUI plane).
  * w0: start << 16 | end (luma, or the whole plane), w1: chroma's, or 0.
  */
 #define L3_PRELOAD_FIFO	1536
@@ -660,7 +674,7 @@ static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *
 	l3_w(io, L3_SDO_SRC, desk);
 	l3_w(io, L3_SDO_BYPASS, 1u << 8 | (desk_w == w && desk_h == h ? 3 : 0));
 	l3_w(io, L3_SDO_DST, size);
-	l3_w(io, L3_SDO_STEP, l3_pair((desk_h << 12) / h, (desk_w << 12) / w));
+	l3_w(io, L3_SDO_STEP, l3_pair((desk_h << L3_STEP_FRAC) / h, (desk_w << L3_STEP_FRAC) / w));
 	l3_w(io, L3_SDO_DIV, l3_pair(vd, hd));
 	l3_w(io, L3_SDO_AVG, 0x300u << 16 | (va & 0xFF) << 8 | (ha & 0xFF));
 
@@ -758,7 +772,7 @@ static inline int l3_wb_regs(const struct l3_wb *wb, unsigned int desk_w, unsign
 		if (hd < 0 || vd < 0 || ha < 0 || va < 0 || dw > 4 * desk_w || dh > 4 * desk_h)
 			return -EINVAL;	/* past 1/8 down or 4x up */
 		r->sdo1_dst = l3_pair(dh, dw);
-		r->sdo1_step = l3_pair((desk_h << 12) / dh, (desk_w << 12) / dw);
+		r->sdo1_step = l3_pair((desk_h << L3_STEP_FRAC) / dh, (desk_w << L3_STEP_FRAC) / dw);
 		r->sdo1_div = l3_pair(vd, hd);
 		r->sdo1_avg = 0x300u << 16 | (va & 0xFF) << 8 | (ha & 0xFF);
 		r->bypass = desk_w == dw && desk_h == dh;
