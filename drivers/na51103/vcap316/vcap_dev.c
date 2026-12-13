@@ -904,6 +904,43 @@ static void dev_timers(struct vcap_dev *d)
 	vcap_clr(d, GCTRL0, GCTRL0_TIMER_GATING);
 }
 
+/*
+ * CH_MEM_ROLL: 2 bits per even channel (channel 2k at [2k+1:2k]), its
+ * line memory 1x / 2x / 4x, from the VIs' modes as the vendor's
+ * vcap_lli_construct() / vcap_dev_global_setup() set it (vcap316_common
+ * 0.2.12): a 1-channel VI's slot 0 at 4x, a 2-channel VI's slots 0 and 2
+ * at 2x, a 4-channel VI's at 1x. Left at 0, an NT98321 captured on VI 0
+ * and never on VI 2 (two 2-channel VIs, 0x5555 in its stock trace).
+ */
+static u32 dev_mem_roll(const struct vcap_host_pdata *pd)
+{
+	u32 v = 0;
+	int vi;
+
+	for (vi = 0; vi < VCAP_VI_MAX; vi++) {
+		u32 r0 = 0, r2 = 0;
+
+		switch (pd->vi_mode[vi]) {
+		case VCAP_IOC_VI_MODE_1CH:
+		case VCAP_IOC_VI_MODE_1CH_2P:
+			r0 = 2;
+			break;
+		case VCAP_IOC_VI_MODE_2CH:
+		case VCAP_IOC_VI_MODE_2CH_2P:
+			r0 = r2 = 1;
+			break;
+		case VCAP_IOC_VI_MODE_3CH_2P_MIX0:
+			r0 = 1;
+			break;
+		case VCAP_IOC_VI_MODE_3CH_2P_MIX1:
+			r2 = 1;
+			break;
+		}
+		v |= r0 << (vi * 4) | r2 << (vi * 4 + 2);
+	}
+	return v;
+}
+
 static void dev_init(struct vcap_dev *d)
 {
 	int ch, p, i;
@@ -928,7 +965,7 @@ static void dev_init(struct vcap_dev *d)
 		~GCTRL0_MD_TIMESTAMP);
 	vcap_wr(d, GCTRL1, (vcap_rd(d, GCTRL1) & ~GCTRL1_DEV_MODE_MASK) | GCTRL1_DEV_MODE_LLI);
 	vcap_wr(d, CH_MEM_SRC, 0);
-	vcap_wr(d, CH_MEM_ROLL, 0);
+	vcap_wr(d, CH_MEM_ROLL, dev_mem_roll(&d->host->pd));
 	dev_timers(d);
 	vcap_dev_patgen_apply(d);
 	/* start */
