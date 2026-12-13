@@ -646,6 +646,8 @@ static int tve_probe(struct platform_device *pdev)
 			clk_put(t->clk_named);
 		return ret;
 	}
+	/* before the interrupt: tve_isr() reaches the block through tve */
+	tve = t;
 	t->irq = platform_get_irq_optional(pdev, 0);
 	if (t->irq > 0) {
 		ret = devm_request_irq(&pdev->dev, t->irq, tve_isr, 0, "TVE_INT", t);
@@ -654,7 +656,6 @@ static int tve_probe(struct platform_device *pdev)
 			t->irq = 0;
 		}
 	}
-	tve = t;
 
 	tve_trim_from_efuse();
 	t->cvbs_avail = TVE_CVBS_AVAILABLE();
@@ -680,6 +681,8 @@ static int tve_probe(struct platform_device *pdev)
 err_codec:
 	tve_deregister_codecs();
 err:
+	if (t->irq > 0)
+		devm_free_irq(&pdev->dev, t->irq, t);
 	tve = NULL;
 	clk_disable_unprepare(t->clk);
 	if (t->clk_named)
