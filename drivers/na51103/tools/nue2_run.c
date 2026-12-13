@@ -16,7 +16,8 @@
  * through /dev/mem: aligned 64-bit accesses only, as AArch64 maps it as
  * Device memory. The scaling rate is worked out here as NUE2 wants it
  * (docs/ai.md "NUE2 on silicon"): the engine does not derive it from the
- * sizes, and an upscale needs its axis's scale-mode bit.
+ * sizes, and an upscale needs its axis's scale-mode bit. Built for
+ * NA51068 (CHIP_NA51068) it refuses sizes past 2047 and any upscale.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -30,7 +31,14 @@
 #include <kflow_ai/kflow_ai_net_abi.h>
 
 #define ENG_NUE2	2
+#ifdef CHIP_NA51068
+/* NA51068's NUE2: 11-bit sizes, and no upscale bits (kdrv_ai/README.md) */
+#define MAX_DIM		2047
+#define CAN_UPSCALE	0
+#else
 #define MAX_DIM		4095
+#define CAN_UPSCALE	1
+#endif
 
 static uint64_t upd(uint32_t reg, uint32_t val)
 {
@@ -95,6 +103,10 @@ int main(int argc, char **argv)
 	if ((phys & 0xFFF) || phys > 0xFFFFFFFFul || iw < 2 || ih < 2 || (iw | ih) & 1 ||
 	    ow < 1 || oh < 1 || iw > MAX_DIM || ih > MAX_DIM || ow > MAX_DIM || oh > MAX_DIM) {
 		fprintf(stderr, "PHYS 0x%lx, %ux%u to %ux%u: refused\n", phys, iw, ih, ow, oh);
+		return 2;
+	}
+	if (!CAN_UPSCALE && (ow > iw || oh > ih)) {
+		fprintf(stderr, "%ux%u to %ux%u: this NUE2 only scales down\n", iw, ih, ow, oh);
 		return 2;
 	}
 	in_len = (size_t)iw * ih * 3 / 2;
