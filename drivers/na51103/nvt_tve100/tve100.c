@@ -131,6 +131,7 @@ struct tve_dev {
 	struct device *dev;
 	void __iomem *base;
 	struct clk *clk;
+	struct clk *clk_named;		/* clk_get()'s, put on remove */
 	int irq;
 	spinlock_t lock;		/* register read-modify-writes */
 	bool cvbs_avail;		/* the package has the CVBS DAC */
@@ -627,9 +628,24 @@ static int tve_probe(struct platform_device *pdev)
 	t->clk = devm_clk_get_optional(&pdev->dev, NULL);
 	if (IS_ERR(t->clk))
 		t->clk = NULL;
+	/*
+	 * NA51068's device tree names no clock for tve100@0; its clock is the
+	 * one named after the device ("fad00000.tve100"), as nvt_hdmi20's. Left
+	 * off, every register reads 0 and ignores writes: no VGA source, no
+	 * CVBS (an AHB8008R-LME-NVT: enable_cnt 0 in clk_summary).
+	 */
+	if (!t->clk) {
+		t->clk_named = clk_get(NULL, dev_name(&pdev->dev));
+		if (IS_ERR(t->clk_named))
+			t->clk_named = NULL;
+		t->clk = t->clk_named;
+	}
 	ret = clk_prepare_enable(t->clk);
-	if (ret)
+	if (ret) {
+		if (t->clk_named)
+			clk_put(t->clk_named);
 		return ret;
+	}
 	t->irq = platform_get_irq_optional(pdev, 0);
 	if (t->irq > 0) {
 		ret = devm_request_irq(&pdev->dev, t->irq, tve_isr, 0, "TVE_INT", t);
@@ -666,6 +682,8 @@ err_codec:
 err:
 	tve = NULL;
 	clk_disable_unprepare(t->clk);
+	if (t->clk_named)
+		clk_put(t->clk_named);
 	return ret;
 }
 
@@ -681,6 +699,8 @@ static int tve_remove(struct platform_device *pdev)
 		devm_free_irq(&pdev->dev, t->irq, t);
 	tve = NULL;
 	clk_disable_unprepare(t->clk);
+	if (t->clk_named)
+		clk_put(t->clk_named);
 	return 0;
 }
 
