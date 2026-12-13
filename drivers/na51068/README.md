@@ -182,7 +182,7 @@ a README per module, host tests in `tests/<name>_test.c`, tools in
 | `hdal/kdrv_videoosg/kdrv_osg.ko` | [`open_kdrv_osg`](kdrv_osg/) | OSG | kdrv_osg logic |
 | `hdal/kflow_videoosg/kflow_osg.ko` | [`open_kflow_osg`](kflow_osg/) | OSG em entity (NA51068 ioctl layer) | kflow_osg core |
 | `extdrv/gm2d.ko` | [`open_gm2d`](gm2d/) | GM2D + SSCA, `/dev/gm2d` ([docs](docs/gm2d.md)) | — |
-| (none: the SDK's `vendor/ai` `kdrv_ai.ko`, which no board ships) | [`open_kdrv_ai`](kdrv_ai/) | CNN, NUE, NUE2 link lists, `/dev/nvt_ai_module0` (not loaded) | all but the register table |
+| (none: the SDK's `vendor/ai` `kdrv_ai.ko`, which no board ships) | [`open_kdrv_ai`](kdrv_ai/) | CNN, NUE, NUE2 link lists, `/dev/nvt_ai_module0` | all but the register table |
 
 Not replaced: `kflow_cpu.ko` (it imports
 `kdrv_ai_drv_get_net_supported_num` from `kdrv_ai`, which no board ships;
