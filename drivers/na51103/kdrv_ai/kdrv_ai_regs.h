@@ -13,10 +13,9 @@
  * kdrv_ai 01.11 (cnn_reg.h, nue_reg.h, nue2_reg.h, Novatek, GPL) and what
  * its cnn / nue / nue2 objects write. The CNN and NUE are NA51103's but
  * for the control block: no list base (CNN 0x204 is reserved, and no
- * vendor call writes NUE's 0x1CC), no address bits 35:32, and the CNN's
- * reset waits for CNN_IDLE in its DMA register (0x1FC [15]) after the AXI
- * disable (0x214 [0]). List fire also clears CNN_SRAMCTRL (0x000
- * [25:24]), as the vendor's cnn_ll_enable(). The NUE2 is the NT98520's:
+ * vendor call writes NUE's 0x1CC) and no address bits 35:32. List fire
+ * also clears CNN_SRAMCTRL (0x000 [25:24]), as the vendor's
+ * cnn_ll_enable(). The NUE2 is the NT98520's:
  * terminate at 0x090, no list base.
  *
  * Free of kernel calls (host-tested).
@@ -73,8 +72,13 @@ struct kai_eng_desc {
 #define KAI_CLK_REQUIRED	1
 
 static const struct kai_eng_desc kai_eng_desc[3] = {
-	/* KDRV_AI_ENG_CNN: CNN_IDLE in DMA_DISABLE_REGISTER0 */
-	{ "CNN", KAI_RES_CNN, 0x008, 0x00C, 0x040, 0, 0x1F8, 0x214, 0x1FC, 15,
+	/*
+	 * KDRV_AI_ENG_CNN: idle is AXI_BUS_IDLE (0x214 [16]), as on NA51103.
+	 * The SDK's cnn_reset waits for CNN_IDLE (0x1FC [15]) instead, but on
+	 * an NT98321 that bit stays 0 with the AXI disabled and the engine
+	 * idle (0x1FC 0x00B10000) while 0x214 [16] is 1.
+	 */
+	{ "CNN", KAI_RES_CNN, 0x008, 0x00C, 0x040, 0, 0x1F8, 0x214, 0x214, 16,
 	  0, 0, 3u << 24, 4 },
 	/* KDRV_AI_ENG_NUE */
 	{ "NUE", KAI_RES_NUE, 0x038, 0x03C, 0x024, 0, 0x1C8, 0x1AC, 0x1AC, 15,

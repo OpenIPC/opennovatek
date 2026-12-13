@@ -17,8 +17,7 @@
  *           (NA51068's CNN: CNN_SRAMCTRL cleared with it)
  *   done:   status & enable, written back; list end -> 0, list error ->
  *           -EIO; LL_FIRE and LL_TERMINATE cleared (cnn_ll_pause)
- *   reset:  DMA disable, wait for idle (NA51068's CNN: CNN_IDLE, in
- *           another register), software reset pulse, DMA enable
+ *   reset:  DMA disable, wait for idle, software reset pulse, DMA enable
  *           (cnn_reset), interrupts off and status cleared; with the lock
  *           dropped (the idle wait can take 10 ms), the engine marked
  *           resetting so that nothing starts on it meanwhile

@@ -92,10 +92,10 @@ static void test_regs(void)
 	CHECK_EQ(c->ints, 0x00C);
 	CHECK_EQ(c->ll_addr, 0x040);
 	CHECK_EQ(c->ll_term, 0x1F8);
-	/* cnn_reset: cnn_set_axidis (0x214 [0]), then CNN_IDLE (0x1FC [15]) */
+	/* AXI disable 0x214 [0]; idle AXI_BUS_IDLE 0x214 [16] (measured: 0x1FC [15] stays 0) */
 	CHECK_EQ(c->dma, 0x214);
-	CHECK_EQ(c->idle, 0x1FC);
-	CHECK_EQ(c->idle_bit, 15);
+	CHECK_EQ(c->idle, 0x214);
+	CHECK_EQ(c->idle_bit, 16);
 	/* cnn_ll_enable(1): LL_FIRE with CNN_SRAMCTRL [25:24] cleared */
 	CHECK_EQ(c->fire_clr, 3u << 24);
 	/* nue_reg.h */

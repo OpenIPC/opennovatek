@@ -36,7 +36,7 @@ From the SDK's register headers (`cnn_reg.h`, `nue_reg.h`,
 |---|---|---|
 | list base (offset updates) | CNN 0x204, NUE 0x1CC, NUE2 0x09C | none: a job with `ll_base` is refused |
 | list address bits 35:32 | CNN 0x254 / 0x260 | none: lists below 4 GiB |
-| CNN reset | AXI disable 0x214 [0], idle 0x214 [16] | AXI disable 0x214 [0], idle `CNN_IDLE` 0x1FC [15] (`cnn_reset`) |
+| CNN reset | AXI disable 0x214 [0], idle 0x214 [16] | the same (the SDK's `cnn_reset` waits for `CNN_IDLE`, 0x1FC [15], which stays 0 on an NT98321) |
 | CNN list fire | LL_FIRE [28] | LL_FIRE [28], `CNN_SRAMCTRL` [25:24] cleared (`cnn_ll_enable`) |
 | NUE2 | NT98533's: terminate 0x094 | NT98520's: terminate 0x090 |
 
@@ -45,12 +45,24 @@ DMA disable and idle, NUE2's AXI disable and idle at 0x0F0 [0] / [31],
 the link-list command format) is the same. Of the CNN's computation
 registers nvtc writes, three are reserved on NA51068:
 `POOLING_SIGNEDNESS` (0x064 [14]), `FCD_KQ_TBL_UPDATE_DISABLE` (0x004
-[20]) and `CYCLE_COUNT_EN` (0x200 [16]); nvtnpu-models' `hwtests.py`
-measures what the first one changes.
+[20]) and `CYCLE_COUNT_EN` (0x200 [16]). The first changes nothing: the
+NT98321's max pool compares int8 as signed with the bit set or clear.
+
+The NUE's reset still warns "DMA not idle": 0x1AC [0] does not read back
+set on an NT98321 and [15] stays 0 (it reads 0x1F00). Nothing runs on
+the NUE yet; the wait is bounded (10 ms).
 
 ## Tests
 
 `tests/kdrv_ai68_test.c` (host): the ioctl numbers, structure sizes and
-version, and the register table against the node's windows. On a board:
-`tools/nvtm_run` (NA51103's, built here too) and nvtnpu-models'
-`scripts/hwtests.py` set (`run.sh`). Not yet run on silicon.
+version, and the register table against the node's windows.
+
+On an AHB8008R-LME-NVT (NT98321, the CNN at 600 MHz, PLL2 ratio
+0x640000), `tools/nvtm_run` (NA51103's, built here too) with
+nvtnpu-models' `scripts/hwtests.py` set: every test's outputs equal the
+simulator's byte for byte -- a 3x3 and a 1x1 convolution reading the
+per-pass limit (129024 bytes) in one pass, an int8 eltwise add, SPPF's
+signed max pool with `POOLING_SIGNEDNESS` set and clear, and the release
+`yolov8n.nvtm` (640x384) on two coco128 pictures, all six outputs, in
+15.9 ms a run (15.84 to 15.93 over 20). Loads, runs and unloads with no
+error; unloaded, the three engines are back in reset and gated.
