@@ -380,6 +380,10 @@ void kdrv_ai_engine_reset(enum kdrv_ai_eng eng)
 		return;
 
 	spin_lock_irqsave(&e->lock, flags);
+	if (!e->ready) {			/* taken down since kai_eng_of() */
+		spin_unlock_irqrestore(&e->lock, flags);
+		return;
+	}
 	if (e->cur) {
 		seq = e->seq;
 	} else if (!e->resetting) {
@@ -560,10 +564,20 @@ void kai_eng_exit(enum kdrv_ai_eng eng)
 		kai_finish(e, -ENODEV, seq);
 	kai_fail_list(&gone, -ENODEV);
 	cancel_delayed_work_sync(&e->timeout);
+	/*
+	 * No interrupt from here on, and none still in its thread: a list
+	 * error's thread resets the engine after dropping the lock. Then no
+	 * reset left running (ready is off, so none starts any more).
+	 */
+	spin_lock_irqsave(&e->lock, flags);
+	kai_wr(e, e->d->inte, 0);
+	spin_unlock_irqrestore(&e->lock, flags);
+	synchronize_irq(e->irq);
+	while (READ_ONCE(e->resetting))
+		usleep_range(100, 200);
 	kai_hw_stop(e);
 	/* the last register access: before the clock (and reset) go */
 	spin_lock_irqsave(&e->lock, flags);
-	kai_wr(e, e->d->inte, 0);
 	e->base = NULL;
 	spin_unlock_irqrestore(&e->lock, flags);
 	if (eng == KDRV_AI_ENG_CNN)
