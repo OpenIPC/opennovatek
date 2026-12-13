@@ -10,6 +10,10 @@
  * checked against the sizes the App encodes in its ioctl numbers. One
  * difference: this build's memory descriptor has a fourth word (the
  * SDK's NA51068 "blk"), so a map descriptor is 68 bytes, not 52.
+ *
+ * NA51068's kdrv_ai (CHIP_NA51068; the NT9832x SDK's ai_ioctl.h and
+ * kdrv_ai.h, 01.11) has the same user link-list commands, numbers and
+ * layouts; its version and GET_VER's number differ.
  */
 #ifndef _KFLOW_AI_NET_ABI_H_
 #define _KFLOW_AI_NET_ABI_H_
@@ -33,7 +37,12 @@ typedef int32_t kai_s32;
  * minor 2 or more; kflow_ai major 2, minor 5 or more. These are the
  * vendor modules' own (modinfo version=).
  */
+#ifdef CHIP_NA51068
+/* the NT9832x SDK's kdrv_ai (kdrv_ai_version.h) */
+#define KDRV_AI_IMPL_VERSION		"01.11.2104270"
+#else
 #define KDRV_AI_IMPL_VERSION		"01.04.2212210"
+#endif
 #define KFLOW_AI_IMPL_VERSION		"02.10.2212121"
 /* kdrv_ai's ai_net_supported_num default: networks the modules serve */
 #define KFLOW_AI_NET_MAX		16
@@ -41,8 +50,16 @@ typedef int32_t kai_s32;
 /* ---- /dev/nvt_ai_module0 ('M') ---- */
 
 #define AI_IOC_COMMON_TYPE		'M'
-/* the arg is the caller's buffer for the version string (0xc0044d23) */
-#define AI_IOC_GET_VER			_VOS_IOWR(AI_IOC_COMMON_TYPE, 35, kai_u32)	/* a 32-bit pointer */
+/*
+ * the arg is the caller's buffer for the version string (a 32-bit
+ * pointer): number 35 (0xc0044d23); 36 in the NT9832x SDK's ai_ioctl.h,
+ * whose 35 is NUE2_IOC_GET_PARM_SIZE
+ */
+#ifdef CHIP_NA51068
+#define AI_IOC_GET_VER			_VOS_IOWR(AI_IOC_COMMON_TYPE, 36, kai_u32)	/* 0xc0044d24 */
+#else
+#define AI_IOC_GET_VER			_VOS_IOWR(AI_IOC_COMMON_TYPE, 35, kai_u32)	/* 0xc0044d23 */
+#endif
 
 /*
  * Running a link-list program from user space, as the vendor's kdrv_ai

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * open_kdrv_ai: the NA51103 AI engines' driver (vendor hdal/kdrv_ai/
- * kdrv_ai.ko 01.04.2212210). It binds the board's "nvt,kdrv_ai" node
- * (NUE 0xF0420000, NUE2 0xF0430000, CNN 0xF0400000; SPI 72 / 73 / 75),
+ * kdrv_ai.ko 01.04.2212210), and NA51068's (01.11.2104270). It binds the
+ * board's "nvt,kdrv_ai" node (NA51103: NUE 0xF0420000, NUE2 0xF0430000,
+ * CNN 0xF0400000; SPI 72 / 73 / 75. NA51068: 0xFECC0000, 0xFEC20000,
+ * 0xFEC40000; SPI 3 / 94 / 2),
  * sets the three engines up (kdrv_ai_eng.c: clocks, SRAM, reset, link-list
  * jobs, interrupts, timeouts) for open_kflow_ai (include/kdrv_ai/
  * kdrv_ai.h), and creates /dev/nvt_ai_module0 with the version ioctl
@@ -215,9 +217,8 @@ static long kai_user_ll(struct kai_user *u, unsigned int cmd, void __user *arg, 
 		}
 		pa = n->mapped ? (u64)(h.parm_addr - n->kerl_va) + n->kerl_pa : h.parm_addr;
 		mutex_unlock(&u->lock);
-		/* the CNN takes 36-bit list addresses, NUE and NUE2 32-bit ones */
-		if (!pa || (pa & 3) ||
-		    pa + h.parm_size > (eng == KDRV_AI_ENG_CNN ? 1ull << 36 : 1ull << 32))
+		/* NA51103's CNN takes 36-bit list addresses, the others 32-bit ones */
+		if (!pa || (pa & 3) || pa + h.parm_size > kai_eng_addr_limit(kai_engs[eng].d))
 			return -EINVAL;
 		/* the wait is not interruptible: at most a minute (0: the default) */
 		ret = kdrv_ai_run(eng, pa, min_t(u32, t.time_out_ms, KAI_USER_TIMEOUT_MAX_MS));
@@ -372,7 +373,7 @@ static int kdrv_ai_probe(struct platform_device *pdev)
 	kai.proc = proc_mkdir("kdrv_ai", NULL);
 	if (kai.proc)
 		proc_create("info", 0444, kai.proc, &kdrv_ai_info_ops);
-	dev_info(&pdev->dev, "kdrv_ai %s (open): /dev/%s0; %d of 3 engines (CNN, NUE, NUE2)\n",
+	dev_info(&pdev->dev, "kdrv_ai %s (open, " KAI_SOC "): /dev/%s0; %d of 3 engines (CNN, NUE, NUE2)\n",
 		 KDRV_AI_IMPL_VERSION, KDRV_AI_NAME, up);
 	return 0;
 
@@ -420,5 +421,5 @@ static struct platform_driver kdrv_ai_driver = {
 module_platform_driver(kdrv_ai_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("NA51103 AI engines (CNN, NUE, NUE2): link-list jobs; /dev/nvt_ai_module0");
+MODULE_DESCRIPTION(KAI_SOC " AI engines (CNN, NUE, NUE2): link-list jobs; /dev/nvt_ai_module0");
 MODULE_VERSION(KDRV_AI_IMPL_VERSION);

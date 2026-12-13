@@ -37,7 +37,9 @@ Load order (`Load_NT98331`): after the media drivers, before
   sequences follow Novatek's GPL kdrv_ai of the NT9856x SDK (rtos tree:
   `cnn_lib.c` `cnn_ll_setmode` / `cnn_ll_isr_start` / `cnn_ll_pause` /
   `cnn_reset` / `cnn_isr`, and the `nue_lib.c` / `nue2_lib.c` ones), the
-  register offsets the vendor 01.04 module's (`kdrv_ai_regs.h`).
+  register offsets the vendor 01.04 module's (`kdrv_ai_regs.h`, a table
+  per SoC: NA51068 builds these sources with its own,
+  [../../na51068/kdrv_ai](../../na51068/kdrv_ai/)).
 - `AI_IOC_GET_VER` (`'M'` 35, `0xc0044d23`): the vendor's version string,
   `"01.04.2212210"`, into the caller's buffer (libvendor_ai parses it as
   hex `major.minor` and wants major 1, minor 2 or more).

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_kdrv_ai.o
+open_kdrv_ai-y := kdrv_ai_main.o kdrv_ai_eng.o
