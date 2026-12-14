@@ -448,7 +448,25 @@ static inline int dei_check_param(const struct dei_vg_param *p)
 		return DEI_PTY_ERR_DIM;
 	if (dei_stripes(p->src.w) > DEI_MAX_STRIPES)
 		return DEI_PTY_ERR_DIM;
+	/*
+	 * the engine does not scale: a destination window taller than the
+	 * source (a field height against a frame) leaves rows unwritten
+	 */
+	if (p->src.h != p->dst.h)
+		return DEI_PTY_ERR_DIM;
 	return 0;
+}
+
+/*
+ * What the channel's TMNR references must share with a job to be read as
+ * its previous frames: the window, the source type and the buffer size
+ * (the reference ports take the job's bg_w as their stride).
+ */
+static inline unsigned long long dei_ref_key(const struct dei_vg_param *p)
+{
+	return p->src.w | (unsigned long long)p->src.h << 16 |
+	       (unsigned long long)p->src.bg_w << 32 | (unsigned long long)p->src.bg_h << 48 |
+	       (dei_src_type(p->src_fmt, p->interlace) == DEI_DRV_SRC_YUV422_INTER ? 1ull << 15 : 0);
 }
 
 /* ---- DI_IOC_GET_HW_SPEC_INFO (the vendor's dei_roi_get_hw_info) ---- */

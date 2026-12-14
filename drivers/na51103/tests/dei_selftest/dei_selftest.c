@@ -17,7 +17,7 @@
  *    keeps the block (a weave), all motion (bob) loses the last odd row
  *    to its neighbour; without detectors the fields are woven.
  *
- * The buffers are at 0x09600000.. (past Linux and the HDAL area on the AHB
+ * The buffers are at 0x09600000..0x09c00000 (past Linux and the HDAL area on the AHB
  * board's layout). Every check is logged; insmod fails (-EINVAL) if one
  * does not hold.
  */
@@ -50,7 +50,7 @@ static int failures, checks;
 } while (0)
 
 #define SRC_PA	0x09600000
-#define DST_PA	0x09800000
+#define DST_PA	0x09a00000	/* 4 MiB past SRC_PA: no job here reads further */
 #define AREA	0x00600000	/* SRC_PA.. mapped for the pixel checks */
 
 static int pixels;
@@ -348,7 +348,7 @@ static void test_kflow(void)
 	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
 
 	/* 1920 wide: two stripes, one callback */
-	st_job_init(&s[0], e, 1920, 1088, 0x20);
+	st_job_init(&s[0], e, 1920, 576, 0x20);
 	reinit_completion(&root_done);
 	ST_EQ(e->ops->putjob(&s[0].job), 0);
 	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
@@ -385,6 +385,15 @@ static void test_kflow(void)
 		ST_EQ(bad, 0);
 		pr_info("dei_selftest: kflow pixels: the interleaved frame deinterlaced into 4:2:0\n");
 	}
+
+	/* a field-height source into a frame: refused, not half written */
+	st_job_init(&s[0], e, 720, 576, 0x20);
+	s[0].in[1].value = (720 << 16) | 288;
+	s[0].in[2].value = (720 << 16) | 288;
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(s[0].job.status, JOB_STATUS_FAIL);
 
 	/* bad properties: the job fails, the callback still comes */
 	st_job_init(&s[0], e, 720, 576, 0x20);

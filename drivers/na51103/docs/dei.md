@@ -149,10 +149,13 @@ vcap316's norm table (`vcap316_common.ko`, the 29-entry list of
 `/proc/vcap316/input_module/vi_*/ch/param`; the capture group's docs/vcap316-sw.md) has four
 interlaced norms only: 720x576I@25, 720x480I@30, 960x576I@25 and
 960x480I@30 (CVBS / 960H). There is no 1080i: AHD/TVI/CVI HD inputs are
-progressive. So what reaches DEI on the AHB board is 576- or 480-line
-frames of 288/240-line fields (two fields one after the other,
-`frame_interlace` 0, or interleaved, `frame_interlace` 1/2), at most 960
-wide (one stripe): all 16-aligned.
+progressive. The open vcap316 writes an interlaced input in frame mode as
+both fields interleaved and reports `frame_interlace` 1 (it refuses the
+two-field method; a single captured field is not a DEI source frame). So
+what reaches DEI on the AHB board is a 576- or 480-line interleaved frame
+of 288/240-line fields, at most 960 wide (one stripe): all 16-aligned.
+kflow_dei also takes `frame_interlace` 0 (two fields one after the other,
+the frame's height all the same) and 2.
 
 A height that is not a multiple of 16 (a 1080-line 1080i frame) is refused
 by the vendor twice: kflow_dei checks the source and destination windows

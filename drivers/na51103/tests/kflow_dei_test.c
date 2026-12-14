@@ -92,6 +92,40 @@ static void test_props(void)
 	CHECK_EQ(dei_parse_props(&plist, &p), 0);
 	CHECK_EQ(dei_check_param(&p), DEI_PTY_ERR_DIM);
 
+	/* a field-height source into a frame-height destination: the engine
+	 * does not scale, the bottom rows would stay unwritten */
+	set_props(720, 576, 0x20, 1, 0);
+	props[1].value = (720 << 16) | 288;	/* bg */
+	props[3].value = (720 << 16) | 288;	/* window */
+	CHECK_EQ(dei_parse_props(&plist, &p), 0);
+	CHECK_EQ(dei_check_param(&p), DEI_PTY_ERR_DIM);
+
+	/* TMNR references: kept only while the window, type and buffer stay */
+	{
+		struct dei_vg_param q2;
+		unsigned long long k;
+
+		set_props(720, 576, 0x20, 1, 0x31);
+		dei_parse_props(&plist, &p);
+		k = dei_ref_key(&p);
+		q2 = p;
+		CHECK_EQ(dei_ref_key(&q2), k);
+		q2.src.bg_w = 960;		/* same window, wider stride */
+		CHECK(dei_ref_key(&q2) != k);
+		q2 = p;
+		q2.src.bg_h = 592;
+		CHECK(dei_ref_key(&q2) != k);
+		q2 = p;
+		q2.interlace = 0;		/* the other source type */
+		CHECK(dei_ref_key(&q2) != k);
+		q2 = p;
+		q2.interlace = 2;		/* the same type */
+		CHECK_EQ(dei_ref_key(&q2), k);
+		q2 = p;
+		q2.src.h = 560;
+		CHECK(dei_ref_key(&q2) != k);
+	}
+
 	/* the list ends at the first id 0 */
 	set_props(720, 576, 0x20, 1, 0);
 	props[4].id = 0;
