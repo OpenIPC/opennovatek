@@ -121,6 +121,20 @@ static __attribute__((unused)) void wr(unsigned char *b, size_t o, uint32_t v)
 
 #if !KAPI_LP64
 
+/* a decoder's frame: H.264 the picture alone, H.265 its MB info after it */
+static void test_dec_frame_size(void)
+{
+	HD_VIDEO_FRAME f;
+
+	memset(&f, 0, sizeof(f));
+	f.sign = MAKEFOURCC('2', '6', '4', 'D');
+	f.dim.w = 800;
+	f.dim.h = 448;
+	CHECK(hd_common_mem_calc_buf_size(&f) == 832 * 448 * 3 / 2);
+	f.sign = MAKEFOURCC('2', '6', '5', 'D');
+	CHECK(hd_common_mem_calc_buf_size(&f) == 832 * 448 * 3 / 2 + 832 * 448 / 16);
+}
+
 static void test_triggers(void)
 {
 	usr_trigger_vpe_t vpe[16];
@@ -555,6 +569,7 @@ static void test_refused(void)
 int main(void)
 {
 #if !KAPI_LP64
+	test_dec_frame_size();
 	test_triggers();
 	test_osg();
 	test_graph();

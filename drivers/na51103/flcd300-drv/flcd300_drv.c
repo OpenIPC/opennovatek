@@ -257,7 +257,7 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 		dev_warn(l->dev, "pixel clock %d kHz for %u kHz\n", ret, t->pclk_khz);
 
 	spin_lock_irqsave(&l->lock, flags);
-	ret = l3_write_mode(&l->io, t, desk_w, desk_h, L3_NA51068 ? NULL : l->plane);
+	ret = l3_write_mode(&l->io, t, desk_w, desk_h, l->plane);
 	if (!ret) {
 		l->t = *t;
 		l->desk_w = desk_w;
@@ -367,8 +367,7 @@ static int set_plane_locked(struct lcd310 *l, int n, const struct l3_plane *p)
 	if (n == 1 && q.enable)
 		l3_set(&l->io, L3_CH_CSC(1) + 0x08, 0xffff, (0x100 - clamp(dark_level, 0, 255)) & 0xffff);
 	l->plane[n] = *p;
-	if (!L3_NA51068)
-		l3_write_preload(&l->io, l->plane, l->desk_w, l->desk_h);
+	l3_write_preload(&l->io, l->plane, l->desk_w, l->desk_h);
 	if (n < L3_IQ_PLANES && l->running)
 		lcd310_write_iq(l, n);		/* contrast enhancement follows the size */
 	if (l->running && q.enable)

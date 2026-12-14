@@ -533,8 +533,17 @@ UINT32 hd_common_mem_calc_buf_size(void *p_hd_data)
 		return 0;
 	w = f->dim.w;
 	h = f->dim.h;
-	if (!VDEC_FRAME_SIDE_INFO && (f->sign == MAKEFOURCC('2', '6', '5', 'D') || f->sign == MAKEFOURCC('2', '6', '4', 'D')))
+	if (!VDEC_FRAME_SIDE_INFO && f->sign == MAKEFOURCC('2', '6', '4', 'D'))
 		size = A(h, 64) * A(w, 64) * 3 / 2;	/* NA51068: the picture alone, as its vendor library */
+	else if (!VDEC_FRAME_SIDE_INFO && f->sign == MAKEFOURCC('2', '6', '5', 'D'))
+		/*
+		 * NA51068 H.265: the picture, then (16-aligned) the MB info the
+		 * decoder writes for every picture, a sixteenth of the area. Its
+		 * kflow_videodec refuses a smaller output ("too small for
+		 * DST_BG_DIM ... and its MB info"), and push_in_buf passes this
+		 * size down, so the picture alone never decodes.
+		 */
+		size = A(A(h, 64) * A(w, 64) * 3 / 2, 16) + A(h, 64) * A(w, 64) / 16;
 	else if (f->sign == MAKEFOURCC('2', '6', '5', 'D') || f->sign == MAKEFOURCC('2', '6', '4', 'D') ||
 	    (UINT32)f->pxlfmt == HD_PXLFMT_NVX4)
 		size = hd_frame_size(w, h, HD_PXLFMT_NVX4) + hd_dec_side_size(w, h) +

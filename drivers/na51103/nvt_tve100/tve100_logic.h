@@ -75,7 +75,9 @@ static inline unsigned int tve_field_get(unsigned int reg, const struct tve_fiel
  * being 0x80 | them, valid from 0xa8 to 0xe3. Out of range (or no e-fuse)
  * gives the defaults, 0x20 and 0xb4.
  */
-#define TVE_CVBS_TRIM_DEF	0x20
+#ifndef TVE_CVBS_TRIM_DEF
+#define TVE_CVBS_TRIM_DEF	0x20	/* a sharing chip may have its own */
+#endif
 #define TVE_VGA_TRIM_DEF	0xb4
 
 static inline int tve_efuse_cvbs_trim(unsigned int efuse, int valid)

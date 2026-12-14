@@ -594,7 +594,9 @@ What differs underneath (`abi68.c`, `kapi68.h`, `hdal_chip.h`):
   past 34 have none), the `lcd300_mp` of NA51068.
 - the decoder hands frames to the scaler from 720 wide
   (`yuv_width_threshold`), the scaler's `sub_ratio_thld` 0, decoder
-  frames without NA51103's side info, as the SDK's.
+  frames without NA51103's side info, as the SDK's (an H.265 one with the
+  MB info its decoder writes after the picture, a sixteenth of the area:
+  `calc_buf_size` counts it, as `push_in_buf` passes that size down).
 - capture: vcap316 structures version 0x203, INIT_HOST of 16 VIs.
 - audio (`src/na51068/audio.c`): `/dev/nvt_audev` sets the engine up
   (AU_DEV_INIT_DSP with the four SSP slots: the audiocap and audioout

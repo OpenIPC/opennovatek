@@ -140,6 +140,11 @@ static void test_ll(void)
 	/* the engines' control registers: list address, idle bit */
 	CHECK_EQ(kai_eng_desc[KDRV_AI_ENG_CNN].ll_addr, 0x040);
 	CHECK_EQ(kai_eng_desc[KDRV_AI_ENG_CNN].dma, 0x214);
+	CHECK_EQ(kai_eng_desc[KDRV_AI_ENG_CNN].idle, 0x214);
+	CHECK_EQ(kai_eng_desc[KDRV_AI_ENG_CNN].idle_bit, 16);
+	CHECK_EQ(kai_eng_desc[KDRV_AI_ENG_CNN].fire_clr, 0);
+	CHECK_EQ(kai_eng_addr_limit(&kai_eng_desc[KDRV_AI_ENG_CNN]), 1ull << 36);
+	CHECK_EQ(kai_eng_addr_limit(&kai_eng_desc[KDRV_AI_ENG_NUE2]), 1ull << 32);
 	CHECK_EQ(kai_eng_desc[KDRV_AI_ENG_NUE2].idle_bit, 31);
 	CHECK_EQ(kai_eng_desc[KDRV_AI_ENG_NUE].res, KAI_RES_NUE);
 }

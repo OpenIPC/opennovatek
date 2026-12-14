@@ -41,7 +41,8 @@ one more than the NA51068 SDK's list: 0 CVBS analog pd, 1 CVBS digital pd,
 R/G/B trim, 11 VGA source, 12 detection enables.
 
 E-fuse `EFUSE_CVBS_VGA_TRIM_DATA` (0x10a): [6:0] CVBS trim (valid 26..59,
-else 0x20); [13:7] the VGA trim's low bits, the field being `0x80 | them`
+else 0x20; NA51068's build 0xf0, the reset value: 0x20 gave an NT98321's
+composite out no picture); [13:7] the VGA trim's low bits, the field being `0x80 | them`
 (valid 0xa8..0xe3, else 0xb4, for all three). `EFUSE_ABILITY_CVBS_AVL`
 (0x1006) says whether the package has CVBS; without it only the VGA codecs
 register.

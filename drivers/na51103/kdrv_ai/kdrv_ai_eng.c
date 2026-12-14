@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * open_kdrv_ai: the NA51103 AI engines (CNN, NUE, NUE2) running link
- * lists. Each engine takes one list at a time from a FIFO of jobs; its
+ * open_kdrv_ai: the NA51103 / NA51068 AI engines (CNN, NUE, NUE2)
+ * running link lists. Each engine takes one list at a time from a FIFO of jobs; its
  * list-end interrupt completes the job and starts the next; a job past
  * its timeout resets the engine and fails.
  *
@@ -10,10 +10,11 @@
  * cnn_ll_setmode() / cnn_ll_isr_start() / cnn_ll_pause() / cnn_reset() /
  * cnn_isr(), and the nue_lib.c / nue2_lib.c ones; Copyright Novatek
  * Microelectronics Corp., distributed with the GPL kdrv_ai module),
- * rewritten for Linux and the NA51103 register layout (kdrv_ai_regs.h):
+ * rewritten for Linux and each SoC's register layout (kdrv_ai_regs.h):
  *
- *   start:  interrupts off, status cleared; list address (and base, and
- *           NA51103's bits 35:32); list interrupts on; control LL_FIRE
+ *   start:  interrupts off, status cleared; list address (and NA51103's
+ *           base and bits 35:32); list interrupts on; control LL_FIRE
+ *           (NA51068's CNN: CNN_SRAMCTRL cleared with it)
  *   done:   status & enable, written back; list end -> 0, list error ->
  *           -EIO; LL_FIRE and LL_TERMINATE cleared (cnn_ll_pause)
  *   reset:  DMA disable, wait for idle, software reset pulse, DMA enable
@@ -23,9 +24,11 @@
  *
  * Clocks and SRAM as the vendor's kdrv_ai: each engine's clock from the
  * board tree, named after its window ("f0400000.ai" for the CNN, ... on
- * AArch32, "2f0400000.ai" on AArch64) on PLL8 (600 MHz) and its
- * SRAM out of shutdown (nvt_disable_sram_shutdown) while the module is
- * loaded. The CNN's working SRAM sits behind a mux, the clock
+ * AArch32, "2f0400000.ai" on AArch64; NA51068's "fec40000.ai" ...) on
+ * KAI_CLK_PLL (NA51103's PLL8, NA51068's PLL2) and its SRAM out of
+ * shutdown (nvt_disable_sram_shutdown) while the module is loaded. The
+ * clock's prepare is also the engine's reset release (the clock
+ * driver's). On NA51103 the CNN's working SRAM sits behind a mux, the clock
  * "cnn_shared_sram", that the kernel leaves on "cnn_sram_cpu": the CPU's.
  * The vendor's cnn_init moves it to "cnn_sram_cnn" (cnn_pt_sram_switch).
  * Without that the CNN still runs its lists, but with SRAM it does not
@@ -103,7 +106,7 @@ static void kai_hw_reset(struct kai_eng *e)
 	kai_wr(e, d->inte, 0);
 	kai_wr(e, d->dma, kai_rd(e, d->dma) | 1u);
 	for (i = 0; i < 1000; i++) {
-		if (kai_rd(e, d->dma) & (1u << d->idle_bit))
+		if (kai_rd(e, d->idle) & (1u << d->idle_bit))
 			break;
 		udelay(10);
 	}
@@ -126,7 +129,8 @@ static void kai_hw_start(struct kai_eng *e)
 	kai_wr(e, d->inte, 0);
 	kai_wr(e, d->ints, 0xFFFFFFFF);
 	kai_wr(e, d->ll_addr, lower_32_bits(job->ll_pa) & ~3u);
-	kai_wr(e, d->ll_base, lower_32_bits(job->ll_base));
+	if (d->ll_base)
+		kai_wr(e, d->ll_base, lower_32_bits(job->ll_base));
 	if (d->ll_msb)
 		kai_wr(e, d->ll_msb, upper_32_bits(job->ll_pa) & 0xF);
 	if (d->ll_base_msb)
@@ -136,7 +140,8 @@ static void kai_hw_start(struct kai_eng *e)
 	e->t_start = ktime_get();
 	if (!++e->seq)
 		e->seq = 1;
-	kai_wr(e, KAI_CTRL, (kai_rd(e, KAI_CTRL) & ~KAI_CTRL_START) | KAI_CTRL_LL_FIRE);
+	kai_wr(e, KAI_CTRL, (kai_rd(e, KAI_CTRL) & ~(KAI_CTRL_START | d->fire_clr)) |
+	       KAI_CTRL_LL_FIRE);
 	mod_delayed_work(system_wq, &e->timeout, msecs_to_jiffies(kai_job_timeout(job)));
 }
 
@@ -275,7 +280,10 @@ int kdrv_ai_submit(enum kdrv_ai_eng eng, struct kdrv_ai_job *job)
 
 	if (!e)
 		return -ENODEV;
-	if (!job->ll_pa || (job->ll_pa & 3))
+	if (!job->ll_pa || (job->ll_pa & 3) || job->ll_pa >= kai_eng_addr_limit(e->d))
+		return -EINVAL;
+	/* offset updates need a list base register (NA51068 has none) */
+	if (job->ll_base && (!e->d->ll_base || job->ll_base >= kai_eng_addr_limit(e->d)))
 		return -EINVAL;
 	job->eng = eng;
 	job->status = -EINPROGRESS;
@@ -372,6 +380,10 @@ void kdrv_ai_engine_reset(enum kdrv_ai_eng eng)
 		return;
 
 	spin_lock_irqsave(&e->lock, flags);
+	if (!e->ready) {			/* taken down since kai_eng_of() */
+		spin_unlock_irqrestore(&e->lock, flags);
+		return;
+	}
 	if (e->cur) {
 		seq = e->seq;
 	} else if (!e->resetting) {
@@ -387,7 +399,10 @@ void kdrv_ai_engine_reset(enum kdrv_ai_eng eng)
 }
 EXPORT_SYMBOL(kdrv_ai_engine_reset);
 
-/* the engine's clock on PLL8 (600 MHz), as the vendor's cnn_pt_set_clock_rate */
+/*
+ * the engine's clock on KAI_CLK_PLL (600 MHz): NA51103's PLL8, as the
+ * vendor's cnn_pt_set_clock_rate; NA51068's only parent, PLL2
+ */
 static void kai_clk_on(struct kai_eng *e)
 {
 	struct clk *pll;
@@ -398,10 +413,11 @@ static void kai_clk_on(struct kai_eng *e)
 		e->clk = NULL;
 		return;
 	}
-	pll = clk_get(NULL, "pll8");
+	pll = clk_get(NULL, KAI_CLK_PLL);
 	if (!IS_ERR(pll)) {
 		if (clk_set_parent(e->clk, pll))
-			pr_warn("kdrv_ai: %s: cannot put %s on pll8\n", e->d->name, e->clk_name);
+			pr_warn("kdrv_ai: %s: cannot put %s on " KAI_CLK_PLL "\n", e->d->name,
+				e->clk_name);
 		clk_put(pll);
 	}
 	if (clk_prepare_enable(e->clk)) {
@@ -486,8 +502,13 @@ int kai_eng_init(struct platform_device *pdev, enum kdrv_ai_eng eng)
 	if (!e->base)
 		return -ENOMEM;
 	kai_clk_on(e);
+	if (KAI_CLK_REQUIRED && !e->clk) {
+		dev_warn(&pdev->dev, "%s: left out without its clock\n", d->name);
+		e->base = NULL;
+		return -ENODEV;
+	}
 	nvt_disable_sram_shutdown(d->sram);
-	if (eng == KDRV_AI_ENG_CNN) {
+	if (KAI_CNN_SHARED_SRAM && eng == KDRV_AI_ENG_CNN) {
 		ret = kai_sram_to_cnn(&pdev->dev);
 		if (ret)
 			goto undo;
@@ -543,7 +564,22 @@ void kai_eng_exit(enum kdrv_ai_eng eng)
 		kai_finish(e, -ENODEV, seq);
 	kai_fail_list(&gone, -ENODEV);
 	cancel_delayed_work_sync(&e->timeout);
+	/*
+	 * No interrupt from here on, and none still in its thread: a list
+	 * error's thread resets the engine after dropping the lock. Then no
+	 * reset left running (ready is off, so none starts any more).
+	 */
+	spin_lock_irqsave(&e->lock, flags);
+	kai_wr(e, e->d->inte, 0);
+	spin_unlock_irqrestore(&e->lock, flags);
+	synchronize_irq(e->irq);
+	while (READ_ONCE(e->resetting))
+		usleep_range(100, 200);
 	kai_hw_stop(e);
+	/* the last register access: before the clock (and reset) go */
+	spin_lock_irqsave(&e->lock, flags);
+	e->base = NULL;
+	spin_unlock_irqrestore(&e->lock, flags);
 	if (eng == KDRV_AI_ENG_CNN)
 		kai_sram_back();
 	nvt_enable_sram_shutdown(e->d->sram);
@@ -552,8 +588,4 @@ void kai_eng_exit(enum kdrv_ai_eng eng)
 		clk_put(e->clk);
 		e->clk = NULL;
 	}
-	spin_lock_irqsave(&e->lock, flags);
-	kai_wr(e, e->d->inte, 0);
-	e->base = NULL;
-	spin_unlock_irqrestore(&e->lock, flags);
 }
