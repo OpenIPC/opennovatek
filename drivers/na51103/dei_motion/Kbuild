@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_dei_motion.o
+open_dei_motion-y := dei_motion.o
+ccflags-y += -I$(src)/../include -Werror
