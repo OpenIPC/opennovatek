@@ -13,7 +13,10 @@
 
 static struct dei_regs r;
 
-/* a 720x240-per-field interlaced source into a 720x480 YUV420 frame */
+/*
+ * a 720x480 interleaved frame (two 240-line fields) into a 720x480 YUV420
+ * frame: source heights are the frame's, as the engine reads them
+ */
 static void base_cfg(struct dei_drv_job_cfg *c)
 {
 	memset(c, 0, sizeof(*c));
@@ -21,9 +24,9 @@ static void base_cfg(struct dei_drv_job_cfg *c)
 	c->src.addr[0] = 0x09600000;
 	c->src.addr[1] = 0x09600000 + 720 * 2;
 	c->src.bg_w = 720;
-	c->src.bg_h = 240;
+	c->src.bg_h = 480;
 	c->src.w = 720;
-	c->src.h = 240;
+	c->src.h = 480;
 	c->dst.fmt = DEI_DRV_DST_YUV420;
 	c->dst.addr[0] = 0x09700000;
 	c->dst.bg_w = 720;
@@ -79,10 +82,10 @@ static void test_roi(void)
 	c.src.x = 4;
 	c.src.y = 2;
 	c.src.w = 704;
-	c.src.h = 224;
+	c.src.h = 448;
 	CHECK_EQ(dei_prog_job(&r, &c), 0);
-	CHECK_EQ(R(DEI_SRC_BG), 720 | (240 << 16));
-	CHECK_EQ(R(DEI_SRC_WIN), 704 | (224 << 16));
+	CHECK_EQ(R(DEI_SRC_BG), 720 | (480 << 16));	/* the frame, not a field */
+	CHECK_EQ(R(DEI_SRC_WIN), 704 | (448 << 16));
 	CHECK_EQ(R(DEI_SRC_XY), 4 | (2 << 16));
 	CHECK_EQ(R(DEI_DST_BG), 720 | (480 << 16));
 	CHECK_EQ(R(DEI_DST_WIN), 720 | (480 << 16));
@@ -187,8 +190,8 @@ static void test_tmnr_gmm(void)
 	CHECK_EQ(R(DEI_TMNR_MTH2), 0x104 | (0x105 << 16));
 	CHECK_EQ(R(DEI_TMNR_MTH3), 0x106 | (0x107 << 16));
 	CHECK_EQ(R(DEI_TMNR_MTH4), 0x108 | (64 << 16) | (1 << 24) | (1u << 31));
-	CHECK_EQ(R(DEI_REFR_BG), 720 | (240 << 16));
-	CHECK_EQ(R(DEI_REFW_WIN), 720 | (240 << 16));
+	CHECK_EQ(R(DEI_REFR_BG), 720 | (480 << 16));
+	CHECK_EQ(R(DEI_REFW_WIN), 720 | (480 << 16));
 	CHECK_EQ(R(DEI_DMA_ADDR(DEI_DMA_REFR_TOP)), 0x09400000);
 	CHECK_EQ(R(DEI_DMA_ADDR(DEI_DMA_REFR_BOT)), 0x09400000 + 1440);
 	CHECK_EQ(R(DEI_DMA_ADDR(DEI_DMA_REFW_TOP)), 0x09200000);
@@ -300,7 +303,7 @@ static void test_bscore(void)
 	struct dei_drv_job_cfg c;
 
 	base_cfg(&c);
-	CHECK_EQ(dei_job_bscore(&c), 720 * 240 >> 10);
+	CHECK_EQ(dei_job_bscore(&c), 720 * 480 >> 10);
 }
 
 int main(void)

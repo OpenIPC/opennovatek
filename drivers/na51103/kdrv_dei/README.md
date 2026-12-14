@@ -25,7 +25,9 @@ Each job configuration becomes one link-list block; the blocks of the
 queued heads that fit (8 per list) are chained and fired; on "list done"
 (STATUS bit 2) every job gets `DEI_DRV_STS_DONE` (4) and each head's
 `callback(head)` runs from the IRQ thread, with `head->status` DONE or
-ERROR. A job whose parameters fail the vendor's checks (formats,
+ERROR. Source and reference heights are the frame's (both fields), as the
+vendor's kflow passes them; the engine reads half of them from each field
+(docs/dei.md). A job whose parameters fail the vendor's checks (formats,
 alignments, window inside the buffer, addresses) is not programmed and
 gets ERROR; the rest of its list runs. `sw_bal_mode=1` sends a head to the
 probed engine with the least queued load (sum of w*h >> 10), as the
@@ -69,8 +71,8 @@ provided; no script reads them.
 - The boundary register (`0x190`) is programmed from the job; the vendor
   has the setter but never calls it (its value from kflow is 0 by default,
   the reset value).
-- Heights must be multiples of 16 (the vendor's table): a 540-line field
-  is refused, not padded; the DVR's interlaced norms (576I/480I, 720 or
+- Heights must be multiples of 16 (the vendor's table): a 1080-line
+  frame is refused, not padded; the DVR's interlaced norms (576I/480I, 720 or
   960 wide) all fit. See docs/dei.md.
 - Single mode (CTRL bit 30), used by the vendor only before its
   initialisation, is not used.
@@ -82,4 +84,5 @@ Tested: host (`tests/kdrv_dei_test.c`: checks, register values, list
 encoding decoded as qemu-bench does) and in qemu-bench's `nt98331`
 (`tests/dei_selftest`: single, chained, refused, burst heads; 15 lists
 fired and completed by the `nvt-dei` model, no warnings, unload and
-reload clean). No pixel work in qemu; not run on hardware.
+reload clean). On the NT98332 (the same engine, the NVR's tree has the
+node): jobs through open_kflow_dei deinterlace a whole 720x576 frame.

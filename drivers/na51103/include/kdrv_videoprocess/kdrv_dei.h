@@ -65,7 +65,9 @@ enum dei_drv_ref_fmt {
 /*
  * One picture: buffer size, the window inside it and its addresses.
  * addr[0]/[1]: source top/bottom field, destination channel 0/1 output,
- * reference top/bottom field. Physical addresses below 4 GiB.
+ * reference top/bottom field. Physical addresses below 4 GiB. Source and
+ * reference heights are the frame's (both fields; the engine takes h / 2
+ * lines of each), destination heights the output frame's.
  */
 struct dei_drv_img {
 	unsigned int addr[2];

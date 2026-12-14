@@ -95,7 +95,7 @@ list (or straight to the engine in single mode).
 | `0x0B8` | 0, 1, 2, 31:16 | OSG top/bottom, MMB scene change enable, its threshold |
 | `0x0BC`..`0x0C4` |  | OSG (logo) detection parameters (zero from kflow) |
 | `0x0C8` | 0, 1, 2, 15:8, 23:16 | FCS Y motion, compare-reject, polarity judge, reject threshold, reject enable |
-| `0x110`/`0x114`/`0x118` |  | source buffer (w, h), window size (w, h), window position (x, y): [12:0] and [28:16] |
+| `0x110`/`0x114`/`0x118` |  | source buffer (w, h), window size (w, h), window position (x, y): [12:0] and [28:16]; heights are the frame's (both fields), see below |
 | `0x11C`..`0x124` |  | read reference: the same three |
 | `0x128`..`0x130` |  | write reference: the same three |
 | `0x134`..`0x13C` |  | destination: the same three |
@@ -126,26 +126,43 @@ Window inside the buffer, nothing zero, and these alignments (pixels):
 | destination 4:2:0 | 16 | 2 | 8 | 2 | 16 | 16 |
 | destination 4:2:0 compressed | 32 | 2 | 32 | 2 | 32 | 16 |
 
+### Source heights are the frame's
+
+The source (and reference) buffer and window heights, `0x110`..`0x130`,
+are those of the whole frame, both fields, for either source type: the
+engine reads h / 2 lines of each field. Measured on the NT98332 with an
+interleaved source: with the field height programmed (and the destination
+twice as high) the engine deinterlaces the top half of the picture only
+and leaves the rest of the destination unwritten; with the frame height in
+both, the whole picture comes out. The vendor modules pass the em heights
+through unchanged (kflow_dei's `dei_roi_data_transform_process` copies
+`ID_SRC_BG_DIM`/`ID_SRC_DIM` into the job, kdrv_dei's
+`dei_eng_set_src_roi_param_buf_reg` writes them as they are) and place
+type 0's bottom field at `top + bg_w * bg_h` bytes, half of a bg_w x bg_h
+4:2:2 frame: so `ID_SRC_*_DIM` carry the frame size, the same as
+`ID_DST_*_DIM` (the engine does not scale), and the source buffer is one
+4:2:2 frame of `bg_w * bg_h * 2` bytes.
+
 ### Interlaced inputs on the DVR, and heights not a multiple of 16
 
 vcap316's norm table (`vcap316_common.ko`, the 29-entry list of
 `/proc/vcap316/input_module/vi_*/ch/param`; the capture group's docs/vcap316-sw.md) has four
 interlaced norms only: 720x576I@25, 720x480I@30, 960x576I@25 and
 960x480I@30 (CVBS / 960H). There is no 1080i: AHD/TVI/CVI HD inputs are
-progressive. So what reaches DEI on the AHB board is 288- or 240-line
-fields (capture method "one field"/"two fields", `frame_interlace` 2) or
-576/480-line interleaved frames (`frame_interlace` 1), at most 960 wide
-(one stripe): all 16-aligned.
+progressive. So what reaches DEI on the AHB board is 576- or 480-line
+frames of 288/240-line fields (two fields one after the other,
+`frame_interlace` 0, or interleaved, `frame_interlace` 1/2), at most 960
+wide (one stripe): all 16-aligned.
 
-A height that is not a multiple of 16 (a 540-line 1080i field) is refused
+A height that is not a multiple of 16 (a 1080-line 1080i frame) is refused
 by the vendor twice: kflow_dei checks the source and destination windows
 against the same alignment table before building the job
 (`dei_roi_data_transform_process`) and fails the em job; kdrv_dei checks
-again (`dei_drv_chk_roi`). Neither pads or rounds to 544. The open modules
+again (`dei_drv_chk_roi`). Neither pads or rounds to 1088. The open modules
 refuse it once, in kdrv_dei: the job ends with status ERROR and the em
 job fails (status -1, callback called), the same outcome. Only a custom
 size set through `VI_CH_SET_NORM` (prog 0, height 1080) could produce
-such a field; the stock firmware does not.
+such a frame; the stock firmware does not.
 
 ## Link list
 
@@ -195,8 +212,8 @@ Job status codes (the vendor's names): 0 IDLE, 1 QUEUE, 2 PROC, 3 PEND,
 |---|---|---|
 | `0x001` | `ID_SRC_FMT` | only `0x20` (YUV 4:2:2) |
 | `0x002` | `ID_SRC_XY` | window x << 16 \| y |
-| `0x003` | `ID_SRC_DIM` | window w << 16 \| h (not 0) |
-| `0x004` | `ID_SRC_BG_DIM` | buffer w << 16 \| h (not 0) |
+| `0x003` | `ID_SRC_DIM` | window w << 16 \| h (not 0); h of the frame, both fields |
+| `0x004` | `ID_SRC_BG_DIM` | buffer w << 16 \| h (not 0); h of the frame |
 | `0x100` | `ID_DST_FMT` | `0x20` 4:2:2, `0x21` 4:2:2 compressed, `0x10` 4:2:0, `0x11` 4:2:0 compressed |
 | `0x101` | `ID_DST_XY` | destination x, y |
 | `0x102` | `ID_DST_DIM` | destination h (w is the source's: the engine does not scale) |
