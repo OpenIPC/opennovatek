@@ -12,6 +12,7 @@
  * DVR's capture deinterlacing (kflow_di) and these take turns on the
  * engine; neither touches the other's buffers.
  */
+#include <linux/capability.h>
 #include <linux/completion.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
@@ -189,14 +190,20 @@ static long dm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case DEI_MOTION_IOC_RUN:
+		/* the engine reads and writes the physical addresses it is given */
+		if (!capable(CAP_SYS_RAWIO))
+			return -EPERM;
 		if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
 			return -EFAULT;
 		mutex_lock(&f->lock);
 		ret = dm_run(f, &q);
 		mutex_unlock(&f->lock);
-		if (ret)
+		if (ret && ret != -EIO && ret != -ETIMEDOUT)
 			return ret;
-		return copy_to_user((void __user *)arg, &q, sizeof(q)) ? -EFAULT : 0;
+		/* a job that ran: its status and time too when it failed */
+		if (copy_to_user((void __user *)arg, &q, sizeof(q)))
+			return -EFAULT;
+		return ret;
 	case DEI_MOTION_IOC_FORGET:
 		if (get_user(slot, (u32 __user *)arg))
 			return -EFAULT;

@@ -29,15 +29,24 @@ struct dm68_bufs {
 	int primed;		/* the reference holds the stream's last picture */
 };
 
-/* The request's checks: what the engine and the map can take. */
+/* a buffer of `size` bytes at `pa` ends past 4 GiB (no wrap: size < 4 GiB) */
+static inline int dm68_past_4g(u64 pa, u64 size)
+{
+	return pa > 0x100000000ull - size;
+}
+
+/* The request's checks: what the engine and the map can take. The
+ * engine's buffer width (stride / 2) is a 13-bit field. */
 static inline int dm68_check(const struct dei_motion_req *q)
 {
+	u64 ref_sz = (u64)q->stride * q->h, dst_sz = (u64)q->w * q->h;
+
 	if (q->slot >= DEI_MOTION_SLOTS || !q->luma_pa || (q->luma_pa & 7) ||
 	    q->w < 64 || q->w > 1920 || (q->w & 31) || q->h < 64 || q->h > 1088 || (q->h & 31) ||
-	    q->stride < q->w || (q->stride & 7) ||
-	    q->luma_pa + (u64)q->stride * q->h > 0x100000000ull ||
-	    (q->ref_pa & 7) || q->ref_pa + (u64)q->stride * q->h > 0x100000000ull ||
-	    (q->dst_pa & 7) || q->dst_pa + (u64)q->w * q->h > 0x100000000ull)
+	    q->stride < q->w || (q->stride & 7) || q->stride / 2 > 0x1fff ||
+	    dm68_past_4g(q->luma_pa, ref_sz) ||
+	    (q->ref_pa & 7) || dm68_past_4g(q->ref_pa, ref_sz) ||
+	    (q->dst_pa & 7) || dm68_past_4g(q->dst_pa, dst_sz))
 		return -1;
 	return 0;
 }
@@ -47,7 +56,7 @@ static inline int dm68_check(const struct dei_motion_req *q)
 static inline void dm68_motion_th(u16 th[9], unsigned int mult, unsigned int bg_w,
 				  unsigned int bg_h)
 {
-	int r = ((int)bg_w - 100) % 128;
+	int i, r = ((int)bg_w - 100) % 128;
 	unsigned int rw = r > 0 ? (unsigned int)r : 128;
 	unsigned int rh = (bg_h & 0x1f) ? (bg_h & 0x1f) : 32;
 
@@ -60,6 +69,10 @@ static inline void dm68_motion_th(u16 th[9], unsigned int mult, unsigned int bg_
 	th[6] = rh * mult * 100 / 100;
 	th[7] = rh * mult * 128 / 100;
 	th[8] = rh * rw * mult / 100;
+	/* all but the first two fields are 12 bits: a larger factor stays at their top */
+	for (i = 2; i < 9; i++)
+		if (th[i] > 0xfff)
+			th[i] = 0xfff;
 }
 
 /* The map's shape: rows of 32 lines; columns 200 luma pixels, then 256. */

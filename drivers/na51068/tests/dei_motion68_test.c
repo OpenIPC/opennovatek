@@ -87,6 +87,18 @@ static void test_job(void)
 	CHECK_EQ(reg_of(cmd, n, 0x114), 320 | 384 << 16);
 	CHECK_EQ(reg_of(cmd, n, 0x154), 0x1a000000 + 768);
 	CHECK_EQ(reg_of(cmd, n, 0x164), 0x02000000 + 768);
+
+	/* a factor past the 12-bit fields: they stay at their top, not wrapped */
+	q.stride = 640;
+	q.mult = 100;
+	dm68_build(&c, &q, &b);
+	dei321_set_formats(&c);
+	n = dei321_job_cmds(&c, cmd);
+	CHECK_EQ(reg_of(cmd, n, 0x07c), 3200 | 4096 << 16);	/* 16-bit fields */
+	CHECK_EQ(reg_of(cmd, n, 0x080), 2944 | 3200 << 16);
+	CHECK_EQ(reg_of(cmd, n, 0x084), 0xfff | 2944 << 16);
+	CHECK_EQ(reg_of(cmd, n, 0x088), 3200 | 0xfff << 16);
+	CHECK_EQ(reg_of(cmd, n, 0x08c) & 0xfff, 2944);
 }
 
 static void test_shape_and_checks(void)
@@ -135,6 +147,22 @@ static void test_shape_and_checks(void)
 	CHECK(dm68_check(&q));
 	q.ref_pa = 0x1b000000;
 	q.dst_pa = 0xfffff000;
+	CHECK(dm68_check(&q));
+	/* an address whose end wraps past 2^64 is still past 4 GiB */
+	q.dst_pa = 0x1c000000;
+	q.luma_pa = 0xfffffffffffff000ull;
+	CHECK(dm68_check(&q));
+	q.luma_pa = 0x1a000000;
+	q.ref_pa = 0xfffffffffffc0000ull;
+	CHECK(dm68_check(&q));
+	q.ref_pa = 0x1b000000;
+	q.dst_pa = 0xfffffffffffc0000ull;
+	CHECK(dm68_check(&q));
+	q.dst_pa = 0x1c000000;
+	/* the buffer width (stride / 2) is 13 bits: 16376 bytes at most */
+	q.stride = 16376;
+	CHECK_EQ(dm68_check(&q), 0);
+	q.stride = 16384;
 	CHECK(dm68_check(&q));
 }
 

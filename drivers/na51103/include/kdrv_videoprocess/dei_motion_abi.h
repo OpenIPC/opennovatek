@@ -41,11 +41,11 @@ struct dei_motion_req {
 				 * written by the engine only (the same one each picture of the slot) */
 	uint64_t dst_pa;	/* 0, or w x h bytes the engine writes and nobody reads (may be shared) */
 	uint16_t w, h;		/* pixels: w a multiple of 32 (64..1920), h of 32 (64..1088) */
-	uint16_t stride;	/* bytes a line, a multiple of 8, >= w */
+	uint16_t stride;	/* bytes a line, a multiple of 8, >= w, at most 16376 */
 	uint8_t mult;		/* the blocks' motion threshold factor; 0: 1 */
 	uint8_t y_var;		/* the luma variance a block may have unmoved; 0: 8 */
 	/* out */
-	uint32_t status;	/* 0 done, else the engine's (enum dei_drv_sts) */
+	uint32_t status;	/* 0 done, else the engine's (enum dei_drv_sts); also on EIO, ETIMEDOUT */
 	uint32_t eng_us;	/* the job, put to done */
 	uint16_t rows, cols;	/* the map's shape: 32-line rows; columns 200, then 256 pixels wide */
 	uint16_t blocks;	/* blocks that moved */
@@ -54,7 +54,8 @@ struct dei_motion_req {
 };
 
 #define DEI_MOTION_IOC_MAGIC	'D'
-/* run one picture: 0, or -1 with errno (EINVAL, ENOMEM, ETIMEDOUT, EIO) */
+/* run one picture: 0, or -1 with errno (EINVAL, ENOMEM, ETIMEDOUT, EIO; EPERM without
+ * CAP_SYS_RAWIO: the engine reads and writes the addresses given) */
 #define DEI_MOTION_IOC_RUN	_IOWR(DEI_MOTION_IOC_MAGIC, 1, struct dei_motion_req)
 /* free slot `arg`'s buffers (the stream went away) */
 #define DEI_MOTION_IOC_FORGET	_IOW(DEI_MOTION_IOC_MAGIC, 2, uint32_t)

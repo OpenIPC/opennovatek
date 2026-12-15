@@ -23,6 +23,7 @@
  * cameras. Without a destination channel the engine writes no map, so a
  * destination it writes and nobody reads is kept per open file.
  */
+#include <linux/capability.h>
 #include <linux/completion.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
@@ -32,6 +33,8 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -101,7 +104,7 @@ static void dm_slot_free(struct dm_slot *s)
  * buffer (first column 100 pixels, then 128; 32-line rows) */
 static void dm_motion_th(unsigned short th[9], unsigned int mult, unsigned int bg_w, unsigned int bg_h)
 {
-	int r = ((int)bg_w - 100) % 128;
+	int i, r = ((int)bg_w - 100) % 128;
 	unsigned int rw = r > 0 ? (unsigned int)r : 128;
 	unsigned int rh = (bg_h & 0x1f) ? (bg_h & 0x1f) : 32;
 
@@ -114,6 +117,9 @@ static void dm_motion_th(unsigned short th[9], unsigned int mult, unsigned int b
 	th[6] = rh * mult * 100 / 100;
 	th[7] = rh * mult * 128 / 100;
 	th[8] = rh * rw * mult / 100;
+	/* all but the first two fields are 12 bits: a larger factor stays at their top */
+	for (i = 2; i < 9; i++)
+		th[i] = min_t(unsigned short, th[i], 0xfff);
 }
 
 static void dm_build(struct dei_drv_job_cfg *c, const struct dei_motion_req *q, struct dm_slot *s,
@@ -207,14 +213,23 @@ static void dm_cb(struct dei_drv_job_head *h)
 	complete(&j->done);
 }
 
+/* a buffer of `size` bytes at `pa` ends past 4 GiB (no wrap: size < 4 GiB) */
+static bool dm_past_4g(u64 pa, u64 size)
+{
+	return pa > 0x100000000ull - size;
+}
+
 static int dm_check(const struct dei_motion_req *q)
 {
+	u64 ref_sz = (u64)q->stride * q->h, dst_sz = (u64)q->w * q->h;
+
+	/* the engine's buffer width (stride / 2) is a 13-bit field */
 	if (q->slot >= DEI_MOTION_SLOTS || !q->luma_pa || (q->luma_pa & 7) ||
 	    q->w < 64 || q->w > 1920 || (q->w & 31) || q->h < 64 || q->h > 1088 || (q->h & 31) ||
-	    q->stride < q->w || (q->stride & 7) ||
-	    q->luma_pa + (u64)q->stride * q->h > 0x100000000ull ||
-	    (q->ref_pa & 7) || q->ref_pa + (u64)q->stride * q->h > 0x100000000ull ||
-	    (q->dst_pa & 7) || q->dst_pa + (u64)q->w * q->h > 0x100000000ull)
+	    q->stride < q->w || (q->stride & 7) || q->stride / 2 > 0x1fff ||
+	    dm_past_4g(q->luma_pa, ref_sz) ||
+	    (q->ref_pa & 7) || dm_past_4g(q->ref_pa, ref_sz) ||
+	    (q->dst_pa & 7) || dm_past_4g(q->dst_pa, dst_sz))
 		return -EINVAL;
 	return 0;
 }
@@ -309,14 +324,20 @@ static long dm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case DEI_MOTION_IOC_RUN:
+		/* the engine reads and writes the physical addresses it is given */
+		if (!capable(CAP_SYS_RAWIO))
+			return -EPERM;
 		if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
 			return -EFAULT;
 		mutex_lock(&f->lock);
 		ret = dm_run(f, &q);
 		mutex_unlock(&f->lock);
-		if (ret)
+		if (ret && ret != -EIO && ret != -ETIMEDOUT)
 			return ret;
-		return copy_to_user((void __user *)arg, &q, sizeof(q)) ? -EFAULT : 0;
+		/* a job that ran: its status and time too when it failed */
+		if (copy_to_user((void __user *)arg, &q, sizeof(q)))
+			return -EFAULT;
+		return ret;
 	case DEI_MOTION_IOC_FORGET:
 		if (get_user(slot, (u32 __user *)arg))
 			return -EFAULT;
@@ -370,24 +391,30 @@ static struct miscdevice dm_misc = {
 
 static int __init dm_init(void)
 {
+	struct device_node *np;
+	struct platform_device *pdev;
 	int ret;
 
 	if (dei_drv_eng_get_eng_num() < 1) {
 		pr_err("dei_motion: no DEI engine\n");
 		return -ENODEV;
 	}
-	/* engine 0's device, for the DMA buffers */
-	dm_dev = bus_find_device_by_name(&platform_bus_type, NULL, "2f0610000.dei");
-	if (!dm_dev) {
-		pr_err("dei_motion: no 2f0610000.dei device\n");
+	/* engine 0's device ("nvt,dei"), for the DMA buffers; its name
+	 * follows the address map (2f0610000.dei in AArch64, f0610000.dei in AArch32) */
+	np = of_find_compatible_node(NULL, NULL, "nvt,dei");
+	pdev = np ? of_find_device_by_node(np) : NULL;
+	of_node_put(np);
+	if (!pdev) {
+		pr_err("dei_motion: no nvt,dei device\n");
 		return -ENODEV;
 	}
+	dm_dev = &pdev->dev;
 	ret = misc_register(&dm_misc);
 	if (ret) {
 		put_device(dm_dev);
 		return ret;
 	}
-	pr_info("dei_motion: /dev/dei_motion on dei@f0610000\n");
+	pr_info("dei_motion: /dev/dei_motion on %s\n", dev_name(dm_dev));
 	return 0;
 }
 
