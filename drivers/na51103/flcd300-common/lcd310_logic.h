@@ -81,6 +81,15 @@
 #define  WB_NA51068_CH	(1u << 3)	/* NA51068: wb_ch */
 #define  WB_FROM_VTC	(1u << 4)	/* the screen, not SDO1 */
 #define  WB_FIFO_TH(n)	((n) << 8)	/* 1..31; both vendors write 16 */
+/*
+ * NA51068 at 16: one frame in ~250 (a 1080p50 desktop, 720x576 4:2:2 out,
+ * the only mode measured) underruns from its fifth line to its end, the
+ * line buffer full and no high-priority DDR request raised, whatever the
+ * DDR load: 14 to 25 events in 120 s. At 4, 8, 24 and 31: 0 or 1 in 120 s
+ * (8: 0 in 540 s), the write-back still writing every frame; 8, inside
+ * that range, is used. NA51103 keeps 16.
+ */
+#define  WB_FIFO_TH_NA51068	8
 #define L3_WB_XY	0x540		/* the picture in the buffer: y << 16 | x */
 #define L3_WB_SIZE	0x544		/* the buffer: h << 16 | w */
 #define L3_WB_ADDR	0x548
@@ -844,7 +853,8 @@ static inline int l3_wb_regs(const struct l3_wb *wb, unsigned int desk_w, unsign
 		r->sdo1_avg = 0x300u << 16 | (va & 0xFF) << 8 | (ha & 0xFF);
 		r->bypass = desk_w == dw && desk_h == dh;
 	}
-	r->ctrl = WB_EN | WB_FIFO_TH(16) | (wb->from_vtc ? WB_FROM_VTC : 0);
+	r->ctrl = WB_EN | WB_FIFO_TH(na51068 ? WB_FIFO_TH_NA51068 : 16) |
+		  (wb->from_vtc ? WB_FROM_VTC : 0);
 	r->xy = l3_pair(wb->ty, lx);
 	r->size = l3_pair(wb->h, wb->w);
 	r->addr = wb->pa;

@@ -455,9 +455,10 @@ static void test_writeback(void)
 	wb.fmt = L3_WB_YUV422;
 	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 1, &r), 0);
 	memset(regs, 0, sizeof(regs));
+	CHECK_EQ(r.ctrl, WB_EN | WB_FIFO_TH(WB_FIFO_TH_NA51068));
 	l3_write_wb(&io, &r, 1);
 	CHECK_EQ(regs[L3_WB_LOFS / 4], 0);
-	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_EN | WB_FIFO_TH(16));
+	CHECK_EQ(regs[L3_WB_CTRL / 4], WB_EN | WB_FIFO_TH(8));
 	/* the screen instead: no scaler */
 	wb.from_vtc = 1;
 	CHECK_EQ(l3_wb_regs(&wb, 1920, 1080, 0, &r), 0);
