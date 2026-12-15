@@ -79,7 +79,7 @@ struct dei_ch {
 	bool buf_failed;
 	struct dei_refs refs;
 	void *ref_handle[2];
-	unsigned int ref_key;
+	unsigned long long ref_key;
 	unsigned int inflight;		/* engine jobs not completed */
 	bool stopping;			/* em stop: drop the references when idle */
 };
@@ -284,7 +284,8 @@ static int req_build(struct dei_req *req)
 	struct dei_iq iq;
 	struct dei_ch *c;
 	unsigned long flags;
-	unsigned int i, n, key;
+	unsigned long long key;
+	unsigned int i, n;
 	void *h = NULL;
 	int ret, tmnr;
 
@@ -327,8 +328,8 @@ static int req_build(struct dei_req *req)
 	spin_lock_irqsave(&g.lock, flags);
 	iq = c->iq;
 	cb = c->bufs;
-	key = p.src.w | (p.src.h << 14) | ((unsigned int)dei_src_type(p.src_fmt, p.interlace) << 28);
-	if (!tmnr || key != c->ref_key)	/* TMNR off or a new picture size */
+	key = dei_ref_key(&p);
+	if (!tmnr || key != c->ref_key)	/* TMNR off or a new picture layout */
 		req->nrelease += refs_take(c, req->release + req->nrelease);
 	c->ref_key = key;
 	refs = c->refs;

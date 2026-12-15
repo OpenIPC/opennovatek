@@ -87,13 +87,24 @@ Same names and defaults as the vendor: `mod_init` 1, `max_h_size` 960,
 - No `/proc` IQ files; `dif_en` (only settable there) stays 1.
 - Window alignments are checked once, by kdrv_dei (the vendor checks in
   kflow_dei and again in kdrv_dei); a refused job fails either way. A
-  field height that is not a multiple of 16 (540-line 1080i) is refused,
-  as by the vendor; vcap316 has no 1080i norm, its interlaced norms give
-  288/240-line fields (docs/dei.md).
+  height that is not a multiple of 16 (a 1080-line 1080i frame) is
+  refused, as by the vendor; vcap316 has no 1080i norm, its interlaced
+  norms give 576/480-line frames (docs/dei.md).
+
+Source heights (`ID_SRC_DIM`, `ID_SRC_BG_DIM`) are the frame's, both
+fields, as the destination's. They go to the engine unchanged, as the
+vendor's, and the engine reads half of them from each field. A source
+buffer is one 4:2:2 frame (`bg_w * bg_h * 2` bytes) for either source
+type. A job whose source and destination windows differ in height fails
+(the engine does not scale; the vendor would leave rows unwritten), and
+the TMNR references are dropped when the window, the source type or the
+buffer size changes.
 
 Tested: host (`tests/kflow_dei_test.c`: ioctl numbers and sizes,
 properties, DIDN modes, stripes, defaults, thresholds, configurations,
 hw info), in qemu-bench (`tools/dei_ioctl` round trips;
 `tests/dei_selftest`: D1, two-stripe, chained, bad, refused jobs,
-references reserved/freed through em buffer operations). Not tested
-against the stock App (its pipeline needs vcap and gs, not replaced yet).
+references reserved/freed through em buffer operations). On the NT98332
+(the same engine): em jobs of a 720x576 frame, interleaved and as two
+fields one after the other, deinterlaced whole. Not tested against the
+stock App (its pipeline needs vcap and gs, not replaced yet).

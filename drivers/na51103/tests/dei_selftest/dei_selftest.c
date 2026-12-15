@@ -8,7 +8,7 @@
  *    with the right status.
  *  - kflow: em jobs through the "kflow_dei" entity's putjob (looked up
  *    with em_get_entity_info_by_fd, as em_putjob would call it): a D1
- *    field pair, a two-stripe 1920-wide job, a chain of two jobs, a job
+ *    frame, a two-stripe 1920-wide job, a chain of two jobs, a job
  *    with bad properties (fails, still calls back).
  *  - pixels (pixels=1, qemu-bench's DEI model deinterlaces): a
  *    progressive picture whose bottom field has a block the top one has
@@ -17,7 +17,7 @@
  *    keeps the block (a weave), all motion (bob) loses the last odd row
  *    to its neighbour; without detectors the fields are woven.
  *
- * The buffers are at 0x09600000.. (past Linux and the HDAL area on the AHB
+ * The buffers are at 0x09600000..0x09c00000 (past Linux and the HDAL area on the AHB
  * board's layout). Every check is logged; insmod fails (-EINVAL) if one
  * does not hold.
  */
@@ -50,7 +50,7 @@ static int failures, checks;
 } while (0)
 
 #define SRC_PA	0x09600000
-#define DST_PA	0x09800000
+#define DST_PA	0x09a00000	/* 4 MiB past SRC_PA: no job here reads further */
 #define AREA	0x00600000	/* SRC_PA.. mapped for the pixel checks */
 
 static int pixels;
@@ -126,10 +126,10 @@ static void st_cfg(struct dei_drv_job_cfg *c, unsigned int x)
 	c->src.addr[0] = SRC_PA;
 	c->src.addr[1] = SRC_PA + 1920 * 2;
 	c->src.bg_w = 1920;
-	c->src.bg_h = 288;
+	c->src.bg_h = 576;	/* source heights: the frame's (two fields) */
 	c->src.x = x;
 	c->src.w = 720;
-	c->src.h = 288;
+	c->src.h = 576;
 	c->dst.fmt = DEI_DRV_DST_YUV420;
 	c->dst.addr[0] = DST_PA;
 	c->dst.bg_w = 1920;
@@ -220,7 +220,7 @@ static void test_kdrv(void)
 		ST_EQ(s[i].calls, 1);
 	}
 
-	/* pixels: 64x32 fields of an interleaved frame into a 64x64 4:2:2 frame */
+	/* pixels: a 64x64 interleaved frame (32-line fields) into a 64x64 4:2:2 frame */
 	for (i = 0; pixels && area && i < 4; i++) {
 		struct dei_drv_job_cfg *c = &s[0].jobs[0].cfg;
 
@@ -229,7 +229,7 @@ static void test_kdrv(void)
 		st_head_init(&s[0], 1);
 		c->src.addr[1] = SRC_PA + 64 * 2;
 		c->src.bg_w = c->src.w = 64;
-		c->src.bg_h = c->src.h = 32;
+		c->src.bg_h = c->src.h = 64;
 		c->src.x = c->dst.x = 0;
 		c->dst.fmt = DEI_DRV_DST_YUV422;
 		c->dst.bg_w = c->dst.w = 64;
@@ -293,17 +293,17 @@ static void st_job_init(struct st_job *s, void *entity, unsigned int w, unsigned
 	P(ID_SRC_BG_DIM, (w << 16) | h);
 	P(ID_SRC_DIM, (w << 16) | h);
 	P(ID_DST_FMT, 0x10);
-	P(ID_DST_BG_DIM, (w << 16) | (h * 2));
-	P(ID_DST_DIM, (w << 16) | (h * 2));
+	P(ID_DST_BG_DIM, (w << 16) | h);
+	P(ID_DST_DIM, (w << 16) | h);
 	P(ID_FRAME_INTERLACE, 1);
 	P(0x703, didn);
 #undef P
 	s->job.in_buf.count = 1;
 	s->job.in_buf.buf[0].addr_pa = SRC_PA;
-	s->job.in_buf.buf[0].size = w * h * 4;
+	s->job.in_buf.buf[0].size = w * h * 2;	/* one 4:2:2 frame */
 	s->job.out_buf.count = 1;
 	s->job.out_buf.buf[0].addr_pa = DST_PA;
-	s->job.out_buf.buf[0].size = w * h * 3;
+	s->job.out_buf.buf[0].size = w * h * 3 / 2;
 }
 
 static void test_kflow(void)
@@ -331,8 +331,8 @@ static void test_kflow(void)
 	ST_EQ(em_query_entity_name(EM_FD(TYPE_DI, 0, 0, 0), name, sizeof(name)), 0);
 	ST_CHECK(!strcmp(name, "kflow_dei_0_0_0"));
 
-	/* D1: 720x288 fields, spatial + temporal deinterlace */
-	st_job_init(&s[0], e, 720, 288, 0x30);
+	/* D1: a 720x576 frame of two 288-line fields, spatial + temporal deinterlace */
+	st_job_init(&s[0], e, 720, 576, 0x30);
 	root_calls = 0;
 	reinit_completion(&root_done);
 	ST_EQ(e->ops->putjob(&s[0].job), 0);
@@ -340,23 +340,23 @@ static void test_kflow(void)
 	ST_EQ(root_calls, 1);
 	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
 
-	/* 960H NTSC fields (960x240), the widest interlaced norm of vcap316 */
-	st_job_init(&s[0], e, 960, 240, 0x30);
+	/* 960H NTSC (960x480), the widest interlaced norm of vcap316 */
+	st_job_init(&s[0], e, 960, 480, 0x30);
 	reinit_completion(&root_done);
 	ST_EQ(e->ops->putjob(&s[0].job), 0);
 	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
 	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
 
 	/* 1920 wide: two stripes, one callback */
-	st_job_init(&s[0], e, 1920, 544, 0x20);
+	st_job_init(&s[0], e, 1920, 576, 0x20);
 	reinit_completion(&root_done);
 	ST_EQ(e->ops->putjob(&s[0].job), 0);
 	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
 	ST_EQ(s[0].job.status, JOB_STATUS_FINISH);
 
 	/* a chain: one callback, on the root, after both */
-	st_job_init(&s[0], e, 720, 288, 0x20);
-	st_job_init(&s[1], e, 720, 240, 0x20);
+	st_job_init(&s[0], e, 720, 576, 0x20);
+	st_job_init(&s[1], e, 720, 480, 0x20);
 	s[0].job.next_job = &s[1].job;
 	root_calls = 0;
 	reinit_completion(&root_done);
@@ -372,7 +372,7 @@ static void test_kflow(void)
 
 		fill_prog(64);
 		memset(VA(DST_PA), 0, 64 * 64 * 2);
-		st_job_init(&s[0], e, 64, 32, 0x20);
+		st_job_init(&s[0], e, 64, 64, 0x20);
 		reinit_completion(&root_done);
 		ST_EQ(e->ops->putjob(&s[0].job), 0);
 		ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
@@ -386,23 +386,32 @@ static void test_kflow(void)
 		pr_info("dei_selftest: kflow pixels: the interleaved frame deinterlaced into 4:2:0\n");
 	}
 
+	/* a field-height source into a frame: refused, not half written */
+	st_job_init(&s[0], e, 720, 576, 0x20);
+	s[0].in[1].value = (720 << 16) | 288;
+	s[0].in[2].value = (720 << 16) | 288;
+	reinit_completion(&root_done);
+	ST_EQ(e->ops->putjob(&s[0].job), 0);
+	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
+	ST_EQ(s[0].job.status, JOB_STATUS_FAIL);
+
 	/* bad properties: the job fails, the callback still comes */
-	st_job_init(&s[0], e, 720, 288, 0x20);
+	st_job_init(&s[0], e, 720, 576, 0x20);
 	s[0].in[0].value = 0x10;	/* a YUV420 source */
 	reinit_completion(&root_done);
 	ST_EQ(e->ops->putjob(&s[0].job), 0);
 	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
 	ST_EQ(s[0].job.status, JOB_STATUS_FAIL);
 
-	/* a 1080i field of 540 lines is not 16-aligned: the engine refuses it */
-	st_job_init(&s[0], e, 1920, 540, 0x20);
+	/* a 1080i frame (1080 lines) is not 16-aligned: the engine refuses it */
+	st_job_init(&s[0], e, 1920, 1080, 0x20);
 	reinit_completion(&root_done);
 	ST_EQ(e->ops->putjob(&s[0].job), 0);
 	ST_CHECK(wait_for_completion_timeout(&root_done, 2 * HZ) > 0);
 	ST_EQ(s[0].job.status, JOB_STATUS_FAIL);
 
 	/* a job for a minor the entity does not have is rejected */
-	st_job_init(&s[0], e, 720, 288, 0);
+	st_job_init(&s[0], e, 720, 576, 0);
 	s[0].job.fd = EM_FD(TYPE_DI, 0, 0, 4000);
 	ST_EQ(e->ops->putjob(&s[0].job), -1);
 	ST_EQ(e->ops->stop(EM_FD(TYPE_DI, 0, 0, 0)), 0);
@@ -461,7 +470,7 @@ static void test_refs(void)
 
 	em_register_buffer_ops(&st_buf_ops);
 	for (i = 0; i < 3; i++) {
-		st_job_init(s, e, 720, 288, 0x31);
+		st_job_init(s, e, 720, 576, 0x31);
 		s->job.fd = fd;
 		s->job.container = container;
 		s->job.internal_flags = FLAGS_PUTJOB;

@@ -37,7 +37,10 @@
 #define DEI_FUNC_TMDI		0x4
 #define DEI_ID_DIDN_MODE	0x703
 
-/* source: only YUV422; interlace 0 -> two fields after each other, 1/2 -> interleaved */
+/*
+ * source: only YUV422; interlace 0 -> two fields after each other, 1/2 ->
+ * interleaved. Either way its heights are the frame's (two fields).
+ */
 static inline int dei_src_type(unsigned int em_fmt, unsigned int interlace)
 {
 	if (em_fmt != DEI_EM_YUV422)
@@ -263,25 +266,29 @@ struct dei_job_bufs {
 };
 
 /*
- * The job's buffers hold what the engine reads and writes: the source's two
- * fields (interleaved: 2 * bg_h lines of bg_w 4:2:2 pixels; one after the
- * other: at least bg_w * bg_h bytes each, the second field's offset) and,
- * per enabled channel, a whole destination picture (the vendor's
+ * The job's buffers hold what the engine reads and writes: the source frame
+ * and, per enabled channel, a whole destination picture (the vendor's
  * dei_uti_get_dst_buf_sz). NULL, or what does not fit.
+ *
+ * Source heights are the frame's (both fields), for either source type:
+ * the engine reads h / 2 lines of each field (measured on the NT98332: a
+ * field height deinterlaces the top half of the picture only), and the
+ * vendor puts type 0's bottom field at bg_w * bg_h bytes, half of a
+ * bg_w x bg_h 4:2:2 frame. So the source is bg_h lines of bg_w 4:2:2
+ * pixels: interleaved, or two bg_h / 2-line fields one after the other.
  */
 static inline const char *dei_bufs_check(const struct dei_vg_param *p,
 					 const struct dei_job_bufs *b, unsigned int src_size,
 					 const unsigned int dst_size[2])
 {
-	int st = dei_src_type(p->src_fmt, p->interlace), dt = dei_dst_type(p->dst_fmt), i;
+	int dt = dei_dst_type(p->dst_fmt), i;
 	unsigned long long need;
 
 	/* the engine's 13-bit sizes (dei_chk_bound): the products below cannot wrap */
 	if (p->src.bg_w > 0x1fff || p->src.bg_h > 0x1fff ||
 	    p->dst.bg_w > 0x1fff || p->dst.bg_h > 0x1fff)
 		return "picture past 8191 x 8191";
-	need = (unsigned long long)p->src.bg_w * p->src.bg_h *
-	       (st == DEI_DRV_SRC_YUV422_INTER ? 4 : 2);
+	need = (unsigned long long)p->src.bg_w * p->src.bg_h * 2;
 	if (need > src_size || b->src_pa + need > 0x100000000ull)
 		return "source past its buffer";
 	need = dei_dst_buf_size(p->dst.bg_w, p->dst.bg_h, dt);
@@ -441,7 +448,25 @@ static inline int dei_check_param(const struct dei_vg_param *p)
 		return DEI_PTY_ERR_DIM;
 	if (dei_stripes(p->src.w) > DEI_MAX_STRIPES)
 		return DEI_PTY_ERR_DIM;
+	/*
+	 * the engine does not scale: a destination window taller than the
+	 * source (a field height against a frame) leaves rows unwritten
+	 */
+	if (p->src.h != p->dst.h)
+		return DEI_PTY_ERR_DIM;
 	return 0;
+}
+
+/*
+ * What the channel's TMNR references must share with a job to be read as
+ * its previous frames: the window, the source type and the buffer size
+ * (the reference ports take the job's bg_w as their stride).
+ */
+static inline unsigned long long dei_ref_key(const struct dei_vg_param *p)
+{
+	return p->src.w | (unsigned long long)p->src.h << 16 |
+	       (unsigned long long)p->src.bg_w << 32 | (unsigned long long)p->src.bg_h << 48 |
+	       (dei_src_type(p->src_fmt, p->interlace) == DEI_DRV_SRC_YUV422_INTER ? 1ull << 15 : 0);
 }
 
 /* ---- DI_IOC_GET_HW_SPEC_INFO (the vendor's dei_roi_get_hw_info) ---- */
