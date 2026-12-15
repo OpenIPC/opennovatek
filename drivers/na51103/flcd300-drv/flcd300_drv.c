@@ -64,6 +64,9 @@ struct lcd310 {
 	/* the colour blocks of planes 0 and 1 */
 	struct l3_iq iq[L3_IQ_PLANES];
 	struct proc_dir_entry *iq_proc[7];
+	/* the high-priority DDR request levels (lcd310_logic.h) */
+	struct l3_ddr_req ddr_req;
+	struct proc_dir_entry *ddr_req_proc;
 };
 
 /* the clock is named after the device on NA51103; a sharing chip may differ */
@@ -267,6 +270,7 @@ int lcd310_set_mode(struct lcd310 *l, const struct l3_timing *t,
 		lcd310_write_iq_defaults(l);
 		for (n = 0; n < L3_IQ_PLANES; n++)
 			lcd310_write_iq(l, n);
+		l3_write_ddr_req(&l->io, &l->ddr_req);
 		l3_set(&l->io, L3_CTRL, 0, L3_UPDATE);
 	}
 	spin_unlock_irqrestore(&l->lock, flags);
@@ -820,6 +824,90 @@ static const struct proc_ops state_ops = {
 	.proc_release	= single_release,
 };
 
+/*
+ * ddr_req, as the vendor's (NA51068 flcd300-pip):
+ *   echo <enable 0/1> <plane 0~2> <y_hth> <y_lth> <cbr_hth> <cbr_lth> > ddr_req
+ * levels 0..1023 line-buffer entries, each high level at least its low
+ * one; the enable is the controller's, for every plane. Trailing numbers
+ * left out keep their values. Read: the levels, and the controller's
+ * high-priority request counter and its maximum.
+ */
+static int ddr_req_show(struct seq_file *m, void *v)
+{
+	struct lcd310 *l = m->private;
+	struct l3_ddr_req q;
+	unsigned long flags;
+	unsigned int cnt, max;
+	int i;
+
+	spin_lock_irqsave(&l->lock, flags);
+	q = l->ddr_req;
+	cnt = l3_mmio_r(l, L3_DDR_REQ_CNT);
+	max = l3_mmio_r(l, L3_DDR_REQ_MAX);
+	spin_unlock_irqrestore(&l->lock, flags);
+	seq_printf(m, "DDR request enable: %d \n", q.enable);
+	for (i = 0; i < LCD300_PLANES; i++) {
+		seq_printf(m, "  Ch%d Y DDR High Level Threshold:%u \n", i, q.level[i][0]);
+		seq_printf(m, "  Ch%d Y DDR Low Level Threshold:%u \n", i, q.level[i][1]);
+		seq_printf(m, "  Ch%d Cbr DDR High Level Threshold:%u \n", i, q.level[i][2]);
+		seq_printf(m, "  Ch%d Cbr DDR Low Level Threshold:%u \n", i, q.level[i][3]);
+	}
+	seq_printf(m, "High Priority request counter:%u \n", cnt);
+	seq_printf(m, "High Priority request maximum counter:%u \n", max);
+	seq_puts(m, "echo <enable 0/1> <plane 0~2> <y_ddr_hth 0~1023> <y_ddr_lth 0~1023> <cbr_ddr_hth 0~1023> <cbr_ddr_lth 0~1023> > ddr_req \n");
+	return 0;
+}
+
+static int ddr_req_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, ddr_req_show, PDE_DATA(inode));
+}
+
+static ssize_t ddr_req_write(struct file *file, const char __user *buf, size_t len, loff_t *pos)
+{
+	struct lcd310 *l = PDE_DATA(file_inode(file));
+	struct l3_ddr_req q;
+	unsigned long flags;
+	int v[6], n = 0, i;
+	char tmp[96], *s = tmp, *tok;
+
+	if (!len || len >= sizeof(tmp) || copy_from_user(tmp, buf, len))
+		return -EINVAL;
+	tmp[len] = 0;
+	while ((tok = strsep(&s, " \t\n")) && n < ARRAY_SIZE(v)) {
+		if (!*tok)
+			continue;
+		if (kstrtoint(tok, 0, &v[n++]))
+			return -EINVAL;
+	}
+	if (n < 2 || v[0] < 0 || v[0] > 1 || v[1] < 0 || v[1] >= LCD300_PLANES)
+		return -EINVAL;
+	for (i = 2; i < n; i++)
+		if (v[i] < 0)
+			return -EINVAL;
+	spin_lock_irqsave(&l->lock, flags);
+	q = l->ddr_req;
+	q.enable = v[0];
+	for (i = 2; i < n; i++)
+		q.level[v[1]][i - 2] = v[i];
+	if (l3_ddr_req_check(&q)) {
+		spin_unlock_irqrestore(&l->lock, flags);
+		return -EINVAL;
+	}
+	l->ddr_req = q;
+	l3_write_ddr_req(&l->io, &q);
+	spin_unlock_irqrestore(&l->lock, flags);
+	return len;
+}
+
+static const struct proc_ops ddr_req_ops = {
+	.proc_open	= ddr_req_open,
+	.proc_read	= seq_read,
+	.proc_write	= ddr_req_write,
+	.proc_lseek	= seq_lseek,
+	.proc_release	= single_release,
+};
+
 static void lcd310_proc_init(struct lcd310 *l)
 {
 	struct proc_dir_entry *root = flcd300_proc_root(l->idx);
@@ -834,6 +922,7 @@ static void lcd310_proc_init(struct lcd310 *l)
 		l->iq_proc[i] = proc_create_data(iq_name[i], 0644, root, &iq_ops,
 						 &iq_files[l->idx][i]);
 	}
+	l->ddr_req_proc = proc_create_data("ddr_req", 0644, root, &ddr_req_ops, l);
 }
 
 static void lcd310_proc_remove(struct lcd310 *l)
@@ -847,6 +936,8 @@ static void lcd310_proc_remove(struct lcd310 *l)
 	for (i = 0; i < ARRAY_SIZE(iq_name); i++)
 		if (l->iq_proc[i])
 			remove_proc_entry(iq_name[i], root);
+	if (l->ddr_req_proc)
+		remove_proc_entry("ddr_req", root);
 }
 
 static int lcd310_probe(struct platform_device *pdev)
@@ -872,6 +963,7 @@ static int lcd310_probe(struct platform_device *pdev)
 	l->io.r = l3_mmio_r;
 	for (i = 0; i < L3_IQ_PLANES; i++)
 		l3_iq_default(&l->iq[i]);
+	l3_ddr_req_default(&l->ddr_req);
 
 	/* the clock driver releases the reset and ungates the block */
 	l->clk = clk_get(NULL, LCD310_CLK_NAME(pdev));
@@ -895,6 +987,8 @@ static int lcd310_probe(struct platform_device *pdev)
 	}
 	/* a display U-Boot started (the boot logo) stays as it is */
 	l->running = !!(readl(l->base + L3_VTC_CTRL) & VTC_EN);
+	/* the DDR request levels now, as the vendor's dev_construct() (a running boot logo too) */
+	l3_write_ddr_req(&l->io, &l->ddr_req);
 	/* the palette's first eight entries as the vendor's reset leaves them */
 	for (i = 0; i < ARRAY_SIZE(l3_palette_default); i++)
 		lcd310_set_palette(l, i, l3_palette_default[i]);

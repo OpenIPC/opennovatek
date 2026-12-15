@@ -88,6 +88,18 @@
 #define L3_WB_FMT	0x558
 #define L3_WB_LOFS	0x564		/* line offsets, 32-bit words */
 #define L3_WB_CLOFS	0x568
+/*
+ * DDR requests at high priority (struct l3_ddr_req): while a plane's share
+ * of the line buffer holds fewer than its low level of entries, the
+ * controller asks the DDR arbiter at high priority, until it holds the
+ * high level again
+ */
+#define L3_DDR_REQ	0x744
+#define  DDR_REQ_EN	(1u << 31)
+#define  DDR_REQ_ONE	(1u << 0)	/* both vendors write it with the enable */
+#define L3_DDR_REQ_TH(n)	(0x748 + 8 * (n))	/* luma pair(high, low), +4 chroma */
+#define L3_DDR_REQ_CNT	0x760		/* high-priority requests (read) */
+#define L3_DDR_REQ_MAX	0x764		/* their maximum (read) */
 #define L3_VTC_CTRL	0x800
 #define  VTC_EN		(1u << 0)
 #define  VTC_MODE	(1u << 19 | 1u << 16 | 1u << 7 | 1u << 1)
@@ -693,6 +705,61 @@ static inline int l3_write_mode(const struct l3_io *io, const struct l3_timing *
 	l3_w(io, L3_INT_EN, L3_INT_FRAME);
 	l3_set(io, L3_VTC_CTRL, 0, VTC_EN);
 	return 0;
+}
+
+/*
+ * The high-priority DDR requests, as the vendor's flcd300-pip sets them
+ * (NA51068 2.1.24: dev_construct, then its /proc ddr_req; NA51103's stock
+ * firmware leaves the same values in 0x744..0x75C): on, each plane's luma
+ * and chroma asking at high priority below 32 entries, until 128. Without
+ * them the controller only ever asks at its normal priority, and a busy
+ * DDR (the decoders, the scalers, the AI engines) empties its line buffer:
+ * an underrun (L3_INT_STS bit 4), a torn or lost picture on the monitor.
+ */
+#define L3_DDR_REQ_LEVEL_MAX	1023
+#define L3_DDR_REQ_HIGH		128
+#define L3_DDR_REQ_LOW		32
+
+struct l3_ddr_req {
+	int enable;
+	/* per plane: luma high, luma low, chroma high, chroma low (entries) */
+	unsigned int level[LCD300_PLANES][4];
+};
+
+static inline void l3_ddr_req_default(struct l3_ddr_req *q)
+{
+	int i;
+
+	q->enable = 1;
+	for (i = 0; i < LCD300_PLANES; i++) {
+		q->level[i][0] = q->level[i][2] = L3_DDR_REQ_HIGH;
+		q->level[i][1] = q->level[i][3] = L3_DDR_REQ_LOW;
+	}
+}
+
+/* 0, or -EINVAL: a level past 1023, or a high level under its low one */
+static inline int l3_ddr_req_check(const struct l3_ddr_req *q)
+{
+	int i, k;
+
+	for (i = 0; i < LCD300_PLANES; i++)
+		for (k = 0; k < 4; k += 2)
+			if (q->level[i][k] > L3_DDR_REQ_LEVEL_MAX ||
+			    q->level[i][k + 1] > q->level[i][k])
+				return -EINVAL;
+	return 0;
+}
+
+/* the levels first, then the enable, as the vendor writes them */
+static inline void l3_write_ddr_req(const struct l3_io *io, const struct l3_ddr_req *q)
+{
+	int i;
+
+	for (i = 0; i < LCD300_PLANES; i++) {
+		l3_w(io, L3_DDR_REQ_TH(i), l3_pair(q->level[i][0], q->level[i][1]));
+		l3_w(io, L3_DDR_REQ_TH(i) + 4, l3_pair(q->level[i][2], q->level[i][3]));
+	}
+	l3_w(io, L3_DDR_REQ, (q->enable ? DDR_REQ_EN : 0) | DDR_REQ_ONE);
 }
 
 /* layer n shows plane map[n], as the kernel driver writes it (three fields) */

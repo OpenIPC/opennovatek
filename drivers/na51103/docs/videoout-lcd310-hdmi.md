@@ -68,6 +68,9 @@ All 32 bits. "pair(hi, lo)" is `hi << 16 | lo`.
 | 0x548 / 0x550 | WB_ADDR / WB_CADDR | the buffer; the CbCr plane (4:2:0: + w·h) |
 | 0x558 | WB_FMT | 0 YUV 4:2:2 (U Y0 V Y1), 1 4:2:0, 2 SCE (NA51103; NA51068 has no format: 4:2:2) |
 | 0x564 / 0x568 | WB_LOFS / WB_CLOFS | line offsets in 32-bit words (NA51103) |
+| 0x744 | DDR_REQ | bit 31: the planes ask the DDR arbiter at high priority when their line buffer runs low; bit 0 written as 1 with it (both vendors) |
+| 0x748 + 8·n | DDR_REQ_TH | plane n: luma pair(high, low), +4 chroma, in line-buffer entries (0..1023): below low the requests go at high priority until high. The vendor's (NA51068 `dev_construct`, NA51103 stock firmware): on, 128 / 32 everywhere |
+| 0x760 / 0x764 | DDR_REQ_CNT / MAX | high-priority requests (read), and the largest count |
 | 0x800 | VTC_CTRL | bit 0 timing generator on; bits 19, 16, 7, 1: the mode the vendor runs (RGB out, HDTV) |
 | 0x804 / 0x808 | H timing | pair(back porch, front porch); pair(sync, active) |
 | 0x80C / 0x810 | V timing | the same, lines |

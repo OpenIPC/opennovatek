@@ -564,6 +564,37 @@ static void test_iq_cursor(void)
 	CHECK_EQ(font[8], 0x33);
 }
 
+/* the high-priority DDR requests: the vendor's defaults and register words */
+static void test_ddr_req(void)
+{
+	struct l3_ddr_req q;
+	int i;
+
+	l3_ddr_req_default(&q);
+	CHECK_EQ(l3_ddr_req_check(&q), 0);
+	memset(regs, 0, sizeof(regs));
+	l3_write_ddr_req(&io, &q);
+	/* NA51103's stock firmware: 0x80000001, then 0x00800020 per plane and component */
+	CHECK_EQ(regs[L3_DDR_REQ / 4], 0x80000001);
+	for (i = 0; i < LCD300_PLANES; i++) {
+		CHECK_EQ(regs[L3_DDR_REQ_TH(i) / 4], 0x00800020);
+		CHECK_EQ(regs[L3_DDR_REQ_TH(i) / 4 + 1], 0x00800020);
+	}
+	CHECK_EQ(L3_DDR_REQ_TH(2) + 4, 0x75C);
+	CHECK_EQ(regs[L3_DDR_REQ_CNT / 4], 0);		/* read-only counters untouched */
+	q.enable = 0;
+	q.level[1][2] = 1023;
+	q.level[1][3] = 0;
+	l3_write_ddr_req(&io, &q);
+	CHECK_EQ(regs[L3_DDR_REQ / 4], 1);		/* off: bit 0 still written */
+	CHECK_EQ(regs[L3_DDR_REQ_TH(1) / 4 + 1], 0x03ff0000);
+	q.level[0][1] = 129;				/* low above high */
+	CHECK_EQ(l3_ddr_req_check(&q), -EINVAL);
+	q.level[0][1] = 32;
+	q.level[2][0] = 1024;
+	CHECK_EQ(l3_ddr_req_check(&q), -EINVAL);
+}
+
 int main(void)
 {
 	test_timings();
@@ -576,5 +607,6 @@ int main(void)
 	test_write_plane();
 	test_writeback();
 	test_iq_cursor();
+	test_ddr_req();
 	TEST_DONE();
 }

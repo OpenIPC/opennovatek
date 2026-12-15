@@ -18,7 +18,8 @@ generator starts: with the GUI plane's window left empty an NT98332 at
 `lcd310_set_vsync_cb` (called from the IRQ thread at each frame end),
 `lcd310_frame_count`, `lcd310_get_info`.
 
-Probing touches nothing but the interrupt enable: an output U-Boot started
+Probing touches nothing but the interrupt enable, the palette's first
+entries and the high-priority DDR requests (`ddr_req`): an output U-Boot started
 (the boot logo) stays up until a mode is set, and stays when the module is
 unloaded.
 
@@ -27,6 +28,7 @@ unloaded.
 | File | |
 |---|---|
 | `lcdc_state` | running or not, frames and interrupts counted, the mode, each plane |
+| `ddr_req` | the high-priority DDR requests, the vendor's file: `echo <enable 0/1> <plane 0~2> <y_hth> <y_lth> <cbr_hth> <cbr_lth> > ddr_req` (levels 0..1023, each high at least its low; numbers left out stay), read: the levels and the request counters. On at 128 / 32 from probe, as the vendor |
 | `brightness`, `contrast`, `hue`, `hue_sat`, `sharpness`, `ce`, `ygamma` | the vendor's IQ files, its formats: planes 0 and 1's colour blocks, `echo <plane> <values> > file` written at once (see below) |
 
 ## Colour blocks and the hardware cursor
