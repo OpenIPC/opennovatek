@@ -62,7 +62,7 @@ All 32 bits. "pair(hi, lo)" is `hi << 16 | lo`.
 | 0x500..0x518 | SDO | output scaler, desktop to screen: bypass (bit 8 on, [1:0] = 3 for 1:1), algorithm, source, destination, step, divisor, averaging as SDI |
 | 0x51C..0x528 | SDO1 | the second output scaler (the write-back's): destination, step, divisor, averaging as SDO; `0x500` bit 1 bypass, bit 5 its crop, bit 9 on |
 | 0x52C + 8·n | SDO n crop | x \| w << 16, then y \| h << 16 (0: off) |
-| 0x53C | WB_CTRL | write-back: bit 0 on, bit 2 the CbCr DMA (4:2:0, NA51103), bit 4 the source (0 SDO1, 1 the screen as the timing generator sends it), [12:8] FIFO threshold (16); NA51068 writes its DMA channel in bit 3 |
+| 0x53C | WB_CTRL | write-back: bit 0 on, bit 2 the CbCr DMA (4:2:0, NA51103), bit 4 the source (0 SDO1, 1 the screen as the timing generator sends it), [12:8] FIFO threshold (the vendors' 16; 8 on NA51068, where 16 makes about one frame in 250 underrun from its fifth line on); NA51068 writes its DMA channel in bit 3 |
 | 0x540 | WB_XY | pair(y, x): the picture in the buffer (x even) |
 | 0x544 | WB_SIZE | pair(h, w): the buffer (at most 1920x1080) |
 | 0x548 / 0x550 | WB_ADDR / WB_CADDR | the buffer; the CbCr plane (4:2:0: + w·h) |
