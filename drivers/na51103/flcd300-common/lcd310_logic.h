@@ -82,10 +82,12 @@
 #define  WB_FROM_VTC	(1u << 4)	/* the screen, not SDO1 */
 #define  WB_FIFO_TH(n)	((n) << 8)	/* 1..31; both vendors write 16 */
 /*
- * NA51068 at 16: one frame in ~250 (a 1080p50 desktop, 720x576 4:2:2 out)
- * underruns from its fifth line to its end, the line buffer full and no
- * high-priority DDR request raised, whatever the DDR load; 4, 8, 24 and 31
- * do not, the write-back still writing every frame. NA51103 keeps 16.
+ * NA51068 at 16: one frame in ~250 (a 1080p50 desktop, 720x576 4:2:2 out,
+ * the only mode measured) underruns from its fifth line to its end, the
+ * line buffer full and no high-priority DDR request raised, whatever the
+ * DDR load: 14 to 25 events in 120 s. At 4, 8, 24 and 31: 0 or 1 in 120 s
+ * (8: 0 in 540 s), the write-back still writing every frame; 8, inside
+ * that range, is used. NA51103 keeps 16.
  */
 #define  WB_FIFO_TH_NA51068	8
 #define L3_WB_XY	0x540		/* the picture in the buffer: y << 16 | x */
