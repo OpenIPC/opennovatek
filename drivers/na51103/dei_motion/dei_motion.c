@@ -49,9 +49,10 @@ struct dm_buf {
 };
 
 struct dm_slot {
-	struct dm_buf ref;	/* the reference, read and written in place */
+	struct dm_buf ref;	/* the reference, read and written in place, where the caller has none */
 	struct dm_buf var;
 	struct dm_buf mot;
+	u64 ref_pa;		/* the reference in use */
 	u16 w, h, stride;	/* what the reference holds */
 	u8 primed;
 };
@@ -73,7 +74,7 @@ static struct device *dm_dev;
 
 static int dm_alloc(struct dm_buf *b, size_t size)
 {
-	b->va = dma_alloc_coherent(dm_dev, size, &b->pa, GFP_KERNEL);
+	b->va = dma_alloc_coherent(dm_dev, size, &b->pa, GFP_KERNEL | __GFP_NOWARN);
 	if (!b->va)
 		return -ENOMEM;
 	b->size = size;
@@ -132,7 +133,7 @@ static void dm_build(struct dei_drv_job_cfg *c, const struct dei_motion_req *q, 
 	c->src.h = h;
 
 	c->dst.fmt = DEI_DRV_DST_YUV422;
-	c->dst.addr[0] = (u32)f->dst.pa;
+	c->dst.addr[0] = q->dst_pa ? (u32)q->dst_pa : (u32)f->dst.pa;
 	c->dst.bg_w = w;
 	c->dst.bg_h = h;
 	c->dst.w = w;
@@ -143,8 +144,8 @@ static void dm_build(struct dei_drv_job_cfg *c, const struct dei_motion_req *q, 
 	c->ref_r = c->src;
 	c->ref_r.fmt = DEI_DRV_REF_YUV422_INTER;
 	c->ref_w = c->ref_r;
-	c->ref_w.addr[0] = (u32)s->ref.pa;
-	c->ref_w.addr[1] = (u32)s->ref.pa + off;
+	c->ref_w.addr[0] = (u32)s->ref_pa;
+	c->ref_w.addr[1] = (u32)s->ref_pa + off;
 	if (s->primed) {
 		c->ref_r.addr[0] = c->ref_w.addr[0];
 		c->ref_r.addr[1] = c->ref_w.addr[1];
@@ -211,7 +212,9 @@ static int dm_check(const struct dei_motion_req *q)
 	if (q->slot >= DEI_MOTION_SLOTS || !q->luma_pa || (q->luma_pa & 7) ||
 	    q->w < 64 || q->w > 1920 || (q->w & 31) || q->h < 64 || q->h > 1088 || (q->h & 31) ||
 	    q->stride < q->w || (q->stride & 7) ||
-	    q->luma_pa + (u64)q->stride * q->h > 0x100000000ull)
+	    q->luma_pa + (u64)q->stride * q->h > 0x100000000ull ||
+	    (q->ref_pa & 7) || q->ref_pa + (u64)q->stride * q->h > 0x100000000ull ||
+	    (q->dst_pa & 7) || q->dst_pa + (u64)q->w * q->h > 0x100000000ull)
 		return -EINVAL;
 	return 0;
 }
@@ -222,29 +225,33 @@ static long dm_run(struct dm_file *f, struct dei_motion_req *q)
 	unsigned int bw = q->stride / 2, r, rows, cols;
 	struct dm_slot *s;
 	struct dm_job *j;
-	u64 t0;
+	u64 t0, ref;
 	int ret;
 
 	ret = dm_check(q);
 	if (ret)
 		return ret;
 	s = &f->slot[q->slot];
-	if (s->ref.va && (s->ref.size < ref_sz || s->stride != q->stride))
-		dm_slot_free(s);	/* another size: a new reference */
-	if (!s->ref.va && (dm_alloc(&s->ref, ref_sz) || dm_alloc(&s->var, DM_VAR_SZ) ||
-			   dm_alloc(&s->mot, DM_MOT_SZ))) {
+	/* the module's own reference: another size, or the caller's now */
+	if (s->ref.va && (q->ref_pa || s->ref.size < ref_sz || s->stride != q->stride))
+		dm_free(&s->ref);
+	if ((!s->var.va && (dm_alloc(&s->var, DM_VAR_SZ) || dm_alloc(&s->mot, DM_MOT_SZ))) ||
+	    (!q->ref_pa && !s->ref.va && dm_alloc(&s->ref, ref_sz))) {
 		dm_slot_free(s);
 		return -ENOMEM;
 	}
-	if (f->dst.size < dst_sz) {
+	if (!q->dst_pa && f->dst.size < dst_sz) {
 		dm_free(&f->dst);
 		if (dm_alloc(&f->dst, dst_sz))
 			return -ENOMEM;
 	}
-	if ((q->flags & DEI_MOTION_RESET) || s->w != q->w || s->h != q->h) {
+	ref = q->ref_pa ? q->ref_pa : s->ref.pa;
+	if ((q->flags & DEI_MOTION_RESET) || s->w != q->w || s->h != q->h ||
+	    s->stride != q->stride || s->ref_pa != ref) {
 		memset(s->var.va, 0, DM_VAR_SZ);
 		s->primed = 0;
 	}
+	s->ref_pa = ref;
 	s->w = q->w;
 	s->h = q->h;
 	s->stride = q->stride;

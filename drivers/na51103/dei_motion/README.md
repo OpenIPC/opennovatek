@@ -20,13 +20,16 @@ leaves nothing behind).
 
 | ioctl | |
 |---|---|
-| `DEI_MOTION_IOC_RUN` (`struct dei_motion_req`) | one picture: the luma plane's physical address (below 4 GiB), width (a multiple of 32, 64..1920), height (a multiple of 32, 64..1088), stride; the threshold factor `mult` and `y_var` (0: 1 and 8). Returns the map (`rows` x `cols`, bit c of `map[r]`: block (r, c) moved), `blocks` moved, `first` (no reference yet: nothing compared), `eng_us`. Waits for the engine (about 0.7 ms at 640x384). |
+| `DEI_MOTION_IOC_RUN` (`struct dei_motion_req`) | one picture: the luma plane's physical address (below 4 GiB), width (a multiple of 32, 64..1920), height (a multiple of 32, 64..1088), stride; optionally the stream's reference (`ref_pa`, stride x height bytes) and a destination (`dst_pa`, width x height, may be shared) from the caller's own memory, else the module's; the threshold factor `mult` and `y_var` (0: 1 and 8). Returns the map (`rows` x `cols`, bit c of `map[r]`: block (r, c) moved), `blocks` moved, `first` (no reference yet: nothing compared), `eng_us`. Waits for the engine (about 0.7 ms at 640x384). |
 | `DEI_MOTION_IOC_FORGET` (`u32` slot) | the stream went away: its buffers freed |
 
 What a slot costs: its reference (stride x height bytes: 240 KiB at
 640x384), 4 KiB of variance and 512 bytes of map, coherent DMA memory;
 and one destination the engine writes and nobody reads, per file, width x
-height bytes. The engine reads only the caller's luma and writes only the
+height bytes. A caller that gives its own reference and destination
+(vigil: from the HDAL user pool) leaves the module the variance and the
+map alone; where the kernel has no 256 KiB in one piece (NA51068's
+[dei_motion](../../na51068/dei_motion/)) that is what works. The engine reads only the caller's luma and writes only the
 module's own buffers.
 
 ## Measured (NBD80N36RA-KL-V3, NT98332)

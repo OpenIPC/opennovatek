@@ -9,8 +9,11 @@
  *
  * Each open file has its own slots (a stream each, the caller's numbering);
  * a slot's buffers are made on its first picture and freed by
- * DEI_MOTION_IOC_FORGET or when the file is closed. Plain C types: the
- * header also builds in user space.
+ * DEI_MOTION_IOC_FORGET or when the file is closed. The two large ones,
+ * the reference and the destination the engine writes, may be the
+ * caller's instead (ref_pa, dst_pa: from its media memory, where the
+ * kernel has no contiguous room for them). Plain C types: the header also
+ * builds in user space.
  */
 #ifndef _KDRV_VIDEOPROCESS_DEI_MOTION_ABI_H_
 #define _KDRV_VIDEOPROCESS_DEI_MOTION_ABI_H_
@@ -34,6 +37,9 @@ struct dei_motion_req {
 	uint32_t slot;		/* 0..DEI_MOTION_SLOTS-1 */
 	uint32_t flags;
 	uint64_t luma_pa;	/* the luma plane, below 4 GiB, 8-byte aligned */
+	uint64_t ref_pa;	/* 0, or the slot's reference: stride x h bytes, the caller's, read and
+				 * written by the engine only (the same one each picture of the slot) */
+	uint64_t dst_pa;	/* 0, or w x h bytes the engine writes and nobody reads (may be shared) */
 	uint16_t w, h;		/* pixels: w a multiple of 32 (64..1920), h of 32 (64..1088) */
 	uint16_t stride;	/* bytes a line, a multiple of 8, >= w */
 	uint8_t mult;		/* the blocks' motion threshold factor; 0: 1 */

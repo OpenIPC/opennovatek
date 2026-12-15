@@ -179,6 +179,7 @@ a README per module, host tests in `tests/<name>_test.c`, tools in
 | `hdal/kflow_videoprocess/vpe/kflow_vpe.ko` | [`open_kflow_vpe`](kflow_vpe/) | VPE em entity, `/dev/kflow_vpe` | — |
 | `hdal/kdrv_videoprocess/dei321/dei321_drv.ko` | [`open_dei321_drv`](dei321_drv/) | DEI321 ([docs](docs/dei321.md)) | — |
 | `hdal/kflow_videoprocess/di/kflow_di.ko` | [`open_kflow_di`](kflow_di/) | DI em entity, `/dev/kflow_di` | — |
+| (none) | [`open_dei_motion`](dei_motion/) | the DEI321's TMNR as a motion detector on progressive pictures, `/dev/dei_motion` (a recorder's detection gate) | the ABI and the engine's use |
 | `hdal/kdrv_videoosg/kdrv_osg.ko` | [`open_kdrv_osg`](kdrv_osg/) | OSG | kdrv_osg logic |
 | `hdal/kflow_videoosg/kflow_osg.ko` | [`open_kflow_osg`](kflow_osg/) | OSG em entity (NA51068 ioctl layer) | kflow_osg core |
 | `extdrv/gm2d.ko` | [`open_gm2d`](gm2d/) | GM2D + SSCA, `/dev/gm2d` ([docs](docs/gm2d.md)) | — |
