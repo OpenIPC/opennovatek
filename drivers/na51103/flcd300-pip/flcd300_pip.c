@@ -168,6 +168,20 @@ static void pip_outputs(struct pip *p, const struct l3_timing *t, enum l3_out ou
 	int hdmi_id, vga_id;
 
 	l3_codec_ids(t, &hdmi_id, &vga_id);
+	/*
+	 * The TVE's VGA codec only takes LCD310 as the DAC's source and powers
+	 * the DAC (tve100's setting); the timing is LCD310's. The vendor's has
+	 * one a size, at 60 Hz: a timing of that size at another refresh
+	 * (1920x1080 at 50, 30, 25 Hz; 1280x720 at 50) goes out on it, else
+	 * the DAC stayed off at those.
+	 */
+	if (vga_id < 0 && t->fps != 60) {
+		struct l3_timing t60 = *t;
+		int unused;
+
+		t60.fps = 60;
+		l3_codec_ids(&t60, &unused, &vga_id);
+	}
 	if (!(p->dispdev & HDMI_LCD300_RGB0) || out == L3_OUT_BT1120)
 		hdmi_id = -1;
 	/* the DAC is specified to 200 MHz */
