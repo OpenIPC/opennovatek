@@ -18,9 +18,10 @@ moved. The same device, ABI and use of the engine as NA51103's
 
 Each picture is a list of one job queued through `kdrv_dei321_trigger`,
 like `open_kflow_di`'s lists for a DVR's interlaced capture: the driver
-runs the lists one after another, so a capture list waits at most for one
-motion job (about 0.9 ms at 640x384), and neither touches the other's
-buffers.
+runs the lists one after another in the order they came, so a capture
+list waits for the motion jobs queued before it, one at most for each open
+`/dev/dei_motion` (a file's calls run one at a time; vigil keeps one file),
+about 0.9 ms each at 640x384; neither touches the other's buffers.
 
 ## Memory
 

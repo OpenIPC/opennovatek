@@ -87,6 +87,8 @@ static void test_job(void)
 	CHECK_EQ(reg_of(cmd, n, 0x114), 320 | 384 << 16);
 	CHECK_EQ(reg_of(cmd, n, 0x154), 0x1a000000 + 768);
 	CHECK_EQ(reg_of(cmd, n, 0x164), 0x02000000 + 768);
+	/* the last column's threshold is the window's (92 wide), not the buffer's */
+	CHECK_EQ(reg_of(cmd, n, 0x080) & 0xfff, 92 * 3 * 32 / 100);
 
 	/* a factor past the 12-bit fields: they stay at their top, not wrapped */
 	q.stride = 640;

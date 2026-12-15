@@ -100,8 +100,9 @@ static void dm_slot_free(struct dm_slot *s)
 	memset(s, 0, sizeof(*s));
 }
 
-/* The nine block thresholds, as the vendor's kflow computes them from the
- * buffer (first column 100 pixels, then 128; 32-line rows) */
+/* The nine block thresholds, as the vendor's kflow computes them (from its
+ * buffer, the window there; here the window's): first column 100 pixels,
+ * then 128; 32-line rows */
 static void dm_motion_th(unsigned short th[9], unsigned int mult, unsigned int bg_w, unsigned int bg_h)
 {
 	int i, r = ((int)bg_w - 100) % 128;
@@ -176,7 +177,8 @@ static void dm_build(struct dei_drv_job_cfg *c, const struct dei_motion_req *q, 
 	t->motion_var = 8;
 	t->fcs_th = 16;
 	t->fcs_weight = 8;
-	dm_motion_th(t->motion_th, q->mult ? q->mult : 1, bw, h);
+	/* the window's width: a padded buffer's would size the last column wrong */
+	dm_motion_th(t->motion_th, q->mult ? q->mult : 1, w, h);
 	t->dpr_motion_th = 64;
 	t->dpr_cnt_th = 1;
 

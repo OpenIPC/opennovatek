@@ -51,8 +51,9 @@ static inline int dm68_check(const struct dei_motion_req *q)
 	return 0;
 }
 
-/* The nine block thresholds, as kflow_di computes them from the buffer:
- * a first column 100 engine pixels wide, then 128; rows of 32 lines. */
+/* The nine block thresholds, as kflow_di computes them (from its buffer,
+ * the window there; here the window's): a first column 100 engine pixels
+ * wide, then 128; rows of 32 lines. */
 static inline void dm68_motion_th(u16 th[9], unsigned int mult, unsigned int bg_w,
 				  unsigned int bg_h)
 {
@@ -154,7 +155,8 @@ static inline void dm68_build(struct dei321_config_s *c, const struct dei_motion
 	t->motion_var = 8;
 	t->tmnr_fcs_th = 16;
 	t->tmnr_fcs_weight = 8;
-	dm68_motion_th(th, q->mult ? q->mult : 1, bw, h);
+	/* the window's width: a padded buffer's would size the last column wrong */
+	dm68_motion_th(th, q->mult ? q->mult : 1, w, h);
 	t->motion_top_lft_th = th[0];
 	t->motion_top_nrm_th = th[1];
 	t->motion_top_rgt_th = th[2];
