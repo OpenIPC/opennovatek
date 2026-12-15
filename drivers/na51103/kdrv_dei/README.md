@@ -5,7 +5,8 @@ deinterlacing of capture fields with temporal noise reduction. Its only
 user is [`open_kflow_dei`](../kflow_dei/). Registers, list format and job
 flow: [docs/dei.md](../docs/dei.md). API:
 [`include/kdrv_videoprocess/kdrv_dei.h`](../include/kdrv_videoprocess/kdrv_dei.h).
-AHB80N04R-MH-V3 (DVR) only; the NVR does not load it.
+On the AHB80N04R-MH-V3 (DVR) for kflow_dei; on the NVR for
+[`open_dei_motion`](../dei_motion/) only.
 
     insmod open_kdrv_dei.ko sw_bal_mode=1
 

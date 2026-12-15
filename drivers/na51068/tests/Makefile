@@ -11,7 +11,8 @@ TESTS   := $(patsubst %.c,%,$(wildcard *_test.c))
 all: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "  RUN  $$t"; ./$$t; done
 
-%_test: %_test.c $(wildcard ../*/*.[ch] ../include/*/*.h ../include/*.h) $(NA51103)/tests/host.h
+%_test: %_test.c $(wildcard ../*/*.[ch] ../include/*/*.h ../include/*.h) $(NA51103)/tests/host.h \
+	  $(NA51103)/include/kdrv_videoprocess/dei_motion_abi.h
 	$(CC) $(CFLAGS) -o $@ $<
 
 # vpd68_uaccess_test: kernel headers from NA51103's tests/vpd_host (a

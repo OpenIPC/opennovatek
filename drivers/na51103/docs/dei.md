@@ -290,3 +290,31 @@ var offset 2, motion var 8, motion_th_mult 3, FCS 16/8/off, DPR 64/1/0/off;
 DIE everything on, scene change threshold 1080, strong edge 40, strong md
 40, md 10, line admit 4, mmb 16, smb 4, emb 8, lmb 6, ELA 60/20,
 boundaries 0.
+
+## Motion of progressive pictures
+
+[`open_dei_motion`](../dei_motion/) uses the TMNR stage as a motion detector
+for an NVR, on the pictures it already scales for its neural network
+(640x384 4:2:0). Measured on an NT98332 (NBD80N36RA-KL-V3):
+
+- **Input.** The engine takes 4:2:2 only. The luma plane is handed over as a
+  packed 4:2:2 frame of w / 2 pixels a line (the engine's Y the odd luma
+  bytes, its chroma the even ones: luma all the same for motion), source
+  type interleaved (`DEI_DRV_SRC_YUV422_INTER`, the bottom field one line
+  on), and the window's and buffer's heights the whole frame's: with a
+  field's height the engine processes the top half only.
+- **Reference.** TMNR with `rlt_w`: it reads the reference and writes its
+  result over it, in place, one buffer a stream; next time the reference
+  is the last picture as the engine denoised it. A pair of buffers in turn,
+  or the previous raw picture with a scratch write reference, gave the
+  same maps. A stream's first picture is its own reference (nothing moves).
+- **A destination is needed.** With neither `ch_en` set the engine writes
+  no motion map (all zero): a scratch destination is kept.
+- **The map (DMA 7, `motion_addr`).** One 32-bit word per 32-line row;
+  bit c is block column c, the first 100 engine pixels (200 luma pixels)
+  wide, the others 128 (256); at 640x384, 12 words of 3 bits. The block
+  thresholds are the vendor's (`area * mult / 100`, first column 100 wide);
+  `mult` 1 and `y_var` 8 caught a person-sized object of modest contrast in
+  every picture and nothing on still scenes, noise or exposure drift.
+- **Cost.** 0.65-0.75 ms at 640x384, 1.2 ms at 704x576, 2.4 ms at
+  1280x720; the CPU only reads 48 bytes of map.

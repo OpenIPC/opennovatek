@@ -249,6 +249,7 @@ from the vendor module.
 | `hdal/kflow_videoprocess/vpe/kflow_vpe.ko` | [`open_kflow_vpe.ko`](kflow_vpe/) | em scaler entity (`TYPE_VPE`), `/dev/kflow_vpe` (`VPE_IOC_*`) | both |
 | `hdal/kdrv_videoprocess/dei/kdrv_dei.ko` | [`open_kdrv_dei.ko`](kdrv_dei/) | DEI engine: deinterlace/TMNR link lists | AHB |
 | `hdal/kflow_videoprocess/dei/kflow_dei.ko` | [`open_kflow_dei.ko`](kflow_dei/) | em entity `TYPE_DI`, `/dev/kflow_dei` (`DI_IOC_*`) | AHB |
+| (none) | [`open_dei_motion.ko`](dei_motion/) | the DEI's TMNR as a motion detector on progressive pictures, `/dev/dei_motion` (an NVR's detection gate) | NBD |
 | `hdal/kdrv_videoosg/kdrv_osg.ko` | [`open_kdrv_osg.ko`](kdrv_osg/) | OSG engine: graphics/mask/mosaic link lists | both |
 | `hdal/kflow_videoosg/kflow_osg.ko` | [`open_kflow_osg.ko`](kflow_osg/) | em entity `TYPE_OSG`, `/dev/kflow_osg` windows and tables | both |
 | `hdal/kdrv_gfx2d/ssca/kdrv_ssca.ko` | [`open_kdrv_ssca.ko`](kdrv_ssca/) | SSCA 2D scaler: stripes, link lists | both |
