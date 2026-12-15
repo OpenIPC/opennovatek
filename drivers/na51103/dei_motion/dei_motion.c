@@ -222,7 +222,7 @@ static int dm_check(const struct dei_motion_req *q)
 static long dm_run(struct dm_file *f, struct dei_motion_req *q)
 {
 	size_t ref_sz = (size_t)q->stride * q->h, dst_sz = (size_t)q->w * q->h;
-	unsigned int bw = q->stride / 2, r, rows, cols;
+	unsigned int ew = q->w / 2, r, rows, cols;
 	struct dm_slot *s;
 	struct dm_job *j;
 	u64 t0, ref;
@@ -287,7 +287,7 @@ static long dm_run(struct dm_file *f, struct dei_motion_req *q)
 	q->first = !s->primed;
 	s->primed = 1;
 	rows = DIV_ROUND_UP(q->h, 32);
-	cols = 1 + (bw > 100 ? DIV_ROUND_UP(q->w / 2 - 100, 128) : 0);
+	cols = 1 + (ew > 100 ? DIV_ROUND_UP(ew - 100, 128) : 0);
 	q->rows = rows;
 	q->cols = cols;
 	q->blocks = 0;

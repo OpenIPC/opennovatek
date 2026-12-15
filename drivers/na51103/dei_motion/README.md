@@ -29,8 +29,9 @@ and one destination the engine writes and nobody reads, per file, width x
 height bytes. A caller that gives its own reference and destination
 (vigil: from the HDAL user pool) leaves the module the variance and the
 map alone; where the kernel has no 256 KiB in one piece (NA51068's
-[dei_motion](../../na51068/dei_motion/)) that is what works. The engine reads only the caller's luma and writes only the
-module's own buffers.
+[dei_motion](../../na51068/dei_motion/)) that is what works. The engine
+reads the caller's luma and writes only the slot's reference, variance
+and map and the destination, wherever each of them is.
 
 ## Measured (NBD80N36RA-KL-V3, NT98332)
 
