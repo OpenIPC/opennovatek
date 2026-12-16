@@ -99,6 +99,7 @@ load time from the vendor kflow/kdrv modules, which stay binary.
 | `smart_sc450ai` | `nvt_sen_sc450ai.ko` | 1.46.000 |
 | `smart_sc500ai` | `nvt_sen_sc500ai.ko` | 1.44.000 |
 | `smart_sc501ai` | `nvt_sen_sc501ai.ko` | 1.44.000 |
+| `smart_sc5336p` | `nvt_sen_sc5336p.ko` | not from the SDK |
 | `smart_sc8238` | `nvt_sen_sc8238.ko` | 1.44.000 |
 | `soi_f35` | `nvt_sen_f35.ko` | 1.44.000 |
 | `soi_f37` | `nvt_sen_f37.ko` | 1.44.000 |
@@ -128,6 +129,27 @@ NT98566 + SC501AI camera: in place of the vendor module it loads, streams
 2880x1620 and leaves the same kernel log. With bare HDAL (no majestic),
 select sensor mode 2 explicitly at 25 fps; `HD_VIDEOCAP_SEN_MODE_AUTO` does
 not pick a working mode.
+
+## SC5336P
+
+The SDK has no SC5336P driver. `smart_sc5336p` is the SDK's `sen_sc500ai.c`
+framework (power, I2C, cfg and device-tree loading, fps and flip handling)
+with the sensor-specific parts replaced:
+
+- the 2880x1620 30 fps MIPI 2-lane init sequence, its BGGR window, the
+  0x3040 chip-revision fix-up, exposure in whole rows up to VTS - 8 and
+  0x3221 mirror/flip, from Ingenic's GPL-2.0 SC5336P driver (`t41/sc5336p.c`
+  in thingino/ingenic-sdk);
+- the 27 MHz PLL setting (0x36e9/0x37f9 = 0x44) from OpenIPC/openhisilicon's
+  SC5336 driver, in place of Ingenic's 24 MHz one; both give the same
+  172.8 MHz pixel clock;
+- a gain mapping written from the register semantics both drivers use:
+  analog coarse in 0x3e09 (1x to 32x), digital fine in 0x3e07 (0x80 = 1x, up
+  to 0xfc), 63x at most.
+
+One linear mode, no HDR. SC5336, SC5336P and SC5338 all read back chip ID
+0xce50, so ipctool reports each of them as SC5336; OpenIPC firmware maps that
+name to this driver. Found on the TP-Link Tapo C530WS (NT98566).
 
 ## SC430AI
 
