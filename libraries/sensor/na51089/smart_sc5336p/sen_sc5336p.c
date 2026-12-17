@@ -1109,13 +1109,14 @@ static void sen_set_expt_sc5336p(CTL_SEN_ID id, void *param)
 	}
 	clac_fps = 100000000 / expt_time;
 	cur_fps = (clac_fps < chgmode_fps) ? clac_fps : chgmode_fps;
-	sen_set_cur_fps_sc5336p(id, cur_fps);
 
 	sensor_vd = sen_calc_exp_vd_sc5336p(id, cur_fps);
-	if (sensor_vd > MAX_VD_PERIOD) {
-		DBG_ERR("max vts overflow\r\n");
+	if (sensor_vd >= MAX_VD_PERIOD) {
+		// The frame stopped stretching at the VTS limit: report the rate it runs at
 		sensor_vd = MAX_VD_PERIOD;
+		cur_fps = mode_basic_param[cur_sen_mode[id]].signal_info.vd_period * mode_basic_param[cur_sen_mode[id]].dft_fps / sensor_vd;
 	}
+	sen_set_cur_fps_sc5336p(id, cur_fps);
 
 	cmd = sen_set_cmd_info_sc5336p(0x320E, 1, (sensor_vd >> 8) & 0x7F, 0);
 	rt |= sen_write_reg_sc5336p(id, &cmd);
@@ -1336,6 +1337,12 @@ static void sen_get_modesel_sc5336p(CTL_SENDRV_GET_MODESEL_PARAM *data)
 
 	if (data->data_fmt != CTL_SEN_DATA_FMT_RGB) {
 		DBG_ERR("data_fmt %d N.S. \r\n", data->data_fmt);
+		return;
+	}
+
+	// Only a 2-lane mode exists; 0 and CTL_SEN_IGNORE mean the caller leaves it to us
+	if ((data->data_lane != 0) && (data->data_lane != CTL_SEN_IGNORE) && (data->data_lane != CTL_SEN_DATALANE_2)) {
+		DBG_ERR("data_lane %d N.S. \r\n", data->data_lane);
 		return;
 	}
 
