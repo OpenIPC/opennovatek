@@ -16,6 +16,7 @@
 #include <linux/interrupt.h>
 #include <linux/capability.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/pid.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
@@ -578,6 +579,9 @@ int vos_utask_convert_hdl(VOS_TASK_IOARG *arg)
 	return ret;
 }
 
+/* one setter at a time: the priority recorded is the one the thread has */
+static DEFINE_MUTEX(utask_prio_lock);
+
 int vos_utask_set_priority(VOS_TASK_IOARG_PRIORITY *arg)
 {
 	struct vos_task_cell *c;
@@ -586,6 +590,7 @@ int vos_utask_set_priority(VOS_TASK_IOARG_PRIORITY *arg)
 	pid_t pid = 0;
 	int ret = -EINVAL;
 
+	mutex_lock(&utask_prio_lock);
 	spin_lock_irqsave(&vtask_lock, fl);
 	c = utask_cell_owned(arg->drv_task_id, priv);
 	if (c) {
@@ -595,15 +600,16 @@ int vos_utask_set_priority(VOS_TASK_IOARG_PRIORITY *arg)
 	spin_unlock_irqrestore(&vtask_lock, fl);
 	if (!ret)
 		ret = utask_apply_prio(pid, arg->vos_prio, priv);
-	if (ret)
-		return ret;
-
-	spin_lock_irqsave(&vtask_lock, fl);
-	c = utask_cell_owned(arg->drv_task_id, priv);
-	if (c)
-		c->prio = arg->vos_prio;
-	spin_unlock_irqrestore(&vtask_lock, fl);
-	return 0;
+	if (!ret) {
+		/* the id may have gone to another registration meanwhile */
+		spin_lock_irqsave(&vtask_lock, fl);
+		c = utask_cell_owned(arg->drv_task_id, priv);
+		if (c && c->pid == pid)
+			c->prio = arg->vos_prio;
+		spin_unlock_irqrestore(&vtask_lock, fl);
+	}
+	mutex_unlock(&utask_prio_lock);
+	return ret;
 }
 
 int vos_task_init(unsigned int max)

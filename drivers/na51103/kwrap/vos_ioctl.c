@@ -10,6 +10,7 @@
 #include <linux/cdev.h>
 #include <linux/device.h>
 #include <linux/fs.h>
+#include <linux/mutex.h>
 #include <linux/reboot.h>
 #include <linux/uaccess.h>
 #include <kwrap/cpu.h>
@@ -51,6 +52,13 @@ static dev_t vos_devt;
 static struct cdev vos_cdev;
 static struct class *vos_class;
 static struct device *vos_device;
+
+/*
+ * Held from a create until its id has reached the caller, and by the calls
+ * that free an id, so the cleanup after a failed copy destroys the object
+ * that create made.
+ */
+static DEFINE_MUTEX(ioc_id_lock);
 
 /* interrupted waits restart or become EINTR in user space */
 static long wait_result(int ret)
@@ -343,15 +351,17 @@ static long ioc_flag(unsigned int cmd, void __user *uarg, bool compat)
 
 	switch (cmd) {
 	case VOS_FLAG_IOCMD_CREATE:
+		mutex_lock(&ioc_id_lock);
 		ret = vos_flag_create(&id, &a.init_pattern, a.name);
-		if (ret)
-			return ret;
-		a.id = id;
-		if (arg_out(uarg, &a, sizeof(a), K_FLAG, compat)) {
-			vos_flag_destroy(id);
-			return -EFAULT;
+		if (!ret) {
+			a.id = id;
+			if (arg_out(uarg, &a, sizeof(a), K_FLAG, compat)) {
+				vos_flag_destroy(id);
+				ret = -EFAULT;
+			}
 		}
-		return 0;
+		mutex_unlock(&ioc_id_lock);
+		return ret;
 	case VOS_FLAG_IOCMD_SET:
 		return vos_flag_set(a.id, a.bits);
 	case VOS_FLAG_IOCMD_CLR:
@@ -372,7 +382,10 @@ static long ioc_flag(unsigned int cmd, void __user *uarg, bool compat)
 		a.bits = vos_flag_chk(a.id, a.bits);
 		break;
 	case VOS_FLAG_IOCMD_DESTROY:
-		return vos_flag_destroy(a.id);
+		mutex_lock(&ioc_id_lock);
+		ret = vos_flag_destroy(a.id);
+		mutex_unlock(&ioc_id_lock);
+		return ret;
 	default:
 		return -ENOTTY;
 	}
@@ -382,6 +395,7 @@ static long ioc_flag(unsigned int cmd, void __user *uarg, bool compat)
 static long ioc_sem(unsigned int cmd, void __user *uarg)
 {
 	VOS_SEM_IOARG a;
+	long ret = 0;
 	ID id;
 
 	if (copy_from_user(&a, uarg, sizeof(a)))
@@ -390,14 +404,18 @@ static long ioc_sem(unsigned int cmd, void __user *uarg)
 
 	switch (cmd) {
 	case VOS_SEM_IOCMD_CREATE:
-		if (vos_sem_create(&id, a.init_cnt, a.name))
-			return -ENOMEM;
-		a.semid = id;
-		if (copy_to_user(uarg, &a, sizeof(a))) {
-			vos_sem_destroy(id);
-			return -EFAULT;
+		mutex_lock(&ioc_id_lock);
+		if (vos_sem_create(&id, a.init_cnt, a.name)) {
+			ret = -ENOMEM;
+		} else {
+			a.semid = id;
+			if (copy_to_user(uarg, &a, sizeof(a))) {
+				vos_sem_destroy(id);
+				ret = -EFAULT;
+			}
 		}
-		return 0;
+		mutex_unlock(&ioc_id_lock);
+		return ret;
 	case VOS_SEM_IOCMD_WAIT:
 		/*
 		 * The caller is a process: a fatal signal ends a wait that
@@ -410,7 +428,9 @@ static long ioc_sem(unsigned int cmd, void __user *uarg)
 		vos_sem_sig(a.semid);
 		return 0;
 	case VOS_SEM_IOCMD_DESTROY:
+		mutex_lock(&ioc_id_lock);
 		vos_sem_destroy(a.semid);
+		mutex_unlock(&ioc_id_lock);
 		return 0;
 	}
 	return -ENOTTY;
@@ -426,7 +446,7 @@ static long ioc_task(unsigned int cmd, void __user *uarg, bool compat)
 	} a;
 	size_t sz = _IOC_SIZE(cmd);
 	enum vos_kind kind;
-	bool out = true;
+	bool out = true, ids;
 	int ret;
 
 	switch (cmd) {
@@ -447,6 +467,10 @@ static long ioc_task(unsigned int cmd, void __user *uarg, bool compat)
 	if (sz > sizeof(a) || arg_in(&a, uarg, sz, kind, compat))
 		return -EFAULT;
 
+	ids = cmd == VOS_TASK_IOCMD_SET_UINFO || cmd == VOS_TASK_IOCMD_DESTROY ||
+	      cmd == VOS_TASK_IOCMD_RETURN;
+	if (ids)
+		mutex_lock(&ioc_id_lock);
 	switch (cmd) {
 	case VOS_TASK_IOCMD_SET_UINFO:
 		a.u.name[sizeof(a.u.name) - 1] = '\0';
@@ -477,18 +501,20 @@ static long ioc_task(unsigned int cmd, void __user *uarg, bool compat)
 		out = false;
 		break;
 	default:
-		return -ENOTTY;
+		ret = -ENOTTY;
+		break;
 	}
-	if (ret)
-		return ret;
-	if (!out || !arg_out(uarg, &a, sz, kind, compat))
-		return 0;
-	if (cmd == VOS_TASK_IOCMD_SET_UINFO) {
-		VOS_TASK_IOARG t = { .drv_task_id = a.u.drv_task_id };
+	if (!ret && out && arg_out(uarg, &a, sz, kind, compat)) {
+		if (cmd == VOS_TASK_IOCMD_SET_UINFO) {
+			VOS_TASK_IOARG t = { .drv_task_id = a.u.drv_task_id };
 
-		vos_utask_destroy(&t);
+			vos_utask_destroy(&t);
+		}
+		ret = -EFAULT;
 	}
-	return -EFAULT;
+	if (ids)
+		mutex_unlock(&ioc_id_lock);
+	return ret;
 }
 
 static long ioc_perf(unsigned int cmd, void __user *uarg, bool compat)
