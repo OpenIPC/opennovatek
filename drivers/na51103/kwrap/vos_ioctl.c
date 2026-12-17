@@ -399,8 +399,13 @@ static long ioc_sem(unsigned int cmd, void __user *uarg)
 		}
 		return 0;
 	case VOS_SEM_IOCMD_WAIT:
+		/*
+		 * The caller is a process: a fatal signal ends a wait that
+		 * ignores the others, so a killed process can exit.
+		 */
 		return wait_result(vos_sem_wait_common(a.semid, vos_util_msec_to_tick(a.timeout_tick),
-						       a.interruptible));
+						       a.interruptible ? TASK_INTERRUPTIBLE :
+						       TASK_KILLABLE | TASK_NOLOAD));
 	case VOS_SEM_IOCMD_SIG:
 		vos_sem_sig(a.semid);
 		return 0;

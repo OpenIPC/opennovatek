@@ -52,7 +52,9 @@ which no open module uses; not provided):
 - **Semaphores.** `vos_sem_wait*` return 0, `E_TMOUT`, `E_RLWAI` or -1.
   Sleepers are served in arrival order, and `vos_sem_sig` hands the count
   to the first one, as the kernel's semaphore does. `vos_sem_wait` and
-  `_timeout` sleep in `TASK_IDLE`, so they do not count as load. A
+  `_timeout` sleep in `TASK_IDLE`, so they do not count as load. The same
+  waits from a process, through `VOS_SEM_IOCMD_WAIT`, also end on a fatal
+  signal (`TASK_KILLABLE | TASK_NOLOAD`). A
   destroyed semaphore with sleepers keeps its slot until they are gone, and
   `vos_sem_sig` still releases them. `vk_down*` are the kernel's calls.
 - **Tasks.** `vos_task_create` makes a stopped kthread (`vos_task_resume`

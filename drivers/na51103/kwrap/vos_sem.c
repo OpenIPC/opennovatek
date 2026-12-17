@@ -115,8 +115,8 @@ void vos_sem_destroy(ID semid)
 EXPORT_SYMBOL(vos_sem_destroy);
 
 /*
- * Sleep until vos_sem_sig() hands over the count, the timeout runs out or,
- * for TASK_INTERRUPTIBLE, a signal arrives. Called with sem_lock held and
+ * Sleep until vos_sem_sig() hands over the count, the timeout runs out or
+ * a signal that state lets through arrives. Called with sem_lock held and
  * interrupts off; a caller that may sleep had them on.
  */
 static int sem_sleep(struct vos_sem_cell *c, long state, long timeout)
@@ -150,8 +150,11 @@ static int sem_sleep(struct vos_sem_cell *c, long state, long timeout)
 	return ret;
 }
 
-/* timeout_tick < 0: forever; interruptible waits ignore the timeout */
-int vos_sem_wait_common(ID semid, int timeout_tick, bool interruptible)
+/*
+ * state is the task state to sleep in. timeout_tick < 0: forever;
+ * TASK_INTERRUPTIBLE waits ignore the timeout.
+ */
+int vos_sem_wait_common(ID semid, int timeout_tick, long state)
 {
 	struct vos_sem_cell *c = sem_cell(semid);
 	unsigned long fl;
@@ -167,8 +170,8 @@ int vos_sem_wait_common(ID semid, int timeout_tick, bool interruptible)
 	if (c->count > 0)
 		c->count--;
 	else
-		ret = sem_sleep(c, interruptible ? TASK_INTERRUPTIBLE : TASK_IDLE,
-				interruptible || timeout_tick < 0 ?
+		ret = sem_sleep(c, state,
+				state == TASK_INTERRUPTIBLE || timeout_tick < 0 ?
 				MAX_SCHEDULE_TIMEOUT : timeout_tick);
 	if (!ret)
 		c->last_owner = task_pid_nr(current);
@@ -182,19 +185,19 @@ bad_id:
 
 int vos_sem_wait(ID semid)
 {
-	return vos_sem_wait_common(semid, -1, false);
+	return vos_sem_wait_common(semid, -1, TASK_IDLE);
 }
 EXPORT_SYMBOL(vos_sem_wait);
 
 int vos_sem_wait_timeout(ID semid, int timeout_tick)
 {
-	return vos_sem_wait_common(semid, timeout_tick, false);
+	return vos_sem_wait_common(semid, timeout_tick, TASK_IDLE);
 }
 EXPORT_SYMBOL(vos_sem_wait_timeout);
 
 int vos_sem_wait_interruptible(ID semid)
 {
-	return vos_sem_wait_common(semid, -1, true);
+	return vos_sem_wait_common(semid, -1, TASK_INTERRUPTIBLE);
 }
 EXPORT_SYMBOL(vos_sem_wait_interruptible);
 
