@@ -42,5 +42,6 @@ are exported too.
 
 ## Installing
 
-The prebuilt modules and `load_novatek` know the module as `kwrap`: install
-`open_kwrap.ko` as `novatek/hdal/kwrap.ko`.
+Install `open_kwrap.ko` under its own name in place of the prebuilt
+`novatek/hdal/kwrap.ko`, and load it by that name in `load_novatek`. The
+prebuilt modules find it by its symbols.
