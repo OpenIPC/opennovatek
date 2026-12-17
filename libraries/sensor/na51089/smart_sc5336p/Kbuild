@@ -1,0 +1,2 @@
+SEN := sc5336p
+include $(src)/../common/sensor.kbuild
