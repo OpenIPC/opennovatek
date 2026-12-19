@@ -178,6 +178,48 @@ Per running version:
   osg) works on its input frame: its output carries the same buffer, and
   the other destinations of that buffer node only see frames it produced.
 
+### Keep-frame (not the vendor's)
+
+The vendor scales every window of a display into every display frame, on
+every tick, whether its camera sent a new picture or not: a pool frame
+holds what it was drawn with three or more ticks before, so nothing can
+be left out. With `keep_frame=1` (the default where there is a copy
+engine) a display's input frame instead starts as a copy of the newest
+frame done, and a window gets a job only when that frame does not show
+its picture:
+
+- a frame records, per window, the picture it shows and when it was
+  drawn (`stamp`); a copy carries the record over, a window's job sets
+  its entry, a failed job (the windows pass failures on as done) or a
+  failed copy clears it;
+- on a tick, a window without a new picture whose picture the frame
+  being written (or, with none, the newest done) shows has no job
+  (`kept` in `gs/stat`); a tick with nothing new for any window puts no
+  frame, and the display shows the last one on;
+- the copy is made only when a window keeps its picture from it, before
+  the frame's chain goes to em, by the HWCOPY engine (`open_kdrv_hwcopy`'s
+  `kdrv_hwcopy_trigger`, looked up at load), one block after the other:
+  in a YUV420 frame the kept windows' places only (luma and chroma, from
+  each window's `dst_xy`/`dst_dim` in its `dst_bg_dim` frame, widened to
+  the engine's 4-byte steps; windows side by side or one above the other
+  merged), else, or when that is most of the frame or over 16 blocks,
+  the frame whole (as many bytes as its `dst_bg_dim` and `dst_fmt` take:
+  the pool's buffers are often sized for the largest mode). No window
+  joins the frame while it runs; one not done in 200 ms is given up (its
+  chain goes without it);
+- a window unchanged for `keep_refresh_ms` (default 1000, 0 never) is
+  drawn again: anything drawn on the frame in place (the osg node's OSD)
+  or written by the CPU lasts that long at most where no window is drawn;
+- a version (a layout change) starts afresh: its first frame is drawn
+  whole. Only a buffer node whose sources are all windows (flow-by-tick
+  group members, on-site nodes aside) from a fixed-size pool keeps its
+  frames (`keep-frame` on its line in `/proc/videograph/graph`).
+
+`keep_frame` and `keep_refresh_ms` can be changed at any time
+(`/sys/module/open_gs/parameters/`); `gs/sch` counts the copies made
+(of them as window blocks, and the bytes), failed and not needed. NA51068 builds the same code without a copy engine
+(its FTDMAC030 is `open_nvt_dmasys`'s): `keep_frame` stays off there.
+
 Applying a version switches the graph to it at once; the old version's
 nodes not in the new one (or with stop-when-apply) get `em_stopjob`
 (unless `sch_set_no_call_em_stop`), frames nobody took are dropped, and the
@@ -248,6 +290,9 @@ dbg_level def_enc_stream_cnt def_disp_all_cnt def_applylist_cnt
 def_refclk_cnt def_pool_cnt`. Used: `dbg_level`, `dbg_category`
 (shown); the others are accepted (the preset frame ones shown).
 
+Not the vendor's: `keep_frame` (int, default 1) and `keep_refresh_ms`
+(int, default 1000), see Keep-frame above.
+
 ## Exported symbols
 
 All 43 of the vendor module, implemented: `gs_init gs_exit
@@ -301,6 +346,8 @@ not in the SDK).
   ticked).
 - `sch_check_job_schduler` reports a job out for more than 3 s (-1)
   instead of panicking.
+- Keep-frame (above): unchanged windows are not scaled again into each
+  display frame.
 
 ## Not implemented
 
@@ -331,7 +378,19 @@ not in the SDK).
   group frames (shared output frame, member turns, the timeout, a version
   switch with jobs held),
   direct callback, non-blocking, on-site nodes, refused jobs, the `sch_*`
-  queries and the `/proc` text.
+  queries and the `/proc` text; keep-frame (the copy before the chain, a
+  tick with nothing new, a failed copy, a failed window job, the refresh,
+  window blocks from the jobs' properties, no engine, a copy never done,
+  switched off and on, a version switch with a copy out).
+- NT98332 (AArch64), vigild's live view of seven cameras (sub streams
+  800x448 and 704x576 at 19-25 fps, 1080p60 output, 30 Hz display clock),
+  `keep_frame` 1 against 0 on the same boot, 20 s each: scaler jobs 210/s
+  to 140 (4x4) and 125 (6x6), the 33-39 % that repeated a picture none;
+  one 3840x2160 camera full screen 30/s to 15. DDR busy unchanged (28 and
+  28 %, 27 and 26; 36 and 38 % full screen), CPU 9-11 % either way, no
+  display underrun (LCD310 interrupt status), no copy failed; the copies
+  were all window blocks, 441 KB each on average against a 3.1 MB frame.
+  A whole-frame copy instead cost 2 % more DDR busy than it saved there.
 - qemu-bench `nt98331`: loads after open_kwrap, open_kdrv_hwcopy,
   open_nvt_dmasys, open_nvt_drv_sys, open_log, open_ms, open_em (before
   open_usr_proc), all `/proc` files read and written, `tools/gs.c

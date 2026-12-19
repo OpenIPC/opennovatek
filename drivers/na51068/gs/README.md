@@ -23,3 +23,12 @@ ABI** in one ioctl.
 Not built: `gs1.ko` (AHB80N04R-MH only, not loaded): an older build without
 `preset_frame_*` and with `gs_set_buffer_count_by_buffer_handle` (the
 AHB88N04R-LM gs.ko is the same generation).
+
+Keep-frame (NA51103's display frames kept, unchanged windows not scaled
+again; see [its README](../../na51103/gs/README.md#keep-frame-not-the-vendors))
+is built but off here: NA51068 has no HWCOPY engine, and gs has no other
+copy engine wired (`GS_NO_HWCOPY`). It would need an asynchronous copy
+of a display frame (an FTDMAC030 channel of its own through dmaengine, as
+`open_nvt_dmasys` takes one, or the 2D engine) behind `gsp_frame_copy()`,
+and a measurement of the memory bus at 1080p60 first: a full-frame copy
+reads and writes the frame once more each tick.

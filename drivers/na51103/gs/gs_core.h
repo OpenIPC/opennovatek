@@ -99,6 +99,7 @@ static inline void gs_list_del(struct gs_list *l)
 #define GS_MAX_CLOCKS		8	/* the vendor's MAX_REF_CLOCK_CNT */
 #define GS_MAX_NO_STOP		64
 #define GS_GROUP_TIMEOUT_MS	1000	/* fn_group_job_checker: a group put with whoever came */
+#define GS_COPY_TIMEOUT_MS	200	/* a frame copy given up: its chain goes without it */
 
 #define GS_GRAPH_MAGIC		0x9A8F91E5	/* the vendor's values */
 #define GS_VER_MAGIC		0xBB3BAE59
@@ -176,6 +177,16 @@ struct gs_pool {
 	int users;			/* buffer nodes using it */
 };
 
+/*
+ * What a frame of a display's input (a keep-frame buffer node, see
+ * gs_sched.c) shows of one of its sources: the picture (its run buffer's
+ * id + 1; 0 nothing known) and when it was drawn (gsp_jiffies()).
+ */
+struct gs_stamp {
+	unsigned int pic;
+	unsigned int ms;
+};
+
 struct gs_rb {				/* a run buffer: one frame of a buffer node */
 	unsigned int magic;
 	struct gs_list link;		/* bn->rbs, or gs.orphans */
@@ -202,6 +213,16 @@ struct gs_rb {				/* a run buffer: one frame of a buffer node */
 	int prod_jobs;
 	int prod_ok;			/* one of them succeeded */
 	unsigned long long frame_time;	/* ms */
+	/*
+	 * keep-frame buffer node: what the frame shows of each source
+	 * (bn->src index), the frame it starts as a copy of (held until
+	 * the copy is done or dropped), and a copy running into it (no
+	 * source joins the frame meanwhile)
+	 */
+	struct gs_stamp *stamp;
+	int nstamp;
+	struct gs_rb *copy_src;
+	int copying;
 	void *hdr[EM_MAX_BUF_COUNT];	/* ms buffer headers */
 	struct video_bufinfo_t info;
 	struct video_property_t prop[GS_PROPS];
@@ -243,6 +264,7 @@ struct gs_clk {				/* a reference clock (gs_set_reference_clock) */
 struct gs_counters {
 	unsigned int putjob, cb_succ, cb_fail, dircb, skip, repeat, nobuf, pj_fail;
 	unsigned int tick, tick_wait, tick_drop;	/* ticks done; passes a due tick waited; dropped */
+	unsigned int kept;		/* ticks without a job: the display's frame shows the picture */
 };
 
 struct gs_enode {
@@ -267,6 +289,8 @@ struct gs_enode {
 	int grp_turn;			/* group member: had its turn in this scheduling run */
 	unsigned int oldest_jiffies;
 	struct gs_rb *keep;		/* flow-by-tick: last frame, repeated */
+	/* keep-frame window: where it draws in the display's frame (dst_xy, dst_dim), w 0 unknown */
+	unsigned int kf_x, kf_y, kf_w, kf_h;
 	struct gs_counters cnt;
 };
 
@@ -282,6 +306,15 @@ struct gs_bnode {
 	struct gs_enode *dst[GS_MAX_PARALLEL];
 	int ndst;
 	unsigned long long onsite_mask;	/* dst indices of on-site entity nodes */
+	/*
+	 * keep-frame (a display's input whose sources are its windows, see
+	 * gs_sched.c): a frame starts as a copy of the newest one done, and
+	 * a window whose picture that shows has no job
+	 */
+	int kf;
+	/* the windows' frame (their jobs' properties): dst_bg_dim, dst_fmt, bytes; 0 unknown */
+	unsigned int kf_bg_w, kf_bg_h, kf_fmt, kf_bytes;
+	int kf_no_rects;		/* a window writes a second picture (dst_dim2): copy whole */
 	struct gs_list rbs;		/* alive run buffers, in production order */
 	int nrb;
 	int nbuf;			/* those with a buffer of their own (not on-site copies) */
@@ -358,17 +391,42 @@ struct gs_resv {
 #define ACT_PUTJOB		1
 #define ACT_STOP		2
 #define ACT_CLOCK		3	/* register (or clear) a clock */
+#define ACT_COPY		4	/* start a frame copy, then put its chain */
+
+/*
+ * A keep-frame frame's copy of the frame shown (gsp_frame_copy): seg[] the
+ * buffers of the frame, physical addresses. The chain writing into dst is
+ * put when it is done (gs_copy_done).
+ */
+#define GS_COPY_SEGS		32	/* blocks of one copy; more: the frame whole */
+
+struct gs_copy {
+	struct gs_list link;		/* gs.copies, until done or given up */
+	unsigned long long start_ms;
+	int abandoned;			/* given up: the chain went without it */
+	struct gs_job *root;
+	struct gs_rb *dst, *src;
+	int rects;			/* the kept windows' blocks, not the frame whole */
+	unsigned long long bytes;
+	int n;
+	/* height 0: width bytes linear; else a block of width bytes x height lines */
+	struct {
+		unsigned int dst_pa, src_pa, width, height, lineoffset;
+	} seg[GS_COPY_SEGS];
+};
+
 struct gs_action {
 	struct gs_list link;
 	int type;
 	ENTITY_FD fd;
 	struct gs_job *job;
 	struct gs_clk *clk;
+	struct gs_copy *copy;
 };
 
 struct gs_state {
 	int inited;
-	struct gs_list graphs, vers, pools, apls, jobs, orphans, actions, resvs, groups;
+	struct gs_list graphs, vers, pools, apls, jobs, orphans, actions, resvs, groups, copies;
 	int next_ver_id;
 	unsigned int next_job_id, next_rb_id, apply_id;
 	int draining;
@@ -387,6 +445,10 @@ struct gs_state {
 	/* totals */
 	unsigned int jobs_live, rbs_live, alloc_fail, putjob_fail, notified, forced;
 	unsigned int grp_put, grp_timeout;	/* group chains put; of them, after the timeout */
+	/* keep-frame: frames copied (of them as window blocks), copies that failed, frames needing none */
+	unsigned int kf_copies, kf_rect_copies, kf_copy_fail, kf_nocopy;
+	int kf_fail_run, kf_dead;	/* copies failed in a row; the engine given up: off */
+	unsigned long long kf_bytes;	/* copied */
 };
 
 extern struct gs_state gs;
@@ -403,6 +465,18 @@ void gsp_wake_notify(void);			/* deliver graph notifications soon */
 void gsp_service_later(unsigned int ms);	/* call gs_service() in ms (or sooner) */
 void gsp_module_hold(int get);			/* a module reference: jobs at entities */
 void gsp_log(int level, const char *fmt, ...);	/* 0 errors, 1 flow, 2 detail */
+/*
+ * keep-frame: on (module parameter) and an engine to copy frames with;
+ * a window drawn again after this many ms without a new picture (0 never)
+ */
+int gsp_keep_frame(void);
+unsigned int gsp_keep_refresh_ms(void);
+/*
+ * Start copying c->seg[] (any context, no gs lock held). 0: started,
+ * gs_copy_done(c, ok) follows from any context; < 0: not started.
+ */
+int gsp_frame_copy(struct gs_copy *c);
+void gsp_kick_soon(void);			/* gs_kick_dirty() from a work item */
 
 /* ---- gs_graph.c ---- */
 
@@ -425,6 +499,8 @@ void gs_ver_check_finished_locked(struct gs_ver *v);
 void gs_deliver_notifications(void);
 void gs_service(void);				/* retries, sim clocks, apply timeouts */
 int gs_job_callback(void *job);			/* the jobs' src_callback */
+void gs_copy_done(struct gs_copy *c, int ok);	/* a gsp_frame_copy() finished */
+void gs_kick_dirty(void);			/* a scheduling run over the graphs that changed */
 int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job);
 int gs_buf_reserve(void *job, int index, int dir, unsigned int bitmap);
 int gs_buf_free(void *binfo, int index, unsigned int bitmap);

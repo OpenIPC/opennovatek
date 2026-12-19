@@ -107,6 +107,53 @@ void gsp_log(int level, const char *fmt, ...)
 	va_end(ap);
 }
 
+/* ---- keep-frame: the copy engine (the test finishes copies with gs_copy_done) ---- */
+
+static int keep_on, copy_ret;
+static unsigned int keep_refresh;
+static struct gs_copy *copyq[8];
+static int ncopyq;
+
+int gsp_keep_frame(void)
+{
+	return keep_on;
+}
+
+unsigned int gsp_keep_refresh_ms(void)
+{
+	return keep_refresh;
+}
+
+int gsp_frame_copy(struct gs_copy *c)
+{
+	CHECK_EQ(lock_depth, 0);
+	if (copy_ret < 0)
+		return copy_ret;
+	CHECK(ncopyq < 8);
+	copyq[ncopyq++] = c;
+	return 0;
+}
+
+void gsp_kick_soon(void)
+{
+	CHECK_EQ(lock_depth, 0);
+	gs_kick_dirty();		/* the kernel's work item, at once */
+}
+
+/* the oldest copy the engine has, done (ok) or failed */
+static void copy_finish(int ok)
+{
+	struct gs_copy *c;
+	int i;
+
+	CHECK(ncopyq > 0);
+	c = copyq[0];
+	for (i = 1; i < ncopyq; i++)
+		copyq[i - 1] = copyq[i];
+	ncopyq--;
+	gs_copy_done(c, ok);
+}
+
 /* ---- fake em ---- */
 
 #define CAP_FD		EM_FD(TYPE_CAPTURE, 0, 0, 1)
@@ -615,6 +662,9 @@ static void reset_world(void)
 	ms_free_errors = 0;
 	var_give = var_split0 = 0;
 	var_probes = var_refused = 0;
+	keep_on = copy_ret = 0;
+	keep_refresh = 0;
+	ncopyq = 0;
 }
 
 /* apply version id alone */
@@ -1794,6 +1844,280 @@ static void test_group_frame(void)
 	CHECK_EQ(bufs_used(msc), 0);
 }
 
+/* a window's (vpe's) queued job, writing frame pa */
+static struct video_entity_job_t *find_job_out(ENTITY_FD fd, unsigned int pa)
+{
+	int i;
+
+	for (i = 0; i < nputq; i++)
+		if ((ENTITY_FD)putq[i]->fd == fd && putq[i]->out_buf.buf[0].addr_pa == pa)
+			return putq[i];
+	return NULL;
+}
+
+/*
+ * Keep-frame: the display's frame starts as a copy of the newest one done
+ * and only windows with something new are drawn: the copy first, then the
+ * chain; a tick with nothing new puts nothing; a failed copy leaves the
+ * windows it would have carried to be drawn on the next tick; keep_refresh
+ * draws an unchanged window again; no engine, a copy never done, keep off
+ * and a version switch with a copy out.
+ */
+static void test_keep_frame(void)
+{
+	BUFFER_POOL_HDL pc[4] = { 0 }, pd[4] = { 0 };
+	static const ENTITY_FD vpe[3] = { VPE_FD, VPE2_FD, VPE3_FD };
+	static const ENTITY_FD cap[3] = { CAP_FD, CAP2_FD, CAP3_FD };
+	struct video_entity_job_t *r;
+	struct gs_enode *w[3];
+	unsigned int pa1, pa2, used;
+	struct gs_bnode *d;
+	struct gs_clk *cd;
+	GRAPH_HDL g;
+	int msc, msd, id, i;
+
+	reset_world();
+	keep_on = 1;
+	pc[0] = make_pool("cap", POOL_FIXED_SIZE, &msc);
+	pd[0] = make_pool("disp", POOL_FIXED_SIZE, &msd);
+	g = gs_create_graph(on_notify, NULL, "kf");
+	id = gs_new_graph_version(g, 1);
+	init_tmpl();
+	for (i = 0; i < 3; i++) {
+		char bn[16];
+
+		snprintf(bn, sizeof(bn), "c%d", i);
+		CHECK_EQ(gs_add_link(id, cap[i], vpe[i], pc, &tmpl, bn, NULL), GS_OK);
+		CHECK_EQ(gs_add_link(id, vpe[i], DISP_FD, pd, &tmpl, "d", NULL), GS_OK);
+		CHECK_EQ(gs_set_buffer_count(id, bn, 2, MAX_BUF_COUNT), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_NEED_INBUF, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_mode(id, vpe[i], MODE_DO_NOT_CARE_CALLBACK_FAIL, 1, 0), GS_OK);
+		CHECK_EQ(gs_set_entity_group_action(id, vpe[i], 0x2010000, 1), GS_OK);
+	}
+	CHECK_EQ(gs_set_buffer_count(id, "d", 3, MAX_BUF_COUNT), GS_OK);
+	CHECK_EQ(gs_set_reference_clock(id, DISP_FD, 25), GS_OK);
+	CHECK_EQ(gs_set_entity_mode(id, DISP_FD, MODE_FLOW_BY_TICK, 1, 0), GS_OK);
+	clock_ret = 0;
+	CHECK_EQ(apply_one(id), GS_OK);
+	cd = clk_of(DISP_FD);
+	CHECK(cd != NULL);
+	for (i = 0; i < 3; i++)
+		w[i] = gs_find_running_enode(vpe[i]);
+	d = gs_find_bnode(w[0]->ver, "d");
+	CHECK(d != NULL && d->kf);
+
+	/* the first frame: no frame to copy, the two windows with a picture drawn */
+	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
+	CHECK_EQ(complete_fd(cap[1], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	CHECK_EQ(ncopyq, 0);
+	pa1 = r->out_buf.buf[0].addr_pa;
+	/* what em gave the scaler: a 32x16 YUV420 frame (768 bytes of the 4 KiB buffer) */
+	r->in_prop.p[0].id = ID_DST_BG_DIM;
+	r->in_prop.p[0].value = 32 << 16 | 16;
+	r->in_prop.p[1].id = ID_DST_FMT;
+	r->in_prop.p[1].value = 0x10;
+	r->in_prop.p[2].id = 0;
+	complete(r, JOB_STATUS_FINISH);
+
+	/*
+	 * camera 3's first picture: the next frame is a copy of the first, and
+	 * only window 3 is drawn into it, after the copy
+	 */
+	CHECK_EQ(complete_fd(cap[2], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, pa1);
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+	CHECK_EQ(ncopyq, 1);
+	CHECK_EQ(copyq[0]->n, 1);
+	CHECK_EQ(copyq[0]->seg[0].src_pa, pa1);
+	CHECK_EQ(copyq[0]->seg[0].width, 768);	/* window 2's place unknown: whole */
+	CHECK_EQ(copyq[0]->seg[0].height, 0);
+	pa2 = copyq[0]->seg[0].dst_pa;
+	CHECK(pa2 != pa1);
+	CHECK_EQ(w[0]->cnt.kept, 1);
+	CHECK_EQ(w[1]->cnt.kept, 1);
+	CHECK_EQ(w[0]->cnt.repeat + w[1]->cnt.repeat, 0);
+	copy_finish(1);
+	CHECK_EQ(gs.kf_copies, 1);
+	r = find_job_out(VPE3_FD, pa2);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	complete(r, JOB_STATUS_FINISH);
+	CHECK_EQ(complete_fd(DISP_FD, JOB_STATUS_FINISH), 0);
+
+	/* nothing new: no job, no frame; the display shows the second one on */
+	used = bufs_used(msd);
+	etick(cd);
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+	CHECK_EQ(ncopyq, 0);
+	CHECK_EQ(bufs_used(msd), used);
+	CHECK_EQ(find_job(DISP_FD)->in_buf.buf[0].addr_pa, pa2);
+	for (i = 0; i < 3; i++)
+		CHECK_EQ(w[i]->cnt.kept, i < 2 ? 2 : 1);
+	CHECK_EQ(complete_fd(DISP_FD, JOB_STATUS_FINISH), 0);
+
+	/* camera 2 new, the copy fails: windows 1 and 3 are drawn on the next tick */
+	CHECK_EQ(complete_fd(cap[1], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	CHECK_EQ(ncopyq, 1);
+	copy_finish(0);
+	CHECK_EQ(gs.kf_copy_fail, 1);
+	r = find_job(VPE2_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	etick(cd);
+	CHECK_EQ(ncopyq, 1);			/* window 2 kept from that frame */
+	copy_finish(1);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	CHECK_EQ(count_jobs(VPE2_FD), 0);
+	CHECK_EQ(w[0]->cnt.repeat, 1);
+	CHECK_EQ(w[2]->cnt.repeat, 1);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* a window job that failed (passed on as done) is not kept: drawn again */
+	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	copy_finish(1);
+	complete(find_job(VPE_FD), JOB_STATUS_FAIL);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	etick(cd);
+	copy_finish(1);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	CHECK_EQ(w[0]->cnt.repeat, 2);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* keep_refresh: windows unchanged that long are drawn again, no copy needed */
+	keep_refresh = 100;
+	now_ms += 100;
+	etick(cd);
+	CHECK_EQ(ncopyq, 0);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(gs.kf_nocopy, 1);
+	/* the windows' places: a 32x16 frame, window 1 top left, 2 top right, 3 bottom left */
+	{
+		struct video_entity_job_t *x;
+
+		for (x = r; x; x = x->next_job) {
+			int k = (ENTITY_FD)x->fd == VPE_FD ? 0 : (ENTITY_FD)x->fd == VPE2_FD ? 1 : 2;
+
+			x->in_prop.p[0].id = ID_DST_BG_DIM;
+			x->in_prop.p[0].value = 32 << 16 | 16;
+			x->in_prop.p[1].id = ID_DST_FMT;
+			x->in_prop.p[1].value = 0x10;
+			x->in_prop.p[2].id = ID_DST_XY;
+			x->in_prop.p[2].value = (k == 1 ? 16u : 0u) << 16 | (k == 2 ? 8u : 0u);
+			x->in_prop.p[3].id = ID_DST_DIM;
+			x->in_prop.p[3].value = 16 << 16 | 8;
+			x->in_prop.p[4].id = 0;
+		}
+	}
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	keep_refresh = 0;
+
+	/* no engine: the chain goes at once, without a copy */
+	copy_ret = -1;
+	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	CHECK_EQ(ncopyq, 0);
+	CHECK_EQ(gs.kf_copy_fail, 2);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 1);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	copy_ret = 0;
+	etick(cd);				/* windows 2 and 3 were not carried over */
+	/* window 1 is: its block only, luma and chroma */
+	CHECK_EQ(ncopyq, 1);
+	CHECK_EQ(copyq[0]->n, 2);
+	CHECK_EQ(copyq[0]->seg[0].width, 16);
+	CHECK_EQ(copyq[0]->seg[0].height, 8);
+	CHECK_EQ(copyq[0]->seg[0].lineoffset, 32);
+	CHECK_EQ(copyq[0]->seg[1].height, 4);
+	CHECK_EQ(copyq[0]->seg[1].src_pa - copyq[0]->seg[0].src_pa, 32 * 16);
+	copy_finish(1);
+	CHECK_EQ(gs.kf_rect_copies, 1);
+	r = find_job(VPE2_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/*
+	 * a copy the engine never finishes: its chain goes after
+	 * GS_COPY_TIMEOUT_MS. Windows 2 and 3 keep theirs: two blocks (top
+	 * right, bottom left: no common side), luma and chroma each
+	 */
+	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	CHECK_EQ(ncopyq, 1);
+	CHECK_EQ(copyq[0]->n, 4);
+	now_ms += GS_COPY_TIMEOUT_MS - 1;
+	gs_service();
+	CHECK_EQ(count_jobs(VPE_FD), 0);
+	now_ms += 1;
+	gs_service();
+	CHECK_EQ(count_jobs(VPE_FD), 1);
+	CHECK_EQ(gs.kf_copy_fail, 3);
+	CHECK_EQ(gs.kf_dead, 1);		/* an engine that stalls: off */
+	copy_finish(1);				/* late: only freed, with the frames it held */
+	CHECK_EQ(count_jobs(VPE_FD), 1);
+	CHECK_EQ(gs.kf_copies, 5);		/* the late one counted as failed */
+	complete(find_job(VPE_FD), JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	etick(cd);				/* off: every window drawn */
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(ncopyq, 0);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	gs.kf_dead = 0;				/* as a module reload */
+
+	/* keep_frame off: every window on every tick, as the vendor */
+	keep_on = 0;
+	etick(cd);
+	CHECK_EQ(ncopyq, 0);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	keep_on = 1;
+	etick(cd);				/* on again: the stamps still hold */
+	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+
+	/* a version switch while a copy is out: the chain goes after it, all is freed */
+	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	CHECK_EQ(ncopyq, 1);
+	CHECK_EQ(apply_one(gs_new_graph_version(g, 2)), GS_OK);
+	copy_finish(1);
+	complete_all();
+	gs_deliver_notifications();
+	CHECK_EQ(gs.rbs_live, 0);
+	CHECK_EQ(bufs_used(msd), 0);
+	CHECK_EQ(bufs_used(msc), 0);
+	CHECK(gs_list_empty(&gs.copies));
+}
+
 /* the queued job of fd whose input frame is at pa */
 static struct video_entity_job_t *find_job_in(ENTITY_FD fd, unsigned int pa)
 {
@@ -2208,6 +2532,7 @@ int main(int argc, char **argv)
 	test_two_displays();
 	test_onsite();
 	test_putjob_fail_and_reset();
+	test_keep_frame();
 	test_show();
 	CHECK_EQ(module_refs, (int)gs.jobs_live);
 	gs_core_exit();
