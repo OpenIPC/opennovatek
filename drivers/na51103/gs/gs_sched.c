@@ -25,7 +25,11 @@
  *    (a display's video windows) go to em as one chain once every member
  *    had its turn, or GS_GROUP_TIMEOUT_MS after the first (the vendor's
  *    group job flow: add_job_to_group, check_to_put_group_job,
- *    fn_group_job_checker).
+ *    fn_group_job_checker);
+ *  - keep-frame (not the vendor's; module parameter keep_frame): a
+ *    display's frame starts as a copy of the newest one done, and a window
+ *    whose picture that frame already shows gets no job on a tick (see
+ *    "keep-frame" below).
  */
 #include "gs_core.h"
 
@@ -64,6 +68,7 @@ static void notify_soon(struct gs_ver *v)
 /* ---- actions ---- */
 
 static void job_done_locked(struct gs_job *j);
+static void kf_copy_end_locked(struct gs_copy *c, int ok);
 
 void gs_queue_action_locked(int type, ENTITY_FD fd, struct gs_job *job, struct gs_clk *clk)
 {
@@ -121,6 +126,14 @@ static void run_action(struct gs_action *a)
 				job_done_locked(j);
 			}
 			want_service(GS_RETRY_MS);
+			gsp_unlock(flags);
+		}
+		break;
+	case ACT_COPY:
+		if (gsp_frame_copy(a->copy) < 0) {
+			gsp_lock(&flags);
+			kf_copy_end_locked(a->copy, 0);
+			GS_FREE(a->copy);
 			gsp_unlock(flags);
 		}
 		break;
@@ -216,7 +229,7 @@ static void rb_put(struct gs_rb *rb)
 
 static void rb_free(struct gs_rb *rb)
 {
-	struct gs_rb *parent = rb->dup_of;
+	struct gs_rb *parent = rb->dup_of, *src;
 	int i;
 
 	for (i = 0; i < EM_MAX_BUF_COUNT; i++)
@@ -233,7 +246,11 @@ static void rb_free(struct gs_rb *rb)
 	gs.rbs_live--;
 	rb_frees++;
 	rb->magic = 0;
+	src = rb->copy_src;
+	GS_FREE(rb->stamp);
 	GS_FREE(rb);
+	if (src)
+		rb_put(src);
 	if (parent)
 		rb_put(parent);
 }
@@ -293,7 +310,7 @@ static struct gs_rb *rb_join(struct gs_enode *e)
 		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
 
 		if (rb->state != RB_OUT_WAIT || rb->dup_of || rb->prod_jobs <= 0 ||
-		    (rb->prod_mask & BIT64(e->src_idx)))
+		    rb->copying || (rb->prod_mask & BIT64(e->src_idx)))
 			continue;
 		rb->prod_mask |= BIT64(e->src_idx);
 		rb->prod_jobs++;
@@ -344,6 +361,8 @@ static int bn_room(struct gs_bnode *b)
 	}
 	return 0;
 }
+
+static void kf_start(struct gs_rb *rb, struct gs_bnode *b);
 
 static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 {
@@ -419,6 +438,7 @@ static struct gs_rb *rb_alloc(struct gs_enode *e, int *nobuf)
 	if (e->src_idx >= 0)
 		rb->prod_mask = BIT64(e->src_idx);
 	rb->prod_jobs = 1;
+	kf_start(rb, b);
 	rb_link(rb, b);
 	return rb;
 nobuf:
@@ -644,6 +664,450 @@ static void grp_drop_ver(struct gs_ver *v)
 }
 
 /*
+ * ---- keep-frame ----
+ *
+ * A display's input frame is all of its windows (one vpe each, a group,
+ * flow-by-tick) drawn into a frame of the display's pool, on every tick of
+ * the display's clock: a window without a new picture draws its last one
+ * again (the vendor's BUF_REPEAT), since a frame of the pool holds what it
+ * was drawn with three or more ticks before. On an NT98332's live view
+ * 37-72 % of the scaler's jobs repeated a picture unchanged.
+ *
+ * Keep-frame instead starts each new frame as a copy of the newest one
+ * done (gsp_frame_copy, the HWCOPY engine: the places of the windows kept,
+ * kf_rects, or the frame whole), and
+ * gives a window a job only when that frame does not show its picture:
+ * a new picture, one drawn into no frame since (a job failed, the copy
+ * failed), or one last drawn keep_refresh_ms ago (anything else drawn on
+ * the frame in place, an OSD the osg node puts on it, a frame written by
+ * the CPU, lasts that long at most). Each frame records what it shows of
+ * each window (stamp[]: the picture's run buffer and when it was drawn);
+ * a copy carries the stamps over, a job sets its window's, a failure
+ * clears it. A tick on which no window has anything new puts no frame at
+ * all: the display shows the last one on.
+ *
+ * The copy is made only if some window keeps its picture from it (else
+ * every window draws its part, as before), before the frame's chain goes
+ * to em: the chain is put when the copy is done, and no window joins the
+ * frame meanwhile. A version (a layout change: windows moved, added,
+ * removed) starts afresh: its first frame is drawn whole. A buffer node
+ * keeps its frames only when every source but on-site ones is a window:
+ * a flow-by-tick group member from a fixed-size pool.
+ */
+
+/* b is a display's input whose frames can be kept */
+static int kf_capable(struct gs_bnode *b)
+{
+	int i, windows = 0;
+
+	if (b->nsrc < 1 || b->nsrc > GS_MAX_PARALLEL)
+		return 0;
+	for (i = 0; i < EM_MAX_BUF_COUNT; i++)
+		if (b->pool[i] && b->pool[i]->type != POOL_FIXED_SIZE)
+			return 0;
+	for (i = 0; i < b->nsrc; i++) {
+		struct gs_enode *e = b->src[i];
+
+		if (e->flags & EN_ONSITE)
+			continue;
+		if (!(e->flags & EN_FLOW_BY_TICK) || !e->in || !grp_member(e))
+			return 0;
+		windows++;
+	}
+	return windows > 0;
+}
+
+/* the newest frame of b done (all its windows back), the next one's copy source */
+static struct gs_rb *kf_source(struct gs_bnode *b)
+{
+	struct gs_rb *best = NULL;
+	struct gs_list *l;
+
+	gs_for_each(l, &b->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state == RB_READY && !rb->dup_of && rb->stamp &&
+		    (!best || (int)(rb->seq - best->seq) > 0))
+			best = rb;
+	}
+	return best;
+}
+
+/* a new frame rb of b: what it shows, and the frame it will be a copy of */
+static void kf_start(struct gs_rb *rb, struct gs_bnode *b)
+{
+	struct gs_rb *src;
+
+	if (!b->kf)
+		return;
+	rb->stamp = GS_ZALLOC(b->nsrc * sizeof(*rb->stamp));
+	if (!rb->stamp)
+		return;		/* drawn whole, as without keep-frame */
+	rb->nstamp = b->nsrc;
+	if (!gsp_keep_frame())
+		return;
+	src = kf_source(b);
+	if (!src || src->nstamp != rb->nstamp)
+		return;
+	memcpy(rb->stamp, src->stamp, rb->nstamp * sizeof(*rb->stamp));
+	rb->copy_src = src;
+	src->users++;
+}
+
+/* rb is not a copy of its source after all: it shows only what is drawn into it */
+static void kf_release(struct gs_rb *rb, int copied)
+{
+	struct gs_rb *src = rb->copy_src;
+	int i;
+
+	if (!src)
+		return;
+	rb->copy_src = NULL;
+	if (!copied)
+		for (i = 0; i < rb->nstamp; i++)
+			if (!(rb->prod_mask & BIT64(i)))
+				rb->stamp[i].pic = 0;
+	rb_put(src);
+}
+
+/*
+ * e's tick without a new picture: no job, since the frame its windows
+ * write now (or, with none, the one the next will be a copy of) shows pic
+ */
+static int kf_skip(struct gs_enode *e, struct gs_rb *pic)
+{
+	struct gs_bnode *b = e->out;
+	struct gs_rb *ref = NULL;
+	unsigned int refresh;
+	struct gs_stamp *st;
+	struct gs_list *l;
+
+	if (!b || !b->kf || e->src_idx < 0 || !gsp_keep_frame())
+		return 0;
+	gs_for_each(l, &b->rbs) {
+		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
+
+		if (rb->state == RB_OUT_WAIT && !rb->dup_of && rb->prod_jobs > 0 &&
+		    !(rb->prod_mask & BIT64(e->src_idx))) {
+			ref = rb;
+			break;
+		}
+	}
+	if (!ref)
+		ref = kf_source(b);
+	if (!ref || !ref->stamp || e->src_idx >= ref->nstamp)
+		return 0;
+	st = &ref->stamp[e->src_idx];
+	if (!st->pic || st->pic != pic->id + 1)
+		return 0;
+	refresh = gsp_keep_refresh_ms();
+	return !refresh || gsp_jiffies() - st->ms < refresh;
+}
+
+/* vpd buffer types (kflow_common/usr.h VPD_BUFTYPE_*) of the raster formats */
+#define KF_YUV420_SP		0x10
+#define KF_YUV420_16X2		0x13
+#define KF_YUV422		0x20
+#define KF_DST_DIM2		0x105	/* a second output picture of the scaler */
+
+/*
+ * A window's job came back done: where it draws and in what frame, from
+ * its properties (em's job_in): dst_xy and dst_dim in a dst_bg_dim frame
+ * of dst_fmt, chroma right after luma (the scaler addresses it from the
+ * frame size). The pool's buffers are often larger (sized for the
+ * display's largest mode: 3840x2160 frames on a 1080p screen).
+ */
+static void kf_props(struct gs_job *j, struct gs_bnode *b)
+{
+	unsigned int fmt = b->info.buf[0].btype, bw = 0, bh = 0, x = 0, y = 0, w = 0, h = 0;
+	struct gs_enode *e = j->en;
+	unsigned long long n;
+	int i;
+
+	for (i = 0; i < GS_PROPS && j->in_p[i].id; i++) {
+		unsigned int v = j->in_p[i].value;
+
+		if (j->in_p[i].pch)
+			continue;
+		switch (j->in_p[i].id) {
+		case ID_DST_BG_DIM:	bw = v >> 16; bh = v & 0xffff; break;
+		case ID_DST_FMT:	fmt = v; break;
+		case ID_DST_XY:		x = v >> 16; y = v & 0xffff; break;
+		case ID_DST_DIM:	w = v >> 16; h = v & 0xffff; break;
+		case KF_DST_DIM2:	if (v) b->kf_no_rects = 1; break;
+		}
+	}
+	if (!bw || !bh)
+		return;
+	if (!w || !h) {		/* the scaler's default: the whole frame */
+		w = bw;
+		h = bh;
+	}
+	switch (fmt) {
+	case KF_YUV420_SP:
+	case KF_YUV420_16X2:
+		n = (unsigned long long)bw * bh / 2 * 3;
+		break;
+	case KF_YUV422:
+		n = (unsigned long long)bw * bh * 2;
+		break;
+	default:
+		return;		/* a length not known: the whole buffer */
+	}
+	if (n > b->info.buf[0].size)
+		return;
+	/* a version's windows share one frame */
+	b->kf_bg_w = bw;
+	b->kf_bg_h = bh;
+	b->kf_fmt = fmt;
+	b->kf_bytes = (unsigned int)n;
+	if (x < bw && y < bh) {
+		e->kf_x = x;
+		e->kf_y = y;
+		e->kf_w = w < bw - x ? w : bw - x;
+		e->kf_h = h < bh - y ? h : bh - y;
+	}
+}
+
+/* a window's job into rb came back: what rb shows of it */
+static void kf_stamp(struct gs_rb *rb, struct gs_job *j)
+{
+	struct gs_enode *e = j->en;
+	struct gs_stamp *st;
+
+	if (!rb->stamp || e->src_idx < 0 || e->src_idx >= rb->nstamp || (e->flags & EN_ONSITE))
+		return;
+	st = &rb->stamp[e->src_idx];
+	/* the windows' jobs pass failures on (MODE_DO_NOT_CARE_CALLBACK_FAIL): not drawn */
+	if (j->em.status != JOB_STATUS_FAIL && j->in) {
+		st->pic = j->in->id + 1;
+		st->ms = gsp_jiffies();
+		if (rb->bn)
+			kf_props(j, rb->bn);
+	} else {
+		st->pic = 0;
+	}
+}
+
+/* the copy is done (ok) or not: put the chain */
+static void kf_copy_end_locked(struct gs_copy *c, int ok)
+{
+	gs_list_del(&c->link);
+	c->dst->copying = 0;
+	if (ok) {
+		gs.kf_copies++;
+		gs.kf_rect_copies += c->rects;
+		gs.kf_bytes += c->bytes;
+	} else {
+		gs.kf_copy_fail++;
+	}
+	kf_release(c->dst, ok);
+	gs_queue_action_locked(ACT_PUTJOB, c->root->em.fd, c->root, NULL);
+}
+
+/* a block of the frame (x0..x1, y0..y1 in pixels) */
+struct kf_box {
+	unsigned int x0, y0, x1, y1;
+};
+
+/* a merges b when together they are one block: side by side, or one above the other */
+static int kf_merge(struct kf_box *a, const struct kf_box *b)
+{
+	if (a->y0 == b->y0 && a->y1 == b->y1 && b->x0 <= a->x1 && a->x0 <= b->x1) {
+		a->x0 = a->x0 < b->x0 ? a->x0 : b->x0;
+		a->x1 = a->x1 > b->x1 ? a->x1 : b->x1;
+		return 1;
+	}
+	if (a->x0 == b->x0 && a->x1 == b->x1 && b->y0 <= a->y1 && a->y0 <= b->y1) {
+		a->y0 = a->y0 < b->y0 ? a->y0 : b->y0;
+		a->y1 = a->y1 > b->y1 ? a->y1 : b->y1;
+		return 1;
+	}
+	return 0;
+}
+
+/* frame src into rb whole: each buffer, buffer 0 as far as the windows write it */
+static void kf_whole(struct gs_copy *c, struct gs_rb *rb, struct gs_rb *src)
+{
+	struct gs_bnode *b = rb->bn;
+	int i;
+
+	c->n = 0;
+	for (i = 0; i < rb->info.count && i < EM_MAX_BUF_COUNT; i++) {
+		if (!rb->hdr[i] || !src->hdr[i] || !b->info.buf[i].size)
+			continue;
+		c->seg[c->n].dst_pa = ms_get_buf_pa(rb->hdr[i]);
+		c->seg[c->n].src_pa = ms_get_buf_pa(src->hdr[i]);
+		c->seg[c->n].width = i == 0 && b->kf_bytes ? b->kf_bytes : b->info.buf[i].size;
+		c->seg[c->n].height = 0;
+		c->bytes += c->seg[c->n].width;
+		c->n++;
+	}
+}
+
+/*
+ * Only the windows that keep their picture from src, as blocks (luma and
+ * chroma of a 4:2:0 frame; side by side and stacked windows merged): the
+ * copy reads and writes what the windows' jobs would have, not the whole
+ * frame. 0 when it cannot (a frame of one buffer in YUV420 only, every
+ * window placed, the engine's 4-byte steps), or when the blocks are many
+ * or most of the frame anyway: copied whole then.
+ */
+static int kf_rects(struct gs_copy *c, struct gs_rb *rb, struct gs_rb *src)
+{
+	struct gs_bnode *b = rb->bn;
+	unsigned int bw = b->kf_bg_w, bh = b->kf_bg_h, ydst, ysrc, area = 0;
+	struct kf_box box[GS_COPY_SEGS / 2];
+	int i, k, n = 0, again;
+
+	if (b->kf_fmt != KF_YUV420_SP || b->kf_no_rects || rb->info.count != 1 || !bw || !bh ||
+	    (bw & 3) || bw > 0x3fff || !rb->hdr[0] || !src->hdr[0])
+		return 0;
+	for (i = 0; i < rb->nstamp; i++) {
+		struct gs_enode *e = b->src[i];
+		struct kf_box x;
+
+		if (!rb->stamp[i].pic || (rb->prod_mask & BIT64(i)))
+			continue;
+		if (!e->kf_w || !e->kf_h)
+			return 0;
+		/* the engine's steps are 4 bytes, chroma rows 2 lines: a little more */
+		x.x0 = e->kf_x & ~3u;
+		x.x1 = (e->kf_x + e->kf_w + 3) & ~3u;
+		x.y0 = e->kf_y & ~1u;
+		x.y1 = (e->kf_y + e->kf_h + 1) & ~1u;
+		if (x.x1 > bw)
+			x.x1 = bw;
+		if (x.y1 > bh)
+			x.y1 = bh & ~1u;
+		if (x.x1 <= x.x0 || x.y1 <= x.y0)
+			continue;
+		for (k = 0; k < n && !kf_merge(&box[k], &x); k++)
+			;
+		if (k < n)
+			continue;
+		if (n == GS_COPY_SEGS / 2)
+			return 0;	/* too many blocks */
+		box[n++] = x;
+	}
+	do {			/* merged boxes may merge again */
+		again = 0;
+		for (i = 0; i < n; i++)
+			for (k = i + 1; k < n; k++)
+				if (kf_merge(&box[i], &box[k])) {
+					box[k--] = box[--n];
+					again = 1;
+				}
+	} while (again);
+	for (i = 0; i < n; i++)
+		area += (box[i].x1 - box[i].x0) * (box[i].y1 - box[i].y0);
+	if (!n || area >= bw * bh / 10 * 7)
+		return 0;
+	ydst = ms_get_buf_pa(rb->hdr[0]);
+	ysrc = ms_get_buf_pa(src->hdr[0]);
+	if ((ydst | ysrc) & 3)
+		return 0;
+	c->n = 0;
+	for (i = 0; i < n; i++) {
+		unsigned int off = box[i].y0 * bw + box[i].x0, w = box[i].x1 - box[i].x0;
+		unsigned int h = box[i].y1 - box[i].y0, coff = bw * bh + box[i].y0 / 2 * bw + box[i].x0;
+
+		c->seg[c->n].dst_pa = ydst + off;
+		c->seg[c->n].src_pa = ysrc + off;
+		c->seg[c->n].width = w;
+		c->seg[c->n].height = h;
+		c->seg[c->n].lineoffset = bw;
+		c->n++;
+		c->seg[c->n].dst_pa = ydst + coff;
+		c->seg[c->n].src_pa = ysrc + coff;
+		c->seg[c->n].width = w;
+		c->seg[c->n].height = h / 2;
+		c->seg[c->n].lineoffset = bw;
+		c->n++;
+		c->bytes += w * h / 2 * 3;
+	}
+	c->rects = 1;
+	return 1;
+}
+
+/*
+ * The chain root for frame rb goes to em: first, if a window keeps its
+ * picture from rb's source, the copy (1: queued, the chain follows it)
+ */
+static int kf_put(struct gs_rb *rb, struct gs_job *root)
+{
+	struct gs_rb *src = rb->copy_src;
+	struct gs_action *a;
+	struct gs_copy *c;
+	int i, need = 0;
+
+	if (!src)
+		return 0;
+	for (i = 0; i < rb->nstamp; i++)
+		if (rb->stamp[i].pic && !(rb->prod_mask & BIT64(i)))
+			need = 1;
+	if (!need) {
+		gs.kf_nocopy++;
+		kf_release(rb, 0);
+		return 0;
+	}
+	c = GS_ZALLOC(sizeof(*c));
+	a = GS_ZALLOC(sizeof(*a));
+	if (!c || !a)
+		goto fail;
+	if (!kf_rects(c, rb, src))
+		kf_whole(c, rb, src);
+	if (!c->n)
+		goto fail;
+	c->root = root;
+	c->dst = rb;
+	c->src = src;
+	c->start_ms = gsp_now_ms();
+	gs_list_add_tail(&c->link, &gs.copies);
+	rb->copying = 1;
+	a->type = ACT_COPY;
+	a->copy = c;
+	gs_list_add_tail(&a->link, &gs.actions);
+	return 1;
+fail:
+	GS_FREE(c);
+	GS_FREE(a);
+	gs.kf_copy_fail++;
+	kf_release(rb, 0);
+	return 0;
+}
+
+/* copies the engine did not finish in time: their chains go without them */
+static void kf_copy_timeouts(void)
+{
+	unsigned long long now = gsp_now_ms();
+	struct gs_list *l, *n;
+
+	gs_for_each_safe(l, n, &gs.copies) {
+		struct gs_copy *c = gs_entry(l, struct gs_copy, link);
+
+		if (now - c->start_ms < GS_COPY_TIMEOUT_MS)
+			continue;
+		gsp_log(0, "gs: frame copy into %s not done after %d ms\n", c->dst->bn->name,
+			GS_COPY_TIMEOUT_MS);
+		c->abandoned = 1;	/* freed when the engine reports it */
+		kf_copy_end_locked(c, 0);
+	}
+}
+
+void gs_copy_done(struct gs_copy *c, int ok)
+{
+	unsigned long flags;
+
+	gsp_lock(&flags);
+	if (!c->abandoned)
+		kf_copy_end_locked(c, ok);
+	GS_FREE(c);
+	gsp_unlock(flags);
+	kick(0);
+}
+
+/*
  * After a scheduling run: members that had their turn count as there; a
  * frame whose members are all there, or that waited GS_GROUP_TIMEOUT_MS,
  * goes to em as one chain (check_to_put_group_job, fn_group_job_checker).
@@ -682,7 +1146,8 @@ static void grp_settle(void)
 				GS_GROUP_TIMEOUT_MS, g->have, want);
 		}
 		gs.grp_put++;
-		gs_queue_action_locked(ACT_PUTJOB, g->root->em.fd, g->root, NULL);
+		if (!kf_put(g->out, g->root))
+			gs_queue_action_locked(ACT_PUTJOB, g->root->em.fd, g->root, NULL);
 		grp_free(g);
 	}
 	/* turns are only taken in the graphs this run scheduled */
@@ -701,8 +1166,11 @@ static void add_chain(struct gs_job *j)
 	struct gs_enode *e = j->en;
 	int i;
 
-	if (j->out && grp_member(e) && !grp_add(j))
-		return;
+	if (j->out && grp_member(e)) {
+		if (!grp_add(j))
+			return;
+		kf_release(j->out, 0);	/* put alone, now: no copy under it */
+	}
 	if ((e->flags & EN_GROUP) && e->group_id) {
 		for (i = 0; i < nchains; i++) {
 			struct gs_job *r = chains[i], *t;
@@ -820,6 +1288,7 @@ static void job_done_locked(struct gs_job *j)
 				rb->frame_time = j->em.root_time ? j->em.root_time : gsp_now_ms();
 			rb->prod_ok = 1;
 		}
+		kf_stamp(rb, j);
 		rb_producer_done(rb);
 	}
 	if (j->in) {
@@ -1020,6 +1489,10 @@ static int sched_tick(struct gs_enode *e)
 		return take(e, newest) == 0 ? 1 : (e->cnt.tick_wait++, 0);
 	if (!e->keep)
 		return 1;
+	if (kf_skip(e, e->keep)) {
+		e->cnt.kept++;
+		return 1;
+	}
 	if (e->out) {
 		out = (e->flags & EN_ONSITE) ? rb_dup(e, e->keep) : rb_alloc(e, &nobuf);
 		if (!out) {
@@ -1121,6 +1594,12 @@ static void update_need_service(void)
 	gs_for_each(l, &gs.groups) {
 		struct gs_grp *g = gs_entry(l, struct gs_grp, link);
 		unsigned long long due = g->first_ms + GS_GROUP_TIMEOUT_MS;
+
+		want_service(due > now ? due - now : 1);
+	}
+	gs_for_each(l, &gs.copies) {
+		struct gs_copy *c = gs_entry(l, struct gs_copy, link);
+		unsigned long long due = c->start_ms + GS_COPY_TIMEOUT_MS;
 
 		want_service(due > now ? due - now : 1);
 	}
@@ -1404,6 +1883,7 @@ void gs_ver_switch_locked(struct gs_ver *old, struct gs_ver *nv)
 		for (i = 0; i < b->ndst; i++)
 			if (b->dst[i]->flags & EN_ONSITE)
 				b->onsite_mask |= BIT64(i);
+		b->kf = kf_capable(b);
 	}
 	gs_for_each(l, &nv->enodes) {
 		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
@@ -1635,6 +2115,7 @@ void gs_service(void)
 			notify = 1;
 		}
 	}
+	kf_copy_timeouts();
 	gsp_unlock(flags);
 	gs_kick();
 	if (notify)

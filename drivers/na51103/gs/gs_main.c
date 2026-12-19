@@ -81,6 +81,183 @@ static int def_pool_cnt;
 module_param(def_pool_cnt, int, 0444);
 MODULE_PARM_DESC(def_pool_cnt, "Pool count");
 
+/*
+ * keep-frame (gs_sched.c): a display's frame starts as a copy of the last
+ * one, and only the windows with a new picture are scaled into it. The
+ * copy is the HWCOPY engine's (open_kdrv_hwcopy, looked up at load: without
+ * it, or with keep_frame 0, every window is drawn on every tick as by the
+ * vendor). Both can be changed at any time.
+ */
+static int keep_frame = 1;
+module_param(keep_frame, int, 0644);
+MODULE_PARM_DESC(keep_frame, "1: display frames start as a copy of the last one, unchanged windows are not scaled again");
+static int keep_refresh_ms = 1000;
+module_param(keep_refresh_ms, int, 0644);
+MODULE_PARM_DESC(keep_refresh_ms, "keep_frame: a window is drawn again after this many ms without a new picture (0 never)");
+
+#ifndef GS_NO_HWCOPY
+#include <comm/hwcopy.h>
+#include <kwrap/error_no.h>
+
+static INT32 (*hwcp_trigger)(UINT32 id, struct hwcopy_request *req, KDRV_CALLBACK_FUNC *cb);
+static INT32 (*hwcp_close)(UINT32 id);
+
+/*
+ * One copy: its blocks one after the other, each queued when the one
+ * before is done (a frame of many windows has more blocks than the
+ * engine's queue of 16, which open_nvt_dmasys shares).
+ */
+struct gs_hwcp {
+	struct gs_copy *c;
+	int next, failed;
+	KDRV_CALLBACK_FUNC cb;
+	struct hwcopy_request req;	/* the callback hands it back */
+	struct hwcopy_mem src, dst;
+	struct hwcopy_data data;
+};
+
+static int hwcp_queue(struct gs_hwcp *h)
+{
+	const typeof(h->c->seg[0]) *g = &h->c->seg[h->next++];
+
+	memset(&h->src, 0, sizeof(h->src));
+	memset(&h->dst, 0, sizeof(h->dst));
+	memset(&h->data, 0, sizeof(h->data));
+	h->dst.type = HWCOPY_MEM_DST;
+	h->dst.addr = g->dst_pa;
+	h->src.type = HWCOPY_MEM_SRC;
+	h->src.addr = g->src_pa;
+	h->src.next = &h->dst;
+	if (g->height) {
+		h->req.cmd = HWCOPY_BLOCK_COPY;
+		h->src.width = h->dst.width = g->width;
+		h->src.height = h->dst.height = g->height;
+		h->src.lineoffset = h->dst.lineoffset = g->lineoffset;
+	} else {
+		h->req.cmd = HWCOPY_LINEAR_COPY;
+		h->data.length = g->width;
+	}
+	h->req.mem = &h->src;
+	h->req.data = &h->data;
+	return hwcp_trigger(0, &h->req, &h->cb) == E_OK ? 0 : -1;
+}
+
+static void hwcp_finish(struct gs_hwcp *h)
+{
+	struct gs_copy *c = h->c;
+	int ok = !h->failed;
+
+	kfree(h);
+	gs_copy_done(c, ok);
+	gsp_module_hold(0);
+}
+
+/* the engine's IRQ thread: the next block, or the copy is done */
+static INT32 hwcp_done(VOID *info, VOID *user)
+{
+	struct hwcopy_cb_info *i = info;
+	struct gs_hwcp *h = container_of(i->request, struct gs_hwcp, req);
+
+	if (i->status != E_OK)
+		h->failed = 1;
+	while (!h->failed && h->next < h->c->n) {
+		if (!hwcp_queue(h))
+			return 0;
+		h->failed = 1;
+	}
+	hwcp_finish(h);
+	return 0;
+}
+
+int gsp_frame_copy(struct gs_copy *c)
+{
+	struct gs_hwcp *h;
+
+	if (!hwcp_trigger || c->n < 1 || c->n > GS_COPY_SEGS)
+		return -1;
+	h = kzalloc(sizeof(*h), GFP_ATOMIC);
+	if (!h)
+		return -1;
+	h->c = c;
+	h->cb.callback = hwcp_done;
+	gsp_module_hold(1);		/* hwcp_done is called back into this module */
+	if (hwcp_queue(h)) {
+		kfree(h);
+		gsp_module_hold(0);
+		return -1;
+	}
+	return 0;
+}
+
+static void gs_copy_attach(void)
+{
+	INT32 (*op)(UINT32 id) = symbol_get(kdrv_hwcopy_open);
+
+	hwcp_close = symbol_get(kdrv_hwcopy_close);
+	hwcp_trigger = symbol_get(kdrv_hwcopy_trigger);
+	if (op && hwcp_close && hwcp_trigger && !op(0)) {
+		symbol_put(kdrv_hwcopy_open);
+		return;
+	}
+	if (op)
+		symbol_put(kdrv_hwcopy_open);
+	if (hwcp_close)
+		symbol_put(kdrv_hwcopy_close);
+	if (hwcp_trigger)
+		symbol_put(kdrv_hwcopy_trigger);
+	hwcp_close = NULL;
+	hwcp_trigger = NULL;
+	pr_info("gs: no HWCOPY engine (open_kdrv_hwcopy): keep_frame off\n");
+}
+
+static void gs_copy_detach(void)
+{
+	if (!hwcp_trigger)
+		return;
+	hwcp_close(0);
+	symbol_put(kdrv_hwcopy_close);
+	symbol_put(kdrv_hwcopy_trigger);
+	hwcp_trigger = NULL;
+	hwcp_close = NULL;
+}
+
+static int gs_copy_ready(void)
+{
+	return READ_ONCE(hwcp_trigger) != NULL;
+}
+#else
+/* no engine here yet: frames are drawn whole (see README) */
+int gsp_frame_copy(struct gs_copy *c)
+{
+	return -1;
+}
+
+static void gs_copy_attach(void)
+{
+}
+
+static void gs_copy_detach(void)
+{
+}
+
+static int gs_copy_ready(void)
+{
+	return 0;
+}
+#endif
+
+int gsp_keep_frame(void)
+{
+	return READ_ONCE(keep_frame) > 0 && gs_copy_ready();
+}
+
+unsigned int gsp_keep_refresh_ms(void)
+{
+	int ms = READ_ONCE(keep_refresh_ms);
+
+	return ms > 0 ? (unsigned int)ms : 0;
+}
+
 /* ---- kernel services for the core ---- */
 
 static DEFINE_SPINLOCK(gs_spin);
@@ -788,6 +965,7 @@ static int __init gs_module_init(void)
 	int ret;
 
 	gs_core_init();
+	gs_copy_attach();
 	INIT_WORK(&notify_work, notify_fn);
 	INIT_DELAYED_WORK(&service_work, service_fn);
 	gs_running = 1;
@@ -799,9 +977,11 @@ static int __init gs_module_init(void)
 		gs_proc_exit();
 		em_register_buffer_ops(NULL);
 		gs_running = 0;
+		gs_copy_detach();
 		return ret;
 	}
-	pr_info("open_gs %s (max_channels %d)\n", GS_VERSION, max_channels);
+	pr_info("open_gs %s (max_channels %d, keep_frame %d%s)\n", GS_VERSION, max_channels,
+		keep_frame, gs_copy_ready() ? "" : ", no copy engine");
 	return 0;
 }
 
@@ -827,6 +1007,7 @@ static void __exit gs_module_exit(void)
 	mutex_lock(&gs_mutex);
 	gs_core_exit();
 	mutex_unlock(&gs_mutex);
+	gs_copy_detach();
 	pr_info("GS driver, removed\n");
 }
 

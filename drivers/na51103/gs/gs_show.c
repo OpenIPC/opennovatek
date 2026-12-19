@@ -87,7 +87,7 @@ static void show_ver(struct gs_out *o, struct gs_ver *v, int mode)
 		gs_printf(o, " dst");
 		for (i = 0; i < b->ndst; i++)
 			gs_printf(o, " %s(%x)", b->dst[i]->name, b->dst[i]->fd);
-		gs_printf(o, "\n");
+		gs_printf(o, "%s\n", b->kf ? " keep-frame" : "");
 	}
 	gs_for_each(l, &v->enodes) {
 		struct gs_enode *e = gs_entry(l, struct gs_enode, link);
@@ -104,10 +104,10 @@ static void show_ver(struct gs_out *o, struct gs_ver *v, int mode)
 		show_flags(o, e->flags);
 		gs_printf(o, "\n");
 		if (mode == MODE_PERF || mode == MODE_STAT)
-			gs_printf(o, "    jobs %d put %u ok %u fail %u dircb %u skip %u repeat %u nobuf %u refused %u%s\n",
+			gs_printf(o, "    jobs %d put %u ok %u fail %u dircb %u skip %u repeat %u nobuf %u refused %u kept %u%s\n",
 				  e->jobs, e->cnt.putjob, e->cnt.cb_succ, e->cnt.cb_fail,
 				  e->cnt.dircb, e->cnt.skip, e->cnt.repeat, e->cnt.nobuf,
-				  e->cnt.pj_fail, e->blocked ? " (waits for a buffer)" : "");
+				  e->cnt.pj_fail, e->cnt.kept, e->blocked ? " (waits for a buffer)" : "");
 		if ((mode == MODE_PERF || mode == MODE_STAT) && (e->flags & EN_FLOW_BY_TICK))
 			gs_printf(o, "    ticks %u waited %u dropped %u%s\n", e->cnt.tick,
 				  e->cnt.tick_wait, e->cnt.tick_drop, e->tick_due ? " (tick due)" : "");
@@ -155,6 +155,9 @@ void gs_show_sch(struct gs_out *o)
 		  gs.jobs_live, gs.rbs_live, gs.alloc_fail, gs.putjob_fail, gs.notified, gs.forced,
 		  gs.apply_id);
 	gs_printf(o, "group frames put %u (after the timeout %u)\n", gs.grp_put, gs.grp_timeout);
+	gs_printf(o, "keep-frame %s: frames copied %u (as window blocks %u, %llu bytes), copies failed %u, copies not needed %u\n",
+		  gsp_keep_frame() ? "on" : "off", gs.kf_copies, gs.kf_rect_copies, gs.kf_bytes,
+		  gs.kf_copy_fail, gs.kf_nocopy);
 	gs_for_each(l, &gs.groups) {
 		struct gs_grp *g = gs_entry(l, struct gs_grp, link);
 

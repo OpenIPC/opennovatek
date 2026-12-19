@@ -7,6 +7,12 @@
 #include <linux/fs.h>
 static long gs68_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 #define GS_IOCTL_ENTRY gs68_ioctl
+/*
+ * No frame copy engine wired here yet (NA51068 has no HWCOPY; its FTDMAC030
+ * is open_nvt_dmasys's): keep_frame stays off, every window is drawn on
+ * every tick.
+ */
+#define GS_NO_HWCOPY
 #include "../../na51103/gs/gs_main.c"
 #include <kflow_common/vpd68.h>
 
