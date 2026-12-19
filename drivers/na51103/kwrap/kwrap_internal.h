@@ -49,7 +49,7 @@ ER vos_flag_wait_common(PFLGPTN p_flgptn, ID flgid, FLGPTN waiptn, UINT wfmode,
 
 int vos_sem_init(unsigned int max);
 void vos_sem_exit(void);
-int vos_sem_wait_common(ID semid, int timeout_tick, bool interruptible);
+int vos_sem_wait_common(ID semid, int timeout_tick, long state);
 
 int vos_task_init(unsigned int max);
 void vos_task_exit(void);
