@@ -447,6 +447,7 @@ struct gs_state {
 	unsigned int grp_put, grp_timeout;	/* group chains put; of them, after the timeout */
 	/* keep-frame: frames copied (of them as window blocks), copies that failed, frames needing none */
 	unsigned int kf_copies, kf_rect_copies, kf_copy_fail, kf_nocopy;
+	int kf_fail_run, kf_dead;	/* copies failed in a row; the engine given up: off */
 	unsigned long long kf_bytes;	/* copied */
 };
 
@@ -475,6 +476,7 @@ unsigned int gsp_keep_refresh_ms(void);
  * gs_copy_done(c, ok) follows from any context; < 0: not started.
  */
 int gsp_frame_copy(struct gs_copy *c);
+void gsp_kick_soon(void);			/* gs_kick_dirty() from a work item */
 
 /* ---- gs_graph.c ---- */
 
@@ -498,6 +500,7 @@ void gs_deliver_notifications(void);
 void gs_service(void);				/* retries, sim clocks, apply timeouts */
 int gs_job_callback(void *job);			/* the jobs' src_callback */
 void gs_copy_done(struct gs_copy *c, int ok);	/* a gsp_frame_copy() finished */
+void gs_kick_dirty(void);			/* a scheduling run over the graphs that changed */
 int gs_clock_tick(void *clk, unsigned int last_jiffies, void *last_job);
 int gs_buf_reserve(void *job, int index, int dir, unsigned int bitmap);
 int gs_buf_free(void *binfo, int index, unsigned int bitmap);

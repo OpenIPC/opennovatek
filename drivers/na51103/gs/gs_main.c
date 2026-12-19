@@ -354,6 +354,19 @@ void gsp_log(int level, const char *fmt, ...)
 	va_end(ap);
 }
 
+static struct work_struct kick_work;
+
+static void kick_fn(struct work_struct *w)
+{
+	gs_kick_dirty();
+}
+
+void gsp_kick_soon(void)
+{
+	if (gs_running)
+		schedule_work(&kick_work);
+}
+
 static void notify_fn(struct work_struct *w)
 {
 	gs_deliver_notifications();
@@ -967,6 +980,7 @@ static int __init gs_module_init(void)
 	gs_core_init();
 	gs_copy_attach();
 	INIT_WORK(&notify_work, notify_fn);
+	INIT_WORK(&kick_work, kick_fn);
 	INIT_DELAYED_WORK(&service_work, service_fn);
 	gs_running = 1;
 	em_register_buffer_ops(&gs_buf_ops);
@@ -996,6 +1010,7 @@ static void __exit gs_module_exit(void)
 	gs_running = 0;
 	cancel_delayed_work_sync(&service_work);
 	cancel_work_sync(&notify_work);
+	cancel_work_sync(&kick_work);
 	/* clocks still registered at entities */
 	for (i = 0; i < GS_MAX_CLOCKS; i++)
 		if (gs.clk[i].used && gs.clk[i].registered)

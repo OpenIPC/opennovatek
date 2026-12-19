@@ -69,6 +69,7 @@ static void notify_soon(struct gs_ver *v)
 
 static void job_done_locked(struct gs_job *j);
 static void kf_copy_end_locked(struct gs_copy *c, int ok);
+static void kf_copy_free_locked(struct gs_copy *c);
 
 void gs_queue_action_locked(int type, ENTITY_FD fd, struct gs_job *job, struct gs_clk *clk)
 {
@@ -130,10 +131,18 @@ static void run_action(struct gs_action *a)
 		}
 		break;
 	case ACT_COPY:
+		gsp_lock(&flags);
+		if (a->copy->abandoned) {	/* given up before it started */
+			kf_copy_free_locked(a->copy);
+			gsp_unlock(flags);
+			break;
+		}
+		gsp_unlock(flags);
 		if (gsp_frame_copy(a->copy) < 0) {
 			gsp_lock(&flags);
-			kf_copy_end_locked(a->copy, 0);
-			GS_FREE(a->copy);
+			if (!a->copy->abandoned)
+				kf_copy_end_locked(a->copy, 0);
+			kf_copy_free_locked(a->copy);
 			gsp_unlock(flags);
 		}
 		break;
@@ -695,6 +704,14 @@ static void grp_drop_ver(struct gs_ver *v)
  * a flow-by-tick group member from a fixed-size pool.
  */
 
+#define KF_FAILS_OFF	8	/* copies failed in a row: keep-frame off */
+
+/* keep-frame on, and its engine not given up */
+static int kf_on(void)
+{
+	return !gs.kf_dead && gsp_keep_frame();
+}
+
 /* b is a display's input whose frames can be kept */
 static int kf_capable(struct gs_bnode *b)
 {
@@ -744,7 +761,7 @@ static void kf_start(struct gs_rb *rb, struct gs_bnode *b)
 	if (!rb->stamp)
 		return;		/* drawn whole, as without keep-frame */
 	rb->nstamp = b->nsrc;
-	if (!gsp_keep_frame())
+	if (!kf_on())
 		return;
 	src = kf_source(b);
 	if (!src || src->nstamp != rb->nstamp)
@@ -770,6 +787,19 @@ static void kf_release(struct gs_rb *rb, int copied)
 	rb_put(src);
 }
 
+/* frame rb shows window e's picture pic, drawn less than refresh ms ago */
+static int kf_shows(struct gs_rb *rb, struct gs_enode *e, struct gs_rb *pic, unsigned int refresh)
+{
+	struct gs_stamp *st;
+
+	if (!rb || !rb->stamp || e->src_idx >= rb->nstamp)
+		return 0;
+	st = &rb->stamp[e->src_idx];
+	if (!st->pic || st->pic != pic->id + 1)
+		return 0;
+	return !refresh || gsp_jiffies() - st->ms < refresh;
+}
+
 /*
  * e's tick without a new picture: no job, since the frame its windows
  * write now (or, with none, the one the next will be a copy of) shows pic
@@ -779,29 +809,23 @@ static int kf_skip(struct gs_enode *e, struct gs_rb *pic)
 	struct gs_bnode *b = e->out;
 	struct gs_rb *ref = NULL;
 	unsigned int refresh;
-	struct gs_stamp *st;
 	struct gs_list *l;
 
-	if (!b || !b->kf || e->src_idx < 0 || !gsp_keep_frame())
+	if (!b || !b->kf || e->src_idx < 0 || !kf_on())
 		return 0;
+	refresh = gsp_keep_refresh_ms();
+	/* every frame being written without it, or none: the one the next is a copy of */
 	gs_for_each(l, &b->rbs) {
 		struct gs_rb *rb = gs_entry(l, struct gs_rb, link);
 
-		if (rb->state == RB_OUT_WAIT && !rb->dup_of && rb->prod_jobs > 0 &&
-		    !(rb->prod_mask & BIT64(e->src_idx))) {
-			ref = rb;
-			break;
-		}
+		if (rb->state != RB_OUT_WAIT || rb->dup_of || rb->prod_jobs <= 0 ||
+		    (rb->prod_mask & BIT64(e->src_idx)))
+			continue;
+		if (!kf_shows(rb, e, pic, refresh))
+			return 0;
+		ref = rb;
 	}
-	if (!ref)
-		ref = kf_source(b);
-	if (!ref || !ref->stamp || e->src_idx >= ref->nstamp)
-		return 0;
-	st = &ref->stamp[e->src_idx];
-	if (!st->pic || st->pic != pic->id + 1)
-		return 0;
-	refresh = gsp_keep_refresh_ms();
-	return !refresh || gsp_jiffies() - st->ms < refresh;
+	return ref || kf_shows(kf_source(b), e, pic, refresh);
 }
 
 /* vpd buffer types (kflow_common/usr.h VPD_BUFTYPE_*) of the raster formats */
@@ -892,17 +916,48 @@ static void kf_stamp(struct gs_rb *rb, struct gs_job *j)
 /* the copy is done (ok) or not: put the chain */
 static void kf_copy_end_locked(struct gs_copy *c, int ok)
 {
+	struct gs_job *j, *n;
+
 	gs_list_del(&c->link);
 	c->dst->copying = 0;
 	if (ok) {
 		gs.kf_copies++;
 		gs.kf_rect_copies += c->rects;
 		gs.kf_bytes += c->bytes;
+		gs.kf_fail_run = 0;
 	} else {
 		gs.kf_copy_fail++;
+		/* an engine that keeps failing: frames drawn whole from now on */
+		if (++gs.kf_fail_run >= KF_FAILS_OFF && !gs.kf_dead) {
+			gs.kf_dead = 1;
+			gsp_log(0, "gs: %d frame copies failed in a row: keep-frame off\n",
+				KF_FAILS_OFF);
+		}
 	}
 	kf_release(c->dst, ok);
-	gs_queue_action_locked(ACT_PUTJOB, c->root->em.fd, c->root, NULL);
+	if (c->dst->ver && c->dst->ver->state == VS_RUNNING) {
+		gs_queue_action_locked(ACT_PUTJOB, c->root->em.fd, c->root, NULL);
+		return;
+	}
+	/* the version stopped meanwhile: back as failed, never put (as grp_fail) */
+	for (j = c->root; j; j = n) {
+		n = (struct gs_job *)j->em.next_job;
+		j->em.status = JOB_STATUS_FAIL;
+		job_done_locked(j);
+	}
+}
+
+/*
+ * c is done with: freed, and the frames a copy given up held (the engine
+ * may still have been reading src and writing dst) let go
+ */
+static void kf_copy_free_locked(struct gs_copy *c)
+{
+	if (c->abandoned) {
+		rb_put(c->src);
+		rb_put(c->dst);
+	}
+	GS_FREE(c);
 }
 
 /* a block of the frame (x0..x1, y0..y1 in pixels) */
@@ -939,6 +994,9 @@ static void kf_whole(struct gs_copy *c, struct gs_rb *rb, struct gs_rb *src)
 		c->seg[c->n].dst_pa = ms_get_buf_pa(rb->hdr[i]);
 		c->seg[c->n].src_pa = ms_get_buf_pa(src->hdr[i]);
 		c->seg[c->n].width = i == 0 && b->kf_bytes ? b->kf_bytes : b->info.buf[i].size;
+		/* the engine's steps (the frame's buffer is larger, or 4-byte sized) */
+		if (((c->seg[c->n].width + 3) & ~3u) <= b->info.buf[i].size)
+			c->seg[c->n].width = (c->seg[c->n].width + 3) & ~3u;
 		c->seg[c->n].height = 0;
 		c->bytes += c->seg[c->n].width;
 		c->n++;
@@ -1088,10 +1146,17 @@ static void kf_copy_timeouts(void)
 
 		if (now - c->start_ms < GS_COPY_TIMEOUT_MS)
 			continue;
-		gsp_log(0, "gs: frame copy into %s not done after %d ms\n", c->dst->bn->name,
-			GS_COPY_TIMEOUT_MS);
-		c->abandoned = 1;	/* freed when the engine reports it */
+		gsp_log(0, "gs: frame copy into %s not done after %d ms: keep-frame off\n",
+			c->dst->bn ? c->dst->bn->name : "-", GS_COPY_TIMEOUT_MS);
+		/*
+		 * freed when the engine reports it (or when it was not started);
+		 * until then both frames stay, the engine may still use them
+		 */
+		c->abandoned = 1;
+		c->src->users++;
+		c->dst->users++;
 		kf_copy_end_locked(c, 0);
+		gs.kf_dead = 1;
 	}
 }
 
@@ -1102,8 +1167,15 @@ void gs_copy_done(struct gs_copy *c, int ok)
 	gsp_lock(&flags);
 	if (!c->abandoned)
 		kf_copy_end_locked(c, ok);
-	GS_FREE(c);
+	kf_copy_free_locked(c);
 	gsp_unlock(flags);
+	/* the engine's IRQ thread: the scheduling run (em_putjob) from gs's work */
+	gsp_kick_soon();
+}
+
+/* gsp_kick_soon()'s work */
+void gs_kick_dirty(void)
+{
 	kick(0);
 }
 

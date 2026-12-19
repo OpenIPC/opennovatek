@@ -156,7 +156,7 @@ void gs_show_sch(struct gs_out *o)
 		  gs.apply_id);
 	gs_printf(o, "group frames put %u (after the timeout %u)\n", gs.grp_put, gs.grp_timeout);
 	gs_printf(o, "keep-frame %s: frames copied %u (as window blocks %u, %llu bytes), copies failed %u, copies not needed %u\n",
-		  gsp_keep_frame() ? "on" : "off", gs.kf_copies, gs.kf_rect_copies, gs.kf_bytes,
+		  gs.kf_dead ? "off (copies failed)" : gsp_keep_frame() ? "on" : "off", gs.kf_copies, gs.kf_rect_copies, gs.kf_bytes,
 		  gs.kf_copy_fail, gs.kf_nocopy);
 	gs_for_each(l, &gs.groups) {
 		struct gs_grp *g = gs_entry(l, struct gs_grp, link);

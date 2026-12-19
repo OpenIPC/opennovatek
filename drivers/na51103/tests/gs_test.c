@@ -134,6 +134,12 @@ int gsp_frame_copy(struct gs_copy *c)
 	return 0;
 }
 
+void gsp_kick_soon(void)
+{
+	CHECK_EQ(lock_depth, 0);
+	gs_kick_dirty();		/* the kernel's work item, at once */
+}
+
 /* the oldest copy the engine has, done (ok) or failed */
 static void copy_finish(int ok)
 {
@@ -2069,11 +2075,20 @@ static void test_keep_frame(void)
 	gs_service();
 	CHECK_EQ(count_jobs(VPE_FD), 1);
 	CHECK_EQ(gs.kf_copy_fail, 3);
-	copy_finish(1);				/* late: only freed */
+	CHECK_EQ(gs.kf_dead, 1);		/* an engine that stalls: off */
+	copy_finish(1);				/* late: only freed, with the frames it held */
 	CHECK_EQ(count_jobs(VPE_FD), 1);
 	CHECK_EQ(gs.kf_copies, 5);		/* the late one counted as failed */
 	complete(find_job(VPE_FD), JOB_STATUS_FINISH);
 	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	etick(cd);				/* off: every window drawn */
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 3);
+	CHECK_EQ(ncopyq, 0);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	gs.kf_dead = 0;				/* as a module reload */
 
 	/* keep_frame off: every window on every tick, as the vendor */
 	keep_on = 0;
