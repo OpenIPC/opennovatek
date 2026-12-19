@@ -210,6 +210,7 @@ struct h26xd_dev {
 	u32 h265_dma_conf;		/* the last BIN dma_conf (the next AD's) */
 	u8 h265_slot;			/* list read-back slot, alternating */
 	u8 h265_running;		/* the list in flight is H.265's */
+	int last_codec;			/* KDRV_VDODEC_ENGINE_* of the last job, 0 none since probe */
 	void *h265_work;		/* H26XD_CHIP_H265_FIFO: the work areas */
 	dma_addr_t h265_work_pa;
 	u32 h265_work_size;
@@ -676,6 +677,37 @@ static void __maybe_unused hw_reset_wraps(void)
 	wr(0x0004, rd(0x0004) | 0x100);
 	hw_poll_clear(0x0004, 0x100);
 	wr(H264D_BIN_CTRL, rd(H264D_BIN_CTRL) | 2);
+}
+
+/*
+ * Before the first H.265 picture after an H.264 one (or the first since
+ * probe, which may follow another instance's H.264): take the engine from
+ * the H.264 side as the vendor does. The H.264 list leaves 0x1800 = 2 (the
+ * codec select on H.264) and its BIN stage started (0x1814 = 2), and the
+ * NA51103 H.265 list writes neither; with them so, every H.265 picture's
+ * BIN stage stalls (AD done, BIN watchdog) until a reboot. The vendor's
+ * IMVQ_VDEC_CheckH264Enable resets the H.264 side when 0x1800 is not 0,
+ * VPU_AcquireHW(1) clears 0x1800 bit 1 and VPU_ResetHW(1) re-enables the
+ * bus wraps. Only on a codec change: pictures of one codec pay nothing.
+ */
+static void hw_h264_off(void)
+{
+	wr(H264D_BIN_CTRL, rd(H264D_BIN_CTRL) & ~2u);
+	wr(H264D_CTRL, rd(H264D_CTRL) | 1);
+	hw_poll_clear(H264D_CTRL, 1);
+	wr(H264D_BIN_CTRL, 1);
+	hw_poll_clear(H264D_BIN_CTRL, 1);
+	wr(H26XD_AUX_MODE, rd(H26XD_AUX_MODE) & ~2u);
+	wr(0x0004, rd(0x0004) | H26XD_CHIP_WRAP_ENABLE);
+}
+
+static void hw_codec_switch(int codec)
+{
+	if (codec == hd->last_codec)
+		return;
+	if (H26XD_CHIP_H265_TAKES_ENGINE && codec != KDRV_VDODEC_ENGINE_H264)
+		hw_h264_off();
+	hd->last_codec = codec;
 }
 
 /* run one list; 0 when it ran to its end and the picture is done */
@@ -1472,10 +1504,12 @@ static void h26xd_worker(struct work_struct *w)
 			pr_err_ratelimited(DRV_NAME ": 0x%x: no memory for the parameter set tables\n",
 					   j->chn->handle);
 			ret = -ENOMEM;
-		} else if (j->chn->codec == KDRV_VDODEC_ENGINE_H264) {
-			ret = h264_decode(j->chn, j, &done);
 		} else {
-			ret = h265_decode(j->chn, j, &done);
+			hw_codec_switch(j->chn->codec);
+			if (j->chn->codec == KDRV_VDODEC_ENGINE_H264)
+				ret = h264_decode(j->chn, j, &done);
+			else
+				ret = h265_decode(j->chn, j, &done);
 		}
 		if (ret) {
 			d->result.status = -1;

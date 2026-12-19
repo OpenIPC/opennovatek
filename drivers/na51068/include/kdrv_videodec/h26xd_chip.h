@@ -42,6 +42,8 @@
  * three work areas are the driver's
  */
 #define H26XD_CHIP_H265_FIFO	1
+/* the H.265 list itself writes 0x1800 = 0 (as the vendor's): nothing on a codec change */
+#define H26XD_CHIP_H265_TAKES_ENGINE	0
 /* parsePPS refuses more than 10 columns or 11 rows */
 #define H26XD_CHIP_H265_TILE_COLS	10
 #define H26XD_CHIP_H265_TILE_ROWS	11

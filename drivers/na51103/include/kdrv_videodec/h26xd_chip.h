@@ -34,6 +34,13 @@
  * access unit's start, the work areas the driver's own
  */
 #define H26XD_CHIP_H265_FIFO	0
+/*
+ * the first H.265 picture after H.264 (or since probe) resets the H.264
+ * side and clears 0x1800 by CPU writes first (the vendor's
+ * IMVQ_VDEC_CheckH264Enable / VPU_AcquireHW(1)): this chip's H.265 list
+ * does not write 0x1800
+ */
+#define H26XD_CHIP_H265_TAKES_ENGINE	1
 /* tiles the H.265 hardware takes (columns, rows) */
 #define H26XD_CHIP_H265_TILE_COLS	20
 #define H26XD_CHIP_H265_TILE_ROWS	22

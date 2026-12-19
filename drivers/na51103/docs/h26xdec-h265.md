@@ -562,6 +562,7 @@ header, `0x20e4` read-back, BIN, start, end), with these choices:
 | scaling lists | coded (up-right diagonal) order, **unverified** |
 | reference lists | the initial lists repeated over 16 slots, as the vendor; modifications left to the hardware |
 | completion | the interrupt handler takes `0x2000`/`0x2800` status (`& 0x01530000`), written back; success = BIN bit 16, no other AD/BIN bit, `0x211c` 0; afterwards the stage resets of 3.3 |
+| codec switch | before the first H.265 picture after an H.264 one (and the first since probe), CPU writes as the vendor's `IMVQ_VDEC_CheckH264Enable` / `VPU_AcquireHW(1)`: `0x1814 &= ~2`, `0x1000 \|= 1` (poll), `0x1814 = 1` (poll), `0x1800 &= ~2`, `0x0004 \|= 0x220222`. Without it `0x1800` stays `2` from the H.264 list and every H.265 picture ends AD done, BIN watchdog (`0x2800` bit 22) until a reboot (seen on an NT98332). Nothing while the codec stays the same |
 | output | Y at the buffer start, UV at Y + align64(W) x align64(H), line offset 2 x align64(W) (16x2 tiles, `dst_fmt` `KDRV_BUFTYPE_YUV420_16x2`) |
 | output order | pictures are bumped (C.5.2) with `sps_max_num_reorder_pics`; `pic_output_flag` 0 pictures are decoded and their job fails |
 | refused | not 4:2:0 8-bit, pictures before the first IRAP, RASL pictures of a CRA that starts the stream |
