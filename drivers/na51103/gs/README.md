@@ -201,7 +201,8 @@ its picture:
   `kdrv_hwcopy_trigger`, looked up at load), one block after the other:
   in a YUV420 frame the kept windows' places only (luma and chroma, from
   each window's `dst_xy`/`dst_dim` in its `dst_bg_dim` frame, widened to
-  the engine's 4-byte steps; windows side by side or one above the other
+  the engine's 4-byte steps (`GS_COPY_STEP`; NA51068's GM2D, which a
+  chip's `GS_COPY_BACKEND` puts in HWCOPY's place, takes 8); windows side by side or one above the other
   merged), else, or when that is most of the frame or over 16 blocks,
   the frame whole (as many bytes as its `dst_bg_dim` and `dst_fmt` take:
   the pool's buffers are often sized for the largest mode). No window

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: open_gm2d's in-kernel lists (gm2d_submit), as open_gs's keep-frame copy uses them.
+include $(src)/../../chip.mk
+obj-m += gm2d_kselftest.o

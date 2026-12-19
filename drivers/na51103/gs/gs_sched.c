@@ -705,6 +705,9 @@ static void grp_drop_ver(struct gs_ver *v)
  */
 
 #define KF_FAILS_OFF	8	/* copies failed in a row: keep-frame off */
+#ifndef GS_COPY_STEP
+#define GS_COPY_STEP	4	/* a block's width and place step, bytes (a power of 2) */
+#endif
 
 /* keep-frame on, and its engine not given up */
 static int kf_on(void)
@@ -1044,7 +1047,7 @@ static int kf_rects(struct gs_copy *c, struct gs_rb *rb, struct gs_rb *src)
 	int i, k, n = 0, again;
 
 	if (b->kf_fmt != KF_YUV420_SP || b->kf_no_rects || rb->info.count != 1 || !bw || !bh ||
-	    (bw & 3) || bw > 0x3fff || !rb->hdr[0] || !src->hdr[0])
+	    (bw & (GS_COPY_STEP - 1)) || bw > 0x3fff || !rb->hdr[0] || !src->hdr[0])
 		return 0;
 	for (i = 0; i < rb->nstamp; i++) {
 		struct gs_enode *e = b->src[i];
@@ -1054,9 +1057,9 @@ static int kf_rects(struct gs_copy *c, struct gs_rb *rb, struct gs_rb *src)
 			continue;
 		if (!e->kf_w || !e->kf_h)
 			return 0;
-		/* the engine's steps are 4 bytes, chroma rows 2 lines: a little more */
-		x.x0 = e->kf_x & ~3u;
-		x.x1 = (e->kf_x + e->kf_w + 3) & ~3u;
+		/* the engine's steps (GS_COPY_STEP bytes), chroma rows 2 lines: a little more */
+		x.x0 = e->kf_x & ~(GS_COPY_STEP - 1);
+		x.x1 = (e->kf_x + e->kf_w + GS_COPY_STEP - 1) & ~(GS_COPY_STEP - 1);
 		x.y0 = e->kf_y & ~1u;
 		x.y1 = (e->kf_y + e->kf_h + 1) & ~1u;
 		if (x.x1 > bw)

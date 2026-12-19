@@ -8,11 +8,11 @@
 static long gs68_ioctl(struct file *file, unsigned int cmd, unsigned long arg);
 #define GS_IOCTL_ENTRY gs68_ioctl
 /*
- * No frame copy engine wired here yet (NA51068 has no HWCOPY; its FTDMAC030
- * is open_nvt_dmasys's): keep_frame stays off, every window is drawn on
- * every tick.
+ * Keep-frame's copy: NA51068 has no HWCOPY, the GM2D (open_gm2d) copies
+ * (gs_copy_gm2d.c), its blocks 8 bytes wide (two ARGB8888 pixels).
  */
 #define GS_NO_HWCOPY
+#define GS_COPY_BACKEND "../../na51068/gs/gs_copy_gm2d.c"
 #include "../../na51103/gs/gs_main.c"
 #include <kflow_common/vpd68.h>
 
