@@ -48,7 +48,8 @@ and does not look into the lists, like the vendor module.
   the kernel, run from a buffer of the module's own, for open_gs's
   keep-frame copies. It never waits: -EBUSY while a user list (or another
   kernel list) has the engine; `done(ctx, ok)` follows from the
-  interrupt, or after 500 ms with the engine reset (ok 0). A user's
+  interrupt, or after 500 ms with the engine reset (ok 0); a reset that
+  fails turns kernel lists off (-EIO) until the module is loaded again. A user's
   `GM2D_START_BLOCK` / `GM2D_RESET` waits for a kernel list to end.
   `/proc/gm2d/share_buf` counts them ("kernel lists"). The list builder
   for byte copies is `gm2d68_copy_list()` in `gm2d68.h`.

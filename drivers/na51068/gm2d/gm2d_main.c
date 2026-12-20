@@ -90,6 +90,8 @@ struct gm2d_dev {
 	gm2d_done_fn kdone;
 	void *kctx;
 	unsigned int kseq;		/* the kernel list the timeout is for */
+	unsigned long kdeadline;	/* jiffies: the running kernel list's timeout */
+	bool kdead;			/* a reset failed: no more kernel lists */
 	struct delayed_work ktimeout;
 	unsigned int ksubmits, kbusy, kfail;
 };
@@ -322,6 +324,15 @@ static void gm2d_ktimeout(struct work_struct *w)
 		spin_unlock_irqrestore(&g->eng_lock, flags);
 		return;
 	}
+	/*
+	 * an earlier list's run of this work, late: the list it was for has
+	 * ended and another has started since. Wait for that one's own time.
+	 */
+	if (time_before(jiffies, g->kdeadline)) {
+		mod_delayed_work(system_wq, &g->ktimeout, g->kdeadline - jiffies);
+		spin_unlock_irqrestore(&g->eng_lock, flags);
+		return;
+	}
 	done = g->kdone;
 	ctx = g->kctx;
 	g->kdone = NULL;
@@ -331,7 +342,14 @@ static void gm2d_ktimeout(struct work_struct *w)
 	spin_unlock_irqrestore(&g->eng_lock, flags);
 	pr_err("gm2d: kernel list %u timeout, status 0x%08x\n", seq,
 	       readl(g->base + GM2D_STATUS));
-	gm2d_reset_hw(g);
+	if (gm2d_reset_hw(g) < 0) {
+		/* the engine did not come back: no kernel list again; the user's lists reset it themselves */
+		g->kdead = true;
+		pr_err("gm2d: kernel lists off until the module is loaded again\n");
+	}
+	/* the given-up list's interrupt, if any, handled before another list can take the engine */
+	writel(GM2D_INT_ACK, g->base + GM2D_INTERRUPT);
+	synchronize_irq(g->irq);
 	gm2d_release_engine(g);
 	done(ctx, 0);
 }
@@ -343,6 +361,8 @@ int gm2d_submit(const unsigned int *list, unsigned int words, gm2d_done_fn done,
 
 	if (!g || !list || !done || !words || (words & 1) || words > GM2D_CWORDS)
 		return -EINVAL;
+	if (READ_ONCE(g->kdead))
+		return -EIO;
 	spin_lock_irqsave(&g->eng_lock, flags);
 	if (g->owner != ENG_FREE) {
 		g->kbusy++;
@@ -358,6 +378,7 @@ int gm2d_submit(const unsigned int *list, unsigned int words, gm2d_done_fn done,
 	writel(GM2D_INT_ACK, g->base + GM2D_INTERRUPT);
 	writel((u32)g->klist_dma, g->base + GM2D_CMDADDR);
 	writel(words, g->base + GM2D_CMDSIZE);
+	g->kdeadline = jiffies + msecs_to_jiffies(GM2D_KLIST_TIMEOUT_MS);
 	mod_delayed_work(system_wq, &g->ktimeout, msecs_to_jiffies(GM2D_KLIST_TIMEOUT_MS));
 	spin_unlock_irqrestore(&g->eng_lock, flags);
 	return 0;

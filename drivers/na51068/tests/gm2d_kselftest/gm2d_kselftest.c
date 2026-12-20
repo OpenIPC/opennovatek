@@ -7,7 +7,8 @@
  *
  *   insmod gm2d_kselftest.ko pa=<12 MiB of HDAL memory, not kernel RAM>
  *
- * Prints "gm2d_kselftest: N checks, F failed" and stays unloadable.
+ * Prints "gm2d_kselftest: N checks, F failed"; loads (to be unloaded) only
+ * when none failed, so insmod itself says whether it passed.
  */
 #include <linux/completion.h>
 #include <linux/io.h>
@@ -182,7 +183,7 @@ static int __init st_init(void)
 	iounmap(m);
 	vfree(ref);
 	pr_info("gm2d_kselftest: %d checks, %d failed\n", checks, failures);
-	return 0;
+	return failures ? -EIO : 0;	/* insmod says so, not only the log */
 }
 
 static void __exit st_exit(void)
