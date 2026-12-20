@@ -91,6 +91,7 @@ load time from the vendor kflow/kdrv modules, which stay binary.
 | `smart_sc2232h` | `nvt_sen_sc2232h.ko` | 1.43.000 |
 | `smart_sc2239` | `nvt_sen_sc2239.ko` | 1.45.000 |
 | `smart_sc2335` | `nvt_sen_sc2335.ko` | 1.44.000 |
+| `smart_sc2336` | `nvt_sen_sc2336.ko` | not from the SDK |
 | `smart_sc3335` | `nvt_sen_sc3335.ko` | 1.40.000 |
 | `smart_sc401ai` | `nvt_sen_sc401ai.ko` | 1.46.000 |
 | `smart_sc4210` | `nvt_sen_sc4210.ko` | 1.45.000 |
@@ -129,6 +130,34 @@ NT98566 + SC501AI camera: in place of the vendor module it loads, streams
 2880x1620 and leaves the same kernel log. With bare HDAL (no majestic),
 select sensor mode 2 explicitly at 25 fps; `HD_VIDEOCAP_SEN_MODE_AUTO` does
 not pick a working mode.
+
+## SC2336
+
+The SDK has no SC2336 driver. `smart_sc2336` is the SDK's `sen_sc2335.c`
+framework (power, I2C, cfg and device-tree loading, fps and flip handling)
+with the sensor-specific parts taken from Novatek's own GPL
+`nvt_sen_sc2336.ko` (version 1.51.000), as shipped in a camera's stock
+NT98562 firmware:
+
+- the 1920x1080 30 fps MIPI 2-lane 10-bit init sequence at 27 MHz, 135
+  entries, identical to the vendor module's table; its 1920x1082 window
+  starts at (5,5), so the first pixel is R, not SC2335's B;
+- gain up to 32x: analog coarse in 0x3e09, digital coarse in 0x3e06, fine in
+  0x3e07 (0x80 to 0xfc in steps of 4); parts that read back more than 23
+  from 0x3974 make 16x to 32x as 8x analog with 2x digital;
+- exposure in whole rows (SC2335 counts half rows), 1 row to VTS - 6, row
+  time 29.6 us; when VTS cuts an exposure short, the next gain makes up the
+  difference.
+
+`set_expt`, `set_gain`, `chg_fps`, flip and row time were checked by running
+the vendor module's code and this one's in an ARM emulator. Across 205,632
+exposure, gain, frame-rate and chip-revision cases, they made the same
+register writes. `configs/sen_sc2336.cfg` is the wiring of the board it came
+from: I2C_1 at 0x30, reset on S_GPIO_1, MCLK from the SIE.
+
+Vendor firmware ships an `nvt_sen_sc2336p.ko` beside it and picks one at
+boot with `nvt_sen_det`. SC2336P is a different table and is not covered
+here.
 
 ## SC5336P
 
