@@ -36,6 +36,7 @@ void gs_core_init(void)
 	gs_list_init(&gs.actions);
 	gs_list_init(&gs.resvs);
 	gs_list_init(&gs.groups);
+	gs_list_init(&gs.copies);
 	gs.next_ver_id = 1;
 	gs.next_job_id = 1;
 	gs.next_rb_id = 1;
@@ -198,7 +199,7 @@ void gs_core_exit(void)
 		GS_FREE(gs_entry(l, struct gs_job, link));
 		gsp_module_hold(0);	/* the job's reference (rmmod -f) */
 	}
-	gs_for_each_safe(l, n, &gs.actions) {
+	gs_for_each_safe(l, n, &gs.actions) {	/* a copy's is on gs.copies */
 		gs_list_del(l);
 		GS_FREE(gs_entry(l, struct gs_action, link));
 	}
@@ -214,7 +215,12 @@ void gs_core_exit(void)
 			if (rb->hdr[i])
 				ms_buf_free(rb->hdr[i], MS_GS);
 		gs_list_del(l);
+		GS_FREE(rb->stamp);
 		GS_FREE(rb);
+	}
+	gs_for_each_safe(l, n, &gs.copies) {	/* their jobs went with gs.jobs */
+		gs_list_del(l);
+		GS_FREE(gs_entry(l, struct gs_copy, link));
 	}
 	gs_for_each_safe(l, n, &gs.graphs) {
 		struct gs_graph *g = gs_entry(l, struct gs_graph, link);
@@ -352,6 +358,7 @@ static void free_ver(struct gs_ver *v)
 				if (rb->hdr[i])
 					ms_buf_free(rb->hdr[i], MS_GS);
 			gs_list_del(&rb->link);
+			GS_FREE(rb->stamp);
 			GS_FREE(rb);
 		}
 		bnode_set_pools(b, NULL);
