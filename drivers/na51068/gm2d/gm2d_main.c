@@ -29,7 +29,10 @@
 #include <linux/semaphore.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include "gm2d_logic.h"
 
@@ -70,11 +73,33 @@ struct gm2d_dev {
 	struct gm2d_shared *shared;	/* GM2D_SHARED_SIZE, coherent */
 	dma_addr_t shared_dma;
 	struct completion done;
-	struct mutex hw_lock;		/* one list at a time */
+	struct mutex hw_lock;		/* one user list at a time */
 	struct semaphore lib_lock[2];	/* GM2D_GET/REL_2D_LIB_LOCK */
 	unsigned int last_status;
 	struct proc_dir_entry *proc_root;
+	/*
+	 * Who has the engine (eng_lock): a user list (START_BLOCK, RESET),
+	 * a kernel list (gm2d_submit) or, after a kernel list's timeout, the
+	 * reset. A user waits for the engine; a kernel list never does.
+	 */
+	spinlock_t eng_lock;
+	int owner;			/* ENG_* */
+	wait_queue_head_t eng_wq;
+	u32 *klist;			/* GM2D_CWORDS, coherent */
+	dma_addr_t klist_dma;
+	gm2d_done_fn kdone;
+	void *kctx;
+	unsigned int kseq;		/* the kernel list the timeout is for */
+	unsigned long kdeadline;	/* jiffies: the running kernel list's timeout */
+	bool kdead;			/* a reset failed: no more kernel lists */
+	struct delayed_work ktimeout;
+	unsigned int ksubmits, kbusy, kfail;
 };
+
+#define ENG_FREE	0
+#define ENG_USER	1
+#define ENG_KERNEL	2
+#define ENG_KRESET	3
 
 struct ssca_dev {
 	struct device *dev;
@@ -221,12 +246,144 @@ static irqreturn_t gm2d_isr(int irq, void *data)
 
 	if (sts)
 		gm2d_dbg(DBG_ERR, "interrupt status 0x%x\n", sts);
-	g->last_status = sts;
 	writel(GM2D_INT_ACK, g->base + GM2D_INTERRUPT);
+	spin_lock(&g->eng_lock);
+	if (g->owner == ENG_KERNEL) {
+		gm2d_done_fn done = g->kdone;
+		void *ctx = g->kctx;
+
+		g->kdone = NULL;
+		g->kseq++;		/* its timeout, if it runs, finds nothing */
+		g->owner = ENG_FREE;
+		if (sts & GM2D_STS_CMD_FILTER_ERR)
+			g->kfail++;
+		spin_unlock(&g->eng_lock);
+		wake_up(&g->eng_wq);
+		if (sts & GM2D_STS_CMD_FILTER_ERR)
+			pr_err("gm2d: kernel list: command filter error, status 0x%08x\n", sts);
+		if (done)
+			done(ctx, !(sts & GM2D_STS_CMD_FILTER_ERR));
+		return IRQ_HANDLED;
+	}
+	if (g->owner == ENG_KRESET) {	/* a late interrupt of a list given up */
+		spin_unlock(&g->eng_lock);
+		return IRQ_HANDLED;
+	}
+	spin_unlock(&g->eng_lock);
+	g->last_status = sts;
 	gm2d68_list_done(g->shared);
 	complete(&g->done);
 	return IRQ_HANDLED;
 }
+
+/* ---- the engine between user and kernel lists ---- */
+
+static int gm2d_claim(struct gm2d_dev *g, int who)
+{
+	unsigned long flags;
+	int ok;
+
+	spin_lock_irqsave(&g->eng_lock, flags);
+	ok = g->owner == ENG_FREE;
+	if (ok)
+		g->owner = who;
+	spin_unlock_irqrestore(&g->eng_lock, flags);
+	return ok;
+}
+
+static void gm2d_release_engine(struct gm2d_dev *g)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&g->eng_lock, flags);
+	g->owner = ENG_FREE;
+	spin_unlock_irqrestore(&g->eng_lock, flags);
+	wake_up(&g->eng_wq);
+}
+
+/* a user list: wait until no kernel list runs (they are short) */
+static void gm2d_user_claim(struct gm2d_dev *g)
+{
+	wait_event(g->eng_wq, gm2d_claim(g, ENG_USER));
+}
+
+static int gm2d_reset_hw(struct gm2d_dev *g);
+
+/* a kernel list without its interrupt: reset the engine, report it failed */
+static void gm2d_ktimeout(struct work_struct *w)
+{
+	struct gm2d_dev *g = container_of(to_delayed_work(w), struct gm2d_dev, ktimeout);
+	gm2d_done_fn done;
+	unsigned long flags;
+	unsigned int seq;
+	void *ctx;
+
+	spin_lock_irqsave(&g->eng_lock, flags);
+	seq = g->kseq;
+	if (g->owner != ENG_KERNEL || !g->kdone) {
+		spin_unlock_irqrestore(&g->eng_lock, flags);
+		return;
+	}
+	/*
+	 * an earlier list's run of this work, late: the list it was for has
+	 * ended and another has started since. Wait for that one's own time.
+	 */
+	if (time_before(jiffies, g->kdeadline)) {
+		mod_delayed_work(system_wq, &g->ktimeout, g->kdeadline - jiffies);
+		spin_unlock_irqrestore(&g->eng_lock, flags);
+		return;
+	}
+	done = g->kdone;
+	ctx = g->kctx;
+	g->kdone = NULL;
+	g->kseq++;
+	g->owner = ENG_KRESET;
+	g->kfail++;
+	spin_unlock_irqrestore(&g->eng_lock, flags);
+	pr_err("gm2d: kernel list %u timeout, status 0x%08x\n", seq,
+	       readl(g->base + GM2D_STATUS));
+	if (gm2d_reset_hw(g) < 0) {
+		/* the engine did not come back: no kernel list again; the user's lists reset it themselves */
+		g->kdead = true;
+		pr_err("gm2d: kernel lists off until the module is loaded again\n");
+	}
+	/* the given-up list's interrupt, if any, handled before another list can take the engine */
+	writel(GM2D_INT_ACK, g->base + GM2D_INTERRUPT);
+	synchronize_irq(g->irq);
+	gm2d_release_engine(g);
+	done(ctx, 0);
+}
+
+int gm2d_submit(const unsigned int *list, unsigned int words, gm2d_done_fn done, void *ctx)
+{
+	struct gm2d_dev *g = READ_ONCE(gm2d);
+	unsigned long flags;
+
+	if (!g || !list || !done || !words || (words & 1) || words > GM2D_CWORDS)
+		return -EINVAL;
+	if (READ_ONCE(g->kdead))
+		return -EIO;
+	spin_lock_irqsave(&g->eng_lock, flags);
+	if (g->owner != ENG_FREE) {
+		g->kbusy++;
+		spin_unlock_irqrestore(&g->eng_lock, flags);
+		return -EBUSY;
+	}
+	g->owner = ENG_KERNEL;
+	g->kdone = done;
+	g->kctx = ctx;
+	g->ksubmits++;
+	memcpy(g->klist, list, words * 4);
+	wmb();		/* the list before the engine reads it */
+	writel(GM2D_INT_ACK, g->base + GM2D_INTERRUPT);
+	writel((u32)g->klist_dma, g->base + GM2D_CMDADDR);
+	writel(words, g->base + GM2D_CMDSIZE);
+	g->kdeadline = jiffies + msecs_to_jiffies(GM2D_KLIST_TIMEOUT_MS);
+	mod_delayed_work(system_wq, &g->ktimeout, msecs_to_jiffies(GM2D_KLIST_TIMEOUT_MS));
+	spin_unlock_irqrestore(&g->eng_lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL(gm2d_submit);
 
 /*
  * The lists are the caller's register writes, physical addresses
@@ -253,6 +410,7 @@ static long gm2d_start_block(struct gm2d_dev *g, unsigned long chip)
 	if (!gm2d_may_dma())
 		return -EPERM;
 	mutex_lock(&g->hw_lock);
+	gm2d_user_claim(g);
 	rc = gm2d68_start_prepare(g->shared, (u32)g->shared_dma, &addr, &words);
 	if (rc) {
 		if (rc == -EINVAL)
@@ -260,6 +418,7 @@ static long gm2d_start_block(struct gm2d_dev *g, unsigned long chip)
 				 g->shared->sw_buffer);
 		else
 			gm2d_dbg(DBG_ERR, "invalid command size\n");
+		gm2d_release_engine(g);
 		mutex_unlock(&g->hw_lock);
 		return rc;
 	}
@@ -284,6 +443,7 @@ static long gm2d_start_block(struct gm2d_dev *g, unsigned long chip)
 		}
 		ret = 0;
 	}
+	gm2d_release_engine(g);
 	mutex_unlock(&g->hw_lock);
 	return ret;
 }
@@ -309,7 +469,9 @@ static long gm2d_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		if (arg != 0)
 			return -EINVAL;
 		mutex_lock(&g->hw_lock);
+		gm2d_user_claim(g);
 		i = gm2d_reset_hw(g);
+		gm2d_release_engine(g);
 		mutex_unlock(&g->hw_lock);
 		return i ? -1 : 0;
 	case GM2D_PRINT_PHY:
@@ -440,6 +602,8 @@ static int gm2d_share_show(struct seq_file *m, void *v)
 	seq_printf(m, "num_waits: %u\n", sh->num_waits);
 	seq_printf(m, "commandbuf-1: 0x%08x\n", (u32)gm2d->shared_dma);
 	seq_printf(m, "commandbuf-2: 0x%08x\n", (u32)gm2d->shared_dma + GM2D_CWORDS * 4);
+	seq_printf(m, "kernel lists: %u, engine busy %u, failed %u\n", gm2d->ksubmits,
+		   gm2d->kbusy, gm2d->kfail);
 	return 0;
 }
 
@@ -572,6 +736,9 @@ static int gm2d_probe(struct platform_device *pdev)
 	}
 	init_completion(&g->done);
 	mutex_init(&g->hw_lock);
+	spin_lock_init(&g->eng_lock);
+	init_waitqueue_head(&g->eng_wq);
+	INIT_DELAYED_WORK(&g->ktimeout, gm2d_ktimeout);
 	sema_init(&g->lib_lock[0], 1);
 	sema_init(&g->lib_lock[1], 1);
 	if (!pdev->dev.coherent_dma_mask)
@@ -583,11 +750,16 @@ static int gm2d_probe(struct platform_device *pdev)
 		goto err_clk;
 	}
 	memset(g->shared, 0, GM2D_SHARED_SIZE);
+	g->klist = dma_alloc_coherent(&pdev->dev, GM2D_CWORDS * 4, &g->klist_dma, GFP_KERNEL);
+	if (!g->klist) {
+		ret = -ENOMEM;
+		goto err_buf;
+	}
 	h2x_setup(H2X_FE66_BASE);
 	h2x_setup(H2X_FE68_BASE);
 	ret = devm_request_irq(&pdev->dev, g->irq, gm2d_isr, 0, "gm2d", g);
 	if (ret)
-		goto err_buf;
+		goto err_klist;
 	g->proc_root = proc_mkdir("gm2d", NULL);
 	if (g->proc_root) {
 		proc_create("share_buf", 0444, g->proc_root, &gm2d_share_ops);
@@ -600,6 +772,8 @@ static int gm2d_probe(struct platform_device *pdev)
 	/* no register is read here, as the vendor's probe reads none */
 	dev_info(&pdev->dev, "list buffer 0x%08x, irq %d\n", (u32)g->shared_dma, g->irq);
 	return 0;
+err_klist:
+	dma_free_coherent(&pdev->dev, GM2D_CWORDS * 4, g->klist, g->klist_dma);
 err_buf:
 	dma_free_coherent(&pdev->dev, GM2D_SHARED_SIZE, g->shared, g->shared_dma);
 err_clk:
@@ -616,8 +790,10 @@ static int gm2d_remove(struct platform_device *pdev)
 	gm2d = NULL;
 	mutex_unlock(&gm2d_dev_lock);
 	devm_free_irq(&pdev->dev, g->irq, g);
+	cancel_delayed_work_sync(&g->ktimeout);
 	if (g->proc_root)
 		proc_remove(g->proc_root);
+	dma_free_coherent(&pdev->dev, GM2D_CWORDS * 4, g->klist, g->klist_dma);
 	dma_free_coherent(&pdev->dev, GM2D_SHARED_SIZE, g->shared, g->shared_dma);
 	if (g->clk)
 		clk_disable_unprepare(g->clk);

@@ -234,4 +234,120 @@ struct gm2d_hw_info {
 #define SSCA_FMT_ARGB8888	7
 #define SSCA_FMT_ARGB1555	8
 
+/*
+ * ---- Lists from the kernel (open_gm2d's gm2d_submit) ----
+ *
+ * gm2d_submit() runs a list of at most GM2D_CWORDS words from a buffer of
+ * the module's own, unless the engine is busy (a libgm2d list or another
+ * submit): -EBUSY then, nothing waits. done(ctx, ok) follows from the
+ * interrupt (ok 0: a command filter error, or no interrupt in
+ * GM2D_KLIST_TIMEOUT_MS and the engine reset). Any context.
+ */
+#define GM2D_KLIST_TIMEOUT_MS	500
+
+#ifdef __KERNEL__
+typedef void (*gm2d_done_fn)(void *ctx, int ok);
+int gm2d_submit(const unsigned int *list, unsigned int words, gm2d_done_fn done, void *ctx);
+#endif
+
+/*
+ * A byte copy as GM2D blits (open_gs's keep-frame copy): each block is
+ * height lines of width bytes, lineoffset apart, or (height 0) width bytes
+ * in a row. The engine copies pixels, so the bytes go as ARGB8888 pixels,
+ * source over nothing (blend ONE / ZERO: libgm2d's copy): 4-byte aligned
+ * addresses and line offsets, widths of an even number of pixels (8
+ * bytes, the engine's width step of 2). A row's remainder that is not is
+ * copied as RGB565 (2-byte pixels, still an even number). Blocks over 65535
+ * pixels or lines are refused (the size fields' width).
+ */
+struct gm2d68_block {
+	unsigned int dst, src, width, height, lineoffset;
+};
+
+#define GM2D68_COPY_STEP	8	/* a block's width in bytes */
+#define GM2D68_LINEAR_ROW	4096	/* a row copy's line, bytes */
+#define GM2D68_BLIT_WORDS	28	/* one blit's words */
+
+static inline int gm2d68_put(unsigned int *l, unsigned int *n, unsigned int max,
+			     unsigned int reg, unsigned int val)
+{
+	if (*n + 2 > max)
+		return -1;
+	l[(*n)++] = reg;
+	l[(*n)++] = val;
+	return 0;
+}
+
+/* one copy blit: h lines of px pixels of fmt, stride bytes apart */
+static inline int gm2d68_blit_copy(unsigned int *l, unsigned int *n, unsigned int max,
+				   unsigned int dst, unsigned int src, unsigned int px,
+				   unsigned int h, unsigned int stride, unsigned int fmt)
+{
+	unsigned int size = h << 16 | px;
+
+	if (!px || !h || px > 0xFFFF || h > 0xFFFF || (px & 1) || (stride & 3) ||
+	    ((dst | src) & 3))
+		return -1;
+	if (*n + GM2D68_BLIT_WORDS > max)
+		return -1;
+	/* the target, as libgm2d's preamble */
+	gm2d68_put(l, n, max, GM2D_LL_WAIT_GM2D | GM2D_LL_NOP, 0);
+	gm2d68_put(l, n, max, GM2D_TARGET_BAR, dst);
+	gm2d68_put(l, n, max, GM2D_TARGET_STRIDE, stride);
+	gm2d68_put(l, n, max, GM2D_TARGET_RESOLXY, size);
+	gm2d68_put(l, n, max, GM2D_TARGET_MODE, 0x80000000u | fmt);
+	gm2d68_put(l, n, max, GM2D_CLIPMIN, 0);
+	gm2d68_put(l, n, max, GM2D_CLIPMAX, size);
+	/* the source at (0, 0), unscaled */
+	gm2d68_put(l, n, max, GM2D_BLIT_SRCSTRIDE, stride);
+	gm2d68_put(l, n, max, GM2D_SWAP_YUV, 0);
+	gm2d68_put(l, n, max, GM2D_TARGET_BLEND, GM2D_BLEND_SRCCOPY);
+	gm2d68_put(l, n, max, GM2D_BLIT_SRCADDR, src);
+	gm2d68_put(l, n, max, GM2D_BLIT_SRCRESOL, size);
+	gm2d68_put(l, n, max, GM2D_BLIT_DSTADDR, 0);
+	gm2d68_put(l, n, max, GM2D_LL_WAIT_GM2D | GM2D_BLIT_CMD, fmt);
+	return 0;
+}
+
+/* blocks b[0..nb) as one list into l (max words): its words, or -1 */
+static inline int gm2d68_copy_list(const struct gm2d68_block *b, int nb, unsigned int *l,
+				   unsigned int max)
+{
+	unsigned int n = 0;
+	int i;
+
+	if (nb < 1)
+		return -1;
+	for (i = 0; i < nb; i++) {
+		unsigned int w = b[i].width, rows, rem, off;
+
+		if (!w)
+			return -1;
+		if (b[i].height) {
+			if ((w % GM2D68_COPY_STEP) || w > b[i].lineoffset ||
+			    gm2d68_blit_copy(l, &n, max, b[i].dst, b[i].src, w / 4, b[i].height,
+					     b[i].lineoffset, GM2D_FMT_ARGB8888))
+				return -1;
+			continue;
+		}
+		if (w & 3)
+			return -1;
+		rows = w / GM2D68_LINEAR_ROW;
+		rem = w % GM2D68_LINEAR_ROW;
+		off = rows * GM2D68_LINEAR_ROW;
+		if (rows && gm2d68_blit_copy(l, &n, max, b[i].dst, b[i].src, GM2D68_LINEAR_ROW / 4,
+					     rows, GM2D68_LINEAR_ROW, GM2D_FMT_ARGB8888))
+			return -1;
+		if (rem && (rem % GM2D68_COPY_STEP ?
+			    gm2d68_blit_copy(l, &n, max, b[i].dst + off, b[i].src + off, rem / 2, 1,
+					     rem, GM2D_FMT_RGB565) :
+			    gm2d68_blit_copy(l, &n, max, b[i].dst + off, b[i].src + off, rem / 4, 1,
+					     rem, GM2D_FMT_ARGB8888)))
+			return -1;
+	}
+	if (gm2d68_put(l, &n, max, GM2D_LL_WAIT_GM2D | GM2D_LL_WAIT_SSCA | GM2D_LL_NOP, 0))
+		return -1;
+	return (int)n;
+}
+
 #endif

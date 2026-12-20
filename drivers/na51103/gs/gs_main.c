@@ -88,7 +88,10 @@ MODULE_PARM_DESC(def_pool_cnt, "Pool count");
  * it, or with keep_frame 0, every window is drawn on every tick as by the
  * vendor). Both can be changed at any time.
  */
-static int keep_frame = 1;
+#ifndef GS_KEEP_FRAME_DEFAULT
+#define GS_KEEP_FRAME_DEFAULT 1
+#endif
+static int keep_frame = GS_KEEP_FRAME_DEFAULT;
 module_param(keep_frame, int, 0644);
 MODULE_PARM_DESC(keep_frame, "1: display frames start as a copy of the last one, unchanged windows are not scaled again");
 static int keep_refresh_ms = 1000;
@@ -225,6 +228,9 @@ static int gs_copy_ready(void)
 {
 	return READ_ONCE(hwcp_trigger) != NULL;
 }
+#elif defined(GS_COPY_BACKEND)
+/* the chip's own engine (NA51068: the GM2D) */
+#include GS_COPY_BACKEND
 #else
 /* no engine here yet: frames are drawn whole (see README) */
 int gsp_frame_copy(struct gs_copy *c)

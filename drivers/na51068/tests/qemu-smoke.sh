@@ -485,6 +485,16 @@ fi
 if have gm2d && [ -n "$DI_P" ]; then	# /dev/gm2d: fills, lines, blits, rotation, the SSCA behind the GM2D's lists
 	x test -c /dev/gm2d
 	x sh -c 'grep -q "ssca_auto_gating_en = 0" /proc/ssca/gating_en'
+	# lists from the kernel (gm2d_submit: open_gs's keep-frame copies), then the user's again
+	if [ -f gm2d_kselftest.ko ]; then
+		# insmod fails when a check does (an earlier run's line in dmesg proves nothing)
+		if x insmod gm2d_kselftest.ko pa=$(hx $TA); then
+			x rmmod gm2d_kselftest
+		else
+			echo "gm2d_kselftest failed"; fails=$((fails + 1))
+		fi
+		x sh -c 'grep "kernel lists" /proc/gm2d/share_buf'
+	fi
 	x bin/gm2d all
 fi
 

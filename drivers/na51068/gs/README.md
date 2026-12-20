@@ -26,9 +26,23 @@ AHB88N04R-LM gs.ko is the same generation).
 
 Keep-frame (NA51103's display frames kept, unchanged windows not scaled
 again; see [its README](../../na51103/gs/README.md#keep-frame-not-the-vendors))
-is built but off here: NA51068 has no HWCOPY engine, and gs has no other
-copy engine wired (`GS_NO_HWCOPY`). It would need an asynchronous copy
-of a display frame (an FTDMAC030 channel of its own through dmaengine, as
-`open_nvt_dmasys` takes one, or the 2D engine) behind `gsp_frame_copy()`,
-and a measurement of the memory bus at 1080p60 first: a full-frame copy
-reads and writes the frame once more each tick.
+copies with the GM2D here, NA51068 having no HWCOPY engine
+(`gs_copy_gm2d.c`, through `GS_COPY_BACKEND` in the shared `gs_main.c`):
+`open_gm2d`'s `gm2d_submit`, looked up at load (`open_gm2d` loads first,
+as in `vg_boot.sh`). A copy's blocks become one command list of copy
+blits, the bytes as ARGB8888 pixels (blend ONE / ZERO, libgm2d's copy),
+and one interrupt; the window blocks are placed and sized in steps of 8
+bytes (`GS_COPY_STEP`, the engine's 2-pixel width step), a frame copied
+whole goes in 4096-byte rows. When a libgm2d list has the engine the copy
+is not started and the frame is drawn whole, as without keep-frame.
+
+`keep_frame` is on by default, as on NA51103. On an NT98321
+(AHB8008R-LME-NVT, 1080p50, a 4x4 live view of 10 H.265/H.264
+sub-streams, the whole stack loaded as at boot): VPE321 jobs 300/s to
+137/s, its utilisation 24 % to 11 %, repeats 53-55 % to 0; about 30
+copies a second of the kept windows' blocks (1.06 MB a frame), none
+failed, the engine never busy; LCD310 underruns 0 in 100 s; the DDR
+arbiter's utilisation 54-60 % to 62-64 %; CPU and decoding unchanged;
+the composed frames (read from the video plane) show every tile
+updating, no stale or torn windows. `echo 0 >
+/sys/module/open_gs/parameters/keep_frame` turns it off.

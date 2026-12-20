@@ -44,6 +44,15 @@ and does not look into the lists, like the vendor module.
 - `kdrv_gfx2d_get_hw_info(struct gm2d_hw_info *)`,
   `kdrv_ssca_get_hw_info(struct gm2d_hw_info *)`: no board module imports
   them.
+- `gm2d_submit(list, words, done, ctx)` (not the vendor's): a list from
+  the kernel, run from a buffer of the module's own, for open_gs's
+  keep-frame copies. It never waits: -EBUSY while a user list (or another
+  kernel list) has the engine; `done(ctx, ok)` follows from the
+  interrupt, or after 500 ms with the engine reset (ok 0); a reset that
+  fails turns kernel lists off (-EIO) until the module is loaded again. A user's
+  `GM2D_START_BLOCK` / `GM2D_RESET` waits for a kernel list to end.
+  `/proc/gm2d/share_buf` counts them ("kernel lists"). The list builder
+  for byte copies is `gm2d68_copy_list()` in `gm2d68.h`.
 
 ## Shared with NA51103
 
@@ -87,6 +96,13 @@ once in NA51103's docs/gfx2d.md and referred to from docs/gm2d.md.
 - `tests/gm2d_test.c` (host): layouts, the hardware information bytes,
   mmap checks, START_BLOCK's buffer switch and refusals, the /proc
   parsers.
+- `tests/gm2d_copy_test.c` (host): `gm2d68_copy_list()`'s lists, run by
+  an interpreter of their copy blits, copy a 1080p NV12 frame's window
+  blocks and whole frames byte for byte; what the engine cannot do is
+  refused.
+- `tests/gm2d_kselftest` (module, `qemu-smoke.sh` after loading
+  open_gm2d): the same copies through `gm2d_submit`, the refusals, 50
+  lists back to back; then `tools/gm2d all` (user lists) again.
 - `tools/gm2d.c`: `gm2d abi` (mapping rules, ID register, HW info,
   locks, clock ioctls, refusals, an empty list, reset), `gm2d pixels`
   (fills, line, pixel in ARGB1555 / ARGB8888 / UYVY, clipping, copies
