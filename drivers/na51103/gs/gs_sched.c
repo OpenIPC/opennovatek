@@ -801,6 +801,31 @@ static int kf_shows(struct gs_rb *rb, struct gs_enode *e, struct gs_rb *pic, uns
 }
 
 /*
+ * e's window overlaps another window of b. The copy goes before the
+ * chain, so a kept window drawn above a changed one under it would be
+ * painted over by the changed one's job: overlapping windows are drawn
+ * every tick in their order, as without keep-frame. A place not known
+ * yet (no job back) overlaps nothing.
+ */
+static int kf_overlaps(struct gs_bnode *b, struct gs_enode *e)
+{
+	int i;
+
+	if (!e->kf_w || !e->kf_h)
+		return 0;
+	for (i = 0; i < b->nsrc; i++) {
+		struct gs_enode *o = b->src[i];
+
+		if (o == e || (o->flags & EN_ONSITE) || !o->kf_w || !o->kf_h)
+			continue;
+		if (e->kf_x < o->kf_x + o->kf_w && o->kf_x < e->kf_x + e->kf_w &&
+		    e->kf_y < o->kf_y + o->kf_h && o->kf_y < e->kf_y + e->kf_h)
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * e's tick without a new picture: no job, since the frame its windows
  * write now (or, with none, the one the next will be a copy of) shows pic
  */
@@ -811,7 +836,7 @@ static int kf_skip(struct gs_enode *e, struct gs_rb *pic)
 	unsigned int refresh;
 	struct gs_list *l;
 
-	if (!b || !b->kf || e->src_idx < 0 || !kf_on())
+	if (!b || !b->kf || e->src_idx < 0 || !kf_on() || kf_overlaps(b, e))
 		return 0;
 	refresh = gsp_keep_refresh_ms();
 	/* every frame being written without it, or none: the one the next is a copy of */

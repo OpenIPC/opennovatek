@@ -2104,6 +2104,23 @@ static void test_keep_frame(void)
 	CHECK_EQ(count_jobs(VPE_FD) + count_jobs(VPE2_FD) + count_jobs(VPE3_FD), 0);
 	complete_fd(DISP_FD, JOB_STATUS_FINISH);
 
+	/*
+	 * windows that overlap are drawn every tick, in their order: window 2
+	 * moved over window 1 is drawn again with it, window 3 is still kept
+	 */
+	w[1]->kf_x = 8;
+	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
+	etick(cd);
+	CHECK_EQ(ncopyq, 1);
+	copy_finish(1);
+	r = find_job(VPE_FD);
+	CHECK(r != NULL);
+	CHECK_EQ(chain_len(r), 2);
+	CHECK_EQ(count_jobs(VPE3_FD), 0);
+	complete(r, JOB_STATUS_FINISH);
+	complete_fd(DISP_FD, JOB_STATUS_FINISH);
+	w[1]->kf_x = 16;
+
 	/* a version switch while a copy is out: the chain goes after it, all is freed */
 	CHECK_EQ(complete_fd(cap[0], JOB_STATUS_FINISH), 0);
 	etick(cd);
