@@ -7,6 +7,9 @@ compiled unchanged.
 
     insmod nvt_hdmi20.ko hdmi_vid144_support=0     # AHB80N16T-LM-V2 also passes hotplug_enable=0
 
+- Audio: SSP 6 (`fe4c0000.ssph`, 48 kHz, played by `open_nvt_audio`) feeds
+  the transmitter's I2S input; an HDMI monitor that takes LPCM gets it as
+  on NA51103 ([README](../../na51103/nvt_hdmi20/README.md#audio)).
 - EDID over DDC on I2C bus 3 (`hdmi_i2c_bus`, the vendor's
   `i2c_get_adapter(3)`: FTIIC010 at 0xFE360000). The vendor also slows
   that bus to 80 kHz with `ftiic010_set_clock_speed()`; here the bus keeps

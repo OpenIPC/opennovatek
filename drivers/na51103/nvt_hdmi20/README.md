@@ -11,12 +11,26 @@ sets a mode it hands the timing over; the transmitter starts for it as soon as
 a monitor is plugged in (a work item checks the hotplug bit every 100 ms and on
 the hotplug interrupt): EDID over DDC (I2C bus `hdmi_i2c_bus`), PHY for the
 TMDS clock with the eFuse trims, AVI InfoFrame, HDMI or DVI (from the EDID),
-unmute. On unplug it stops; unloading leaves a running picture on. A
+audio, unmute. On unplug it stops; unloading leaves a running picture on. A
 hotplug interrupt with the monitor in at both looks (out and in again
 faster than the work item ran) reads the EDID again and restarts the
 transmitter if it is another monitor's. A re-read that fails (DDC not
 answering, a bad header) keeps the EDID and the running set-up and is
 tried again at the next looks, up to five.
+
+## Audio
+
+An HDMI monitor whose EDID says it takes two-channel LPCM at 48 kHz (CEA
+basic audio, or an LPCM audio descriptor with 48 kHz; also a monitor
+without EDID, taken for HDMI) gets the sound of the SoC's HDMI audio port
+(NA51068 SSP 6, NA51103 DAI 5, 48 kHz 16-bit, played by the audio driver
+through `/dev/nvt_audev` or HDAL audioout): N 6144 with the CTS measured
+by the transmitter, IEC 60958 channel status 48 kHz / 16 bits, the audio
+InfoFrame (two channels), sample packets on. A DVI monitor, and an HDMI
+one without sound, get none of it. Register sequence and source:
+[docs/videoout-lcd310-hdmi.md](../docs/videoout-lcd310-hdmi.md#hdmi-transmitter-registers).
+Nothing to set: the rate is the port's, and silence is what the port
+plays when nothing writes to it.
 
 ## /dev/hdmi20 (misc)
 
@@ -53,8 +67,10 @@ Monitor and transmitter state, the mode, the trim source, the monitor's modes.
 
 ## Differences from the vendor module
 
-- No audio (the vendor configured an audio packet layout fed by the audio
-  driver), CEC, HDCP or SCDC scrambling (LCD310 stops at 297 MHz, below
+- Audio only for a monitor whose EDID takes it (the vendor sent it to every
+  HDMI monitor); 48 kHz only, the rate of the SoCs' HDMI audio ports (the
+  vendor's table also had 32 and 44.1 kHz; `ht_audio_rate()` keeps them).
+- No CEC, HDCP or SCDC scrambling (LCD310 stops at 297 MHz, below
   HDMI 2.0's 340); no per-monitor PHY "hotfix" table.
 - VESA timings go out with VIC 0; the vendor wrote its private ids (163..) into
   the AVI VIC field.
@@ -67,7 +83,17 @@ Monitor and transmitter state, the mode, the trim source, the monitor's modes.
   `hotplug` / `edid`, through the smoke harness's `=== qom` lines) and the
   test checks the EDID table after each (HDMI 1080p, DVI 1024x768, none,
   HDMI 720p, back to QEMU's).
+- Audio on hardware (NT98332 and NT98321, no monitor on either: the
+  transmitter started by a test build that took the hotplug as set): the
+  registers read back as written, the CTS the transmitter measures is
+  148500 at 1080p (f_TMDS · 6144 / (128 · 48 kHz)) while the HDMI audio
+  port plays and 0 while it is stopped, the audio FIFO moves, no audio
+  clock regeneration overrun. No monitor has played it yet. qemu-bench's
+  `nvt-hdmi` does not model the audio registers.
 
 `/proc/flcd_codec/hdmi20` also counts unplugs, monitor changes and failed
 EDID re-reads and shows
-the EDID's size and HDMI / DVI.
+the EDID's size and HDMI / DVI, the monitor's audio (basic, LPCM rates)
+and, while the transmitter runs with sound, N, the CTS it measures (and
+the one expected for the TMDS clock), the audio FIFO level and the audio
+clock regeneration overruns.
