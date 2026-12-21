@@ -236,6 +236,27 @@ static inline int au_tx_dev_hdmi(unsigned int dev)
 	return dev == 4 || dev == 5 + 4;
 }
 
+/* the channels a playback device reports: an HDMI device the application's, else the wire's */
+static inline unsigned int au_tx_report_ch(unsigned int dev, unsigned int wire_stereo,
+					   unsigned int user_ch)
+{
+	if (au_tx_dev_hdmi(dev) && user_ch)
+		return user_ch;
+	return wire_stereo ? 2 : 1;
+}
+
+/* mono PCM (16- or 32-bit samples, bytes of it) as stereo frames, each sample left and right */
+static inline void au_widen(void *dst, const void *src, unsigned int bytes, unsigned int width)
+{
+	unsigned int n = width == 32 ? 4 : 2, i, k;
+	unsigned char *d = dst;
+	const unsigned char *p = src;
+
+	for (i = 0; i + n <= bytes; i += n)
+		for (k = 0; k < n; k++)
+			d[2 * i + k] = d[2 * i + n + k] = p[i + k];
+}
+
 /* the bytes of a sample frame the application plays: mono when it widens */
 static inline unsigned int au_tx_in_frame_bytes(unsigned int width, unsigned int stereo,
 						 int widen)

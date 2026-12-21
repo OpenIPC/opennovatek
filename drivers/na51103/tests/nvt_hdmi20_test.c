@@ -144,6 +144,11 @@ static void test_edid_audio(void)
 	CHECK_EQ(c.lpcm_rates, 0x06);
 	CHECK(hdmi_edid_audio(&c, 48000) && hdmi_edid_audio(&c, 44100));
 	CHECK(!hdmi_edid_audio(&c, 32000));
+	/* a one-channel LPCM SAD (mono-only sink): not the two-channel stream */
+	x[5] = 1 << 3 | 0;
+	checksum(x);
+	hdmi_edid_parse(raw, sizeof(raw), &e, &c);
+	CHECK(c.hdmi && !c.lpcm_rates && !hdmi_edid_audio(&c, 48000));
 	/* an AC-3 SAD says nothing about LPCM */
 	x[5] = 2 << 3 | 5;
 	checksum(x);

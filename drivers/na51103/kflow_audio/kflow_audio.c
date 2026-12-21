@@ -467,7 +467,7 @@ static void tx_work(struct work_struct *w)
 				if (it->dec) {
 					it->dec_len = t.buf.size * 2;
 					it->widened = true;
-					au_mono_to_out(it->dec, it->va, t.buf.size / 2, 1);
+					au_widen(it->dec, it->va, t.buf.size, tx->cfg.width);
 				} else {
 					t.buf.size = 0;		/* plays nothing: fails */
 				}
@@ -931,16 +931,17 @@ static void rx_close_if_unused(struct au_rx *rx)
 
 /*
  * The HDMI port on the wire: stereo frames; the application's mono PCM
- * widened (L = R). If the DAI cannot be switched (busy with the other TX
- * path in mono), it plays as before.
+ * widened (L = R). -EBUSY if the DAI could not be switched (busy with the
+ * other TX path in mono): mono PCM then plays as before, stereo cannot.
  */
-static void tx_hdmi_stereo(struct au_tx *tx)
+static int tx_hdmi_stereo(struct au_tx *tx)
 {
 	unsigned int one = 1;
 
 	if (!tx->cfg.stereo && !kdrv_audioio_set(tx->handle, KDRV_AUDIO_OUT_STEREO, &one))
 		au_read_cfg(tx->handle, &tx->cfg, true);
 	tx->widen = tx->cfg.stereo && hdmi_user_ch[tx->dev] == 1;
+	return tx->cfg.stereo ? 0 : -EBUSY;
 }
 
 static int tx_open(struct au_tx *tx)
@@ -1189,6 +1190,7 @@ static int one_param(struct kflow_audioio_one_param *p, bool set, bool init)
 
 static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 {
+	unsigned int prev_ch = 0;
 	struct au_cfg c;
 	int h, ret;
 
@@ -1201,9 +1203,9 @@ static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 			return ret;
 		b->sample_rate = c.rate;
 		b->sample_size = c.width;
-		b->channel_type = c.stereo ? 2 : 1;
-		if (b->is_tx && b->dev < TX_DEVS && au_tx_dev_hdmi(b->dev) && hdmi_user_ch[b->dev])
-			b->channel_type = hdmi_user_ch[b->dev];	/* not the wire */
+		b->channel_type = b->is_tx && b->dev < TX_DEVS ?
+				  au_tx_report_ch(b->dev, c.stereo, hdmi_user_ch[b->dev]) :
+				  c.stereo ? 2 : 1;
 		b->target_rate = !b->is_tx && b->minor < MAX_MINORS ?
 				 rxs[b->dev].target_rate[b->minor] : 0;
 		return 0;
@@ -1242,6 +1244,7 @@ static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 			ret = -EINVAL;
 		if (b->channel_type && b->is_tx && au_tx_dev_hdmi(b->dev)) {
 			/* the application's channels; the wire stays stereo */
+			prev_ch = hdmi_user_ch[b->dev];
 			hdmi_user_ch[b->dev] = b->channel_type == 2 ? 2 : 1;
 		} else if (b->channel_type) {
 			unsigned int st = b->channel_type == 2;
@@ -1254,8 +1257,13 @@ static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 	if (!b->is_tx && b->target_rate && b->minor < MAX_MINORS)
 		rxs[b->dev].target_rate[b->minor] = b->target_rate;
 	refresh_cfg(b->is_tx, b->dev);
-	if (b->is_tx && au_tx_dev_hdmi(b->dev) && txs[b->dev].handle >= 0)
+	if (b->is_tx && au_tx_dev_hdmi(b->dev) && txs[b->dev].handle >= 0 &&
+	    tx_hdmi_stereo(&txs[b->dev]) && hdmi_user_ch[b->dev] == 2) {
+		/* stereo PCM on a DAI left mono: refused, as a failed OUT_STEREO set was */
+		hdmi_user_ch[b->dev] = prev_ch;
 		tx_hdmi_stereo(&txs[b->dev]);
+		ret = -EINVAL;
+	}
 	return ret;
 }
 
@@ -1311,7 +1319,10 @@ static long kflow_audioio_ioctl(struct file *f, unsigned int cmd, unsigned long 
 		if (!ret) {
 			u.dp.sample_rate = c.rate;
 			u.dp.sample_size = c.width;
-			u.dp.channel_type = c.stereo ? 2 : 1;
+			u.dp.channel_type = u.dp.is_tx && u.dp.dev < TX_DEVS ?
+					    au_tx_report_ch(u.dp.dev, c.stereo,
+							    hdmi_user_ch[u.dp.dev]) :
+					    c.stereo ? 2 : 1;
 			u.dp.channel_num = c.tdm;
 			u.dp.is_master = c.master == 1;
 			out = true;
