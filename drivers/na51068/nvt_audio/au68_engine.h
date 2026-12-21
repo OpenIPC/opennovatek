@@ -26,6 +26,7 @@ struct au68_rx {			/* one record channel */
 
 struct au68_tx {			/* one playback device */
 	int slot, ratio;
+	int och;			/* samples a frame on the wire (2: the HDMI SSP, L = R) */
 	int dch, req;			/* FTDMAC030 channel, request line */
 	unsigned int period, ring;	/* at the output rate */
 	void *va;

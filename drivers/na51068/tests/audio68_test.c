@@ -44,7 +44,7 @@ static void sim_init(struct sim *s, int ratio, long long phr, long long php, uns
 {
 	memset(s, 0, sizeof(*s));
 	s->play = calloc(AU68_PERIODS * PER * ratio, sizeof(short));
-	au68_pb_init(&s->pb, s->play, PER * 2 * ratio, ratio);
+	au68_pb_init(&s->pb, s->play, PER * 2 * ratio, ratio, 1);
 	s->ratio = ratio;
 	s->phr = phr;
 	s->php = php;
@@ -455,7 +455,7 @@ int main(void)
 	CHECK_EQ(au68_ssp_cr1(0, 16, 16, 8000, 2048000, 12288000), 0x007F0000);
 	CHECK_EQ(au68_ssp_cr0(1, 1), 0x3128);
 	CHECK_EQ(au68_ssp_cr1(1, 16, 1, 48000, 3072000, 12288000), 0x100F0001);
-	CHECK_EQ(au68_ssp_cr3(16), 0x18F00);
+	CHECK_EQ(au68_ssp_cr3(16, 1), 0x18F00);
 	CHECK_EQ(au68_ssp_cr1(0, 16, 16, 8000, 1024000, 12288000), 0);	/* bclk too slow */
 	CHECK_EQ(au68_d20_csr(2), 0x90010AC0);
 	CHECK_EQ(au68_d30_ctrl(2), 0x32480000);
@@ -489,6 +489,47 @@ int main(void)
 		CHECK_EQ(au68_volume(1000, 50), 1000);
 		CHECK_EQ(au68_volume(1000, 25), 500);
 		CHECK_EQ(au68_volume(30000, 100), 32767);
+	}
+	{
+		/* the HDMI SSP: stereo on the wire, each sample left and right */
+		short in[2] = { 600, -600 }, out[24], prev = 0;
+		struct au68_pb p;
+		struct au68_src src = { NULL, 640, 0 };
+		static short ring[AU68_PERIODS * 640 * 6 * 2 / 2];
+		int i;
+
+		CHECK_EQ(au68_tx_wire_ch(6, 0), 2);
+		CHECK_EQ(au68_tx_wire_ch(6, 1), 1);
+		CHECK_EQ(au68_tx_wire_ch(1, 0), 1);
+		CHECK_EQ(au68_ssp_cr0(1, 2), 0x312C);	/* master stereo */
+		CHECK_EQ(au68_ssp_cr0(1, 1), 0x3128);	/* master mono (the vendor's) */
+		CHECK_EQ(au68_ssp_cr3(16, 1), 0x18F00);	/* one TX sample a frame */
+		CHECK_EQ(au68_ssp_cr3(16, 2), 0x08F00);	/* two: left, right */
+		/* CR1 for SSP6 (16-bit, 48 kHz, BCLK 3.072 MHz, SSPCLK 12.288 MHz): unchanged */
+		CHECK_EQ(au68_ssp_cr1(1, 16, 2, 48000, 3072000, 12288000),
+			 au68_ssp_cr1(1, 16, 1, 48000, 3072000, 12288000));
+		CHECK_EQ(au68_ssp_cr1(1, 16, 2, 48000, 3072000, 12288000), 0x100F0001);
+		CHECK_EQ(au68_expand(in, 2, 6, 2, &prev, out), 24);
+		for (i = 0; i < 12; i++)
+			CHECK_EQ(out[2 * i], out[2 * i + 1]);
+		CHECK_EQ(out[0], 100);
+		CHECK_EQ(out[10], 600);
+		CHECK_EQ(out[23], -600);
+		prev = 0;
+		CHECK_EQ(au68_expand(in, 2, 1, 2, &prev, out), 4);
+		CHECK(out[0] == 600 && out[1] == 600 && out[2] == -600 && out[3] == -600);
+		/* a mono x1 expand is a copy; x6 mono is au68_upsample() */
+		prev = 0;
+		CHECK_EQ(au68_expand(in, 2, 1, 1, &prev, out), 2);
+		CHECK(out[0] == 600 && out[1] == -600);
+		/* live sound: an 8 kHz period feeds a stereo x6 device's period */
+		au68_pb_init(&p, ring, 640 * 6 * 2, 6, 2);
+		src.ring = ring;
+		CHECK(au68_live_src_ok(&p, &src));
+		au68_pb_init(&p, ring, 640 * 6, 6, 1);
+		CHECK(au68_live_src_ok(&p, &src));
+		au68_pb_init(&p, ring, 640 * 6 * 2, 6, 1);
+		CHECK(!au68_live_src_ok(&p, &src));
 	}
 	test_live_plan();
 	test_dma_periods();

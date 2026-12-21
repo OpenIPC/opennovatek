@@ -12,7 +12,10 @@ Windows of 20 ms (whole periods of both tones) are classed by the two
 tones' amplitudes: L 1500 Hz alone, T 1000 Hz alone, M both (mixed),
 S silence, O anything else (edges).
 
-    au68_live_check.py FILE RATE [PLAYED GAPS STALL BEFORE AFTER [WPP]]
+    au68_live_check.py FILE RATE[/2] [PLAYED GAPS STALL BEFORE AFTER [WPP]]
+
+RATE/2: the file is stereo frames (the HDMI SSP plays the same sample
+left and right): every frame's halves must be equal, the left is judged.
 
 The numbers are the guest's ("live: device D played ... gaps ... stall
 ... before ... after ...", the engine's own count of what the DMA played
@@ -134,13 +137,22 @@ def main():
     if len(sys.argv) not in (3, 8, 9):
         print(__doc__)
         return 2
-    path, rate = sys.argv[1], int(sys.argv[2])
+    path, rate = sys.argv[1], sys.argv[2]
+    ch = int(rate.split("/")[1]) if "/" in rate else 1
+    rate = int(rate.split("/")[0])
     try:
         data = open(path, "rb").read()
     except OSError as e:
         print("au68_live_check: %s" % e)
         return 2
     pcm = struct.unpack("<%dh" % (len(data) // 2), data[:len(data) // 2 * 2])
+    if ch == 2:
+        pcm = pcm[:len(pcm) // 2 * 2]
+        lr = sum(1 for i in range(0, len(pcm), 2) if pcm[i] != pcm[i + 1])
+        pcm = pcm[0::2]
+        if lr:
+            print("au68_live_check: %d stereo frames with left != right" % lr)
+            return 1
     c = classes(pcm, rate)
     runs = re.findall(r"((.)\2*)", c)
     print("au68_live_check: %s: %d samples, %d windows: %s" %

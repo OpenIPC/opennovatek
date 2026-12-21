@@ -138,7 +138,18 @@ The open module's engine (`nvt_audio/au68_engine.c`) then:
   counter is up to a poll late) to a ring ahead; periods the DMA has
   played are cleared, so a writer that stops leaves silence (counted as
   an underrun); the HDMI device gets the input up-sampled ×ratio
-  (linear), the volume (0..100, 50 unchanged) when `PB_VOLUME_ACTIVE`.
+  (linear), the volume (0..100, 50 unchanged) when `PB_VOLUME_ACTIVE`;
+- the HDMI SSP (6) plays stereo frames, the same sample left and right,
+  unlike the vendor's mono frame (CR0 0x3128 and CR3 bit 16, one TX sample
+  a frame: what goes in the other half is not known, and an HDMI TV may
+  sound from one speaker): CR0 0x312C (master stereo), CR3 bit 16 clear
+  (two samples a frame), CR1 unchanged (a frame half is still 16 bits of
+  32); its ring is twice as long in bytes (the same 16 periods of 40 ms),
+  writers and live sound put every up-sampled sample twice. What an
+  application writes stays 16-bit mono at the record rate. On NT98321
+  the period counter keeps 25 periods a second with it (one TX sample a
+  frame would halve that) and the HDMI transmitter measures CTS 148500 at
+  1080p.
 
 - live sound: below.
 

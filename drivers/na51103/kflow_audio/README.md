@@ -24,6 +24,15 @@ Load after `open_em.ko`, `open_log.ko` (for `/proc/videograph`) and
 - **Playback**: jobs are played from their own buffer, in order. With the
   engine idle, the first job waits until `kflow_audio_start_accum_ms` of
   PCM is queued (or that long has passed).
+- **The HDMI port** (playback devices 4 and 9, DAI 4) runs stereo frames
+  whatever the application asks: its mono PCM jobs are played from a
+  buffer of their own with each sample left and right, live sound and
+  decoded streams are made stereo the same way. The DAI's mono mode
+  (FMTCFG 0x0902, mono left) puts the sound in one slot of the I2S frame,
+  so a TV sounded from one speaker; the vendor's driver refuses the dual
+  mono mode for TX. `SET_BASIC` / `GET_BASIC` keep the application's
+  channels (1 or 2) for those devices; the DAI says stereo (FMTCFG
+  0x0101).
 - **Loopback** (record device 4 + DAI, engine 0x6010 + DAI): records what
   the DAI plays, as the vendor's LB device. FD_OPEN fails unless the DAI's
   RX device is open ("this is a loopback device. Open the corresponding

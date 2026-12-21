@@ -200,6 +200,29 @@ static void test_pcm(void)
 	au_mono_to_out(o, m, 3, 0);
 	CHECK_EQ(o[2], 3);
 	CHECK_EQ(au_frame_bytes(16, 1), 4);
+	/* the HDMI port (TX1 4, TX2 9): stereo on the wire, a mono player's frames */
+	CHECK(au_tx_dev_hdmi(4) && au_tx_dev_hdmi(9));
+	CHECK(!au_tx_dev_hdmi(0) && !au_tx_dev_hdmi(5) && !au_tx_dev_hdmi(3));
+	CHECK_EQ(au_tx_in_frame_bytes(16, 1, 1), 2);
+	CHECK_EQ(au_tx_in_frame_bytes(16, 1, 0), 4);
+	CHECK_EQ(au_tx_in_frame_bytes(16, 0, 0), 2);
+	/* what an HDMI device reports: the application's channels, not the wire's */
+	CHECK_EQ(au_tx_report_ch(4, 1, 1), 1);
+	CHECK_EQ(au_tx_report_ch(9, 1, 2), 2);
+	CHECK_EQ(au_tx_report_ch(4, 1, 0), 2);	/* not said yet: the wire */
+	CHECK_EQ(au_tx_report_ch(0, 0, 2), 1);	/* not HDMI: the wire */
+	{
+		/* widening keeps whole samples: 16-bit and 32-bit */
+		short m16[3] = { 1, -2, 0x1234 }, s16[6];
+		int m32[2] = { 0x11223344, -5 }, s32[4];
+
+		au_widen(s16, m16, sizeof(m16), 16);
+		CHECK(s16[0] == 1 && s16[1] == 1 && s16[2] == -2 && s16[3] == -2);
+		CHECK(s16[4] == 0x1234 && s16[5] == 0x1234);
+		au_widen(s32, m32, sizeof(m32), 32);
+		CHECK(s32[0] == 0x11223344 && s32[1] == 0x11223344);
+		CHECK(s32[2] == -5 && s32[3] == -5);
+	}
 	CHECK_EQ(au_bytes_to_ms(16000, 8000, 2), 1000);
 	CHECK_EQ(au_bytes_to_ms(1280, 8000, 2), 80);
 	CHECK_EQ(au_bytes_to_ms(100, 0, 2), 0);

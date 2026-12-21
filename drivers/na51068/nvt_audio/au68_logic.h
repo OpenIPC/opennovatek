@@ -242,10 +242,26 @@ static inline unsigned int au68_ssp_cr1(int master, int size, int channels,
 	return pad << 24 | ((bits - 1) & 0x7F) << 16 | (div & 0xFFFF);
 }
 
-/* CR3: sample length, channel expand, one TX channel */
-static inline unsigned int au68_ssp_cr3(int size)
+/*
+ * Channels a playing slot puts on the wire per sample: the HDMI SSP (6)
+ * runs master stereo (CR0 OPM 0xC), the same sample left and right, so a
+ * TV's two speakers sound (in mono mode the sample goes in one half of the
+ * I2S frame); the others as they are. The SSP's CR1 data length is a frame
+ * half either way.
+ */
+static inline int au68_tx_wire_ch(int ssp_id, int rec)
 {
-	return ((size - 1) & 0x7F) << 8 | 0x18000;
+	return ssp_id == 6 && !rec ? 2 : 1;
+}
+
+/*
+ * CR3: sample length, channel expand, and bit 16 one TX sample a frame (the
+ * vendor's on every port); a stereo playing port (och 2) clears it, so
+ * each frame takes two samples, left then right.
+ */
+static inline unsigned int au68_ssp_cr3(int size, int och)
+{
+	return ((size - 1) & 0x7F) << 8 | 0x8000 | (och > 1 ? 0 : 0x10000);
 }
 
 /* FTDMAC020 (record) and FTDMAC030 (playback) */
@@ -337,6 +353,28 @@ static inline int au68_upsample(const short *in, int n, int r, short *prev, shor
 
 		for (j = 1; j <= r; j++)
 			out[o++] = (short)(a + (b - a) * j / r);
+		*prev = in[i];
+	}
+	return o;
+}
+
+/*
+ * au68_upsample() with each output sample put och times (1 mono, 2 the
+ * same left and right): n input samples, n * r * och written.
+ */
+static inline int au68_expand(const short *in, int n, int r, int och, short *prev, short *out)
+{
+	int i, j, k, o = 0;
+
+	for (i = 0; i < n; i++) {
+		int a = *prev, b = in[i];
+
+		for (j = 1; j <= r; j++) {
+			short v = r > 1 ? (short)(a + (b - a) * j / r) : (short)b;
+
+			for (k = 0; k < och; k++)
+				out[o++] = v;
+		}
 		*prev = in[i];
 	}
 	return o;
@@ -472,6 +510,7 @@ struct au68_pb {
 	short *ring;		/* AU68_PERIODS periods */
 	unsigned int period;	/* bytes, at the output rate */
 	int ratio;		/* output rate / input rate */
+	int och;		/* samples a frame on the wire: 1, or 2 (the same left and right) */
 	u64 cons;		/* the period being played (absolute) */
 	u64 filled;		/* a writer's data ends here (bytes, absolute), 0: none queued */
 	u64 hold;		/* an owner without data keeps the device until this period */
@@ -482,12 +521,14 @@ struct au68_pb {
 	struct au68_live lv;
 };
 
-static inline void au68_pb_init(struct au68_pb *p, short *ring, unsigned int period, int ratio)
+static inline void au68_pb_init(struct au68_pb *p, short *ring, unsigned int period, int ratio,
+				int och)
 {
 	memset(p, 0, sizeof(*p));
 	p->ring = ring;
 	p->period = period;
 	p->ratio = ratio;
+	p->och = och > 1 ? och : 1;
 	p->lv.src = -1;
 }
 
@@ -507,10 +548,10 @@ static inline void au68_pb_zero(struct au68_pb *p, int keep_playing)
 	p->live_slots = 0;
 }
 
-/* a source live sound can copy from: a period of it is one of the device's / ratio */
+/* a source live sound can copy from: a period of it is one of the device's / (ratio x och) */
 static inline int au68_live_src_ok(const struct au68_pb *p, const struct au68_src *s)
 {
-	return s && s->ring && s->period * (unsigned int)p->ratio == p->period;
+	return s && s->ring && s->period * (unsigned int)(p->ratio * p->och) == p->period;
 }
 
 /*
@@ -573,8 +614,8 @@ static inline void au68_pb_tick(struct au68_pb *p, unsigned int n, int mode, int
 			const short *f = s->ring + (p->lv.rpos - AU68_LV_BACK) % AU68_PERIODS *
 					 (s->period / 2);
 
-			if (p->ratio > 1)
-				au68_upsample(f, s->period / 2, p->ratio, &p->lv.prev, d);
+			if (p->ratio > 1 || p->och > 1)
+				au68_expand(f, s->period / 2, p->ratio, p->och, &p->lv.prev, d);
 			else
 				memcpy(d, f, p->period);
 			p->live_slots |= 1u << (p->lv.dst % AU68_PERIODS);

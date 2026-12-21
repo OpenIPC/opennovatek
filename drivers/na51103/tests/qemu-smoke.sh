@@ -267,14 +267,15 @@ fi
 x cat /proc/nvt_audio/dump_ch_cfg
 # live sound from the 8 kHz port to the HDMI port's 48 kHz, up-sampled: with
 # qemu-boot.sh's AUDIO_OUT / AUDIO_TONE the host checks the tone in what
-# the HDMI port played (the "=== audio-out" line names the DAI and rate)
+# the HDMI port played (the "=== audio-out" line names the DAI and rate, /2:
+# the port's stereo frames)
 if [ "$(awk '$1 == "TX" && $3 == "4:" { print $5 }' /proc/videograph/kflow_audioio/param)" = 48000 ] &&
    [ "$(awk -v d="$au:" '$1 == "RX" && $3 == d { print $5 }' /proc/videograph/kflow_audioio/param)" = 8000 ]; then
 	x bin/kflow_audioio live $au 0 4 on
 	sleep 2
 	x bin/kflow_audioio status tx 4
 	x bin/kflow_audioio live $au 0 4 off
-	echo "=== audio-out 4 48000"
+	echo "=== audio-out 4 48000/2"		# stereo frames, left = right
 fi
 # video input chips
 x test -c /dev/fvideodev

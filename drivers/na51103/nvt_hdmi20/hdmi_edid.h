@@ -20,6 +20,8 @@ struct hdmi_edid_caps {
 	int hdmi;			/* an HDMI vendor block: HDMI mode, not DVI */
 	int ycbcr444, ycbcr422;
 	int underscan;
+	int basic_audio;		/* CEA byte 3 bit 6: two-channel LPCM 32/44.1/48 kHz */
+	unsigned int lpcm_rates;	/* 2+ channel LPCM descriptors: bit 0 32 kHz .. 6 192 kHz */
 	int nsvd;
 	unsigned char svd[32];		/* CEA short video descriptors (native bit as read) */
 	unsigned int max_tmds_khz;	/* from the HDMI VSDB, 0 if not given */
@@ -181,12 +183,18 @@ static inline int hdmi_edid_parse(const unsigned char *edid, unsigned int len,
 		caps->underscan = !!(x[3] & 0x80);
 		caps->ycbcr444 = !!(x[3] & 0x20);
 		caps->ycbcr422 = !!(x[3] & 0x10);
+		caps->basic_audio |= !!(x[3] & 0x40);
 		for (p = 4; p < d && p < 127; ) {
 			unsigned int tag = x[p] >> 5, l = x[p] & 0x1F, k;
 
 			if (p + 1 + l > 127)
 				break;
-			if (tag == 2) {			/* video data block */
+			if (tag == 1) {			/* audio data block: 3-byte SADs */
+				for (k = 1; k + 2 <= l; k += 3)
+					/* LPCM, two channels or more ([2:0]: channels - 1) */
+					if (((x[p + k] >> 3) & 0xF) == 1 && (x[p + k] & 7))
+						caps->lpcm_rates |= x[p + k + 1] & 0x7F;
+			} else if (tag == 2) {		/* video data block */
 				for (k = 1; k <= l; k++) {
 					unsigned int vic = x[p + k];
 					const struct cea_vic *c;
@@ -215,6 +223,14 @@ static inline int hdmi_edid_parse(const unsigned char *edid, unsigned int len,
 	for (i = 0; i < MAX_EDID_NU && e->is_valid[i]; i++)
 		;
 	return i;
+}
+
+/* the sink takes two-channel LPCM at hz (32000, 44100, 48000) */
+static inline int hdmi_edid_audio(const struct hdmi_edid_caps *caps, unsigned int hz)
+{
+	unsigned int bit = hz == 32000 ? 1 : hz == 44100 ? 2 : hz == 48000 ? 4 : 0;
+
+	return bit && (caps->basic_audio || (caps->lpcm_rates & bit));
 }
 
 #endif /* _NVT_HDMI20_EDID_H_ */

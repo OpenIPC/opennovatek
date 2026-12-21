@@ -13,10 +13,13 @@
  * the monitor in at both looks (out and in again in between: another
  * monitor, maybe) reads the EDID again and restarts for a new one.
  *
+ * An HDMI monitor that takes two-channel LPCM gets the sound of the SoC's
+ * HDMI audio port (NA51068 SSP 6, NA51103 DAI 5: 48 kHz, 16-bit stereo,
+ * played by the audio driver) as audio sample packets; a DVI one none.
+ *
  * /dev/hdmi20: the monitor's modes (struct edid_info), its CEA video
- * codes, the transmitter's source. No audio (the vendor fed it from the
- * audio driver), no CEC, no HDCP, no scrambling (LCD310 tops out at
- * 297 MHz, below HDMI 2.0's 340).
+ * codes, the transmitter's source. No CEC, no HDCP, no scrambling (LCD310
+ * tops out at 297 MHz, below HDMI 2.0's 340).
  */
 #include <linux/clk.h>
 #include <linux/delay.h>
@@ -78,6 +81,8 @@ module_param(hdmitx_debug_level, int, 0644);
 MODULE_PARM_DESC(hdmitx_debug_level, "Debug message level");
 
 #define EDID_MAX	512
+/* the rate the SoC's HDMI audio port plays (both families: 48 kHz only) */
+#define HDMI_AUDIO_HZ	48000
 
 extern int efuse_readParamOps(int param, u16 *data);
 #define EFUSE_HDMI_TRIM_DATA	0x109
@@ -106,6 +111,7 @@ struct hdmi {
 	u16 trim[2];
 	int have_trim;
 	unsigned int plugs, unplugs, starts, clk_timeouts, edid_changes, edid_fails;
+	unsigned int acr_overruns;	/* audio clock regeneration overrun interrupts */
 	struct proc_dir_entry *proc;
 };
 
@@ -211,6 +217,10 @@ static void hdmi_start_locked(struct hdmi *h)
 		hdmi_read_edid(h);
 	/* a monitor without an HDMI block (or without EDID) gets DVI */
 	h->mode.dvi = h->info.u32Edidlength && !h->caps.hdmi;
+	/* sound to an HDMI monitor that takes it (no EDID: HDMI with sound, as the vendor) */
+	h->mode.audio_hz = !h->mode.dvi && (!h->info.u32Edidlength ||
+					    hdmi_edid_audio(&h->caps, HDMI_AUDIO_HZ)) ?
+			   HDMI_AUDIO_HZ : 0;
 	ret = ht_start(&h->io, &h->mode, h->have_trim ? h->trim : NULL, Termination_enhance);
 	h->running = 1;
 	h->starts++;
@@ -218,8 +228,9 @@ static void hdmi_start_locked(struct hdmi *h)
 		h->clk_timeouts++;
 		dev_warn(h->dev, "no pixel clock from the LCD (is it running?)\n");
 	}
-	dev_info(h->dev, "%ux%u@%u %u kHz VIC %u %s\n", h->w, h->h, h->fps, h->mode.pclk_khz,
-		 h->mode.vic, h->mode.dvi ? "DVI" : "HDMI");
+	dev_info(h->dev, "%ux%u@%u %u kHz VIC %u %s%s\n", h->w, h->h, h->fps, h->mode.pclk_khz,
+		 h->mode.vic, h->mode.dvi ? "DVI" : "HDMI",
+		 h->mode.audio_hz ? ", 48 kHz audio" : h->mode.dvi ? "" : ", no audio");
 }
 
 static void hdmi_stop_locked(struct hdmi *h)
@@ -324,6 +335,8 @@ static irqreturn_t hdmi_irq(int irq, void *data)
 	writel(sts, h->base + HT_INT_STS);
 	if (sts & HT_INT_HPD)
 		WRITE_ONCE(h->hpd_event, 1);
+	if (sts & HT_INT_ACR)
+		h->acr_overruns++;
 	if (sts & (HT_INT_HPD | HT_INT_RSEN))
 		mod_delayed_work(system_wq, &h->work, 0);
 	return IRQ_HANDLED;
@@ -517,6 +530,23 @@ static int hdmi_proc_show(struct seq_file *m, void *v)
 			   h->mode.dvi ? "DVI" : "HDMI");
 	seq_printf(m, "trim %s 0x%04x 0x%04x\n", h->have_trim ? "eFuse" : "default",
 		   h->trim[0], h->trim[1]);
+	if (h->edid_len)
+		seq_printf(m, "monitor audio: %s, LPCM rates 0x%02x\n",
+			   h->caps.basic_audio ? "basic" : "none", h->caps.lpcm_rates);
+	if (h->running && h->mode.audio_hz) {
+		u32 ctl = readl(h->base + HT_AUD_CTRL);
+		const struct ht_audio_rate *r = ht_audio_rate(h->mode.audio_hz);
+
+		seq_printf(m,
+			   "audio %u Hz %s, N %u, CTS %u (expected %u), FIFO %u, ACR overruns %u\n",
+			   h->mode.audio_hz, ctl & HT_AUD_EN ? "on" : "off",
+			   (ctl & HT_AUD_N_MASK) >> HT_AUD_N_SHIFT,
+			   readl(h->base + HT_CTS_HW) & 0xFFFFF,
+			   r ? ht_audio_cts(h->mode.pclk_khz, r) : 0,
+			   HT_AUD_FIFO(readl(h->base + HT_HDMI_CTRL)), h->acr_overruns);
+	} else if (h->running) {
+		seq_puts(m, "audio off\n");
+	}
 	for (i = 0; i < MAX_EDID_NU && h->info.is_valid[i]; i++)
 		seq_printf(m, "  %ux%u%c%u\n", h->info.w[i], h->info.h[i],
 			   h->info.is_progress[i] ? 'p' : 'i', h->info.refresh_rate[i]);

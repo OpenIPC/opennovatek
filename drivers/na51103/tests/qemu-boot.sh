@@ -19,8 +19,9 @@
 # Audio: AUDIO_OUT=PREFIX adds the machine's audio-out=PREFIX (what each
 # DAI plays goes to PREFIX-dai<n>.raw) and AUDIO_TONE=F the DAIs'
 # recording tone (-global nvt-dai.tone-hz=F); with both, for each
-# "=== audio-out DAI RATE" the guest prints, tests/au-tone.py checks that
-# PREFIX-dai<DAI>.raw holds the F Hz tone at RATE (a failure fails the run).
+# "=== audio-out DAI RATE[/2]" the guest prints, tests/au-tone.py checks that
+# PREFIX-dai<DAI>.raw holds the F Hz tone at RATE (/2: stereo frames, left =
+# right; a failure fails the run).
 #
 # Screens: for each "=== shot NAME" the guest prints, tests/qemu-shots.py
 # takes a screendump through QEMU's monitor (LOG without .log, -NAME.ppm;
@@ -74,7 +75,7 @@ rc=$(sed -n 's/.*SMOKE-RC=\([0-9]*\).*/\1/p' "$LOG" | tail -1)
 [ -n "$rc" ] || { echo "no result, see $LOG"; exit 2; }
 aud=0
 if [ -n "${AUDIO_OUT:-}" ] && [ -n "${AUDIO_TONE:-}" ]; then
-	for spec in $(sed -n 's/.*=== audio-out \([0-9]*\) \([0-9]*\).*/\1:\2/p' "$LOG"); do
+	for spec in $(sed -n 's/.*=== audio-out \([0-9]*\) \([0-9/]*\).*/\1:\2/p' "$LOG"); do
 		python3 "$HERE/au-tone.py" "$AUDIO_OUT-dai${spec%%:*}.raw" "${spec#*:}" "$AUDIO_TONE" ||
 			aud=$((aud + 1))
 	done

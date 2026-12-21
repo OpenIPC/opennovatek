@@ -150,6 +150,7 @@ struct au_item {
 	/* playback of a coded stream: the decoded PCM played instead (au_codec) */
 	void *dec;
 	unsigned int dec_len;
+	bool widened;			/* dec: the job's mono PCM made stereo */
 };
 
 struct au_cfg {
@@ -162,7 +163,8 @@ struct au_tx {
 	unsigned int fd;
 	bool fd_open;
 	int live_refs;
-	struct au_cfg cfg;
+	struct au_cfg cfg;		/* the DAI's (cfg.stereo: on the wire) */
+	bool widen;			/* the HDMI port: mono PCM played as stereo, L = R */
 	unsigned int volume;
 	spinlock_t lock;
 	struct list_head jobs;
@@ -209,6 +211,8 @@ struct au_rx {
 
 static struct au_rx rxs[RX_DEVS];
 static struct au_tx txs[TX_DEVS];
+/* what the application plays on an HDMI device: 1 mono, 2 stereo, 0 not said yet */
+static unsigned int hdmi_user_ch[TX_DEVS];
 
 /* the kdrv engine of a device */
 static unsigned int rx_engine(unsigned int dev)
@@ -359,7 +363,8 @@ static void tx_done(const struct kdrv_audio_done *d, void *user)
 	tx->triggered--;
 	spin_unlock_irqrestore(&tx->lock, flags);
 	kfree(it->dec);		/* played */
-	au_tx_out_props(it->job->out_prop.p, out_prop_room(it->job), d->buf.size);
+	au_tx_out_props(it->job->out_prop.p, out_prop_room(it->job),
+			it->widened ? d->buf.size / 2 : d->buf.size);
 	if (d->status)
 		tx->failed++;
 	else
@@ -400,7 +405,7 @@ static void tx_work(struct work_struct *w)
 		tx_fail_queued(tx);
 		return;
 	}
-	fb = au_frame_bytes(tx->cfg.width, tx->cfg.stereo);
+	fb = au_tx_in_frame_bytes(tx->cfg.width, tx->cfg.stereo, tx->widen);
 	spin_lock_irqsave(&tx->lock, flags);
 	if (!tx->triggered && !tx->live_inflight) {
 		bool first = true;
@@ -455,6 +460,17 @@ static void tx_work(struct work_struct *w)
 				it->dec = NULL;
 				it->dec_len = 0;	/* plays nothing: fails */
 				t.buf.size = 0;
+			}
+			/* mono PCM on the stereo HDMI port: each sample left and right */
+			if (!it->dec && !IS_ERR_OR_NULL(it->va) && tx->widen && t.buf.size) {
+				it->dec = kmalloc(t.buf.size * 2, GFP_KERNEL);
+				if (it->dec) {
+					it->dec_len = t.buf.size * 2;
+					it->widened = true;
+					au_widen(it->dec, it->va, t.buf.size, tx->cfg.width);
+				} else {
+					t.buf.size = 0;		/* plays nothing: fails */
+				}
 			}
 			if (it->dec)
 				t.buf.size = it->dec_len;
@@ -913,6 +929,21 @@ static void rx_close_if_unused(struct au_rx *rx)
 	rx->handle = -1;
 }
 
+/*
+ * The HDMI port on the wire: stereo frames; the application's mono PCM
+ * widened (L = R). -EBUSY if the DAI could not be switched (busy with the
+ * other TX path in mono): mono PCM then plays as before, stereo cannot.
+ */
+static int tx_hdmi_stereo(struct au_tx *tx)
+{
+	unsigned int one = 1;
+
+	if (!tx->cfg.stereo && !kdrv_audioio_set(tx->handle, KDRV_AUDIO_OUT_STEREO, &one))
+		au_read_cfg(tx->handle, &tx->cfg, true);
+	tx->widen = tx->cfg.stereo && hdmi_user_ch[tx->dev] == 1;
+	return tx->cfg.stereo ? 0 : -EBUSY;
+}
+
 static int tx_open(struct au_tx *tx)
 {
 	if (tx->handle >= 0)
@@ -921,6 +952,11 @@ static int tx_open(struct au_tx *tx)
 	if (tx->handle < 0)
 		return -ENODEV;
 	au_read_cfg(tx->handle, &tx->cfg, true);
+	if (au_tx_dev_hdmi(tx->dev)) {
+		if (!hdmi_user_ch[tx->dev])
+			hdmi_user_ch[tx->dev] = tx->cfg.stereo ? 2 : 1;
+		tx_hdmi_stereo(tx);
+	}
 	return 0;
 }
 
@@ -1110,8 +1146,11 @@ static unsigned int one_param_id(unsigned int is_tx, unsigned int id)
 
 static void refresh_cfg(unsigned int is_tx, unsigned int dev)
 {
-	if (is_tx && txs[dev].handle >= 0)
+	if (is_tx && txs[dev].handle >= 0) {
 		au_read_cfg(txs[dev].handle, &txs[dev].cfg, true);
+		if (au_tx_dev_hdmi(dev))	/* a one-param set may have made it mono */
+			txs[dev].widen = txs[dev].cfg.stereo && hdmi_user_ch[dev] == 1;
+	}
 	if (!is_tx && rxs[dev].handle >= 0)
 		au_read_cfg(rxs[dev].handle, &rxs[dev].cfg, false);
 }
@@ -1151,6 +1190,7 @@ static int one_param(struct kflow_audioio_one_param *p, bool set, bool init)
 
 static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 {
+	unsigned int prev_ch = 0;
 	struct au_cfg c;
 	int h, ret;
 
@@ -1163,7 +1203,9 @@ static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 			return ret;
 		b->sample_rate = c.rate;
 		b->sample_size = c.width;
-		b->channel_type = c.stereo ? 2 : 1;
+		b->channel_type = b->is_tx && b->dev < TX_DEVS ?
+				  au_tx_report_ch(b->dev, c.stereo, hdmi_user_ch[b->dev]) :
+				  c.stereo ? 2 : 1;
 		b->target_rate = !b->is_tx && b->minor < MAX_MINORS ?
 				 rxs[b->dev].target_rate[b->minor] : 0;
 		return 0;
@@ -1200,7 +1242,11 @@ static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 			ret = -EINVAL;
 		if (b->sample_size && kdrv_audioio_set(h, KDRV_AUDIO_GLOBAL_BIT_WIDTH, &b->sample_size))
 			ret = -EINVAL;
-		if (b->channel_type) {
+		if (b->channel_type && b->is_tx && au_tx_dev_hdmi(b->dev)) {
+			/* the application's channels; the wire stays stereo */
+			prev_ch = hdmi_user_ch[b->dev];
+			hdmi_user_ch[b->dev] = b->channel_type == 2 ? 2 : 1;
+		} else if (b->channel_type) {
 			unsigned int st = b->channel_type == 2;
 
 			if (kdrv_audioio_set(h, b->is_tx ? KDRV_AUDIO_OUT_STEREO : KDRV_AUDIO_CAP_STEREO,
@@ -1211,6 +1257,13 @@ static int basic_param(struct kflow_audioio_basic_param *b, bool set)
 	if (!b->is_tx && b->target_rate && b->minor < MAX_MINORS)
 		rxs[b->dev].target_rate[b->minor] = b->target_rate;
 	refresh_cfg(b->is_tx, b->dev);
+	if (b->is_tx && au_tx_dev_hdmi(b->dev) && txs[b->dev].handle >= 0 &&
+	    tx_hdmi_stereo(&txs[b->dev]) && hdmi_user_ch[b->dev] == 2) {
+		/* stereo PCM on a DAI left mono: refused, as a failed OUT_STEREO set was */
+		hdmi_user_ch[b->dev] = prev_ch;
+		tx_hdmi_stereo(&txs[b->dev]);
+		ret = -EINVAL;
+	}
 	return ret;
 }
 
@@ -1266,7 +1319,10 @@ static long kflow_audioio_ioctl(struct file *f, unsigned int cmd, unsigned long 
 		if (!ret) {
 			u.dp.sample_rate = c.rate;
 			u.dp.sample_size = c.width;
-			u.dp.channel_type = c.stereo ? 2 : 1;
+			u.dp.channel_type = u.dp.is_tx && u.dp.dev < TX_DEVS ?
+					    au_tx_report_ch(u.dp.dev, c.stereo,
+							    hdmi_user_ch[u.dp.dev]) :
+					    c.stereo ? 2 : 1;
 			u.dp.channel_num = c.tdm;
 			u.dp.is_master = c.master == 1;
 			out = true;

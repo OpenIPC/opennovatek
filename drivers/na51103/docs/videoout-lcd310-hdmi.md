@@ -124,13 +124,17 @@ The vendor's own timing tables were not compared value by value.
 
 | Offset | | |
 |---|---|---|
-| 0x000 | SYS | bits 0, 2 reset (pulsed at start), 4 enable, 12 pixel clock stable (read), 13 hotplug (read), 14 receiver sense (read), [29:24] input component order (`0 \| 1 << 26 \| 2 << 28` for LCD310's RGB) |
-| 0x020 / 0x024 | interrupt status (write 1 to clear) / enable | bit 1 receiver sense, 2 hotplug, 5 audio clock overflow |
+| 0x000 | SYS | bits 0, 2 reset (pulsed at start), 4 enable, 12 pixel clock stable (read), 13 hotplug (read), 14 receiver sense (read), 16 audio mute (samples sent as zero), [29:24] input component order (`0 \| 1 << 26 \| 2 << 28` for LCD310's RGB) |
+| 0x020 / 0x024 | interrupt status (write 1 to clear) / enable | bit 1 receiver sense, 2 hotplug, 3 vsync, 4 pixel clock stable, 5 audio clock regeneration overrun, 6 CTS changed |
 | 0x028 | acknowledged by writing back its value before the InfoFrame |
-| 0x070 | bit 4 audio on |
-| 0x088 | bit 0 HDMI (1) / DVI (0); bit 10 mute state (read, 1 muted) |
-| 0x090 | packet enables: [1:0] AVI, [9:8] vendor InfoFrame, [11:10] GCP; the vendor turns on 0x1511 at open and 0xC33 for HDMI |
+| 0x070 | audio: bit 0 CTS from 0x074 (0: measured), 1 N/CTS packets (set at reset), 4 audio sample packets on, [27:8] N |
+| 0x074 / 0x078 | [19:0] CTS: the software value / the one the transmitter measures (read) |
+| 0x080 | IEC 60958 channel status for the sample packets: [27:24] sample rate (0 44.1, 2 48, 3 32 kHz; 0xF at reset) |
+| 0x084 | channel status: [3:0] word length (2: 16 bits) |
+| 0x088 | bit 0 HDMI (1) / DVI (0); bit 10 mute state (read, 1 muted); [20:16] samples in the audio FIFO (read) |
+| 0x090 | packet enables: [1:0] AVI, [5:4] audio InfoFrame, [9:8] vendor InfoFrame, [11:10] GCP; the vendor turns on 0x1511 at open and 0xC33 for HDMI |
 | 0x100..0x110 | AVI InfoFrame: header 0x82 0x02 0x0D and checksum, then the data bytes |
+| 0x140..0x14C | audio InfoFrame: header 0x84 0x01 0x0A and checksum, then the data bytes |
 | 0x170..0x178 | vendor InfoFrame (HDMI_VIC for VICs 93..95, 98) |
 | 0x1B0 | 0x10 sound and picture, 0x01 muted |
 | 0x2C0..0x2D4 | SCDC / scrambling (unused below 340 MHz) |
@@ -157,6 +161,20 @@ then PHY 0x7C = 0xF, 0x9A = 0, 10 ms, 0x7C = 0xF, 0xD = 0xF8, 9 = 0x43.
 Stopping: PHY 9 = 0x42. The ≤ 220 MHz values match what the NT9832x U-Boot
 writes for 1080p on NA51068 (recorded in qemu-bench); the others are only
 from the NA51103 module.
+
+Audio (`ht_audio_setup()`, `ht_audio_on()`; the vendor's
+`hdmitx_set_config(HDMI_CONFIG_ID_AUDIO / _AUDIO_STREAM_EN)`, the same in
+the NA51068 and NA51103 modules): the transmitter takes I2S from the SoC's
+HDMI audio port (NA51068 SSP 6, NA51103 DAI 5) with no input select of
+its own. 0x070 keeps bits 1..7, clears bit 0 (CTS measured) and gets
+N << 8 (6144 for 48 kHz, 6272 for 44.1, 4096 for 32, at every TMDS
+clock); 0x080 [27:24] the channel status rate; 0x084 [3:0] = 2 (16
+bits); the audio InfoFrame 0x700A0184, 0x00000001 (two channels), 0, 0.
+The vendor does this before the HDMI / DVI choice and sets 0x070 bit 4
+after it, for any HDMI sink, at 48 kHz (its default). The open driver
+does the same for a sink whose EDID has basic audio or an LPCM 48 kHz
+audio descriptor (or no EDID), and leaves 0x070 bit 4 and 0x090 [5:4]
+off for a DVI one or an HDMI one without sound.
 
 Transmitter start (`ht_start()`): reset pulse, scrambling off, PHY,
 interrupts, packets 0x1511, enable, mute; AVI InfoFrame (RGB, BT.709, the
@@ -274,8 +292,9 @@ an approximation (its docs).
   chips.
 - RLE GUI compression, palette formats,
   BT.1120 / external RGB pin output, twin monitor, LCD310 #1.
-- HDMI audio, CEC, HDCP, SCDC/scrambling, the vendor's per-monitor PHY
-  "hotfix" table.
+- CEC, HDCP, SCDC/scrambling, the vendor's per-monitor PHY "hotfix"
+  table; HDMI audio at other rates than 48 kHz (both SoCs' HDMI audio
+  ports play 48 kHz only).
 - On hardware: nothing of this has run on a board yet. The colour-key
   field layout and the meaning of CTRL bits 14/15 and 18..23 are taken
   from what the vendor writes, not understood.
