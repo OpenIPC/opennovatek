@@ -224,6 +224,25 @@ static inline void au_mono_to_out(short *dst, const short *src, unsigned int sam
 	}
 }
 
+/*
+ * The HDMI audio port (DAI 4: playback device 4, and 9 its TX2) runs stereo
+ * frames whatever the application plays: mono PCM is played with the same
+ * sample left and right, so a TV's two speakers both sound (the DAI's mono
+ * modes put a mono stream in one slot of the I2S frame, and the vendor's
+ * driver refuses its dual mono mode for TX).
+ */
+static inline int au_tx_dev_hdmi(unsigned int dev)
+{
+	return dev == 4 || dev == 5 + 4;
+}
+
+/* the bytes of a sample frame the application plays: mono when it widens */
+static inline unsigned int au_tx_in_frame_bytes(unsigned int width, unsigned int stereo,
+						 int widen)
+{
+	return (width / 8) * (stereo && !widen ? 2 : 1);
+}
+
 /* every step-th sample of src, from the first: one channel of interleaved PCM */
 static inline void au_ch_extract(short *dst, const short *src, unsigned int samples,
 				 unsigned int step)

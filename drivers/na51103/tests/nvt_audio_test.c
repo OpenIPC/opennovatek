@@ -106,6 +106,12 @@ static void test_cfg(void)
 	CHECK_EQ(dai_rx_planes(&c[4]), 2);
 	CHECK_EQ(dai_i2s_reg(0, &c[4]), 1 << 4);
 	CHECK_EQ(dai_fmt_field(&c[4]), 2 | 0 << 4 | 1 << 8 | FMT_DRAM_MONO);
+	/* stereo (what open_kflow_audio runs the HDMI port at): 0x0101, the ratio kept */
+	c[4].stereo = 1;
+	CHECK_EQ(dai_fmt_field(&c[4]), 0x0101);
+	CHECK_EQ(dai_cfg_ratio(&c[4]), 64);
+	CHECK_EQ(dai_cfg_check(4, &c[4]), 0);
+	c[4].stereo = 0;
 	c[4].rate = 8000;	/* the HDMI port only runs at 48 kHz */
 	CHECK(dai_cfg_check(4, &c[4]) < 0);
 	CHECK_EQ(dai_cfg_check(1, &c[4]), 0);

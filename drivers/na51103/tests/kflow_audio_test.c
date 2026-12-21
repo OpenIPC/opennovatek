@@ -200,6 +200,12 @@ static void test_pcm(void)
 	au_mono_to_out(o, m, 3, 0);
 	CHECK_EQ(o[2], 3);
 	CHECK_EQ(au_frame_bytes(16, 1), 4);
+	/* the HDMI port (TX1 4, TX2 9): stereo on the wire, a mono player's frames */
+	CHECK(au_tx_dev_hdmi(4) && au_tx_dev_hdmi(9));
+	CHECK(!au_tx_dev_hdmi(0) && !au_tx_dev_hdmi(5) && !au_tx_dev_hdmi(3));
+	CHECK_EQ(au_tx_in_frame_bytes(16, 1, 1), 2);
+	CHECK_EQ(au_tx_in_frame_bytes(16, 1, 0), 4);
+	CHECK_EQ(au_tx_in_frame_bytes(16, 0, 0), 2);
 	CHECK_EQ(au_bytes_to_ms(16000, 8000, 2), 1000);
 	CHECK_EQ(au_bytes_to_ms(1280, 8000, 2), 80);
 	CHECK_EQ(au_bytes_to_ms(100, 0, 2), 0);

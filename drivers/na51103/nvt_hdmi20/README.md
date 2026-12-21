@@ -23,8 +23,9 @@ tried again at the next looks, up to five.
 An HDMI monitor whose EDID says it takes two-channel LPCM at 48 kHz (CEA
 basic audio, or an LPCM audio descriptor with 48 kHz; also a monitor
 without EDID, taken for HDMI) gets the sound of the SoC's HDMI audio port
-(NA51068 SSP 6, NA51103 DAI 5, 48 kHz 16-bit, played by the audio driver
-through `/dev/nvt_audev` or HDAL audioout): N 6144 with the CTS measured
+(NA51068 SSP 6, NA51103 DAI 5, 48 kHz 16-bit stereo frames, a mono
+player's sound left and right, played by the audio driver through
+`/dev/nvt_audev` or HDAL audioout): N 6144 with the CTS measured
 by the transmitter, IEC 60958 channel status 48 kHz / 16 bits, the audio
 InfoFrame (two channels), sample packets on. A DVI monitor, and an HDMI
 one without sound, get none of it. Register sequence and source:

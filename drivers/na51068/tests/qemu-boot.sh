@@ -93,13 +93,14 @@ if grep -aq ": bs .* pic " "$LOG" && command -v ffmpeg >/dev/null && command -v 
 	[ $? = 1 ] && rc=$((rc + 1))
 fi
 # live sound (qemu-smoke.sh's "audio68 live" steps): what the machine's
-# "audio-out" files hold for SSP1 (device 0) and SSP6 (device 1) must show
+# "audio-out" files hold for SSP1 (device 0) and SSP6 (device 1, stereo
+# frames, left = right) must show
 # live sound, the writer's tone replacing it, live sound, silence, judged
 # against what the guest's engine counted it played (its "live: device D
 # played ..." line: not wall-clock timing, so a starved guest is judged
 # by what it did); a missing file or a failed check counts as a failed step
 aout=$(echo "$MACHINE" | sed -n 's/.*audio-out=\([^,]*\).*/\1/p')
-for p in 0:ssp1:8000 1:ssp6:48000; do
+for p in 0:ssp1:8000 1:ssp6:48000/2; do
 	d=${p%%:*} f=${p#*:}
 	grep -aq "live: device $d from" "$LOG" || continue
 	# shellcheck disable=SC2046

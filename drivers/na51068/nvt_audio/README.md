@@ -31,8 +31,9 @@ shared with NA51103's DAI driver. Hardware, configuration, engine and ABI:
 The engine (`au68_engine.c`): rings of 16 periods, progress from the DMA
 descriptor counter on a 10 ms timer (no interrupts, as the vendor),
 playback two periods ahead with played periods cleared (silence, not a
-loop, when a writer stops), linear ×ratio up-sampling for HDMI, volume 50
-= unchanged; live sound (`PLAY_MODE` 0: the device's source record
+loop, when a writer stops), linear ×ratio up-sampling for HDMI, the HDMI
+SSP in stereo frames with the same sample left and right (the vendor's
+plays it mono: a TV may sound from one speaker), volume 50 = unchanged; live sound (`PLAY_MODE` 0: the device's source record
 channel copied into its ring by the poll, about 7 periods late, replacing
 the content, no volume; a writer takes the device over until its data
 has played; the logic is `au68_pb_tick()` in `au68_logic.h`). Memory: `dma_alloc_coherent()` on the tree's `audio` node.

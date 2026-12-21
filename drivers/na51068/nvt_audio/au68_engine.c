@@ -187,7 +187,7 @@ static int tx_start(struct au68_tx *t, void __iomem *ssp, int ssp_id)
 	wr(d, D30_CH(t->dch) + DCH_CSR, au68_d30_ctrl(2));
 	t->cnt = (rd(d, D30_CH(t->dch) + DCH_CFG) >> 16) & 0xF;
 	t->seen_ns = ktime_get_ns();
-	au68_pb_init(&t->pb, t->va, t->period, t->ratio);
+	au68_pb_init(&t->pb, t->va, t->period, t->ratio, t->och);
 	t->prev = 0;
 	return 0;
 }
@@ -289,22 +289,24 @@ int au68_engine_start(struct device *dev, const struct au68_conf *c, const struc
 		unsigned int rate = play ? au68_out_rate(c, s) : c->a[AU68_ARR_SAMPLE_RATE][s];
 		void __iomem *ssp;
 		u32 cr1;
+		int och;
 
 		if (!au68_slot_used(c, s))
 			continue;
 		ssp = ssp_base(id);
 		if (!ssp || size != 16)
 			return -EINVAL;		/* 16-bit PCM only (every board) */
-		cr1 = au68_ssp_cr1(master, size, ch, rate, c->a[AU68_ARR_BIT_CLK][s],
+		och = play ? au68_tx_wire_ch(id, rec) : 1;
+		cr1 = au68_ssp_cr1(master, size, max(ch, och), rate, c->a[AU68_ARR_BIT_CLK][s],
 				   c->a[AU68_ARR_SSP_CLK][s]);
 		if (!cr1)
 			return -EINVAL;
-		/* the vendor's set-up */
+		/* the vendor's set-up (the HDMI SSP in stereo) */
 		wr(ssp, SSP_ICR, 0);
 		wr(ssp, SSP_CR2, SSP_CR2_RESET);
-		wr(ssp, SSP_CR0, au68_ssp_cr0(master, ch));
+		wr(ssp, SSP_CR0, au68_ssp_cr0(master, max(ch, och)));
 		wr(ssp, SSP_CR1, cr1);
-		wr(ssp, SSP_CR3, au68_ssp_cr3(size));
+		wr(ssp, SSP_CR3, au68_ssp_cr3(size, och));
 		au68e.slot_ssp[s] = id;
 		if (rec) {
 			wr(ssp, SSP_CR2, SSP_CR2_RXFCLR);
@@ -338,8 +340,9 @@ int au68_engine_start(struct device *dev, const struct au68_conf *c, const struc
 			t->dch = nd30--;
 			t->slot = s;
 			t->ratio = ratio;
-			t->period = au68_period_bytes(c->a[AU68_ARR_SAMPLE_RATE][s]) * ratio;
-			t->period_ns = period_ns(t->period, rate);
+			t->och = och;
+			t->period = au68_period_bytes(c->a[AU68_ARR_SAMPLE_RATE][s]) * ratio * och;
+			t->period_ns = period_ns(t->period / och, rate);
 			ret = tx_start(t, ssp, id);
 			au68e.ntx++;
 			if (ret)
@@ -520,7 +523,7 @@ bool au68e_rx_any(const struct au68_xfer *x)
 /* bytes the device can take now (in its input rate) */
 static size_t tx_room(struct au68_tx *t)
 {
-	return (u32)au68_pb_room(&t->pb) / t->ratio;
+	return (u32)au68_pb_room(&t->pb) / (t->ratio * t->och);
 }
 
 /* PB_OWNER of a device: 1 an application has it (live sound stops), 0 the driver */
@@ -556,12 +559,12 @@ int au68_engine_write(int dev, const void *src_k, unsigned long src_u, int user,
 		size_t n, in, out;
 		u32 pos;
 		short *tmp = t->rs;
-		int i;
+		int i, grow;
 
 		spin_lock_irqsave(&au68e.lock, flags);
 		n = min(tx_room(t), len - done);
 		spin_unlock_irqrestore(&au68e.lock, flags);
-		n = min_t(size_t, n & ~1UL, t->period / t->ratio);
+		n = min_t(size_t, n & ~1UL, t->period / (t->ratio * t->och));
 		if (!n) {
 			if (nonblock || time_after_eq(jiffies, end) || !au68e.running)
 				break;
@@ -570,22 +573,26 @@ int au68_engine_write(int dev, const void *src_k, unsigned long src_u, int user,
 				break;
 			continue;
 		}
-		/* the input, at the device's rate, with the volume */
+		/*
+		 * the input, at the device's rate, with the volume; expanded
+		 * (up-sampled, left = right) in place from the staging's end
+		 */
+		grow = t->ratio * t->och > 1;
 		if (user) {
-			if (copy_from_user(tmp + (t->ratio > 1 ? t->period / 2 - n / 2 : 0),
+			if (copy_from_user(tmp + (grow ? t->period / 2 - n / 2 : 0),
 					   (const void __user *)(src_u + done), n))
 				return done ? done : -EFAULT;
 		} else {
-			memcpy(tmp + (t->ratio > 1 ? t->period / 2 - n / 2 : 0),
+			memcpy(tmp + (grow ? t->period / 2 - n / 2 : 0),
 			       (const char *)src_k + done, n);
 		}
 		in = n / 2;
-		if (t->ratio > 1) {
+		if (grow) {
 			short *inp = tmp + t->period / 2 - in;
 
 			for (i = 0; i < in; i++)
 				inp[i] = au68_volume(inp[i], vol);
-			out = au68_upsample(inp, in, t->ratio, &t->prev, tmp);
+			out = au68_expand(inp, in, t->ratio, t->och, &t->prev, tmp);
 		} else {
 			for (i = 0; i < in; i++)
 				tmp[i] = au68_volume(tmp[i], vol);

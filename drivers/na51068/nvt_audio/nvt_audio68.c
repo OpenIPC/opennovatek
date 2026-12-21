@@ -593,9 +593,10 @@ static int ssp_status_show(struct seq_file *m, void *v)
 			struct au68_tx *t = &au68e.tx[i];
 			int src = au.playout_ch[i];
 
-			seq_printf(m, "play %d: SSP%d x%d, FTDMAC030 ch %d req %d, ring %u, "
+			seq_printf(m, "play %d: SSP%d x%d %s, FTDMAC030 ch %d req %d, ring %u, "
 				   "period %llu, written %llu, owner %d, underruns %u\n", i,
-				   au68e.slot_ssp[t->slot], t->ratio, t->dch, t->req, t->ring,
+				   au68e.slot_ssp[t->slot], t->ratio,
+				   t->och > 1 ? "stereo L=R" : "mono", t->dch, t->req, t->ring,
 				   t->pb.cons, t->pb.filled, t->pb.owner, t->pb.underrun);
 			seq_printf(m, "play %d: mode %d (%s), live source %d", i, pb_mode[i],
 				   pb_mode[i] ? "playback" : "live sound", src);

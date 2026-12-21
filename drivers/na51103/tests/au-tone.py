@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""au-tone.py FILE RATE HZ: does FILE (s16le mono, what qemu-bench's
+"""au-tone.py FILE RATE[/2] HZ: does FILE (s16le mono, what qemu-bench's
 nvt-dai played: audio-out's <prefix>-dai<n>.raw) hold a HZ tone at RATE
-samples a second? Its strongest frequency (Goertzel, 5 Hz steps up to
+samples a second? RATE/2: stereo frames (the HDMI port plays mono sound
+left and right), every frame's halves equal, the left one judged. Its strongest frequency (Goertzel, 5 Hz steps up to
 8 kHz, over the 100 ms after the leading silence) must be within 5 % of
 HZ: an 8 kHz recording played at 48 kHz without conversion would show
 6 x HZ. Exit 0 yes, 1 no."""
@@ -21,9 +22,18 @@ def power(x, rate, f):
 
 
 def main():
-    path, rate, hz = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
+    path, rate, hz = sys.argv[1], sys.argv[2], float(sys.argv[3])
+    ch = int(rate.split('/')[1]) if '/' in rate else 1
+    rate = int(rate.split('/')[0])
     data = open(path, 'rb').read()
     x = struct.unpack('<%dh' % (len(data) // 2), data[:len(data) // 2 * 2])
+    if ch == 2:
+        x = x[:len(x) // 2 * 2]
+        lr = sum(1 for i in range(0, len(x), 2) if x[i] != x[i + 1])
+        if lr:
+            print('au-tone: %s: %d stereo frames with left != right' % (path, lr))
+            return 1
+        x = x[0::2]
     first = next((i for i, v in enumerate(x) if v), len(x))
     x = x[first:first + rate // 10]
     if len(x) < rate // 50:

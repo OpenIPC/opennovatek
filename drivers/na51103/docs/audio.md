@@ -22,7 +22,7 @@ One device-tree node carries all five:
 | 1 | `0xf0860000` | 34 | `f0860000.dai2` | I2S/TDM port 1 |
 | 2 | `0xf0220000` | 35 | `f0220000.dai3` | I2S/TDM port 2 |
 | 3 | `0xf0230000` | 36 | `f0230000.dai4` | I2S/TDM port 3 |
-| 4 | `0xf0870000` | 37 | `f0870000.dai5` | HDMI audio (48 kHz only) |
+| 4 | `0xf0870000` | 37 | `f0870000.dai5` | HDMI audio (48 kHz only; open_kflow_audio runs it stereo, mono sound left and right) |
 
 Each window is 0x500 bytes. In master mode the port's clock is set to
 256 x the sample rate (the vendor's `clk_set_rate(rate << 8)`), or to
