@@ -141,8 +141,9 @@ struct h264d_pic_cfg {
 
 /*
  * Co-located (MB info) write-out: 80 bytes a macroblock at REC_COL, for
- * every picture. The vendor's default (disable_mv_wo 1) has none: REC_COL
- * and the reference table's col 0, EOS_ERR_MODE bit 3 set.
+ * every picture, read back for the B pictures' direct modes. The vendor's
+ * default (disable_mv_wo 1) has none: REC_COL and the reference table's
+ * col 0, EOS_ERR_MODE bit 3 set.
  */
 #define H264D_COL_MB_BYTES	80
 #define H264D_EOS_NO_COL_WO	0x8
@@ -150,6 +151,7 @@ struct h264d_pic_cfg {
  * The REC_COL address of a picture of sps's size: pa when write-out is on
  * and the size there holds the picture's MB info, else 0 (none written).
  */
+u64 h264d_col_size(const struct h264_sps *sps);	/* bytes of a picture's MB info */
 u32 h264d_col_addr(const struct h264_sps *sps, int write_out, u32 pa, u32 size);
 
 u32 h264d_seq_cfg(const struct h264_sps *sps);
@@ -163,9 +165,14 @@ u32 h264d_build_bsdma(u32 desc[1 + 2 * H264D_BSDMA_MAX], u32 pa, u32 len);
 u32 h264d_build_bsdma2(u32 desc[1 + 2 * H264D_BSDMA_MAX], u32 pa, u32 len, u32 pa2, u32 len2);
 /* the reference frame table: n entries, padded to 16 with the last */
 void h264d_build_rpic_dpb(u32 tbl[H264D_RPIC_ENTRIES * 5], const struct h264d_ref *refs, int n);
-/* lists 0 and 1 (n1 0 for P) as table indices; the list block, returns the 0x180c word */
-u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const int *l0, int n0,
-			  const int *l1, int n1);
+/*
+ * The list block: the picture's initial lists (h264_dpb_init_lists), n
+ * indices each of refs[]: B slices' 0 and 1, P slices' 0. The hardware
+ * reads the slice headers, takes the list of the slice's type and applies
+ * its modifications itself. Returns the 0x180c word.
+ */
+u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const struct h264d_ref *refs,
+			  const int *l0, const int *l1, const int *lp, int n);
 /*
  * A compressed (SCE) reduced copy as the vendor lays it out from the plain
  * copy's 16-aligned line: its width 32-aligned (sub_bg_dim.w, what

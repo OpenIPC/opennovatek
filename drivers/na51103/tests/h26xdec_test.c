@@ -118,7 +118,7 @@ static void test_high(void)
 {
 	struct h264_slice sh;
 	struct h264_dpb dpb;
-	int ns, nb, i, rel[H264_DPB_SIZE], list[32];
+	int ns, nb, i, rel[H264_DPB_SIZE], list[32], l0[32], l1[32];
 	u32 w, h, cw, ch, v;
 	const struct h264_sps *s;
 	const struct h264_pps *p;
@@ -148,6 +148,11 @@ static void test_high(void)
 				CHECK(dpb.pic[list[1]].frame_num == (u32)i - 1);
 			for (k = 2; k < n; k++)
 				CHECK(dpb.pic[list[k]].frame_num == (u32)(i - k));
+			/* the hardware gets them unmodified: every reference once */
+			n = h264_dpb_init_lists(&dpb, &sh, top, l0, l1, list);
+			CHECK(n == (i < 3 ? i : 3));
+			for (k = 0; k < n; k++)
+				CHECK(dpb.pic[list[k]].frame_num == (u32)(i - 1 - k));
 		}
 		cur = h264_dpb_free_slot(&dpb);
 		dpb.pic[cur].top_poc = top;
@@ -175,6 +180,32 @@ static void test_high(void)
 	h264_build_qmat(s, p, qmat);
 	for (i = 0; i < 224; i++)
 		CHECK(qmat[i] == 16);		/* no scaling lists: flat */
+	{
+		/*
+		 * the default lists (Tables 7-3, 7-4) as the vendor's module
+		 * holds them: raster order, each word's bytes reversed
+		 */
+		static const u8 intra4[16] = { 6, 13, 13, 20, 20, 20, 28, 28,
+					       28, 28, 32, 32, 32, 37, 37, 42 };
+		static const u8 vendor4[16] = { 28, 20, 13, 6, 32, 28, 20, 13,
+						37, 32, 28, 20, 42, 37, 32, 28 };
+		/* and its scan table: where the n-th coded value goes */
+		static const u8 scan8[64] = {
+			3, 2, 11, 19, 10, 1, 0, 9, 18, 27, 35, 26, 17, 8, 7, 6,
+			15, 16, 25, 34, 43, 51, 42, 33, 24, 23, 14, 5, 4, 13, 22, 31,
+			32, 41, 50, 59, 58, 49, 40, 39, 30, 21, 12, 20, 29, 38, 47, 48,
+			57, 56, 55, 46, 37, 28, 36, 45, 54, 63, 62, 53, 44, 52, 61, 60 };
+		struct h264_pps q = *p;
+
+		memcpy(q.scaling4x4[2], intra4, 16);
+		for (i = 0; i < 64; i++)
+			q.scaling8x8[1][i] = (u8)(i + 1);
+		h264_build_qmat(s, &q, qmat);
+		CHECK(!memcmp(qmat + 32, vendor4, 16));
+		CHECK(qmat[31] == 16 && qmat[48] == 16 && qmat[159] == 16);
+		for (i = 0; i < 64; i++)
+			CHECK(qmat[160 + scan8[i]] == i + 1);
+	}
 }
 
 /*
@@ -186,7 +217,7 @@ static void test_b_frames(void)
 {
 	struct h264_slice sh;
 	struct h264_dpb dpb;
-	int ns, nb, i, k, rel[H264_DPB_SIZE], out[H264_DPB_SIZE], l0[32], l1[32], n0, n1;
+	int ns, nb, i, k, rel[H264_DPB_SIZE], out[H264_DPB_SIZE], l0[32], l1[32], lp[32], n0, n1;
 	int total_b = 0, n_out = 0, n;
 	s32 order[16];
 
@@ -209,6 +240,19 @@ static void test_b_frames(void)
 			} else {
 				CHECK(n1 == 0 && dpb.pic[l0[0]].poc < top);
 			}
+			/*
+			 * the initial ones, whatever the slice: by POC for B
+			 * slices, by number for P slices
+			 */
+			n = h264_dpb_init_lists(&dpb, &sh, top, l0, l1, lp);
+			CHECK(n >= 1);
+			CHECK(dpb.pic[l0[0]].poc < top);
+			for (k = 1; k < n; k++)
+				CHECK(dpb.pic[lp[k]].frame_num < dpb.pic[lp[k - 1]].frame_num);
+			if (sh.slice_type == H264_SLICE_B)
+				CHECK(dpb.pic[l1[0]].poc > top);
+			else if (n > 1)		/* nothing later: list 1 starts with list 0's second */
+				CHECK(l1[0] == l0[1] && l1[1] == l0[0]);
 		}
 		cur = h264_dpb_free_slot(&dpb);
 		CHECK(cur >= 0);
@@ -240,7 +284,7 @@ static void test_mmco(void)
 	struct h264_sps s = { 0 };
 	struct h264_slice sh = { 0 };
 	struct h264_dpb dpb;
-	int rel[H264_DPB_SIZE], list[32], i, cur, n;
+	int rel[H264_DPB_SIZE], list[32], l1[32], lp[32], i, cur, n;
 	s32 t, b;
 
 	s.valid = 1;
@@ -295,6 +339,12 @@ static void test_mmco(void)
 	n = h264_dpb_list0(&dpb, &sh, list);
 	CHECK(dpb.pic[list[0]].ref == H264_REF_LONG && dpb.pic[list[1]].frame_num == 4);
 	CHECK(dpb.pic[list[3]].frame_num == 0);
+	/* which the hardware applies itself */
+	n = h264_dpb_init_lists(&dpb, &sh, 100, list, l1, lp);
+	CHECK(n == 4);
+	CHECK(dpb.pic[lp[0]].frame_num == 4 && dpb.pic[lp[1]].frame_num == 3);
+	CHECK(dpb.pic[lp[2]].frame_num == 0 && dpb.pic[lp[3]].ref == H264_REF_LONG);
+	CHECK(dpb.pic[list[3]].ref == H264_REF_LONG && dpb.pic[l1[3]].ref == H264_REF_LONG);
 	/* wrap: frame_num 1 after 15 makes 15 the newest (picNum -1) */
 	CHECK(h264_dpb_flush(&dpb, rel) == 4);
 }
@@ -596,12 +646,12 @@ static void test_hw(void)
 {
 	u32 buf[256], desc[1 + 2 * H264D_BSDMA_MAX], tbl[80], blk[27];
 	struct h264d_ref refs[2] = {
-		{ 0, 0, 0x10000000, 0x10100000, 0x10200000, 0, 3 },
+		{ 0, 1, 0x10000000, 0x10100000, 0x10200000, 0, 3 },
 		{ 2, -2, 0x11000000, 0x11100000, 0x11200000, 1, 1 },
 	};
 	struct h264d_pic_cfg cfg = { 0 };
 	struct h26xd_ll ll;
-	int l0[2] = { 1, 0 };
+	int l0[2] = { 1, 0 }, l1[2] = { 0, 1 };
 	u32 code, stride, height, i, x;
 
 	h26xd_ll_init(&ll, buf, 0x01000000, 256, 5);
@@ -626,15 +676,28 @@ static void test_hw(void)
 	CHECK(desc[5] == 0x2000000 && desc[6] == 0x2000);
 
 	h264d_build_rpic_dpb(tbl, refs, 2);
-	CHECK(tbl[2] == 0x10000000 >> 3 && tbl[7] == (0x80000000u | 0x11000000 >> 3));
+	CHECK_EQ(tbl[2], 0x10000000 >> 3);
+	CHECK_EQ(tbl[7], 0x11000000 >> 3);	/* bit 31 is for field pictures, not long-term */
 	CHECK(tbl[5 * 15 + 2] == tbl[7]);	/* padded with the last */
-	/* word 0 the number, word 1 top POC in 15:0, bottom POC in 31:16 (the vendor's) */
-	CHECK(tbl[0] == 3 && tbl[1] == 0);
+	/* word 0 the number and, bit 16, top field first; word 1 top POC in 15:0, bottom in 31:16 */
+	CHECK_EQ(tbl[0], 0x10003);
+	CHECK_EQ(tbl[1], 1u << 16);
 	CHECK(tbl[5] == 1 && tbl[6] == (2 | 0xfffeu << 16));
 
-	x = h264d_build_rpic_list(blk, l0, 2, NULL, 0);
-	CHECK(((u8 *)blk)[0] == 1 && ((u8 *)blk)[1] == 0 && ((u8 *)blk)[31] == 0);
-	CHECK(x == 1);
+	/*
+	 * the three lists, B slices' 0 and 1 and P slices' 0: index, bit 5
+	 * top field first, bit 6 long-term; and that every entry exists
+	 * (without it the hardware conceals every predicted picture)
+	 */
+	x = h264d_build_rpic_list(blk, refs, l0, l1, l1, 2);
+	CHECK_EQ(blk[0], 0x2041);
+	CHECK_EQ(blk[8], 0x4120);
+	CHECK_EQ(blk[16], 0x4120);
+	CHECK(blk[1] == 0 && blk[7] == 0 && blk[23] == 0);
+	CHECK(blk[24] == ~0u && blk[25] == ~0u && blk[26] == ~0u);
+	CHECK_EQ(x, 0x1001);
+	x = h264d_build_rpic_list(blk, refs, l0, l1, l1, 0);	/* an IDR picture */
+	CHECK(x == 0 && blk[0] == 0 && blk[24] == 0);
 
 	CHECK(h264d_sub_layout(2, 0, 120, 68, &code, &stride, &height));
 	CHECK(code == 1 && stride == 960 && height == 544);
@@ -752,7 +815,9 @@ static void test_col_addr(void)
 	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 1620 * 80 - 1), 0);
 	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 1620 * 80), 0x20097e00);
 	CHECK_EQ(h264d_col_addr(&sps, 1, 0, 1620 * 80), 0);
+	CHECK_EQ(h264d_col_size(&sps), 1620 * 80);
 	sps.frame_mbs_only = 0;				/* map units of field pairs */
+	CHECK_EQ(h264d_col_size(&sps), 2 * 1620 * 80);
 	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 1620 * 80), 0);
 	CHECK_EQ(h264d_col_addr(&sps, 1, 0x20097e00, 2 * 1620 * 80), 0x20097e00);
 	/* the largest SPS: no 32-bit wrap */

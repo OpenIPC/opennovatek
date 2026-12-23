@@ -274,7 +274,7 @@ From `vpe_flow_to_vg_process` and `vpe_sca_set_to_drv` [bin]; values are
 | 0x002, 0x003 | `src_xy`, `src_dim` | source crop (x, y, w, h) |
 | 0x004 | `src_bg_dim` | source picture size (= line offset) |
 | 0x005, 0x006 | `src_xy2`, `src_dim2` | second (pip) source: read, not used (see README) |
-| 0x007 | `src_type` | 0 means UV swapped (usr_trigger_vpe `uv_swap`) |
+| 0x007 | `src_type` | 0 means UV swapped (usr_trigger_vpe `uv_swap`); em does not pass a decoder's on |
 | 0x100 | `dst_fmt` | output format (or the output buffer's `btype`) |
 | 0x101, 0x102 | `dst_xy`, `dst_dim` | window in the frame |
 | 0x103 | `dst_bg_dim` | frame size |
@@ -282,7 +282,7 @@ From `vpe_flow_to_vg_process` and `vpe_sca_set_to_drv` [bin]; values are
 | 0x300 | `vpe_feat` | [3:0] drawing order (layer), [11:8] keep the aspect ratio (window shrunk, centred), [19:12] background palette index, [31:28] split mode (not used) |
 | 0x301, 0x302 | `hole_xy`, `hole_dim` | hole (not written) inside the window |
 | 0x403 | `flip_rot` | [7:4] flip (vpd: 1 V, 2 H, 3 both), [3:0] rotation (1 left, 2 right; 180 refused); not both |
-| 0x500 | `sub_yuv` | use buffer 1, the decoder's reduced copy |
+| 0x500 | `sub_yuv` | use buffer 1, the decoder's reduced copy. em gives it, 0 or 1, to a decoder's pictures only: its plain (H.264) and compressed ones get the source UV swap (`0x008` [24]), the 16x2 ones do not (NT98332 board) |
 | 0x512 | `yuv_range` | range conversion, unless the fd's `SCA_YUV_RANGE` is set |
 | 0x513 | `sub_bg_dim` | the reduced copy's size |
 | 0x517 | `sub_yuv_frac` | num << 16 \| den: the copy is num/den smaller (crop scaled with it) |

@@ -57,7 +57,8 @@ polled); `0x1814 |= 2`; `0x0004 |= 0x20222` (NA51103: `0x220222`);
    `0x1028`, `0x102c`, `0x1030`, `0x1040`, `0x1044`, `0x1048`,
    `0x1068 = 1`, `0x10c8 = 0x2000` (NA51103: `0x800`),
    `0x10d0 = 0xffff0005`, `0x10d8 = 0xf` with `disable_mv_wo` (the
-   vendor's default: no co-located write-out, `0x1048` 0), `7` without;
+   vendor's default: no co-located write-out, `0x1048` 0), `7` without
+   (open_h26xdec: for channels with B pictures);
    NA51103: `0xb` / `3`
 5. step 2 again, `0x1000 = 2`, end
 

@@ -160,82 +160,71 @@ static void sort_slots(int *slots, int n, const s32 *key, int desc)
 	}
 }
 
-int h264_dpb_lists(const struct h264_dpb *dpb, const struct h264_slice *sh, s32 cur_poc,
-		   int l0[32], int *n0, int l1[32], int *n1)
+int h264_dpb_init_lists(const struct h264_dpb *dpb, const struct h264_slice *sh, s32 cur_poc,
+			int l0[32], int l1[32], int lp[32])
 {
-	s32 key[H264_DPB_SIZE];
+	s32 num[H264_DPB_SIZE], poc[H264_DPB_SIZE];
 	int before[H264_DPB_SIZE], after[H264_DPB_SIZE], lt[H264_DPB_SIZE];
-	int nb = 0, na = 0, nl = 0, i, k, same;
-	int t0[33], t1[33];
-	int len0 = sh->num_ref_idx_l0 + 1, len1 = sh->num_ref_idx_l1 + 1;
-	int b = sh->slice_type == H264_SLICE_B;
+	int nb = 0, na = 0, nl = 0, ns = 0, i, n;
 
 	for (i = 0; i < H264_DPB_SIZE; i++) {
 		const struct h264_pic *p = &dpb->pic[i];
 
 		if (is_ref(p, H264_REF_LONG)) {
-			key[i] = (s32)p->long_term_frame_idx;
+			num[i] = (s32)p->long_term_frame_idx;
 			lt[nl++] = i;
 		} else if (is_ref(p, H264_REF_SHORT)) {
-			if (!b) {
-				key[i] = pic_num(dpb, p, sh->frame_num);
+			num[i] = pic_num(dpb, p, sh->frame_num);
+			poc[i] = p->poc;
+			lp[ns++] = i;
+			if (p->poc < cur_poc)
 				before[nb++] = i;
-			} else {
-				key[i] = p->poc;
-				if (p->poc < cur_poc)
-					before[nb++] = i;
-				else
-					after[na++] = i;
-			}
+			else
+				after[na++] = i;
 		}
 	}
-	if (!nb && !na && !nl)
-		return -1;
-	sort_slots(lt, nl, key, 0);
-	for (i = 0; i < 33; i++)
-		t0[i] = t1[i] = -1;
-	if (!b) {
-		/* P: short-term by descending PicNum, then long-term */
-		sort_slots(before, nb, key, 1);
-		k = 0;
-		for (i = 0; i < nb; i++)
-			t0[k++] = before[i];
-		for (i = 0; i < nl; i++)
-			t0[k++] = lt[i];
-	} else {
-		/* B: POC below the current descending, above ascending, long-term */
-		sort_slots(before, nb, key, 1);
-		sort_slots(after, na, key, 0);
-		k = 0;
-		for (i = 0; i < nb; i++)
-			t0[k++] = before[i];
-		for (i = 0; i < na; i++)
-			t0[k++] = after[i];
-		for (i = 0; i < nl; i++)
-			t0[k++] = lt[i];
-		k = 0;
-		for (i = 0; i < na; i++)
-			t1[k++] = after[i];
-		for (i = 0; i < nb; i++)
-			t1[k++] = before[i];
-		for (i = 0; i < nl; i++)
-			t1[k++] = lt[i];
-		if (k > 1) {
-			for (same = 1, i = 0; i < k; i++)
-				if (t0[i] != t1[i])
-					same = 0;
-			if (same) {
-				int t = t1[0];
+	sort_slots(lt, nl, num, 0);
+	/* P: short-term by descending PicNum, then long-term */
+	sort_slots(lp, ns, num, 1);
+	/* B: POC below the current descending, above ascending, long-term */
+	sort_slots(before, nb, poc, 1);
+	sort_slots(after, na, poc, 0);
+	for (i = 0; i < nb; i++) {
+		l0[i] = before[i];
+		l1[na + i] = before[i];
+	}
+	for (i = 0; i < na; i++) {
+		l0[nb + i] = after[i];
+		l1[i] = after[i];
+	}
+	for (i = 0; i < nl; i++)
+		lp[ns + i] = l0[ns + i] = l1[ns + i] = lt[i];
+	n = ns + nl;
+	if (n > 1 && !memcmp(l0, l1, n * sizeof(l0[0]))) {
+		int t = l1[0];
 
-				t1[0] = t1[1];
-				t1[1] = t;
-			}
-		}
+		l1[0] = l1[1];
+		l1[1] = t;
 	}
+	return n;
+}
+
+int h264_dpb_lists(const struct h264_dpb *dpb, const struct h264_slice *sh, s32 cur_poc,
+		   int l0[32], int *n0, int l1[32], int *n1)
+{
+	int t0[33], t1[33], lp[32], i, n;
+	int len0 = sh->num_ref_idx_l0 + 1, len1 = sh->num_ref_idx_l1 + 1;
+	int b = sh->slice_type == H264_SLICE_B;
+
+	n = h264_dpb_init_lists(dpb, sh, cur_poc, t0, t1, lp);
+	if (!n)
+		return -1;
+	if (!b)
+		memcpy(t0, lp, n * sizeof(t0[0]));
 	/* entries past the initial list are "no reference picture" */
-	for (i = len0; i < 33; i++)
+	for (i = n < len0 ? n : len0; i < 33; i++)
 		t0[i] = -1;
-	for (i = len1; i < 33; i++)
+	for (i = n < len1 ? n : len1; i < 33; i++)
 		t1[i] = -1;
 	if (apply_rplm(dpb, sh, 0, t0, len0))
 		return -1;

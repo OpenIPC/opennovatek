@@ -53,6 +53,15 @@ void h264_dpb_poc(struct h264_dpb *dpb, const struct h264_sps *sps,
 		  const struct h264_slice *sh, s32 *top, s32 *bottom);
 
 /*
+ * The initial reference lists of a picture (8.2.4.2), before any slice's
+ * modification, as DPB indices: lists 0 and 1 of its B slices (cur_poc:
+ * the picture's POC) and list 0 of its P slices (lp). Returns their
+ * length, every reference there is: 0 for none.
+ */
+int h264_dpb_init_lists(const struct h264_dpb *dpb, const struct h264_slice *sh, s32 cur_poc,
+			int l0[32], int l1[32], int lp[32]);
+
+/*
  * Reference lists after modification, as DPB indices (8.2.4): list 0 for
  * P slices, lists 0 and 1 for B slices (cur_poc: the current picture's
  * POC). Returns 0 and the lengths (num_ref_idx_lX + 1), or -1 if a

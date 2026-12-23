@@ -29,7 +29,7 @@
 #define VPE_PROP_SRC_BG_DIM	0x004
 #define VPE_PROP_SRC_XY2	0x005
 #define VPE_PROP_SRC_DIM2	0x006
-#define VPE_PROP_SRC_TYPE	0x007	/* 0: UV swapped (usr_trigger_vpe uv_swap) */
+#define VPE_PROP_SRC_TYPE	0x007	/* 0: UV swapped (usr_trigger_vpe uv_swap); em gives a decoder's jobs none */
 #define VPE_PROP_DST_FMT	0x100
 #define VPE_PROP_DST_XY		0x101
 #define VPE_PROP_DST_DIM	0x102
@@ -217,6 +217,7 @@ struct vpe_flow_job {
 	unsigned int flip, rot;		/* vpd enums */
 	int yuv_range;			/* -1: not given */
 	unsigned int sub_yuv, sub_bg_w, sub_bg_h;
+	int from_dec;			/* em gives sub_yuv, 0 or 1, to a decoder's pictures only */
 	unsigned int sub_ratio;		/* the reduced copy's size against the picture, 256 = 1:1 */
 };
 
@@ -259,7 +260,7 @@ static inline int vpe_flow_parse(const struct video_property_t *p, unsigned int 
 				return -1;
 			}
 			break;
-		case VPE_PROP_SUB_YUV:	j->sub_yuv = v & 0xff; break;
+		case VPE_PROP_SUB_YUV:	j->sub_yuv = v & 0xff; j->from_dec = 1; break;
 		case VPE_PROP_YUV_RANGE: j->yuv_range = (int)v; break;
 		case VPE_PROP_SUB_BG_DIM: j->sub_bg_w = VPE_HI(v); j->sub_bg_h = VPE_LO(v); break;
 		case VPE_PROP_SUB_YUV_FRAC:
@@ -593,7 +594,16 @@ static inline int vpe_flow_build(const struct vpe_flow_job *j, const struct vide
 		in->flip = (j->flip & 1 ? VPE_DRV_FLIP_V : 0) | (j->flip & 2 ? VPE_DRV_FLIP_H : 0);
 		in->rot = j->rot == 1 ? VPE_DRV_ROT_CCW : j->rot == 2 ? VPE_DRV_ROT_CW :
 			  VPE_DRV_ROT_NONE;
-		in->uv_swap = (st && st->uv_swap) || j->src_type == 0;
+		/*
+		 * Measured on the NT98332 board, whose frames are NV21: the
+		 * decoder's plain picture (H.264) and its compressed reduced
+		 * copy have their chroma the other way round, H.265's 16x2
+		 * picture has not. A swap the fd asks for is on top of that.
+		 */
+		in->uv_swap = j->src_type == 0 ||
+			      (j->from_dec && in->fmt != VPE_DRV_YUV420_16X2);
+		if (st && st->uv_swap)
+			in->uv_swap = j->from_dec ? !in->uv_swap : 1;
 		if (in->fmt == VPE_DRV_YUV422)
 			in->uv_swap = 0;
 		if (st && st->yuv_range != VPE_RANGE_DISABLE)
