@@ -81,7 +81,10 @@ All of the vendor's are accepted. Used: `max_total_cam_ch` (1..128),
 `REC_COL` 0 and `0x10d8` bit 3 set, so an output buffer needs to hold
 the frame alone; 0: each picture writes its 80 bytes a macroblock at
 the flow's MB info address after the frame, when the flow says the
-buffer has that room, for B-frame temporal direct), `hw_timeout_delay`
+buffer has that room. Either way a channel whose VUI announces
+reordering, or that has sent a B slice, gets it in buffers of the
+driver's own, one per picture slot in use, 288000 bytes at 1280x720,
+freed at close: B pictures predict from it), `hw_timeout_delay`
 (3750000, the vendor's: the H.265 stages' hardware watchdog in core
 clocks, scaled as the vendor's for large pictures and access units; a
 stage that stalls, on a keyframe its camera cut short, stops within some

@@ -100,12 +100,15 @@ u32 h264d_pic_cfg_ii(const struct h264_pps *pps)
 	       (u32)(u8)pps->second_chroma_qp_index_offset << 16;
 }
 
+u64 h264d_col_size(const struct h264_sps *sps)
+{
+	return ((u64)sps->pic_width_in_mbs + 1) * ((u64)sps->pic_height_in_map_units + 1) *
+	       (sps->frame_mbs_only ? 1 : 2) * H264D_COL_MB_BYTES;
+}
+
 u32 h264d_col_addr(const struct h264_sps *sps, int write_out, u32 pa, u32 size)
 {
-	u64 mbs = ((u64)sps->pic_width_in_mbs + 1) * ((u64)sps->pic_height_in_map_units + 1) *
-		  (sps->frame_mbs_only ? 1 : 2);
-
-	if (!write_out || !pa || mbs * H264D_COL_MB_BYTES > size)
+	if (!write_out || !pa || h264d_col_size(sps) > size)
 		return 0;
 	return pa;
 }
@@ -142,6 +145,12 @@ u32 h264d_build_bsdma(u32 desc[1 + 2 * H264D_BSDMA_MAX], u32 pa, u32 len)
 	return h264d_build_bsdma2(desc, pa, len, 0, 0);
 }
 
+/* the picture's bottom field is the later one in display order */
+static u32 top_first(const struct h264d_ref *r)
+{
+	return r->top_poc < r->bottom_poc;
+}
+
 void h264d_build_rpic_dpb(u32 tbl[H264D_RPIC_ENTRIES * 5], const struct h264d_ref *refs, int n)
 {
 	int i;
@@ -149,43 +158,46 @@ void h264d_build_rpic_dpb(u32 tbl[H264D_RPIC_ENTRIES * 5], const struct h264d_re
 	memset(tbl, 0, H264D_RPIC_DPB_SIZE);
 	for (i = 0; i < H264D_RPIC_ENTRIES; i++) {
 		const struct h264d_ref *r;
-		u32 lt;
 
 		if (!n)
 			break;
 		r = &refs[i < n ? i : n - 1];
-		lt = r->long_term ? 0x80000000u : 0;
 		/*
 		 * the vendor's layout (H264DecModifyDPBFrmBuf, setup_rpic_register):
-		 * word 0 the picture's number (its bits 23:16 a flag of the vendor's
-		 * picture list, left 0 here: unverified), word 1 the POCs, top in
-		 * bits 15:0 and bottom in 31:16
+		 * word 0 the picture's number and, in bit 16, whether its top field
+		 * comes first, word 1 the POCs, top in bits 15:0 and bottom in 31:16;
+		 * bit 31 of the addresses marks a field picture (none here)
 		 */
-		tbl[5 * i + 0] = r->frame_num;
+		tbl[5 * i + 0] = r->frame_num | top_first(r) << 16;
 		tbl[5 * i + 1] = ((u32)r->top_poc & 0xffff) | (u32)r->bottom_poc << 16;
-		tbl[5 * i + 2] = lt | r->y >> 3;
-		tbl[5 * i + 3] = lt | r->uv >> 3;
-		tbl[5 * i + 4] = lt | r->col >> 3;
+		tbl[5 * i + 2] = r->y >> 3;
+		tbl[5 * i + 3] = r->uv >> 3;
+		tbl[5 * i + 4] = r->col >> 3;
 	}
 }
 
-u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const int *l0, int n0,
-			  const int *l1, int n1)
+u32 h264d_build_rpic_list(u32 blk[H264D_RPIC_LIST_SIZE / 4], const struct h264d_ref *refs,
+			  const int *l0, const int *l1, const int *lp, int n)
 {
+	const int *l[3] = { l0, l1, lp };
 	u8 *b = (u8 *)blk;
-	int i;
+	int i, k;
 
 	memset(blk, 0, H264D_RPIC_LIST_SIZE);
-	/*
-	 * three 32-entry byte lists, then their bit-7 masks: list 0, list 1,
-	 * and a third that 0x180c also reads (list 1 again here: unverified)
-	 */
-	for (i = 0; i < 32; i++) {
-		b[i] = (u8)((i < n0 ? l0[i] : l0[n0 - 1]) & 0x7f);
-		if (n1) {
-			b[32 + i] = (u8)((i < n1 ? l1[i] : l1[n1 - 1]) & 0x7f);
-			b[64 + i] = b[32 + i];
+	if (n <= 0)
+		return 0;
+	for (k = 0; k < 3; k++) {
+		for (i = 0; i < n && i < 32; i++) {
+			const struct h264d_ref *r = &refs[l[k][i]];
+
+			b[32 * k + i] = (u8)(l[k][i] | top_first(r) << 5 | (r->long_term ? 0x40 : 0));
 		}
+		/*
+		 * a bit per entry: its picture exists. The vendor sets the
+		 * entries past the last reference too; with a bit clear the
+		 * hardware conceals whatever refers to that entry
+		 */
+		blk[24 + k] = 0xffffffff;
 	}
 	return (blk[0] & 0xf) | (blk[8] & 0xf) << 4 | (blk[16] & 0xf) << 8 | (blk[16] & 0xf00) << 4;
 }

@@ -581,13 +581,29 @@ void h264_sps_size(const struct h264_sps *sps, u32 *w, u32 *h, u32 *coded_w, u32
 	*h = cy < ch ? ch - cy : ch;
 }
 
+/* raster positions of an n x n list's coefficients in the order they are coded (frame scan) */
+static void put_matrix(u8 *out, const u8 *list, int n)
+{
+	int d, i, k = 0;
+
+	for (d = 0; d < 2 * n - 1; d++) {
+		for (i = 0; i <= d; i++) {
+			int row = d & 1 ? i : d - i, col = d - row;
+
+			/* each word's first byte is its rightmost column */
+			if (row < n && col < n)
+				out[(row * n + col) ^ 3] = list[k++];
+		}
+	}
+}
+
 void h264_build_qmat(const struct h264_sps *sps, const struct h264_pps *pps, u8 qmat[224])
 {
 	int i;
 
 	(void)sps;
 	for (i = 0; i < 6; i++)
-		memcpy(qmat + 16 * i, pps->scaling4x4[i], 16);
-	memcpy(qmat + 96, pps->scaling8x8[0], 64);
-	memcpy(qmat + 160, pps->scaling8x8[1], 64);
+		put_matrix(qmat + 16 * i, pps->scaling4x4[i], 4);
+	for (i = 0; i < 2; i++)
+		put_matrix(qmat + 96 + 64 * i, pps->scaling8x8[i], 8);
 }

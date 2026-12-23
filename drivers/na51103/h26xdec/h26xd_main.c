@@ -133,7 +133,9 @@ static uint address_check, lose_pic_handle_flags, save_bs_cnt;
 /*
  * As the vendor's: H.264 pictures write no co-located MB info (stock apps'
  * output buffers hold the frame alone); 0 writes it after the frame when
- * the flow's mbinfo buffer has the room (B-frame temporal direct).
+ * the flow's mbinfo buffer has the room. B pictures predict from it (both
+ * direct modes; without it a temporal direct picture is concealed whole),
+ * so a channel that has them gets buffers of the driver's own either way.
  */
 static uint disable_mv_wo = 1;
 static uint h264_gap_drop_counter, h265_gap_drop_counter, h265_fifo_mode;
@@ -143,7 +145,7 @@ static int dump_bs_msg_n;
 static char *dump_file_path = "/mnt/sd";
 module_param(address_check, uint, 0644);
 module_param(disable_mv_wo, uint, 0644);
-MODULE_PARM_DESC(disable_mv_wo, "1 (default): H.264 writes no co-located MB info; 0: it does, where the output buffer has room");
+MODULE_PARM_DESC(disable_mv_wo, "1 (default): H.264 writes co-located MB info only for channels with B pictures; 0: for all, where the output buffer has room");
 module_param(lose_pic_handle_flags, uint, 0644);
 module_param(save_bs_cnt, uint, 0644);
 module_param(h264_gap_drop_counter, uint, 0444);
@@ -185,6 +187,12 @@ struct h26xd_chn {
 	struct h265_pps *hpps;		/* [H265_MAX_PPS] */
 	struct h265_state hst;
 	u8 seen_b;			/* a B slice was decoded: reorder */
+	/* H.264 with B pictures: each picture slot's co-located MB info */
+	struct {
+		void *va;
+		dma_addr_t pa;
+		u32 size;
+	} col[H264_DPB_SIZE];
 	u32 dec_ok, dec_err, dropped;
 };
 
@@ -352,8 +360,42 @@ static void run_callbacks_bh(struct list_head *done)
 	local_bh_enable();
 }
 
+static void chn_free_col(struct h26xd_chn *c, int slot)
+{
+	if (c->col[slot].va)
+		dma_free_coherent(hd->dev, c->col[slot].size, c->col[slot].va, c->col[slot].pa);
+	c->col[slot].va = NULL;
+	c->col[slot].size = 0;
+}
+
+/*
+ * The MB info buffer of a picture slot that is free (no reference uses
+ * it), at least size bytes; 0 without memory: such a picture is decoded,
+ * B pictures that predict from its motion are not right.
+ */
+static u32 chn_get_col(struct h26xd_chn *c, int slot, u32 size)
+{
+	if (c->col[slot].size < size) {
+		chn_free_col(c, slot);
+		size = PAGE_ALIGN(size);
+		c->col[slot].va = dma_alloc_coherent(hd->dev, size, &c->col[slot].pa,
+						     GFP_KERNEL | __GFP_NOWARN);
+		if (!c->col[slot].va) {
+			pr_warn_ratelimited(DRV_NAME ": 0x%x: no memory for a B picture's references (%u bytes)\n",
+					    c->handle, size);
+			return 0;
+		}
+		c->col[slot].size = size;
+	}
+	return (u32)c->col[slot].pa;
+}
+
 static void chn_free_tables(struct h26xd_chn *c)
 {
+	int i;
+
+	for (i = 0; i < H264_DPB_SIZE; i++)
+		chn_free_col(c, i);
 	vfree(c->sps);
 	vfree(c->pps);
 	vfree(c->hsps);
@@ -808,9 +850,11 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	const struct h264_pps *pps;
 	struct h264_nal nal;
 	struct h264d_pic_cfg cfg = { 0 };
-	struct h264d_ref refs[H264D_RPIC_ENTRIES];
-	int map[H264_DPB_SIZE], list[32], list1[32], rel[H264_DPB_SIZE];
-	int have_slice = 0, nref = 0, n0, n1 = 0, cur, i, nrel, ret, mmco5 = 0;
+	/* not on the stack (1 KB frames on 32-bit): one picture at a time, hardware mutex held */
+	static struct h264d_ref refs[H264D_RPIC_ENTRIES];
+	static int map[H264_DPB_SIZE], list[32], list1[32], listp[32];
+	int rel[H264_DPB_SIZE], have_slice = 0, nref = 0, nlist, n0, n1, cur, i, nrel, ret, mmco5 = 0;
+	u32 concealed;
 	u32 w, h, cw, ch, bg_w, bg_h;
 	s32 top, bottom;
 	struct h26xd_ll ll;
@@ -919,8 +963,8 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	for (i = 0; i < H264_DPB_SIZE; i++) {
 		struct h264_pic *pic = &c->dpb.pic[i];
 
-		map[i] = -1;
-		if (!pic->used || pic->ref == H264_REF_NONE)
+		map[i] = 0;
+		if (!pic->used || pic->ref == H264_REF_NONE || nref == ARRAY_SIZE(refs))
 			continue;
 		map[i] = nref;
 		refs[nref].top_poc = pic->top_poc;
@@ -945,36 +989,42 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 	c->dpb.pic[cur].uv = p->out_frame_buffer.addr_pa + bg_w * bg_h;
 	c->dpb.pic[cur].col = h264d_col_addr(sps, !disable_mv_wo, p->mbinfo_buffer.addr_pa,
 					     (u32)p->mbinfo_buffer.size);
+	if (!c->dpb.pic[cur].col &&
+	    (c->seen_b || (sps->bitstream_restriction && sps->max_num_reorder_frames)))
+		c->dpb.pic[cur].col = chn_get_col(c, cur, (u32)h264d_col_size(sps));
 	c->dpb.pic[cur].top_poc = top;
 	c->dpb.pic[cur].bottom_poc = bottom;
 	c->dpb.pic[cur].poc = min(top, bottom);
 	c->dpb.pic[cur].frame_id = p->frame_id;
-	/* the current picture is the table's last entry (for intra pictures, its only one) */
-	refs[nref].top_poc = top;
-	refs[nref].bottom_poc = bottom;
-	refs[nref].y = c->dpb.pic[cur].y;
-	refs[nref].uv = c->dpb.pic[cur].uv;
-	refs[nref].col = c->dpb.pic[cur].col;
-	refs[nref].long_term = 0;
-	refs[nref].frame_num = sh->frame_num;
-
-	n0 = 1;
-	list[0] = nref;
-	if (sh->slice_type == H264_SLICE_P || sh->slice_type == H264_SLICE_SP ||
-	    sh->slice_type == H264_SLICE_B) {
-		if (h264_dpb_lists(&c->dpb, sh, min(top, bottom), list, &n0, list1, &n1)) {
-			pr_err_ratelimited(DRV_NAME ": job %u: missing reference\n", p->frame_id);
-			goto out;
-		}
-		for (i = 0; i < n0; i++)
-			list[i] = map[list[i]];
-		for (i = 0; i < n1; i++)
-			list1[i] = map[list1[i]];
+	/* a P or B slice that names a picture we do not have: nothing to predict from */
+	if ((sh->slice_type == H264_SLICE_P || sh->slice_type == H264_SLICE_SP ||
+	     sh->slice_type == H264_SLICE_B) &&
+	    h264_dpb_lists(&c->dpb, sh, min(top, bottom), list, &n0, list1, &n1)) {
+		pr_err_ratelimited(DRV_NAME ": job %u: missing reference\n", p->frame_id);
+		goto out;
+	}
+	/* the initial lists: the hardware applies each slice's modifications */
+	nlist = h264_dpb_init_lists(&c->dpb, sh, min(top, bottom), list, list1, listp);
+	for (i = 0; i < nlist; i++) {
+		list[i] = map[list[i]];
+		list1[i] = map[list1[i]];
+		listp[i] = map[listp[i]];
+	}
+	cfg.bin_list = h264d_build_rpic_list(KB_VA(KB_RPIC_LIST), refs, list, list1, listp, nlist);
+	if (!nref) {
+		/* no reference: the table holds the picture itself, an address that is valid */
+		refs[0].top_poc = top;
+		refs[0].bottom_poc = bottom;
+		refs[0].y = c->dpb.pic[cur].y;
+		refs[0].uv = c->dpb.pic[cur].uv;
+		refs[0].col = c->dpb.pic[cur].col;
+		refs[0].long_term = 0;
+		refs[0].frame_num = sh->frame_num;
+		nref = 1;
 	}
 
 	h264_build_qmat(sps, pps, KB_VA(KB_QMAT));
-	h264d_build_rpic_dpb(KB_VA(KB_RPIC_DPB), refs, nref + 1);
-	cfg.bin_list = h264d_build_rpic_list(KB_VA(KB_RPIC_LIST), list, n0, list1, n1);
+	h264d_build_rpic_dpb(KB_VA(KB_RPIC_DPB), refs, nref);
 	cfg.dec_max_len = h264d_build_bsdma2(CB_VA(c, CB_BSDMA), p->in_bs_buffer.addr_pa, len1,
 					     p->in_bs_buffer2.addr_pa, len2);
 	if (!cfg.dec_max_len)
@@ -1029,10 +1079,12 @@ static int h264_decode(struct h26xd_chn *c, struct h26xd_job *j, struct list_hea
 		ret = -EIO;
 		goto out;
 	}
-	if (hd->int_flags & H264D_INT_ERROR) {
+	/* INT_FLG's error bit does not come up for every concealed picture: ask for the count */
+	concealed = rd(H264D_CONCEALED_MB) & 0xffff;
+	if (concealed || (hd->int_flags & H264D_INT_ERROR)) {
 		stat_hw_err++;
-		dbg(1, "job %u: concealed %u MBs (err 0x%x)\n", p->frame_id,
-		    rd(H264D_CONCEALED_MB) & 0xffff, rd(H264D_ERR_STATUS));
+		dbg(1, "job %u: concealed %u MBs (err 0x%x)\n", p->frame_id, concealed,
+		    rd(H264D_ERR_STATUS));
 	}
 
 	c->dpb.pic[cur].output_pending = 1;
@@ -1738,10 +1790,13 @@ err_clk:
 static int h26xd_remove(struct platform_device *pdev)
 {
 	struct h26xd_dev *d = platform_get_drvdata(pdev);
-	int i;
+	int i, k;
 
 	mutex_lock(&h26xd_hw_mutex);
 	free_irq(d->irq, d);
+	for (i = 0; i < H26XD_MAX_CHN; i++)
+		for (k = 0; k < H264_DPB_SIZE; k++)
+			chn_free_col(&chns[i], k);
 	hd = NULL;
 	mutex_unlock(&h26xd_hw_mutex);
 	if (d->h265_work)

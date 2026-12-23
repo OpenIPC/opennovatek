@@ -143,6 +143,28 @@ static void test_job(void)
 	CHECK_EQ(c.in.uv_swap, 1);
 	CHECK_EQ(c.in.flip, VPE_DRV_FLIP_H);
 	CHECK_EQ(c.in.drt, VPE_DRV_DRT_PC2TV);
+	{
+		/* a decoder's pictures: plain and compressed swapped, 16x2 not; others as the fd says */
+		static const struct { unsigned int fmt; int dec, fd, swap; } t[] = {
+			{ VPE_BUF_YUV420_SP, 1, 0, 1 }, { VPE_BUF_YUV420_SCE, 1, 0, 1 },
+			{ VPE_BUF_YUV420_16X2, 1, 0, 0 }, { VPE_BUF_YUV420_SP, 0, 0, 0 },
+			{ VPE_BUF_YUV420_SCE, 0, 0, 0 }, { VPE_BUF_YUV420_16X2, 0, 1, 1 },
+		};
+		unsigned int k;
+
+		for (k = 0; k < sizeof(t) / sizeof(t[0]); k++) {
+			struct vpe_flow_job d = j;
+
+			d.src_type = 0xff;
+			d.src_fmt = t[k].fmt;
+			d.from_dec = t[k].dec;
+			st.uv_swap = t[k].fd;
+			CHECK_EQ(vpe_flow_build(&d, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
+			CHECK_EQ(c.in.uv_swap, t[k].swap);
+		}
+		st.uv_swap = 0;
+	}
+	CHECK_EQ(vpe_flow_build(&j, &in0, NULL, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
 	CHECK_EQ(c.shp.en, 1);
 	CHECK_EQ(c.shp.edge_weight_gain, 175);
 	CHECK_EQ(c.mrnr.nr_strength_c, 9);
@@ -174,12 +196,14 @@ static void test_job(void)
 
 	/* the decoder's reduced copy: half size, its format in src_fmt [15:8] */
 	props[0].value = 0x11 << 8 | 0x10;
+	CHECK_EQ(j.from_dec, 0);
 	n = add(n, VPE_PROP_SUB_YUV, 1);
 	/* as kflow_videodec (and the vendor's) writes a 1/2 copy: 2 | 1 << 16 */
 	n = add(n, VPE_PROP_SUB_YUV_FRAC, 1 << 16 | 2);
 	in1.addr_pa = 0x09800000;
 	CHECK_EQ(vpe_flow_parse(props, 32, &j, msg, sizeof(msg)), 0);
 	CHECK_EQ(j.sub_ratio, 128);
+	CHECK_EQ(j.from_dec, 1);
 	CHECK_EQ(vpe_flow_build(&j, &in0, &in1, &out0, &st, &g, &c, msg, sizeof(msg)), 0);
 	CHECK_EQ(c.in.y_addr, 0x09800000);
 	CHECK_EQ(c.in.fmt, VPE_DRV_YUV420_SCE);
