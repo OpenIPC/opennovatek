@@ -598,10 +598,12 @@ static inline int vpe_flow_build(const struct vpe_flow_job *j, const struct vide
 		 * Measured on the NT98332 board, whose frames are NV21: the
 		 * decoder's plain picture (H.264) and its compressed reduced
 		 * copy have their chroma the other way round, H.265's 16x2
-		 * picture has not.
+		 * picture has not. A swap the fd asks for is on top of that.
 		 */
-		in->uv_swap = (st && st->uv_swap) || j->src_type == 0 ||
+		in->uv_swap = j->src_type == 0 ||
 			      (j->from_dec && in->fmt != VPE_DRV_YUV420_16X2);
+		if (st && st->uv_swap)
+			in->uv_swap = j->from_dec ? !in->uv_swap : 1;
 		if (in->fmt == VPE_DRV_YUV422)
 			in->uv_swap = 0;
 		if (st && st->yuv_range != VPE_RANGE_DISABLE)

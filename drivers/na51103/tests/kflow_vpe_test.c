@@ -144,11 +144,13 @@ static void test_job(void)
 	CHECK_EQ(c.in.flip, VPE_DRV_FLIP_H);
 	CHECK_EQ(c.in.drt, VPE_DRV_DRT_PC2TV);
 	{
-		/* a decoder's pictures: plain and compressed swapped, 16x2 not; others as the fd says */
+		/* a decoder's pictures: plain and compressed swapped, 16x2 not, the fd's swap on top; others as the fd says */
 		static const struct { unsigned int fmt; int dec, fd, swap; } t[] = {
 			{ VPE_BUF_YUV420_SP, 1, 0, 1 }, { VPE_BUF_YUV420_SCE, 1, 0, 1 },
 			{ VPE_BUF_YUV420_16X2, 1, 0, 0 }, { VPE_BUF_YUV420_SP, 0, 0, 0 },
 			{ VPE_BUF_YUV420_SCE, 0, 0, 0 }, { VPE_BUF_YUV420_16X2, 0, 1, 1 },
+			{ VPE_BUF_YUV420_SP, 1, 1, 0 }, { VPE_BUF_YUV420_SCE, 1, 1, 0 },
+			{ VPE_BUF_YUV420_16X2, 1, 1, 1 }, { VPE_BUF_YUV420_SP, 0, 1, 1 },
 		};
 		unsigned int k;
 

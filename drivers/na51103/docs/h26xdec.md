@@ -152,9 +152,9 @@ no compressed copy).
   at most 64 chunks of at most `0x40000` bytes covering the access unit;
   `0x1030` is the sum of the lengths.
 - **Reference frame table** (`0x1024`): 16 entries of 5 words:
-  `{number, top POC | bottom POC << 16, Y >> 3, UV >> 3, COL >> 3}`, the
-  short-term references, then the long-term ones; unused entries repeat
-  the last one. As the vendor fills it (`H264DecModifyDPBFrmBuf` packs
+  `{number, top POC | bottom POC << 16, Y >> 3, UV >> 3, COL >> 3}`, in
+  any order, since the lists index it (open_h26xdec: its picture slots');
+  unused entries repeat the last one. As the vendor fills it (`H264DecModifyDPBFrmBuf` packs
   words 0 and 1, `setup_rpic_register` adds the addresses): word 0 is
   frame_num (LongTermFrameIdx for a long-term reference) with bit 16 set
   when the top field's POC is below the bottom's, word 1 the POCs, 16 bits
