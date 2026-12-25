@@ -90,6 +90,7 @@ load time from the vendor kflow/kdrv modules, which stay binary.
 | `smart_sc200ai` | `nvt_sen_sc200ai.ko` | 1.42.000 |
 | `smart_sc2232h` | `nvt_sen_sc2232h.ko` | 1.43.000 |
 | `smart_sc2239` | `nvt_sen_sc2239.ko` | 1.45.000 |
+| `smart_sc223a` | `nvt_sen_sc223a.ko` | 1.48.000 |
 | `smart_sc2335` | `nvt_sen_sc2335.ko` | 1.44.000 |
 | `smart_sc2336` | `nvt_sen_sc2336.ko` | not from the SDK |
 | `smart_sc3335` | `nvt_sen_sc3335.ko` | 1.40.000 |
@@ -158,6 +159,22 @@ from: I2C_1 at 0x30, reset on S_GPIO_1, MCLK from the SIE.
 Vendor firmware ships an `nvt_sen_sc2336p.ko` beside it and picks one at
 boot with `nvt_sen_det`. SC2336P is a different table and is not covered
 here.
+
+## SC223A
+
+From a later SDK than the rest, `nt9856x_linux_sdk_release_uclibc_v1.01.007`,
+unchanged. It builds against this tree's `common/` and headers. One mode:
+1920x1080 at 30 fps, MIPI 2-lane, 10-bit, linear.
+
+Tested on a Xiongmai IPG-N2-WE2 (NT98566, two SC223A): the sensor at 0x30
+streams 1920x1080 at 30 fps. The camera's stock firmware has the driver at
+version 1.47.000, twice: `nvt_sen_sc223a-0411.ko` has this init sequence, and
+`nvt_sen_sc223a.ko` adds one write, 0x391d = 0x81.
+
+That camera's second SC223A is on the same I2C bus at 0x32. It answers only
+with its clock on S_GPIO_1: sensor2 pinmux 0x2220
+(`PIN_SENSOR2_CFG_MCLK_SRC | PIN_SENSOR2_CFG_MCLK | PIN_SENSOR2_CFG_MIPI`),
+which feeds it from the first sensor's SIE_MCLK.
 
 ## SC5336P
 
