@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_flcd300-common.o
+open_flcd300-common-y := flcd300_common.o
+ccflags-y += -I$(NA51103_DIR)/flcd300-common

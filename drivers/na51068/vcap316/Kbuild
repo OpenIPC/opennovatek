@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_vcap316_common.o open_vcap316_host0.o
+open_vcap316_common-y := vcap_main.o vcap_dev.o vcap_vg.o vcap_input.o vcap_kdrv.o \
+			 vcap_misc.o vcap_proc.o vcap_logic.o vcap_md.o vcap_plat.o
+open_vcap316_host0-y := vcap_host0.o

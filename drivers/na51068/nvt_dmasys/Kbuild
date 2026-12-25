@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_nvt_dmasys.o
+open_nvt_dmasys-y := nvt_dmasys.o

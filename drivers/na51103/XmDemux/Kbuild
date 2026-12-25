@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmDemux.o
+open_XmDemux-y := xm_demux_main.o xm_demux_hw.o xm_demux_core.o
+ccflags-y += -I$(src)/../include -Werror

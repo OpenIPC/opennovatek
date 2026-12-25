@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_lcd_codec.o
+open_lcd_codec-y := lcd_codec.o

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: NA51103's flcd200_selftest.c, shared.
+include $(src)/../../chip.mk
+obj-m += flcd200_selftest.o

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: not one of the open_*.ko replacements (see vpe_selftest.c).
+obj-m += vpe_selftest.o
+ccflags-y += -I$(src)/../../include -Werror

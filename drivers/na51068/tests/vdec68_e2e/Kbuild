@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: the decode path end to end (see vdec68_e2e.c).
+include $(src)/../../chip.mk
+obj-m += vdec68_e2e.o
+ccflags-y += -I$(src)/../../../na51103/tests

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_audcodec68.o
+# the codec core (drivers/common/audcodec), through one-line wrappers so that
+# its objects are this module's (NA51103's open_kflow_audio builds its own)
+open_audcodec68-y := au_codec68.o ac68_g711.o ac68_aacenc.o ac68_aacdec.o ac68_ac_dct.o \
+	ac68_ac_tables.o ac68_ac_aactab.o

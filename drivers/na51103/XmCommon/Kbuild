@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmCommon.o
+open_XmCommon-y := xm_common_main.o xm_common_str.o
+ccflags-y += -I$(src)/../include -Werror

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_kflow_videodec.o
+open_kflow_videodec-y := vdodec_main.o vdodec_ioctl.o vdodec_proc.o vdodec_prop68.o vdodec_jpeg68.o

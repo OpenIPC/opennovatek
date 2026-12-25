@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: NA51103's jpgview_selftest.c, shared.
+include $(src)/../../chip.mk
+obj-m += jpgview_selftest.o
+ccflags-y += -I$(NA51103_DIR)/flcd300-common

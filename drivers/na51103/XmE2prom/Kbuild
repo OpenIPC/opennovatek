@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmE2prom.o
+open_XmE2prom-y := xm_e2prom.o e2prom_layout.o
+ccflags-y += -I$(src)/../include -Werror

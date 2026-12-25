@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_dei321_drv.o
+open_dei321_drv-y := dei321_main.o

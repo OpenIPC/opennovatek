@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_vpd.o
+open_vpd-y := vpd_main.o vpd_graph.o vpd_mem.o vpd_usr.o vpd_queue.o vpd_dt.o vpd_data.o vpd_vgbuf.o vpd_disp.o vpd_lib.o vpd_abi.o \
+	vpd68_conv.o vpd_abi68.o

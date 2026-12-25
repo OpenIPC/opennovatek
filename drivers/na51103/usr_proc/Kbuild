@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_usr_proc.o
+open_usr_proc-y := usr_main.o usr_trigger.o usr_build.o usr_em.o
+ccflags-y += -I$(src)/../include -Werror

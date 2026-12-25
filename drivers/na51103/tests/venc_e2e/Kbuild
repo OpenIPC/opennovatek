@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: the encode path end to end (see venc_e2e.c).
+obj-m += venc_e2e.o
+ccflags-y += -I$(src)/../../include -Werror

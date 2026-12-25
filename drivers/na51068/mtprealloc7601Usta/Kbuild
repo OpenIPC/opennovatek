@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_mtprealloc7601Usta.o
+open_mtprealloc7601Usta-y := mtprealloc.o mtprealloc_slots.o

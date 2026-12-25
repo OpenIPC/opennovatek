@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_kdrv_fdt.o
+open_kdrv_fdt-y := fdt_export.o libfdt/fdt.o libfdt/fdt_ro.o libfdt/fdt_wip.o \
+	libfdt/fdt_strerror.o
+ccflags-y += -I$(src)/libfdt

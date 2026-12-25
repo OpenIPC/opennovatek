@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: em jobs through the kflow_vpe entity (open or vendor).
+include $(src)/../../chip.mk
+obj-m += kflow_vpe68_selftest.o

@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_kdrv_irdet.o
+open_kdrv_irdet-y := irdet_main.o

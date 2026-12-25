@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_em.o
+open_em-y := em_main.o em_entity.o em_job.o em_user.o em_prop.o em_type.o em_type_prop.o

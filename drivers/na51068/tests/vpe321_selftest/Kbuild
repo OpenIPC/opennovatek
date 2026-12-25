@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: drives kdrv_vpe321_get/trigger (open or vendor vpe321_drv).
+include $(src)/../../chip.mk
+obj-m += vpe321_selftest.o
+ccflags-y += -I$(src)/..

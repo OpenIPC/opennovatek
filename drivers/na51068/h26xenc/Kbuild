@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+include $(src)/../chip.mk
+obj-m += open_h26xenc.o
+open_h26xenc-y := venc_drv.o venc_proc.o venc_codec.o venc_hdr.o venc_bs.o venc68.o
+ccflags-y += -I$(src) -DVENC_CHIP_HDR='"venc68_chip.h"'

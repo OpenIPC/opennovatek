@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Test only: not one of the open_*.ko replacements (see hdmi_selftest.c).
+obj-m += hdmi_selftest.o
+ccflags-y += -I$(src)/../../include -Werror

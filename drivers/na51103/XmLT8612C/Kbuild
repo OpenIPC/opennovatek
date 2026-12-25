@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmLT8612C.o
+open_XmLT8612C-y := xm_lt8612c.o lt8619c_seq.o
+ccflags-y += -I$(src)/../include -Werror

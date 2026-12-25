@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_XmEs8310.o
+open_XmEs8310-y := xm_es8310.o es8310_seq.o
+ccflags-y += -Werror -I$(src)/../include

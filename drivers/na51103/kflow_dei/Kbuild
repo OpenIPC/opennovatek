@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_kflow_dei.o
+open_kflow_dei-y := kflow_dei.o
+ccflags-y += -I$(src)/../include -Werror

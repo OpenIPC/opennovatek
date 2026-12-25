@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m += open_kdrv_venc.o
+open_kdrv_venc-y := venc_drv.o venc_proc.o venc_codec.o venc_hdr.o venc_bs.o
+ccflags-y += -I$(src)/../include -Werror
