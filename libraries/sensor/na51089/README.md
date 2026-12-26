@@ -3,8 +3,8 @@
 Image-sensor drivers for Novatek NA51089 (NT98560, NT98561, NT98562,
 NT98566), imported from the vendor Linux SDK
 `na51089_linux_sdk_uclibc_v1.01.002` (`code/hdal/ext_devices/sensor`)
-and built here outside it, plus an open-source SC430AI driver that is not
-from the SDK (see [SC430AI](#sc430ai)).
+and built here outside it, plus drivers that are not from the SDK
+(SC2336, SC430AI, SC5336P and GC5603; see their sections below).
 
 Unlike HiSilicon's userspace `libsns_*.so`, a Novatek sensor driver is a
 kernel module. It registers itself with the HDAL capture framework
@@ -73,6 +73,7 @@ load time from the vendor kflow/kdrv modules, which stay binary.
 | `galaxycore_gc4663` | `nvt_sen_gc4663.ko` | 1.44.000 |
 | `galaxycore_gc4c33` | `nvt_sen_gc4c33.ko` | 1.44.000 |
 | `galaxycore_gc5035` | `nvt_sen_gc5035.ko` | 1.44.000 |
+| `galaxycore_gc5603` | `nvt_sen_gc5603.ko` | not from the SDK |
 | `jinglin_ti_module` | `nvt_sen_jinglin_ti_module.ko` | 1.42.000 |
 | `omnivision_os02k10` | `nvt_sen_os02k10.ko` | 1.44.000 |
 | `omnivision_os04a10` | `nvt_sen_os04a10.ko` | 1.45.000 |
@@ -121,6 +122,23 @@ it is kept under the SDK's own name.
 Not imported: `sen_off` (an empty placeholder module), and the SDK's
 `imx291`, `imx290_fpga` and `os02k10d` configs, which have no driver in
 this SDK.
+
+## GC5603
+
+The SDK has no GC5603 driver. `galaxycore_gc5603` is the SDK's `sen_gc4653.c`
+framework (power, I2C, cfg loading, fps and flip handling) with the sensor
+specific parts taken from Reolink's `nvt_sen_gc5603.ko` (version 1.45.000)
+as shipped in the stock NT98566 firmware of the Reolink E1 Pro:
+
+- the 2960x1668 (2880x1616 active) 30 fps MIPI 2-lane 10-bit init sequence,
+  135 entries, 24 MHz MCLK, 168 MHz pixel clock, HTS 3200, VTS 1750;
+- the 26-entry gain table (1x to 55.968x; the mode's maximum gain is
+  61.953x) and exposure in whole rows;
+- chip ID 0x5603 in registers 0x3F0/0x3F1.
+
+One linear mode (CTL_SEN_MODE_1), no HDR. `configs/sen_gc5603.cfg` is the
+wiring of the Reolink E1 Pro: I2C 0 at 0x31, reset on S_GPIO_1, MCLK from
+the SIE.
 
 ## SC501AI
 

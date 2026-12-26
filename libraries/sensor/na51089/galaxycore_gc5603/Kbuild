@@ -1,0 +1,2 @@
+SEN := gc5603
+include $(src)/../common/sensor.kbuild
