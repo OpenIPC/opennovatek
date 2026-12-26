@@ -18,4 +18,5 @@ trap 'rm -rf "${tmp:?}"' EXIT
 	-include "$K/include/linux/kconfig.h" \
 	-include "$K/include/linux/compiler_types.h" \
 	-c "$here/dce_lut_sync.c" -o "$tmp/fix.o"
-python3 -I "$here/relink.py" "${CROSS_COMPILE}ld" "$2" "$tmp/fix.o" "$3"
+python3 -I "$here/relink.py" "${CROSS_COMPILE}ld" "$2" "$tmp/fix.o" "$tmp/out.ko"
+cp "$tmp/out.ko" "$3" # only a module whose call was redirected
