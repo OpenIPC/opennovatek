@@ -8,5 +8,5 @@ Per-SoC drivers built from vendor SDK source, laid out like
 | CHIPARCH | SoCs | What |
 |---|---|---|
 | `na51089` | NT98560, NT98561, NT98562, NT98566 | [sensor drivers](sensor/na51089/README.md) (kernel modules) |
-| `na51089` | NT98560, NT98561, NT98562, NT98566 | [a fix linked into the lens correction module](hdal/na51089/README.md) (not built by this Makefile) |
+| `na51089` | NT98560, NT98561, NT98562, NT98566 | [fixes to the lens correction and white balance modules](hdal/na51089/README.md) (not built by this Makefile) |
 | `na51068` | NT98321, NT98323 | [HDAL modules relinked from the SDK's objects](hdal/na51068/README.md) (no sources exist; not built by this Makefile) |
