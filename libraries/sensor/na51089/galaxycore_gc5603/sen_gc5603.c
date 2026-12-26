@@ -1098,18 +1098,18 @@ static void sen_set_flip_gc5603(CTL_SEN_ID id, CTL_SEN_FLIP *flip)
 	UINT32 temp_reg = 0;
 	ER rt = E_OK;
 
-	cmd = sen_set_cmd_info_gc5603(0x0101, 0x00);
+	/* GC5603: mirror/flip are bits 0/1 of 0x022c; 0x0063 and 0x0a73
+	   carry the same two bits in their low bits (0x60 | bits), as the
+	   stock nvt_sen_gc5603.ko writes them. */
+	cmd = sen_set_cmd_info_gc5603(0x022c, 0x00);
 	rt = sen_read_reg_gc5603(id, &cmd);
-	temp_reg = cmd.data[0];
-
-	cmd = sen_set_cmd_info_gc5603(0x31d, 0x2d);
-	rt = sen_write_reg_gc5603(id, &cmd);
+	temp_reg = cmd.data[0] & 0x03;
 
 	if (basic_param.property & CTL_SEN_SUPPORT_PROPERTY_MIRROR) {
 		if (*flip & CTL_SEN_FLIP_H) {
-				temp_reg |= 0x01;
+			temp_reg |= 0x01;
 		} else {
-				temp_reg &= (~0x01);
+			temp_reg &= (~0x01);
 		}
 	} else {
 		DBG_WRN("no support mirror \r\n");
@@ -1125,10 +1125,13 @@ static void sen_set_flip_gc5603(CTL_SEN_ID id, CTL_SEN_FLIP *flip)
 		DBG_WRN("no support flip \r\n");
 	}
 
-	cmd = sen_set_cmd_info_gc5603(0x0101, temp_reg);
+	cmd = sen_set_cmd_info_gc5603(0x022c, temp_reg);
 	rt |= sen_write_reg_gc5603(id, &cmd);
 
-	cmd = sen_set_cmd_info_gc5603(0x31d, 0x29);
+	cmd = sen_set_cmd_info_gc5603(0x0063, 0x60 | temp_reg);
+	rt |= sen_write_reg_gc5603(id, &cmd);
+
+	cmd = sen_set_cmd_info_gc5603(0x0a73, 0x60 | temp_reg);
 	rt |= sen_write_reg_gc5603(id, &cmd);
 
 	if (rt != E_OK) {
@@ -1141,7 +1144,7 @@ static ER sen_get_flip_gc5603(CTL_SEN_ID id, CTL_SEN_FLIP *flip)
 	CTL_SEN_CMD cmd;
 	ER rt = E_OK;
 
-	cmd = sen_set_cmd_info_gc5603(0x0101, 0x00);
+	cmd = sen_set_cmd_info_gc5603(0x022c, 0x00);
 	rt = sen_read_reg_gc5603(id, &cmd);
 
 	*flip = CTL_SEN_FLIP_NONE;
@@ -1319,7 +1322,7 @@ static void sen_get_modesel_gc5603(CTL_SENDRV_GET_MODESEL_PARAM *data)
 		return;
 	}
 
-	if ((data->size.w <= 2560) && (data->size.h <= 1440)) {
+	if ((data->size.w <= 2880) && (data->size.h <= 1616)) {
 		if (data->frame_rate <= 3000) {
 			data->mode = CTL_SEN_MODE_1;
 			return;
