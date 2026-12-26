@@ -17,6 +17,7 @@ typedef struct vk_spinlock {
 	unsigned long long init_tag;
 	unsigned int buf[VK_SPIN_BUF_SZ];
 } vk_spinlock_t;
+#define VK_SPINLOCK_SIZE	96
 
 #define __VK_SPIN_LOCK_INITIALIZER(lock)	{ .init_tag = 0, .buf = { 0 } }
 #define __VK_SPIN_LOCK_UNLOCKED(lock)		__VK_SPIN_LOCK_INITIALIZER(lock)
