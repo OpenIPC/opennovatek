@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
+# Every directory here with a Kbuild is one module, built in one pass so
+# modpost sees the symbols they export to each other.
+obj-m += $(patsubst $(src)/%/Kbuild,%/,$(wildcard $(src)/*/Kbuild))

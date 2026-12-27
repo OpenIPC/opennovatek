@@ -41,13 +41,16 @@ static inline bool fmem_cma_is_valid(unsigned int index)
 		};
 		void *h = fmem_alloc_from_cma(&info, 0);
 
-		na51068_cma0 = !!h;
 		if (h)
 			fmem_release_from_cma(h, 0);
-		else
+		/*
+		 * Callers that probe at the same time all take the first answer:
+		 * a release must go to the allocator its buffer came from.
+		 */
+		if (cmpxchg(&na51068_cma0, -1, !!h) == -1 && !h)
 			pr_info("kwrap: no CMA area 0, contiguous memory from the DMA allocator\n");
 	}
-	return na51068_cma0;
+	return READ_ONCE(na51068_cma0);
 }
 
 /*

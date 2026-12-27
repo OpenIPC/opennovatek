@@ -176,10 +176,12 @@ typedef void (*kc_timer_fn)(unsigned long);
 #define from_timer(var, t, field)	container_of(t, typeof(*var), field)
 #endif
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 20, 0)
+#include <uapi/linux/sched/types.h>
 /*
- * sched_setattr_nocheck() (4.16): for a plain policy and priority, which is
- * all the callers set, sched_setscheduler_nocheck() does the same.
+ * sched_setattr_nocheck() (4.16, and 4.19 does not export it to modules):
+ * for a plain policy and priority, which is all the callers set,
+ * sched_setscheduler_nocheck() does the same.
  */
 static inline int kc_sched_setattr_nocheck(struct task_struct *p, const struct sched_attr *attr)
 {

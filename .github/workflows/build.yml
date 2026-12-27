@@ -90,6 +90,16 @@ jobs:
           make -C libraries CHIPARCH=${{ matrix.chiparch }} \
               KERNELDIR=$PWD/../linux CROSS_COMPILE=arm-linux-gnueabihf-
 
+      - name: Build drivers/
+        run: |
+          # 4.19 probes -march=armv7-a without a float ABI, which the
+          # hard-float toolchain refuses, and falls back to armv5t. The
+          # atomics in kwrap need ARMv7.
+          make -C drivers/${{ matrix.chiparch }} \
+              KERNELDIR=$PWD/../linux CROSS_COMPILE=arm-linux-gnueabihf- \
+              KCFLAGS=-march=armv7-a
+          test -f drivers/${{ matrix.chiparch }}/kwrap/open_kwrap.ko
+
       - name: One module per sensor directory
         run: |
           want=$(ls -d libraries/sensor/${{ matrix.chiparch }}/*/Kbuild | wc -l)
