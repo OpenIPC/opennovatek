@@ -17,7 +17,7 @@
  * on Novatek both come from the SIE, the sensor interface engine.
  *
  * MIPI_FS:  the SIE's VD interrupt, the start of a frame.
- * ISP_FEND: the SIE's active-end interrupt, the last row received. Later
+ * ISP_FEND: the SIE's crop-end interrupt, the last row received. Later
  *           than MIPI_FS of the same frame by about the sensor's readout.
  */
 #define OPENIPC_FT_EVT_MIPI_FS  0u

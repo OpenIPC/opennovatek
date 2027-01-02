@@ -109,9 +109,10 @@ static unsigned int g_strobe_pulse_us = 1000;
 static bool g_strobe_active_low;
 static u64 g_strobe_events;
 static struct hrtimer g_strobe_timer;
-/* Serializes sysfs writes that re-request the GPIO. The firing path
- * doesn't take this — it only reads the scalar tunables. */
+/* Serializes the sysfs writers and the module's exit. */
 static DEFINE_MUTEX(g_strobe_lock);
+/* Held by whoever drives the pin: the frame events, the timer, a writer. */
+static DEFINE_SPINLOCK(g_strobe_fire);
 
 static inline int strobe_active_level(void)
 {
@@ -120,36 +121,67 @@ static inline int strobe_active_level(void)
 
 static enum hrtimer_restart strobe_timer_cb(struct hrtimer *t)
 {
-	int gpio = READ_ONCE(g_strobe_gpio);
+	unsigned long flags;
 
-	if (gpio >= 0)
-		gpio_set_value(gpio, !strobe_active_level());
+	spin_lock_irqsave(&g_strobe_fire, flags);
+	if (g_strobe_gpio >= 0 && g_strobe_mode == STROBE_PULSE)
+		gpio_set_value(g_strobe_gpio, !strobe_active_level());
+	spin_unlock_irqrestore(&g_strobe_fire, flags);
 	return HRTIMER_NORESTART;
 }
 
-/* Called from ft_push after the ring push. Hardirq
- * context. */
+/* Called from ft_push after the ring push. Hardirq context. */
 static void strobe_on_event(unsigned int event_type)
 {
-	int gpio = READ_ONCE(g_strobe_gpio);
-	enum strobe_mode mode = READ_ONCE(g_strobe_mode);
+	unsigned long flags;
 
-	if (gpio < 0 || mode == STROBE_OFF)
-		return;
+	spin_lock_irqsave(&g_strobe_fire, flags);
+	if (g_strobe_gpio < 0 || g_strobe_mode == STROBE_OFF)
+		goto out;
 
 	if (event_type == OPENIPC_FT_EVT_MIPI_FS) {
-		gpio_set_value(gpio, strobe_active_level());
+		gpio_set_value(g_strobe_gpio, strobe_active_level());
 		g_strobe_events++;
-		if (mode == STROBE_PULSE) {
+		if (g_strobe_mode == STROBE_PULSE) {
 			u64 ns = (u64)READ_ONCE(g_strobe_pulse_us) * 1000ULL;
 
 			hrtimer_start(&g_strobe_timer, ns_to_ktime(ns),
 				      HRTIMER_MODE_REL);
 		}
 	} else if (event_type == OPENIPC_FT_EVT_ISP_FEND &&
-		   mode == STROBE_HOLD) {
-		gpio_set_value(gpio, !strobe_active_level());
+		   g_strobe_mode == STROBE_HOLD) {
+		gpio_set_value(g_strobe_gpio, !strobe_active_level());
 	}
+out:
+	spin_unlock_irqrestore(&g_strobe_fire, flags);
+}
+
+static void strobe_set_mode_locked(enum strobe_mode mode)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&g_strobe_fire, flags);
+	g_strobe_mode = mode;
+	spin_unlock_irqrestore(&g_strobe_fire, flags);
+}
+
+/*
+ * Turns the strobe off and leaves the pin inactive. On return neither a frame
+ * event nor the timer touches the pin, until strobe_set_mode_locked() turns
+ * the strobe on again. Every setting but the pulse width changes in between.
+ */
+static void strobe_stop_locked(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&g_strobe_fire, flags);
+	g_strobe_mode = STROBE_OFF;
+	if (g_strobe_gpio >= 0)
+		gpio_set_value(g_strobe_gpio, !strobe_active_level());
+	spin_unlock_irqrestore(&g_strobe_fire, flags);
+
+	/* Not under the spinlock: the callback takes it. */
+	hrtimer_cancel(&g_strobe_timer);
 }
 
 static inline unsigned int ring_count(const struct openipc_ft_chn *c)
@@ -211,9 +243,12 @@ static void ft_push(unsigned int vi_chn, unsigned int event_type)
  * The capture driver's callback. Only _IMM events are asked for: those come
  * straight from the SIE interrupt, the others through a task, late. Both bits
  * can be set in one call.
+ *
+ * The driver always has these two interrupts on. Another one, ACTEND say, stays
+ * off for a client that registered before the sensor was opened, as at boot.
  */
 #define OPENIPC_FT_SIE_NAME	"openipc_frame_ts"
-#define OPENIPC_FT_SIE_EVENTS	(ISP_EVENT_SIE_VD_IMM | ISP_EVENT_SIE_ACTEND_IMM)
+#define OPENIPC_FT_SIE_EVENTS	(ISP_EVENT_SIE_VD_IMM | ISP_EVENT_SIE_CRPEND_IMM)
 
 static INT32 ft_sie_event(ISP_ID id, ISP_EVENT evt, UINT32 frame_cnt,
 			  void *param)
@@ -222,7 +257,7 @@ static INT32 ft_sie_event(ISP_ID id, ISP_EVENT evt, UINT32 frame_cnt,
 		return 0;
 
 	/* ISP_EVENT_PARAM_RST, sent to everyone, has neither bit. */
-	if (evt & ISP_EVENT_SIE_ACTEND_IMM)
+	if (evt & ISP_EVENT_SIE_CRPEND_IMM)
 		ft_push(id, OPENIPC_FT_EVT_ISP_FEND);
 	if (evt & ISP_EVENT_SIE_VD_IMM)
 		ft_push(id, OPENIPC_FT_EVT_MIPI_FS);
@@ -439,7 +474,6 @@ static void strobe_release_gpio_locked(void)
 {
 	if (g_strobe_gpio < 0)
 		return;
-	gpio_set_value(g_strobe_gpio, !strobe_active_level());
 	gpio_free(g_strobe_gpio);
 	g_strobe_gpio = -1;
 }
@@ -454,6 +488,7 @@ static ssize_t strobe_gpio_store(struct device *dev,
 				 struct device_attribute *attr,
 				 const char *buf, size_t count)
 {
+	enum strobe_mode mode;
 	int new_gpio;
 	int ret;
 
@@ -461,8 +496,8 @@ static ssize_t strobe_gpio_store(struct device *dev,
 		return -EINVAL;
 
 	mutex_lock(&g_strobe_lock);
-
-	hrtimer_cancel(&g_strobe_timer);
+	mode = g_strobe_mode;
+	strobe_stop_locked();
 	strobe_release_gpio_locked();
 
 	if (new_gpio < 0) {
@@ -479,17 +514,20 @@ static ssize_t strobe_gpio_store(struct device *dev,
 	if (ret)
 		goto out;
 
-	if (gpio_cansleep(new_gpio)) {
-		gpio_free(new_gpio);
+	if (gpio_cansleep(new_gpio))
 		ret = -EINVAL;
+	else
+		ret = gpio_direction_output(new_gpio, !strobe_active_level());
+	if (ret) {
+		gpio_free(new_gpio);
 		goto out;
 	}
 
-	gpio_direction_output(new_gpio, g_strobe_active_low ? 1 : 0);
 	g_strobe_gpio = new_gpio;
 	ret = count;
 
 out:
+	strobe_set_mode_locked(mode);
 	mutex_unlock(&g_strobe_lock);
 	return ret;
 }
@@ -498,9 +536,15 @@ static DEVICE_ATTR(strobe_gpio, 0644, strobe_gpio_show, strobe_gpio_store);
 static ssize_t strobe_mode_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
+	enum strobe_mode mode;
 	const char *s;
 
-	switch (g_strobe_mode) {
+	/* A writer has the strobe off for a moment: wait for the real mode. */
+	mutex_lock(&g_strobe_lock);
+	mode = g_strobe_mode;
+	mutex_unlock(&g_strobe_lock);
+
+	switch (mode) {
 	case STROBE_PULSE:
 		s = "pulse";
 		break;
@@ -530,12 +574,8 @@ static ssize_t strobe_mode_store(struct device *dev,
 		return -EINVAL;
 
 	mutex_lock(&g_strobe_lock);
-	if (new_mode == STROBE_OFF) {
-		hrtimer_cancel(&g_strobe_timer);
-		if (g_strobe_gpio >= 0)
-			gpio_set_value(g_strobe_gpio, !strobe_active_level());
-	}
-	g_strobe_mode = new_mode;
+	strobe_stop_locked();
+	strobe_set_mode_locked(new_mode);
 	mutex_unlock(&g_strobe_lock);
 	return count;
 }
@@ -573,14 +613,18 @@ static ssize_t strobe_active_low_store(struct device *dev,
 				       struct device_attribute *attr,
 				       const char *buf, size_t count)
 {
+	enum strobe_mode mode;
 	bool v;
 
 	if (kstrtobool(buf, &v))
 		return -EINVAL;
 	mutex_lock(&g_strobe_lock);
+	mode = g_strobe_mode;
+	strobe_stop_locked();
 	g_strobe_active_low = v;
 	if (g_strobe_gpio >= 0)
-		gpio_direction_output(g_strobe_gpio, v ? 1 : 0);
+		gpio_set_value(g_strobe_gpio, !strobe_active_level());
+	strobe_set_mode_locked(mode);
 	mutex_unlock(&g_strobe_lock);
 	return count;
 }
@@ -703,9 +747,8 @@ static void __exit openipc_ft_exit(void)
 	synchronize_sched();
 
 	sysfs_remove_group(&g_miscdev.this_device->kobj, &strobe_attr_group);
-	hrtimer_cancel(&g_strobe_timer);
 	mutex_lock(&g_strobe_lock);
-	g_strobe_mode = STROBE_OFF;
+	strobe_stop_locked();
 	strobe_release_gpio_locked();
 	mutex_unlock(&g_strobe_lock);
 	misc_deregister(&g_miscdev);
