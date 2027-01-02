@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0
+# Written for 4.19 against the vendor's own headers, so without chip.mk.
+ccflags-y += -I$(src)/../../../kernel/include/na51089 -D__LINUX -Werror
+obj-m += open_openipc_frame_ts.o
+open_openipc_frame_ts-y := openipc_frame_ts.o

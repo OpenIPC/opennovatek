@@ -9,6 +9,20 @@ device names and ioctl numbers.
 | Module | Replaces | |
 |---|---|---|
 | [kwrap](kwrap/) | `hdal/kwrap.ko` 1.00.003 | VOS kernel wrapper |
+| [openipc_frame_ts](openipc_frame_ts/) | nothing, an addition | `/dev/openipc-frame-ts`: when the sensor started each frame |
+
+## openipc_frame_ts
+
+The same device as openhisilicon's `kernel/openipc_frame_ts`, with the same
+ABI and strobe output. Each event pairs the media clock (`pts_us`, the clock
+of the encoder's frame timestamps) with `CLOCK_REALTIME` (`wall_ns`), both read
+in the SIE interrupt. majestic uses it for the capture time in RTCP sender
+reports.
+
+It registers with `kflow_videocapture.ko` and reads the clock of
+`kdrv_comm.ko`, so it loads after both. The capture driver has one callback
+slot for each SIE of the chip and `nvt_isp.ko` needs one: load `nvt_isp.ko`
+first. With no slot left this module refuses to load (`EBUSY`).
 
 ## Sharing code with NA51103
 
